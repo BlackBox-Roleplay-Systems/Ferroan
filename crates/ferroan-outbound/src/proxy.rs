@@ -8,7 +8,14 @@
 //! `HttpRequestModule.cs` 100-114 and from `System.Net.WebProxy`'s bypass rule,
 //! and the .NET answers this module reproduces were measured by running the
 //! pinned runtime rather than read out of its source. The pin is
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` and the runtime is .NET 10.0.114.
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The measurements are a recording
+//! and not a claim: `tools/proxy-bypass-oracle` is the probe,
+//! `fixtures/proxy-bypass/bypass.txt` is what it wrote on .NET 10.0.15 — the
+//! SDK that builds it is 10.0.114 and the CLR that answered is 10.0.15, which
+//! is why the file's own `RUNTIME` line and not the SDK's is the one named here
+//! — and `cargo xtask proxy-bypass-oracle verify` rebuilds it and compares it
+//! byte for byte. The tests below read that file, so no answer in them is a
+//! table typed by hand.
 //!
 //! # What the pin builds
 //!
@@ -56,8 +63,9 @@
 //!
 //! [D-Q843](../../../docs/decisions/D-Q843-the-installed-proxy-route.md) records
 //! what this module does *not* reproduce: the machine's own addresses under
-//! `bypassOnLocal`, the absence of any match deadline, and the scheme the pin's
-//! `Uri` reads out of a value that carries none.
+//! `bypassOnLocal`, the absence of any match deadline, and the text an exception
+//! entry is matched against — the pin's is the scheme, the host and a
+//! non-default port, and this module's is the host alone.
 
 use ferroan_diag::Kind;
 use ferroan_diag::SCRIPT_HTTP_PROXY_BYTES;
@@ -305,6 +313,15 @@ impl ProxyRoute {
     /// is not anchored at either end, and a metacharacter in an entry is a regex
     /// metacharacter rather than a literal.
     ///
+    /// The host alone is this crate's reading and not the pin's. The pin's text is
+    /// the scheme, `://`, the host — bracketed for an IPv6 literal — and a port
+    /// only when it is not the scheme's default, with no userinfo, so
+    /// `^http://example\.com$` bypasses at the pin and does not here. The probe's
+    /// header states the readings that tell the two apart and [D-Q843] records the
+    /// divergence; the recording itself carries only rows both readings answer the
+    /// same, because a row one of them answers wrongly is not an oracle for this
+    /// module.
+    ///
     /// One deadline covers the whole list rather than one per entry, which is what
     /// [`MatchClock`] is for and what a single `IsBypassed` call is.
     #[must_use]
@@ -352,10 +369,14 @@ fn bounded_key(key: &'static str, value: &str) -> Result<(), ProxyError> {
 /// Whether `bypassOnLocal` bypasses `host`: the loopback addresses and the name
 /// `localhost`, in any case, and nothing else.
 ///
-/// Measured at the pin with `new WebProxy(url, true)`: `127.0.0.1`, `127.0.0.2`,
-/// `[::1]`, `[::ffff:127.0.0.1]`, `localhost` and `LOCALHOST` bypass, and
-/// `10.0.0.5`, `0.0.0.0` and `example.com` do not. `0.0.0.0` is the answer's
-/// detail — `IPAddress.Any` is not loopback and is not bypassed.
+/// The recording's `LOCAL` rows measure it at the pin with both constructor flags:
+/// `127.0.0.1`, `127.0.0.2`, `[::1]`, `[::ffff:127.0.0.1]`, `localhost` and
+/// `LOCALHOST` bypass under the flag and none of them without it, and `10.0.0.5`,
+/// `0.0.0.0` and `example.com` bypass under neither. `0.0.0.0` is the answer's
+/// detail — `IPAddress.Any` is not loopback and is not bypassed. The flag also
+/// bypasses the machine's own addresses, which is divergence (1) in [D-Q843] and
+/// which no row can carry, because the answer belongs to the machine that measures
+/// it.
 fn bypasses_on_local(host: &str) -> bool {
     let lowered = host.to_ascii_lowercase();
     if lowered == "localhost" {
@@ -385,17 +406,18 @@ fn bypasses_on_local(host: &str) -> bool {
 /// The authority `new Uri` reads out of the operator's value, or `None` when it
 /// reads no hostname out of it.
 ///
-/// A value with no scheme is read as `http`, which is what the pin does: measured,
-/// `new WebProxy("notaurl", true)` constructs and carries `Address =
-/// http://notaurl/`, while `new WebProxy("   ", true)` throws `UriFormatException`,
-/// "The hostname could not be parsed.". The empty value never reaches here —
-/// `IsNullOrEmpty` refuses it first — and the spaces do, which is what the `None`
-/// is for.
+/// A value with no scheme is read as `http`, which is what the pin does: the
+/// recording's `URL` rows measure `new WebProxy("notaurl", true)` constructing and
+/// carrying `Address = http://notaurl/`, while `new WebProxy("   ", true)` throws
+/// `UriFormatException`, "The hostname could not be parsed.". The empty value never
+/// reaches here — `IsNullOrEmpty` refuses it first — and the spaces do, which is
+/// what the `None` is for.
 ///
 /// A value that already carries `://` keeps its own scheme. A value that carries
-/// none is prefixed, so `proxy:3128` is read as `http://proxy:3128` where the pin
-/// would read `proxy` as a scheme. That reading is not measured and [D-Q843]
-/// records it as unmeasured rather than as a difference.
+/// none is prefixed, so `proxy:3128` is read as `http://proxy:3128`, and the
+/// recording measures the pin reading it that way: host `proxy` on port `3128`, and
+/// not a scheme called `proxy`. Both scheme-less rows are in it, so the prefixing
+/// is the pin's reading and not this crate's guess.
 fn route_address(value: &str) -> Option<UrlParts> {
     if value.contains("://") {
         return parse_http_url(value);
@@ -417,122 +439,321 @@ fn report(id: &'static str, observed: usize, configured: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// The route the pin builds for a value and a list, or the refusal it throws.
     fn route(value: &str, exceptions: Option<&str>) -> Result<Option<ProxyRoute>, ProxyError> {
         ProxyRoute::read(Some(value), exceptions)
     }
 
+    /// The committed recording, one row per line, TAB-separated and with every
+    /// free-text field escaped.
+    ///
+    /// Every measured answer the tests below assert is a row of this file and not
+    /// a table typed here, so each one traces to an oracle in the tree:
+    /// `tools/proxy-bypass-oracle/Program.cs` is the probe that wrote it and
+    /// `cargo xtask proxy-bypass-oracle verify` rebuilds it in memory and compares
+    /// it byte for byte against the runtime its first line names. A scratch path
+    /// and a remembered reading are not oracles, and neither is a literal in a
+    /// test that nothing can re-run.
+    fn recording() -> Vec<Vec<String>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/proxy-bypass/bypass.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("the proxy bypass recording at {path:?}: {error}"));
+        text.lines()
+            .map(|line| line.split('\t').map(unescape).collect())
+            .collect()
+    }
+
+    /// Undo what the probe's escaper did. A backslash is escaped first, so the two
+    /// cannot be confused, and a field carries no raw tab because tab is the
+    /// separator.
+    fn unescape(field: &str) -> String {
+        let mut out = String::with_capacity(field.len());
+        let mut rest = field.chars();
+        while let Some(character) = rest.next() {
+            if character != '\\' {
+                out.push(character);
+                continue;
+            }
+            match rest.next() {
+                Some('\\') => out.push('\\'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        }
+        out
+    }
+
+    /// The rows of one section, in the order the probe wrote them.
+    fn rows_of<'a>(recording: &'a [Vec<String>], kind: &str) -> Vec<&'a Vec<String>> {
+        recording
+            .iter()
+            .filter(|row| row.first().is_some_and(|first| first == kind))
+            .collect()
+    }
+
+    /// The route every `BYPASS`, `LIST` and `PATTERN` row builds, which the
+    /// recording's own `PROXY` line names.
+    fn proxy_url(recording: &[Vec<String>]) -> String {
+        rows_of(recording, "PROXY")
+            .first()
+            .and_then(|row| row.get(1).cloned())
+            .expect("the recording names the route it measured")
+    }
+
+    /// The parser's reason: what a recorded `PATTERN` line says after
+    /// `at offset <n>. `.
+    ///
+    /// The line's own prefix is .NET's formatting of the pattern it compiled and
+    /// the offset into that pattern, and neither is reproducible: this crate folds
+    /// `(?i)` into the element, so the pin compiles a four-character longer pattern
+    /// and the failure lands four characters further in. The reason is the part a
+    /// re-implementation carries, so the reason is the part compared.
+    fn parser_reason(line: &str) -> String {
+        let marker = " at offset ";
+        let offset = line
+            .find(marker)
+            .unwrap_or_else(|| panic!("{line:?} is not the parser's own line"));
+        let rest = &line[offset + marker.len()..];
+        let end = rest
+            .find(". ")
+            .unwrap_or_else(|| panic!("{line:?} carries no reason after its offset"));
+        rest[end + ". ".len()..].to_owned()
+    }
+
+    /// The recording is whole and says which runtime answered.
+    ///
+    /// A recording whose rows were truncated still parses and still passes every
+    /// test below, so this is what says it carries the cases they read; and the
+    /// answers belong to the runtime on the first line, which is why that line and
+    /// not the SDK's is the one [the module docs](self) name.
+    #[test]
+    fn the_recording_names_its_runtime_and_carries_every_section() {
+        let recording = recording();
+        assert_eq!(recording[0][0], "RUNTIME");
+        assert_eq!(
+            recording[0][1].split('.').count(),
+            3,
+            "the recording names {:?} as the runtime that answered, which is not a version",
+            recording[0][1]
+        );
+        assert!(!proxy_url(&recording).is_empty());
+        for (kind, floor) in [
+            ("BYPASS", 29usize),
+            ("LIST", 5),
+            ("LOCAL", 18),
+            ("URL", 10),
+            ("PATTERN", 8),
+        ] {
+            let rows = rows_of(&recording, kind);
+            assert!(
+                rows.len() >= floor,
+                "the recording carries {} {kind} rows and the tests below read {floor} of them",
+                rows.len()
+            );
+        }
+        let last = recording.last().expect("a recording");
+        assert_eq!(
+            last[0], "ROWS",
+            "the recording does not close with the count of rows it carries"
+        );
+        let counted = recording
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row[0].as_str(),
+                    "BYPASS" | "LIST" | "LOCAL" | "URL" | "PATTERN"
+                )
+            })
+            .count();
+        assert_eq!(
+            last[1].parse::<usize>(),
+            Ok(counted),
+            "the recording counts {} rows and carries {counted}",
+            last[1]
+        );
+    }
+
     /// Every entry the .NET probe put through `WebProxy.IsBypassed`, with the
-    /// answer the pin gave. The probe is `.scratch/proxy/bypass-dotnet.txt`'s
-    /// source and its output, run under .NET 10.0.114; the entries are sections 1
-    /// and 2 of it and the answers are the ones it printed.
+    /// answer it gave: the `BYPASS` rows, each of which builds the route the
+    /// `PROXY` line names and asks about the URL its own row carries. The rows run
+    /// in the probe's case-list order, so the groups are the groups its comments
+    /// state — the port is never in the text an entry is matched against, the
+    /// match is unanchored at both ends and case-insensitive, a metacharacter is a
+    /// regex metacharacter, an empty element matches every host, and an untrimmed
+    /// one matches nothing.
     #[test]
     fn the_bypass_entries_answer_what_dotnet_answered() {
-        let cases: &[(&str, &str, bool)] = &[
-            // What string an entry is matched against. `80`, `example.com:80` and
-            // `com:80` do not match, so the port is never in the text. `x`, `1.0.0`,
-            // `example` and `a.c` do, so the match is unanchored at both ends. The
-            // case pairs do, so it is case-insensitive.
-            ("80", "http://example.com:80/x", false),
-            ("example.com:80", "http://example.com:80/x", false),
-            ("com:80", "http://example.com:80/x", false),
-            ("x", "http://example.com/x", true),
-            ("EXAMPLE.COM", "http://example.com/x", true),
-            ("example.COM", "http://EXAMPLE.COM/x", true),
-            ("ExAmPlE.cOm", "http://www.Example.COM/x", true),
-            ("1.0.0", "http://1.0.0.7/x", true),
-            ("www.example.com", "http://WWW.Example.com/x", true),
-            ("example", "http://notexample.org/x", true),
-            ("a.c", "http://xyzabc/x", true),
-            // Metacharacters are metacharacters. `?` and `|` are regex and match,
-            // `$` anchors and does not, and the bracket forms the probe constructed
-            // answer as their class or as their literal read.
-            ("exa$mple.com", "http://example.com/x", false),
-            ("exa[mp]le.com", "http://example.com/x", false),
-            ("exa?mple.com", "http://example.com/x", true),
-            ("exa+ple.com", "http://example.com/x", false),
-            ("exa{ple.com", "http://example.com/x", false),
-            ("exa|ple.com", "http://example.com/x", true),
-            ("exa^ple.com", "http://example.com/x", false),
-            ("exa$ple", "http://example.com/x", false),
-            ("example.com$", "http://example.com/x", true),
-            ("(?i)example.com", "http://example.com/x", true),
-        ];
-        for (entry, url, want) in cases {
+        let recording = recording();
+        let proxy = proxy_url(&recording);
+        let rows = rows_of(&recording, "BYPASS");
+        // The rows this test's three readings rest on. Without them the loop below
+        // would still pass on a recording that had lost the question.
+        for (key, url) in [
+            ("80", "http://example.com:80/x"),
+            ("x", "http://example.com/x"),
+            ("EXAMPLE.COM", "http://example.com/x"),
+            ("exa?mple.com", "http://example.com/x"),
+            ("example.com$", "http://example.com/x"),
+        ] {
+            assert!(
+                rows.iter().any(|row| row[2] == key && row[3] == url),
+                "the recording carries no {key:?} row for {url}"
+            );
+        }
+        for row in rows {
+            let (answer, key, url) = (&row[1], &row[2], &row[3]);
             let host = host_of(url);
-            let built = route("http://proxy.invalid:3128", Some(entry))
-                .unwrap_or_else(|error| panic!("the entry {entry:?} builds at the pin: {error}"))
+            let built = route(&proxy, Some(key))
+                .unwrap_or_else(|error| panic!("the entry {key:?} builds at the pin: {error}"))
                 .expect("a route with a value");
             assert_eq!(
                 built.bypassed(&host),
-                *want,
-                "the entry {entry:?} against {url} answers {} at the pin",
-                if *want { "bypass" } else { "the route" }
+                *answer == "bypass",
+                "the entry {key:?} against {url} answers {answer} at the pin"
             );
         }
     }
 
-    /// The entries whose construction throws at the pin throw here, with the
-    /// parser's own text and the element that caused it.
+    /// The same list with `bypassOnLocal` off, so an answer here is the element's
+    /// and not the loopback arm's: the `LIST` rows. Ferroan builds both of the
+    /// pin's constructor arms with the flag true and the pin's two arms differ
+    /// only in that flag, so an element's answer is the same under either — which
+    /// is what makes these rows a reading of the list rather than of the arm. No
+    /// row here names a host the arm bypasses on its own, because such a row would
+    /// be answered true whichever way the list read.
+    #[test]
+    fn the_bypass_list_answers_alone_when_bypass_on_local_is_off() {
+        let recording = recording();
+        let proxy = proxy_url(&recording);
+        for row in rows_of(&recording, "LIST") {
+            let built = route(&proxy, Some(&row[2]))
+                .unwrap_or_else(|error| panic!("the entry {:?} builds at the pin: {error}", row[2]))
+                .expect("a route with a value");
+            let host = host_of(&row[3]);
+            assert_eq!(
+                built.bypassed(&host),
+                row[1] == "bypass",
+                "the entry {:?} against {} answers {} at the pin with the flag off",
+                row[2],
+                row[3],
+                row[1]
+            );
+        }
+    }
+
+    /// Which elements the pin's constructor compiles and which throw, with the
+    /// parser's own first line: the `PATTERN` rows. The ones that throw are the
+    /// ones `ProxyError::BadPattern` carries out, and the ones that construct must
+    /// build here rather than refuse.
     #[test]
     fn an_entry_that_is_not_a_regex_refuses_the_route() {
-        for (entry, text) in [
-            ("exa(mple.com", "Not enough )'s."),
-            ("exa\\mple.com", "Unrecognized escape sequence \\m."),
-            ("*.example.com", "Quantifier '*' following nothing."),
-            ("*example.com", "Quantifier '*' following nothing."),
-        ] {
-            let error =
-                route("http://proxy.invalid:3128", Some(entry)).expect_err("the entry is not one");
+        let recording = recording();
+        let proxy = proxy_url(&recording);
+        let mut refused = 0;
+        for row in rows_of(&recording, "PATTERN") {
+            let entry = &row[2];
+            if row[1] == "constructed" {
+                assert!(
+                    route(&proxy, Some(entry))
+                        .unwrap_or_else(|error| {
+                            panic!("the element {entry:?} constructs at the pin: {error}")
+                        })
+                        .is_some(),
+                    "the element {entry:?} constructs at the pin and must not refuse here"
+                );
+                continue;
+            }
+            refused += 1;
+            assert_eq!(
+                row[1], "threw:RegexParseException",
+                "the pin's parser threw {} for {entry:?}",
+                row[1]
+            );
+            let error = route(&proxy, Some(entry)).expect_err("the entry is not one");
             match error {
                 ProxyError::BadPattern {
                     entry: named,
                     message,
                 } => {
-                    assert_eq!(named, entry, "the element the error names");
+                    assert_eq!(named, *entry, "the element the error names");
+                    let reason = parser_reason(&row[3]);
                     assert!(
-                        message.contains(text),
-                        "the entry {entry:?} refuses with {message:?}, which does not carry \
-                         the pin's {text:?}"
+                        message.contains(&reason),
+                        "the entry {entry:?} refuses with {message:?}, which does not carry the \
+                         pin's reason {reason:?}"
                     );
                 }
                 other => panic!("the entry {entry:?} answered {other:?}, not a parse refusal"),
             }
         }
+        assert!(
+            refused >= 4,
+            "the recording carries {refused} elements the pin's parser refuses"
+        );
     }
 
     /// An empty element bypasses everything and an empty key is no list at all.
-    /// The two readings differ at the pin and both are reproduced.
+    /// The two readings differ at the pin and both are reproduced: the empty
+    /// element rows are the `BYPASS` rows whose key splits to an empty element,
+    /// and each of them carries a URL the list does not name, which is what says
+    /// the answer is the empty element's and not the host's.
     #[test]
     fn an_empty_element_bypasses_every_host_and_an_empty_key_builds_no_list() {
-        for list in [";", ";;", "example.com;"] {
-            let built = route("http://proxy.invalid:3128", Some(list))
-                .unwrap_or_else(|error| panic!("{list:?} builds at the pin: {error}"))
+        let recording = recording();
+        let proxy = proxy_url(&recording);
+        let empty = rows_of(&recording, "BYPASS")
+            .into_iter()
+            .filter(|row| row[2].split(';').any(|element| element.is_empty()))
+            .collect::<Vec<_>>();
+        assert!(
+            empty.len() >= 5,
+            "the recording carries {} rows whose key splits to an empty element",
+            empty.len()
+        );
+        for row in empty {
+            let built = route(&proxy, Some(&row[2]))
+                .unwrap_or_else(|error| panic!("{:?} builds at the pin: {error}", row[2]))
                 .expect("a route with a value");
-            assert!(
-                built.bypassed("example.com") && built.bypassed("anything.test"),
-                "the list {list:?} carries an empty element, and an empty .NET regex matches \
-                 every host, so nothing goes to the route"
+            let host = host_of(&row[3]);
+            assert_eq!(
+                built.bypassed(&host),
+                row[1] == "bypass",
+                "the list {:?} carries an empty element, an empty .NET regex matches every host, \
+                 and the pin answers {} for {}",
+                row[2],
+                row[1],
+                host
             );
         }
-        // A list with no empty element does not.
-        let built = route("http://proxy.invalid:3128", Some("example.com"))
+        // A list with no empty element does not, which the same section carries as
+        // the row this builds.
+        let row = rows_of(&recording, "BYPASS")
+            .into_iter()
+            .find(|row| row[2] == "example.com" && row[1] == "proxy")
+            .expect("the recording carries a list that names one host and carries the other");
+        let built = route(&proxy, Some(&row[2]))
             .expect("the list builds")
             .expect("a route with a value");
-        assert!(
-            !built.bypassed("other.test"),
+        assert_eq!(
+            built.bypassed(&host_of(&row[3])),
+            false,
             "a list that carries no empty element carries the request"
-        );
-        assert!(
-            built.bypassed("example.com"),
-            "a list that names the host carries nothing to the route"
         );
 
         // An empty exceptions key builds the two-argument constructor: no bypass
-        // list, so only `bypassOnLocal` bypasses.
+        // list, so only `bypassOnLocal` bypasses. The `LOCAL` rows measure that
+        // same arm; this is the reading of the key that reaches it.
         for exceptions in [None, Some("")] {
-            let built = route("http://proxy.invalid:3128", exceptions)
+            let built = route(&proxy_url(&recording), exceptions)
                 .expect("an empty key builds")
                 .expect("a route with a value");
             assert!(
@@ -548,82 +769,149 @@ mod tests {
     }
 
     /// An element the operator left untrimmed matches nothing, because the pin
-    /// splits on `;` and trims no element (`HttpRequestModule.cs` 108).
+    /// splits on `;` and trims no element (`HttpRequestModule.cs` 108): the
+    /// recording's untrimmed row.
     #[test]
     fn an_untrimmed_element_matches_nothing() {
-        let built = route("http://proxy.invalid:3128", Some(" example.com "))
+        let recording = recording();
+        let row = rows_of(&recording, "BYPASS")
+            .into_iter()
+            .find(|row| row[2] == " example.com ")
+            .expect("the recording carries the untrimmed element");
+        assert_eq!(
+            row[1], "proxy",
+            "the pin carries the request for the untrimmed element"
+        );
+        let built = route(&proxy_url(&recording), Some(&row[2]))
             .expect("the list builds")
             .expect("a route with a value");
         assert!(
-            !built.bypassed("example.com"),
+            !built.bypassed(&host_of(&row[3])),
             "an element with spaces around it is a regex that needs those spaces in the host"
         );
     }
 
-    /// `bypassOnLocal`, measured at the pin with both constructor flags.
+    /// `bypassOnLocal`, measured at the pin with both constructor flags: the
+    /// `LOCAL` rows. Ferroan builds both of the pin's arms with the flag true, so
+    /// only the true rows are compared against it, and the false ones are the
+    /// control that says an answer above is the flag's and not the address's.
     #[test]
     fn bypass_on_local_covers_loopback_and_not_the_machine() {
-        let on = route("http://proxy.invalid:3128", None)
+        let recording = recording();
+        let proxy = proxy_url(&recording);
+        let on = route(&proxy, None)
             .expect("the route builds")
             .expect("a route with a value");
-        for host in [
-            "127.0.0.1",
-            "127.0.0.2",
-            "LOCALHOST",
-            "localhost",
-            "::1",
-            "[::1]",
-            "[::ffff:127.0.0.1]",
-        ] {
+        let rows = rows_of(&recording, "LOCAL");
+        let mut bypassed = 0;
+        for row in &rows {
+            if row[2] != "true" {
+                continue;
+            }
+            let host = host_of(&row[3]);
+            assert_eq!(
+                on.bypassed(&host),
+                row[1] == "bypass",
+                "{host} answers {} under bypassOnLocal at the pin",
+                row[1]
+            );
+            bypassed += usize::from(on.bypassed(&host));
             assert!(
-                on.bypassed(host),
-                "{host} is loopback and the pin bypasses it under bypassOnLocal"
+                rows.iter().any(|control| control[2] == "false" && control[3] == row[3]),
+                "no bypassOnLocal=false control row for {}",
+                row[3]
             );
         }
-        for host in ["10.0.0.5", "0.0.0.0", "example.com", "192.168.100.117"] {
-            assert!(
-                !on.bypassed(host),
-                "{host} is not loopback: the pin's own LAN address bypasses too, and that arm \
-                 is the one [D-Q843] records as not reproduced here"
-            );
-        }
+        assert!(
+            bypassed >= 6,
+            "the recording's bypassOnLocal rows bypass {bypassed} hosts, and the six loopback \
+             forms are among them"
+        );
+        // `Uri.Host` answers an IPv6 literal inside its brackets and this crate's
+        // parser keeps them, so both forms have to read the same. The recording
+        // carries the bracketed one and these are the other.
+        assert!(on.bypassed("::1"), "::1 is loopback without its brackets too");
+        assert!(on.bypassed("[::1]"), "[::1] is loopback inside its brackets");
+        // Divergence (1) in [D-Q843]: the flag also bypasses the machine's own
+        // addresses, and no row can name one, because the answer belongs to the
+        // machine that measures it. Ferroan bypasses the loopback ranges and the
+        // name `localhost` only, and a documentation address stands for the
+        // machine's own: AGENTS.md §4 keeps a real grid's addressing out of the
+        // tree, and the assertion is that a non-loopback address is not bypassed.
+        assert!(
+            !on.bypassed("192.0.2.1"),
+            "a non-loopback address is the divergence [D-Q843] records, and not a row"
+        );
     }
 
-    /// The value the pin's parser refuses, refused here as the install's failure.
+    /// The value the pin's parser refuses, refused here as the install's failure:
+    /// the `URL` rows whose result is a throw, each against the value its own row
+    /// carries.
     #[test]
     fn a_value_with_no_hostname_refuses_the_route() {
-        for value in ["   ", "\t", " ", "://", "http://"] {
+        let recording = recording();
+        let mut refused = 0;
+        for row in rows_of(&recording, "URL") {
+            if !row[1].starts_with("threw:") {
+                continue;
+            }
+            refused += 1;
+            assert_eq!(
+                row[1], "threw:UriFormatException",
+                "the pin's parser threw {} for {:?}",
+                row[1],
+                row[6]
+            );
+            let value = &row[6];
             let error = route(value, None).expect_err("the value throws at the pin");
             assert_eq!(
                 error,
                 ProxyError::BadUrl {
-                    value: value.to_owned()
+                    value: value.clone()
                 },
                 "{value:?} carries no hostname"
             );
         }
-        // A value with no scheme reads as `http`, which is what `new Uri` does.
-        let built = route("notaurl", None)
-            .expect("the pin constructs it")
-            .expect("a route with a value");
-        assert_eq!(
-            built.url(),
-            "http://notaurl/",
-            "the address the pin carries"
+        assert!(
+            refused >= 5,
+            "the recording carries {refused} values the pin's parser refuses"
         );
-        assert_eq!(built.host(), "notaurl");
-        assert_eq!(built.port(), 80);
     }
 
-    /// A route keeps the address and the authority it was given.
+    /// A route keeps the address and the authority the pin's `Uri` reads out of
+    /// the value: the `URL` rows that construct. Among them are the two scheme-less
+    /// forms `route_address` has to prefix with `http` rather than read as a scheme
+    /// of their own, and `proxy:3128` is the one that says so — the pin reads it as
+    /// host `proxy` on port 3128 and not as a scheme called `proxy`.
     #[test]
     fn a_route_carries_its_address_and_authority() {
-        let built = route("http://proxy.invalid:3128", None)
+        let recording = recording();
+        let mut constructed = 0;
+        for row in rows_of(&recording, "URL") {
+            if row[1] != "ok" {
+                continue;
+            }
+            constructed += 1;
+            let value = &row[6];
+            let built = route(value, None)
+                .unwrap_or_else(|error| panic!("the pin constructs {value:?}: {error}"))
+                .expect("a route with a value");
+            assert_eq!(built.url(), row[2], "the address the pin carries for {value:?}");
+            assert_eq!(built.host(), row[3], "the host the pin carries for {value:?}");
+            assert_eq!(
+                built.port(),
+                row[4].parse().expect("the pin's port is a number"),
+                "the port the pin carries for {value:?}"
+            );
+        }
+        assert!(
+            constructed >= 5,
+            "the recording carries {constructed} values the pin's constructor reads"
+        );
+
+        let built = route(&proxy_url(&recording), None)
             .expect("the route builds")
             .expect("a route with a value");
-        assert_eq!(built.url(), "http://proxy.invalid:3128/");
-        assert_eq!(built.host(), "proxy.invalid");
-        assert_eq!(built.port(), 3128);
         assert!(
             built.carried("example.com"),
             "a request the bypass list does not name goes to the route"
