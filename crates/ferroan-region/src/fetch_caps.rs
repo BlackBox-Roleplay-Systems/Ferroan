@@ -1370,10 +1370,15 @@ impl FetchCaps {
         {
             return save_error("Failed to update inventory item asset", pending.item_id);
         }
-        // 412-416: `CreateAsset` takes the item's own name and description,
+        // 412-419: `CreateAsset` takes the item's own name and description,
         // its asset type and the agent as creator, and the bytes are the
-        // upload's; `AssetService.Store` then writes it and
-        // `InventoryService.UpdateItem` repoints the item at it.
+        // upload's (412). The item carries the new id (413), then
+        // `AssetService.Store` (414) and `InventoryService.UpdateItem` (416)
+        // both run — and **neither return value is read**: 419 answers
+        // `asset.FullID` whatever the two services did. A viewer is therefore
+        // told a save completed when either service refused it, and an item
+        // whose write was refused keeps pointing at the asset it had.
+        // `docs/found/Q857.md` records the client-visible difference.
         let asset = Asset {
             id: pending.asset_id,
             name: item.name.clone(),
@@ -1386,20 +1391,12 @@ impl FetchCaps {
             data: exchange.body.clone(),
             upload_attempts: 0,
         };
-        let stored = match &self.assets {
-            Some(client) => client.store(&asset).await.unwrap_or(false),
-            None => false,
-        };
-        if !stored {
-            return save_error("Failed to update inventory item asset", pending.item_id);
-        }
         item.asset_id = pending.asset_id;
-        let updated = match &self.inventory {
-            Some(client) => client.update_item(&item).await.unwrap_or(false),
-            None => false,
-        };
-        if !updated {
-            return save_error("Failed to update inventory item asset", pending.item_id);
+        if let Some(client) = &self.assets {
+            let _ = client.store(&asset).await;
+        }
+        if let Some(client) = &self.inventory {
+            let _ = client.update_item(&item).await;
         }
         // 449-456: `LLSDAssetUploadComplete` with the stored asset, the item
         // the save repointed and `state` "complete"; `error` stays null and
@@ -5168,6 +5165,74 @@ mod tests {
                 reply.get("identifier").as_uuid(),
                 save_item_id(),
                 "{why}: 446 carries the item's id"
+            );
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{why}: the path is consumed"
+            );
+        }
+    }
+
+    /// A save neither service refused (`InventoryAccessModule.cs` 412-419).
+    /// The asset is created and the item repointed at it (413), then `Store`
+    /// (414) and `UpdateItem` (416) both run and **neither result is read**:
+    /// 419 answers `asset.FullID` whatever either returned. A save whose store
+    /// refused still answers `complete` with the asset id, and so does one
+    /// whose inventory write did — which is why the item can keep pointing at
+    /// the asset it had while the viewer is told the save completed.
+    #[tokio::test]
+    async fn a_save_answers_the_asset_id_whether_the_services_admit_it_or_not() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let cases: Vec<(bool, bool, &str)> = vec![
+            (false, true, "the asset store refuses"),
+            (true, false, "the inventory write refuses"),
+            (false, false, "and both at once"),
+        ];
+        for (store, update, why) in cases {
+            let rig = save_rig_with(
+                vec![
+                    SaveAnswer::Kind(SaveItem::Notecard),
+                    SaveAnswer::Kind(SaveItem::Notecard),
+                ],
+                store,
+                update,
+                false,
+            )
+            .await;
+            let path = offered_save(&rig, "UpdateNotecardAgentInventory", Some(loopback)).await;
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "",
+                    &path,
+                    b"bytes".to_vec(),
+                    Some(loopback),
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{why}");
+            let reply = from_xml(&answer.body).unwrap();
+            assert_eq!(
+                reply.get("state").as_str(),
+                "complete",
+                "{why}: 419 answers the id whatever either write returned"
+            );
+            let new_asset = reply.get("new_asset").as_uuid();
+            assert_ne!(new_asset, Uuid::nil(), "{why}");
+            assert_eq!(
+                rig.mock.stored_asset().id,
+                new_asset,
+                "{why}: 414 posted the document the reply answers"
+            );
+            assert_eq!(
+                rig.mock.paths(),
+                ["/xinventory", "/xinventory", "/assets/", "/xinventory"],
+                "{why}: 414 and 416 are both reached, in that order"
+            );
+            assert_eq!(
+                form_field(&rig.mock.forms()[2], "AssetID"),
+                new_asset.to_string(),
+                "{why}: 413 repointed the item before either write"
             );
             assert!(
                 rig.caps.save.lock().unwrap().is_empty(),
