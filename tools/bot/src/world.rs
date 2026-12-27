@@ -783,6 +783,19 @@ mod tests {
             full.iter().any(|plane| plane.plane == UNIT_W),
             "no full block carries the un-computed plane an arrival update sends"
         );
+        // The same witness in the terse shape, and the one that pins the terse
+        // offset against the wire rather than against a buffer built to match
+        // the reader: the capture holds terse avatar blocks whose plane is
+        // `UnitW` until physics lands, and a read one byte off starts at the
+        // avatar flag or ends inside the position, neither of which reads as
+        // fourteen zero bytes and then `80 3f`.
+        assert!(
+            terse.iter().any(|plane| plane.plane == UNIT_W),
+            "no terse block carries the un-computed plane ({} read, the first \
+             {:?})",
+            terse.len(),
+            terse.first().map(|plane| plane.plane)
+        );
     }
 
     /// Q830: the full-block plane is the head of a 76-byte block and nothing
