@@ -587,7 +587,7 @@ async fn drive(
     let agent = actor.session.agent();
     let actor_id = agent.agent_id;
     // The rows leave on the poster's own queue, and the login fetched the
-    // capability at `session.rs` 277 without consuming the rows queued behind
+    // capability at `session.rs` 278 without consuming the rows queued behind
     // it. The URL is read before the post so the drain can draw the boundary.
     let queue = actor
         .session
