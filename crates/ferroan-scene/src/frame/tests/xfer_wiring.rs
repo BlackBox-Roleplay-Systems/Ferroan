@@ -217,7 +217,7 @@ fn abort_ends_the_transfer_and_later_acks_are_unknown() {
 
     // `AbortXfer` (302-306) ends the transfer: nothing goes out, and the
     // ack that would have sent packet 1 finds no transfer.
-    frame.xfer_abort(110).unwrap();
+    frame.xfer_abort(AGENT, 110).unwrap();
     settle(&frame);
     assert!(xfer_chunks(&feed).is_empty(), "abort sends nothing");
 

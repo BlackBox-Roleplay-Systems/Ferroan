@@ -862,6 +862,30 @@ pub(super) struct Scene {
     /// Keeps the terrain channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _terrain_hold: Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>,
+    /// `EstateManagementModule.TerrainUploader` (63, Q738): the one terrain
+    /// upload the region is taking, or `None` while the place is free. The
+    /// place is freed on the viewer's departure or two minutes of nothing
+    /// (`HandleUploadTerrain` 1831-1836, checked when the next upload asks),
+    /// on an abort whose id is the upload's (1721-1731), on a refusal
+    /// (1815-1824) and when the file is complete (1737-1739). The decode
+    /// worker's answer carries no place of its own: by then the place is gone,
+    /// as 1737-1739 makes it, and the answer merges into the live map and tells
+    /// that viewer which outcome it reached.
+    pub(super) terrain_upload: Option<super::scene_terrain_upload::TerrainUploadPlace>,
+    /// `Util.GetNextXferID` (`Util.cs` 691-700) as the region's own counter
+    /// (Q738): the ids the region's uploads are begun with, from
+    /// [`crate::xfer_upload::FIRST_XFER_ID`]. The pin keeps one for the whole
+    /// process and the asset uploader draws from the same counter; no asset
+    /// upload exists here, so the region keeps its own.
+    pub(super) terrain_xfer_ids: crate::xfer_upload::XferIdSource,
+    /// Assembled upload files bound for the region's decode worker (Q738),
+    /// bounded by [`TERRAIN_DECODE_JOBS`]. A full queue refuses the hand-off and
+    /// reports `region.terrain-decode-jobs`; a closed one — no worker, the region
+    /// having stopped one — abandons the file with its own log line.
+    pub(super) terrain_decode_tx: tokio::sync::mpsc::Sender<TerrainDecodeJob>,
+    /// Keeps the decode channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _terrain_decode_hold: Option<tokio::sync::mpsc::Receiver<TerrainDecodeJob>>,
     /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
     pub(super) take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
     /// Keeps the take channel open when no region task has taken the receiver.
