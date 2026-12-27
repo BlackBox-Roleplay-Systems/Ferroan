@@ -60,22 +60,31 @@
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs (SetPrimParams 7801 with the
 //     row's setter cases at 8017-8032 PRIM_PHYSICS, PRIM_PHANTOM and
-//     PRIM_TEMP_ON_REZ, 8072-8078 PRIM_CLICK_ACTION, 8080-8088 PRIM_SIT_TARGET,
-//     8090-8096 PRIM_PHYSICS_SHAPE_TYPE, 8250-8253 PRIM_CAST_SHADOWS,
+//     PRIM_TEMP_ON_REZ, 8057-8070 PRIM_OMEGA, 8072-8078 PRIM_CLICK_ACTION,
+//     8080-8088 PRIM_SIT_TARGET, 8090-8096 PRIM_PHYSICS_SHAPE_TYPE,
+//     8250-8253 PRIM_CAST_SHADOWS,
 //     8255-8265 PRIM_ALLOW_UNSIT and PRIM_SCRIPTED_SIT_ONLY, 8267-8271
-//     PRIM_SIT_FLAGS, 8273-8280 PRIM_DAMAGE, 8282-8285 PRIM_HEALTH and
-//     8384-8393 PRIM_PHYSICS_MATERIAL; GetPrimParams 9034-9406 with the read
-//     cases at 9146-9148, 9150-9152, 9154-9156, 9158-9160, 9162-9166,
-//     9168-9170, 9254-9264, 9277-9279, 9281-9290 and 9292-9294; SetPrimRule
-//     7871; SetObjectPhysics 2504-2516, PrimSetPhysicsMaterial 2656-2668,
+//     PRIM_SIT_FLAGS, 8273-8280 PRIM_DAMAGE, 8282-8285 PRIM_HEALTH,
+//     8287-8294 PRIM_COLLISION_SOUND and 8384-8393 PRIM_PHYSICS_MATERIAL;
+//     GetPrimParams 9034-9406 with the read cases at 9146-9148, 9150-9152,
+//     9154-9156, 9158-9160, 9162-9166, 9168-9170, 9172-9174, 9254-9264,
+//     9266-9275, 9277-9279, 9281-9290 and 9292-9294; SetPrimRule 7871;
+//     SetObjectPhysics 2504-2516, PrimSetPhysicsMaterial 2656-2668,
 //     PrimSetSitTarget 4058-4068, PrimSetClickAction 4175-4182, HasMoneyEvent
 //     4185-4186, PrimSetDamage 6708-6713, PrimDamage 6716, PrimFloat
 //     7324-7333, PrimSetPhysicsShapeType 7643-7654, NormalizedRot 2028-2032,
+//     ShoutError 658-663, PrimSetCollisionSound 9875-9904, PrimCollisionSound
+//     9909-9914, PrimTargetOmega 11218-11226, PrimOmegaSet 11229,
+//     s_primOmegas 11235 and PrimOmega 11244-11259,
 //     PartSitFlags 17034-17041 and PartSetSitFlags 17048-17053)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (IsSitTargetSet 159-172, SetSitTarget 211-216, AllowUnsit 1435-1445,
 //     ScriptedSitOnly 1457-1467, GetEffectiveObjectFlags 2645-2651,
-//     PhysicsShapeType 1929-1960 and the field initialisers 370-374, 407-410)
+//     PhysicsShapeType 1929-1960, invalidCollisionSoundUUID 1666, the three
+//     collision-sound setters 1671-1728, AngularVelocity 1096-1121,
+//     UpdateAngularVelocity 1076-1083, ApplyAngularVelocity 1089-1094 and
+//     aggregateScriptEvents 5451-5502, and the field initialisers 370-374,
+//     407-410)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (ScriptSetPhysicsStatus 3601-3609, ScriptSetTemporaryStatus 3611-3614,
 //     ScriptSetPhantomStatus 3616-3619)
@@ -92,10 +101,12 @@
 //   the physics actor reaches above stay on the physics row (D147), so what this
 //   row witnesses for physics, phantom and shape is the stored word and the
 //   viewer offer; PrimSetClickAction's HasMoneyEvent test has no counterpart and
-//   PAY reverts to NONE unconditionally, as Q506's llSetClickAction does; and
-//   PRIM_OMEGA (32), PRIM_COLLISION_SOUND (53) and the physics actor reaches are
-//   not ported at all - docs/found/Q504.md names each. No C# source is copied
-//   into this file.
+//   PAY reverts to NONE unconditionally, as Q506's llSetClickAction does;
+//   PrimTargetOmega's physical-actor branch and PrimSetCollisionSound's
+//   miss shout are not carried, the first by D147 and the second for want of a
+//   rule-body shout seam, and PrimSetCollisionSound's aggregateScriptEvents has
+//   no counterpart because Ferroan carries no declared-event mask -
+//   docs/found/Q504.md names each. No C# source is copied into this file.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -106,8 +117,12 @@
 //! Row P4.G12.7d. The shared port is [`crate::prim_params`], which already
 //! declares all fifteen of the row's rule codes and their value counts, so the
 //! walk needs no edit here and the file adds no rule number: it adds the
-//! thirteen cases the pin's `SetPrimRule` and `GetPrimParams` define for this
-//! group and that Ferroan can write against a store it already carries.
+//! fifteen cases the pin's `SetPrimRule` and `GetPrimParams` define for this
+//! group. Thirteen of them write against a store the row already carried; the
+//! last two — PRIM_OMEGA and PRIM_COLLISION_SOUND, added in the row's second
+//! pass over the review's FIX 2 — needed one figure the pin keeps and no column
+//! carries, the unsaved `s_primOmegas` entry, and `StoredScene`'s spin overlay
+//! now holds it.
 //!
 //! Every pin range this file cites is in the notice above: the two walks and
 //! the rule helpers in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`, the sit and
@@ -138,13 +153,16 @@
 //!   the pin marks no group, schedules no full update and pushes no properties
 //!   for a damage write, so the write offers nothing.
 //!
-//! Three of the row's fifteen rules are **not** here, each for a store the
-//! walk would have to invent: PRIM_OMEGA (32), whose read answers the pin's
-//! `s_primOmegas` table (11235), a `ConditionalWeakTable` the pin does not save
-//! and which Ferroan has no counterpart for; PRIM_COLLISION_SOUND (53), whose
-//! write resolves a UUID or an inventory sound name and shouts on DEBUG_CHANNEL
-//! when neither resolves (`PrimSetCollisionSound` 9875-9904); and the physics
-//! actor reaches above. docs/found/Q504.md names each and the split it proposes.
+//! Three reaches of the two new rules are **not** here, each for a figure the
+//! pin keeps and this row cannot reach: `PrimTargetOmega`'s physical-actor
+//! branch (11220-11222), which is D147's as it is for Q467's identical call;
+//! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899), for want
+//! of a rule-body shout seam — a `SceneAnswer::ValueDelayed` carries one shout
+//! and the walk's two stops own it; and `aggregateScriptEvents` (5451-5502),
+//! which rebuilds a declared-event mask Ferroan does not carry and schedules one
+//! full update for a child. The first two leave the stored state where the pin's
+//! own early return leaves it; the third leaves one scheduled update unsent.
+//! docs/found/Q504.md names each.
 //!
 //! A new method of this group is `pub(super)`, the visibility a private method
 //! of `crate::frame` has once Q795c's split has moved it out; `crate::frame`
@@ -155,7 +173,7 @@ use super::*;
 
 use crate::prim_flags::{PHANTOM, PHYSICS, TEMPORARY_ON_REZ};
 use crate::prim_params::{
-    PRIM_ALLOW_UNSIT, PRIM_PHANTOM, PRIM_PHYSICS, PRIM_TEMP_ON_REZ, prim_float,
+    PRIM_ALLOW_UNSIT, PRIM_PHANTOM, PRIM_PHYSICS, PRIM_TEMP_ON_REZ, prim_float, rule_text,
 };
 
 /// `SlConst.DAMAGE_TYPE_GENERIC` (`SlConst.cs` 58): the type `PRIM_DAMAGE`'s
@@ -458,6 +476,117 @@ impl Scene {
         );
     }
 
+    /// PRIM_OMEGA (8057-8070), over `PrimTargetOmega` 11218-11226: the prim the
+    /// script names spins about its own centre, so a child writes its own
+    /// angular velocity and not the root's. The axis is a vector and the two
+    /// rates go through `PrimFloat` (7324-7333), strict as the damage rule's
+    /// are, and the pin's `try`/`catch` around them refuses the rule for a value
+    /// that will not convert.
+    ///
+    /// The physical-actor branch (`axis * (spinrate * gain)` when the part's
+    /// actor is physical, 11220-11222) has no Ferroan counterpart this turn —
+    /// D147 puts the actor seam with the physics row, as Q467's `llTargetOmega`
+    /// records for the identical call — and [`crate::look_at::target_omega`] is
+    /// the else branch: a gain of zero stops the spin and otherwise the axis
+    /// times the spin rate, the axis not normalised. `UpdateAngularVelocity`'s
+    /// `NotEqual` gate (`SceneObjectPart.cs` 1076-1083) and its
+    /// `ApplyAngularVelocity` write (1089-1094) are Q467's pair, carried here as
+    /// they are there, down to the terse offer and the attachment's full one.
+    ///
+    /// The unsaved `s_primOmegas` entry (11225) is stored **whatever** the gate
+    /// did, because the pin's `AddOrUpdate` runs after it and not inside it.
+    /// That entry is what makes the read below answer the write's own axis, spin
+    /// rate and gain rather than the scene's, and it is keyed by the addressed
+    /// prim and not by the root.
+    pub(super) fn prim_omega_set(&self, local_id: u32, values: &[ListValue]) {
+        let Some(ListValue::Vector(axis)) = values.first() else {
+            return;
+        };
+        let Some(spinrate) = values.get(1).and_then(prim_float) else {
+            return;
+        };
+        let Some(gain) = values.get(2).and_then(prim_float) else {
+            return;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return;
+        };
+        let Some(current) = self
+            .objects
+            .script_part(local_id)
+            .map(|part| part.angular_velocity)
+        else {
+            return;
+        };
+        let omega = crate::look_at::target_omega(*axis, spinrate, gain);
+        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
+            && self.objects.script_angular_velocity(local_id, omega)
+        {
+            let offer = if facts.attachment {
+                Offer::Full(local_id)
+            } else {
+                Offer::Terse(local_id)
+            };
+            self.offer_edit(&[offer]);
+        }
+        // The table holds what `part.AngularVelocity` now reads, which is the
+        // omega past the `AngularVelocity` setter's NaN and infinity guard
+        // (`SceneObjectPart.cs` 1110-1113) and not the omega the rule computed.
+        let stored = if crate::look_at::is_nan_or_infinity(omega) {
+            [0.0, 0.0, 0.0]
+        } else {
+            omega
+        };
+        self.objects.note_omega(
+            local_id,
+            crate::stored_scene::OmegaSet {
+                axis: *axis,
+                spinrate,
+                gain,
+                omega: stored,
+            },
+        );
+    }
+
+    /// PRIM_COLLISION_SOUND (8287-8294), over `PrimSetCollisionSound`
+    /// 9875-9904: the name resolves to a key or to a sound item's asset id, the
+    /// volume is held to SL's 0.0-1.0 by `Math.Clamp` before the two setters
+    /// run, and the pin's `is not string` and `PrimFloat` both refuse the rule
+    /// for a value of the wrong type.
+    ///
+    /// The miss is the one part of the pin this row cannot carry. When neither
+    /// the key nor the addressed part's own task inventory resolves the name,
+    /// the pin shouts `Could not find sound '<name>'` on DEBUG_CHANNEL
+    /// (`ShoutError` 658-663) and leaves the prim's sound standing; Ferroan has
+    /// no rule-body shout seam — a `SceneAnswer::ValueDelayed` carries one shout
+    /// and the walk's two stops own it — so the miss stores nothing here and
+    /// shouts nothing, which leaves the stored state where the pin's own early
+    /// return leaves it and the recording's two debug lines the only ones this
+    /// run speaks. docs/found/Q504.md records the pair, as Q503's and Q505's
+    /// rows record their own rule-body shouts.
+    pub(super) fn prim_collision_sound_set(&self, local_id: u32, values: &[ListValue]) {
+        let Some(name) = values.first().and_then(rule_text) else {
+            return;
+        };
+        let Some(volume) = values.get(1).and_then(prim_float) else {
+            return;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return;
+        };
+        let Some(sound) = collision_sound_id(&part, &name) else {
+            return;
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::CollisionSound {
+                sound,
+                volume: super::scene_damage_health::math_clamp(volume, 0.0, 1.0),
+            },
+        );
+        self.offer_script_effect(&effect);
+    }
+
     // ── The get half ──────────────────────────────────────────────────────
 
     /// The three flag reads (9254-9264), off the **read part's** own
@@ -568,6 +697,79 @@ impl Scene {
         out.push(ListValue::Float(damage));
         out.push(ListValue::Int(DAMAGE_TYPE_GENERIC));
     }
+
+    /// PRIM_OMEGA's read (9266-9275), over `PrimOmega` 11244-11259: the axis
+    /// normalised, the spin rate multiplied by the magnitude of the axis the
+    /// write named, then the gain. While the prim still spins from a
+    /// `PRIM_OMEGA`, `llTargetOmega` or `iwLinkTargetOmega` this is the write's
+    /// own three; otherwise the scene has only the angular velocity — its
+    /// direction, its rate and a gain of 1 for a spin and 0 for none.
+    /// [`StoredScene::prim_omega`] carries both branches and the comparison
+    /// between them; a part the region no longer holds contributes nothing, as
+    /// the pin's null host does.
+    pub(super) fn prim_omega_get(&self, local_id: u32, out: &mut Vec<ListValue>) {
+        let Some((axis, spinrate, gain)) = self.objects.prim_omega(local_id) else {
+            return;
+        };
+        out.push(ListValue::Vector(axis));
+        out.push(ListValue::Float(spinrate));
+        out.push(ListValue::Float(gain));
+    }
+
+    /// PRIM_COLLISION_SOUND's read (9172-9174), over `PrimCollisionSound`
+    /// 9909-9914: the stored key and the stored volume, the suppressed
+    /// all-ones key answering `NULL_KEY` and the zero key answering itself. A
+    /// part the region no longer holds answers the zero key and the zero volume,
+    /// as the pin's null host does.
+    ///
+    /// The element is the key's text and not a key element: the pin's helper
+    /// adds `sound.ToString()`, a string, and Ferroan's engine types a string
+    /// element the same either way — `llGetListEntryType` answers 4 for text
+    /// that parses as a key — so the recording's type digit is the pin's and the
+    /// text is the dashed lower-case UUID both spellings carry.
+    pub(super) fn prim_collision_sound_get(&self, local_id: u32, out: &mut Vec<ListValue>) {
+        let (sound, volume) = self
+            .objects
+            .script_part(local_id)
+            .map(|part| (part.collision_sound, part.collision_sound_volume))
+            .unwrap_or((Uuid::nil(), 0.0));
+        let shown = if sound == crate::collision_sounds::INVALID_COLLISION_SOUND {
+            Uuid::nil()
+        } else {
+            sound
+        };
+        out.push(ListValue::Text(shown.to_string().into_bytes()));
+        out.push(ListValue::Float(volume));
+    }
+}
+
+/// `PrimSetCollisionSound`'s resolution of the name the rule carries
+/// (9875-9904 at Pin10 7dbaf74dd6), in the pin's own order: the empty string is
+/// SL's "suppress the collision sound" and reads as the scene's
+/// `invalidCollisionSoundUUID`; otherwise the text is a key **first** and a
+/// sound item's name second, the reverse of [`crate::gltf::resolve_texture`],
+/// and the scan matches `AssetType.Sound` alone on the **addressed part's** own
+/// task inventory and not on the host's — a child link resolves the child's
+/// inventory. `None` is the miss the setter's doc records.
+fn collision_sound_id(part: &ObjectPart, name: &str) -> Option<Uuid> {
+    if name.is_empty() {
+        return Some(crate::collision_sounds::INVALID_COLLISION_SOUND);
+    }
+    if let Some(id) = crate::gltf::omv_try_uuid(name) {
+        return Some(id);
+    }
+    // The pin holds `sound = UUID.Zero` through the scan and shouts when it is
+    // still zero afterwards, so a sound item whose asset id is the zero key is
+    // the miss too and not a resolution.
+    let found = part
+        .items
+        .iter()
+        .find(|item| item.asset_type == crate::gltf::ASSET_TYPE_SOUND && item.name == name)
+        .map(|item| item.asset_id);
+    match found {
+        Some(id) if !id.is_nil() => Some(id),
+        _ => None,
+    }
 }
 
 /// .NET's `Math.Max` for floats, which the pin's `PrimDamage` 6716 reads
@@ -605,7 +807,9 @@ fn net_max(a: f32, b: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::net_max;
+    use super::{collision_sound_id, net_max};
+    use crate::collision_sounds::INVALID_COLLISION_SOUND;
+    use uuid::Uuid;
 
     /// The corners the .NET 10.0.15 probe printed, each as the bit pattern the
     /// pin's `Math.Max` answers. A `f32::max` port answers the first, third and
@@ -630,5 +834,73 @@ mod tests {
         );
         // Rust's own pair, for the record: the difference the probe found.
         assert_eq!(f32::max(0.0, f32::NAN), 0.0);
+    }
+
+    /// The four resolutions `PrimSetCollisionSound` 9881-9894 makes, in the
+    /// pin's own order: the empty string is SL's suppress and reads as the
+    /// scene's all-ones key; a text that parses as a key is that key, **before**
+    /// any inventory name is tried; then the addressed part's own task inventory
+    /// for an `AssetType.Sound` item of that name; and a miss, a nil asset id on
+    /// the found item included, is the `None` the setter's doc records.
+    ///
+    /// The order is the reverse of [`crate::gltf::resolve_texture`]'s, and the
+    /// scan is the part's own and not the script host's, so a child link
+    /// resolves the child's inventory. Both are what this test pins.
+    #[test]
+    fn collision_sound_id_resolves_in_the_pins_own_order() {
+        let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap();
+        let nil = Uuid::nil();
+
+        // The empty string, and the empty string alone: a text that is not
+        // empty and does not parse is not a suppress.
+        let mut part = crate::blank_part();
+        assert_eq!(collision_sound_id(&part, ""), Some(INVALID_COLLISION_SOUND));
+
+        // A key that parses answers itself without any scan, even where the
+        // part's inventory holds an item of the same name pointing elsewhere —
+        // the parse comes first, and the two disagree here on purpose.
+        part.items
+            .push(sound_item("some sound", Uuid::from_u128(7)));
+        assert_eq!(collision_sound_id(&part, &key.to_string()), Some(key));
+
+        // The zero key: a resolution, and not the miss. The pin holds
+        // `UUID.Zero` through the scan and shouts only when the scan leaves it
+        // zero, so a key a script spells out answers before the scan runs.
+        assert_eq!(collision_sound_id(&part, &nil.to_string()), Some(nil));
+
+        // The scan: a sound item of that name on the addressed part.
+        part.items.push(sound_item("my sound", Uuid::from_u128(9)));
+        assert_eq!(
+            collision_sound_id(&part, "my sound"),
+            Some(Uuid::from_u128(9))
+        );
+
+        // A sound item whose asset id is the zero key is the miss too, which is
+        // the pin's own `UUID.Zero`-after-the-scan test and not a nil check
+        // Ferroan invented.
+        let mut nil_asset = crate::blank_part();
+        nil_asset.items.push(sound_item("nil sound", nil));
+        assert_eq!(collision_sound_id(&nil_asset, "nil sound"), None);
+
+        // The scan is on asset type 1 and not on `SoundWAV`'s 17, and it is the
+        // addressed part's own: a name an item of another type carries, or a
+        // name only another part holds, is a miss.
+        let mut wrong_type = crate::blank_part();
+        let mut texture = sound_item("a texture", Uuid::from_u128(3));
+        texture.asset_type = 17;
+        wrong_type.items.push(texture);
+        assert_eq!(collision_sound_id(&wrong_type, "a texture"), None);
+        assert_eq!(collision_sound_id(&part, "a sound nobody holds"), None);
+    }
+
+    /// One task-inventory row shaped as a sound: the fields the scan reads are
+    /// the type, the name and the asset id, and [`crate::blank_item`] leaves all
+    /// three empty.
+    fn sound_item(name: &str, asset_id: Uuid) -> crate::objects::InventoryItem {
+        let mut item = crate::blank_item(0);
+        item.asset_type = crate::gltf::ASSET_TYPE_SOUND;
+        item.name = name.to_owned();
+        item.asset_id = asset_id;
+        item
     }
 }

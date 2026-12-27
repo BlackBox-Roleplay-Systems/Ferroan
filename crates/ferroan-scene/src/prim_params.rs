@@ -579,6 +579,30 @@ pub(crate) fn element_to_string(value: &ListValue) -> Option<String> {
     }
 }
 
+/// The pin's `data[idx] is not string` over one rule value, for the rules that
+/// test the type instead of stringifying it: `PRIM_COLLISION_SOUND` (8291) and
+/// the `PRIM_GLTF_*` family's `GltfTexture` (20057) at Pin10 7dbaf74dd6.
+///
+/// The two text-shaped tags are the one string, and the pin says so outright:
+/// `llGetListEntryType`'s comment at `LSLSystemAPI.cs` 16127-16129 reads "Keys
+/// are strings in Phlox's lists: a string that parses as a UUID reports
+/// TYPE_KEY", and its own test at 16129 `UUID.TryParse`es the string rather
+/// than finding a key box. `GltfTexture` (20052-20062) agrees from the other
+/// side, trying the name as an inventory item name and only then parsing it,
+/// which no key literal could reach had the engine refused it as a non-string.
+/// So Ferroan's `Key` tag is the pin's `string` too, rendered here through
+/// [`key_to_string`], and its `Text` tag crosses as the engine's own text. An
+/// integer, a float, a vector, a rotation, a nested list and a null all refuse,
+/// and [`element_to_string`] is the lenient reading the rules that call
+/// `.ToString()` first take.
+pub(crate) fn rule_text(value: &ListValue) -> Option<String> {
+    match value {
+        ListValue::Text(bytes) => Some(crate::dialog::strict_text(bytes)),
+        ListValue::Key(bytes) => Some(key_to_string(bytes)),
+        _ => None,
+    }
+}
+
 /// A key element's `ToString()`: the dashed lower-case UUID the pin's box
 /// carries, or the lossy bytes for a shape the engine's marshalling does not
 /// produce.
@@ -908,14 +932,17 @@ mod tests {
 
     #[test]
     fn an_unimplemented_rule_is_skipped_whole_and_the_rules_after_it_apply() {
-        // PRIM_OMEGA: three values the frame does not act on; the name rule
-        // after it still runs, the way the pin's table reads the rule by its
-        // count.
+        // PRIM_PROJECTOR: four values the frame does not act on, so the walk
+        // steps over all four by the rule's own count and the name rule after it
+        // still runs. PRIM_OMEGA was this test's example until Q504's second
+        // pass gave the rule an arm of its own, and a rule with an arm is no
+        // longer the skip the test is about.
         let rules = [
-            int(PRIM_OMEGA),
+            int(PRIM_PROJECTOR),
             ListValue::Vector([0.0, 1.0, 0.0]),
             ListValue::Float(1.0),
-            ListValue::Float(0.0),
+            ListValue::Int(0),
+            ListValue::Float(0.5),
             int(PRIM_NAME),
             text("After"),
         ];
@@ -923,7 +950,7 @@ mod tests {
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
         assert_eq!(stop, SetWalkEnd::Done);
-        assert_eq!(log, vec![(7, PRIM_OMEGA), (7, PRIM_NAME)]);
+        assert_eq!(log, vec![(7, PRIM_PROJECTOR), (7, PRIM_NAME)]);
     }
 
     // ── The getter walk ─────────────────────────────────────────────────────
@@ -1326,5 +1353,44 @@ mod tests {
         // added.
         let exact = format!("{}😀", "a".repeat(61));
         assert_eq!(cap_prim_name(&exact), exact);
+    }
+
+    // ── The two text-shaped readers ────────────────────────────────────────
+
+    #[test]
+    fn rule_text_takes_both_text_shaped_tags_and_refuses_the_other_five() {
+        // The pin's `is not string` over one rule value (8291 and 20057 at
+        // Pin10). Phlox boxes an LSL key as the string it carries, so the
+        // `Key` tag answers the dashed text and is not a refusal — which is
+        // the whole reason `PRIM_COLLISION_SOUND`'s read answers type 4 and
+        // not type 3.
+        let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap();
+        assert_eq!(rule_text(&text("box")).as_deref(), Some("box"));
+        assert_eq!(
+            rule_text(&ListValue::Key(key.as_bytes().to_vec())).as_deref(),
+            Some("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35")
+        );
+        // The empty string is a string: `PRIM_COLLISION_SOUND`'s suppress, and
+        // the refusals below are the type test and not a length test.
+        assert_eq!(rule_text(&text("")).as_deref(), Some(""));
+        // The five the pin's pattern test refuses, each of which the rule
+        // skips and leaves the stored value standing.
+        assert_eq!(rule_text(&int(1)), None);
+        assert_eq!(rule_text(&ListValue::Float(1.0)), None);
+        assert_eq!(rule_text(&ListValue::Vector([0.0; 3])), None);
+        assert_eq!(rule_text(&ListValue::Rotation([0.0, 0.0, 0.0, 1.0])), None);
+        assert_eq!(rule_text(&ListValue::List(vec![int(1)])), None);
+        assert_eq!(rule_text(&ListValue::Null), None);
+    }
+
+    #[test]
+    fn rule_text_carries_a_key_the_engine_would_never_box_as_its_own_bytes() {
+        // A `Key` whose bytes are not a UUID has no box the pin's engine
+        // produces; `key_to_string` crosses it as its own lossy bytes rather
+        // than refusing, so the strict reader stays the type test alone.
+        assert_eq!(
+            rule_text(&ListValue::Key(b"not-a-key".to_vec())).as_deref(),
+            Some("not-a-key")
+        );
     }
 }

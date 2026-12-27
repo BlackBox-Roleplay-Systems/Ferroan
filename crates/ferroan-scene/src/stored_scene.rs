@@ -891,6 +891,43 @@ struct RuntimePrim {
     selected: bool,
 }
 
+/// `LLScriptEngine.PrimOmegaSet` (`LSLSystemAPI.cs` 11229 at Pin10
+/// 7dbaf74dd6): the axis, spin rate and gain `PrimTargetOmega` last set on one
+/// prim, and the angular velocity that write gave it. Q504's `PRIM_OMEGA` rule
+/// and Q467's `llTargetOmega` are its two writers, and `PrimOmega` (11244-11259)
+/// its one reader; the record's `Omega` is what tells a write the prim still
+/// spins from one the physics engine, a drag or a region restart has since
+/// changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OmegaSet {
+    /// The axis the write named, **not normalised** — the pin's own doc at
+    /// 11211-11217 says so, quoting SL's "Use llVecNorm on axis so that
+    /// spinrate actually represents the rate of rotation".
+    pub axis: [f32; 3],
+    /// The spin rate the write named, also unnormalised.
+    pub spinrate: f32,
+    /// The gain the write named.
+    pub gain: f32,
+    /// `part.AngularVelocity` as `UpdateAngularVelocity` left it, which is the
+    /// non-physical branch's omega past the setter's NaN and infinity guard
+    /// (`SceneObjectPart.cs` 1110-1113).
+    pub omega: [f32; 3],
+}
+
+/// `Vector3.operator/` (`OpenMetaverse.Types.cs`), component-wise, for the two
+/// divisions `PrimOmega` runs (`LSLSystemAPI.cs` 11250 and 11256 at Pin10
+/// 7dbaf74dd6): a zero-length vector reads as the zero vector rather than
+/// three NaNs, which is the guard both call sites carry. The reciprocal is not
+/// taken first — the pin divides, and `1.0 / length` then a multiply is a
+/// different rounding.
+fn divide_axis(axis: [f32; 3], length: f32) -> [f32; 3] {
+    if length > 0.0 {
+        [axis[0] / length, axis[1] / length, axis[2] / length]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
 #[derive(Default)]
 struct RuntimeObjects {
     parts: HashMap<u32, RuntimePrim>,
@@ -1110,6 +1147,19 @@ struct RuntimeObjects {
     /// owner, beside `keyframe` and `sound_radius`, because local ids come from
     /// one region-wide allocator.
     damage: HashMap<u32, f32>,
+    /// The spin `PrimTargetOmega` last set on a prim (Q504's `PRIM_OMEGA` and
+    /// Q467's `llTargetOmega`), as the pin's `s_primOmegas` holds it
+    /// (`LSLSystemAPI.cs` 11235). The pin's table is a
+    /// `ConditionalWeakTable<SceneObjectPart, PrimOmegaSet>`, so it is keyed by
+    /// the **prim** and not by the root — a child carries its own entry — and it
+    /// saves nothing: "Not saved… the scene keeps only the angular velocity".
+    /// Ferroan keeps only the angular velocity too, on the part, and this
+    /// overlay is the unsaved half; an absent entry is the pin's absent one,
+    /// and [`Self::part_omega`] answers `None` for it. Keyed by the addressed
+    /// part's local id, retired with its owner beside `damage`, because local
+    /// ids come from one region-wide allocator and a reused id would otherwise
+    /// read a spin the new prim never took.
+    omega: HashMap<u32, OmegaSet>,
     /// A part's vehicle parameter store, written by its own script (Q472): the
     /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
     /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
@@ -2368,6 +2418,23 @@ pub(crate) enum ScriptFieldEdit {
         offset: [f32; 3],
         rotation: [f32; 4],
     },
+    /// `PRIM_COLLISION_SOUND` (Q504): the part's `CollisionSound` and
+    /// `CollisionSoundVolume`, as `PrimSetCollisionSound` (`LSLSystemAPI.cs`
+    /// 9875-9904 at Pin10 7dbaf74dd6) leaves them through the two setters at
+    /// `SceneObjectPart.cs` 1693-1728. `sound` is the key the caller resolved —
+    /// the empty string's `invalidCollisionSoundUUID`, a parsed key, or a
+    /// sound item's asset id from the addressed part's own task inventory — and
+    /// the volume is already clamped to SL's 0.0-1.0. The setter derives
+    /// `CollisionSoundType` from the key alone (1702-1707: `-1` for the
+    /// all-ones key, `0` for the zero key, `1` for any other), so the type is
+    /// not carried and the arm recomputes it; `CollisionSoundVolume`'s setter
+    /// takes a negative volume as `0.0f` (1721-1724), which the clamp above it
+    /// makes unreachable and the arm keeps anyway. The pin's
+    /// `aggregateScriptEvents()` (5451-5502) rebuilds the part's script-event
+    /// mask and schedules one full update for a **child**; Ferroan carries no
+    /// declared-event mask, so neither half is here and the arm carries the
+    /// group mark the two setters set on a real change and no schedule.
+    CollisionSound { sound: Uuid, volume: f32 },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
     /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
@@ -4097,6 +4164,83 @@ impl StoredScene {
         true
     }
 
+    // ── Q504's spin overlay: `s_primOmegas` ──────────────────────────────
+    //
+    // The pin's table is `ConditionalWeakTable<SceneObjectPart, PrimOmegaSet>`
+    // (`LSLSystemAPI.cs` 11235 at Pin10 7dbaf74dd6), keyed by the prim and
+    // holding "Not saved… the scene keeps only the angular velocity". Ferroan
+    // keeps the angular velocity on the part, as Q467 already does, and this
+    // overlay is the unsaved half beside it.
+
+    /// `PrimTargetOmega`'s `s_primOmegas.AddOrUpdate` (11218-11226): the spin
+    /// set Q504's `PRIM_OMEGA` rule and Q467's `llTargetOmega` last wrote on one
+    /// prim. The caller has already run `UpdateAngularVelocity` and so knows the
+    /// omega the part now holds; `set.omega` arrives as that value, past the
+    /// `AngularVelocity` setter's NaN and infinity guard (`SceneObjectPart.cs`
+    /// 1110-1113), which is what the pin reads back off `part.AngularVelocity`
+    /// for the same purpose at 11225.
+    ///
+    /// The pin updates the entry **whatever** `UpdateAngularVelocity` did with
+    /// the omega — its `NotEqual` gate (1081-1082) skips the write and not the
+    /// table — so this stores unconditionally too. A hidden or unknown part takes
+    /// no entry: the pin's null host runs no rule at all, and a part the region
+    /// does not hold has no live field for the entry to describe.
+    pub(crate) fn note_omega(&self, local_id: u32, set: OmegaSet) {
+        if self.hidden(local_id) {
+            return;
+        }
+        if !self.by_local_id.contains_key(&local_id)
+            && !self.runtime().parts.contains_key(&local_id)
+        {
+            return;
+        }
+        self.runtime().omega.insert(local_id, set);
+    }
+
+    /// `s_primOmegas.TryGetValue` (11247): the entry for one prim, or `None`
+    /// for the pin's absent one — a prim no script has spun since the region
+    /// started, or one whose entry retired with it.
+    pub(crate) fn omega_set(&self, local_id: u32) -> Option<OmegaSet> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        self.runtime().omega.get(&local_id).copied()
+    }
+
+    /// `PrimOmega` (11244-11259), `PRIM_OMEGA`'s read in SL's form: the axis
+    /// normalised and the spin rate multiplied by the magnitude of the vector
+    /// the write named, then the gain. Where the overlay still holds the write
+    /// the prim spins from — its `omega` equal to the part's live angular
+    /// velocity, compared component-wise the way C#'s `Vector3` equality is, so
+    /// a NaN never matches itself — that is what was set, and a zero-length axis
+    /// reads as the zero vector with the stored spin rate times zero. Otherwise
+    /// the scene has only the angular velocity: its own direction and its own
+    /// rate, and a gain of 1 for a spin and 0 for none.
+    ///
+    /// A hidden or unknown part is absent, as every live-state read is. The
+    /// physical-actor branch the pin's `AngularVelocity` getter takes (1101-1105)
+    /// has no counterpart here — D147 puts the actor seam with the physics row —
+    /// so the live value is the part's own field.
+    pub(crate) fn prim_omega(&self, local_id: u32) -> Option<([f32; 3], f32, f32)> {
+        let omega = self.script_part(local_id)?.angular_velocity;
+        if let Some(set) = self.omega_set(local_id)
+            && set.omega == omega
+        {
+            let length = set.axis.iter().map(|c| c * c).sum::<f32>().sqrt();
+            return Some((
+                divide_axis(set.axis, length),
+                set.spinrate * length,
+                set.gain,
+            ));
+        }
+        let rate = omega.iter().map(|c| c * c).sum::<f32>().sqrt();
+        Some((
+            divide_axis(omega, rate),
+            rate,
+            if rate > 0.0 { 1.0 } else { 0.0 },
+        ))
+    }
+
     // ── The Q467 look-at and spin writes ─────────────────────────────────
     //
     // The pin's bodies these run: `SceneObjectPart.RotLookAt` (3329-3359 at
@@ -5307,6 +5451,10 @@ impl StoredScene {
             // -1.0 — the same loss the two overlays beside it take, and the
             // pin's own `LinkToGroup` rebuilds the part around.
             runtime.damage.remove(id);
+            // Q504: the spin overlay retires with the rest, and a part absorbed
+            // into a runtime linkset loses its entry the way the pin's weak
+            // table loses a prim it no longer holds.
+            runtime.omega.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
@@ -5373,6 +5521,8 @@ impl StoredScene {
         runtime.sound_radius.remove(&id);
         // Q474: retired with the rest, as in `commit_link` above.
         runtime.damage.remove(&id);
+        // Q504: the spin overlay with it.
+        runtime.omega.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
@@ -7848,6 +7998,26 @@ impl StoredScene {
                 part.sit_target_rotation = *rotation;
                 (1, false, true)
             }
+            // Q504's collision sound, over the two setters at
+            // `SceneObjectPart.cs` 1693-1728: `CollisionSound` derives
+            // `CollisionSoundType` from the key alone and `CollisionSoundVolume`
+            // takes a negative volume as `0.0f`. Each setter marks the group on
+            // a real change and schedules nothing, so the mark and the CRC step
+            // both follow the comparison and the arm schedules nothing — the
+            // pin's one schedule is `aggregateScriptEvents`'s child-only full
+            // update, and Ferroan carries no declared-event mask for it to
+            // rebuild (docs/found/Q504.md records the pair).
+            ScriptFieldEdit::CollisionSound { sound, volume } => {
+                let volume = if *volume >= 0.0 { *volume } else { 0.0 };
+                let changed = part.collision_sound != *sound
+                    || part.collision_sound_type
+                        != crate::collision_sounds::collision_sound_type(*sound)
+                    || part.collision_sound_volume != volume;
+                part.collision_sound = *sound;
+                part.collision_sound_type = crate::collision_sounds::collision_sound_type(*sound);
+                part.collision_sound_volume = volume;
+                (0, false, changed)
+            }
             ScriptFieldEdit::Sound {
                 sound,
                 gain,
@@ -9559,6 +9729,8 @@ impl StoredScene {
                     // Q474: the damage overlay retires with the rest, beside
                     // the two above it.
                     runtime.damage.remove(id);
+                    // Q504: the spin overlay with it.
+                    runtime.omega.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
@@ -9653,6 +9825,10 @@ impl StoredScene {
             // overlays above are retired on the paths that drop a runtime
             // part, and this one does not drop any, so nothing else rides here.
             runtime.damage.remove(&id);
+            // Q504: the spin overlay is retired on this path too, for the same
+            // reason — a reused local id must not read a spin the new part
+            // never took, and the pin's weak table drops the entry with the prim.
+            runtime.omega.remove(&id);
             runtime.collision_parts.remove(&id);
         }
         runtime.collision_groups.remove(&root_local_id);
@@ -17794,5 +17970,309 @@ mod contact_subscription_tests {
         // are the same flag after a load and [`crate::prim_flags::volume_on`]
         // reads both, so a part stored with only the bit is a detector too.
         assert!(!wants(0, PHYSICS | VOLUME_DETECT, false));
+    }
+}
+
+#[cfg(test)]
+mod q504_omega_and_collision_sound_tests {
+    use super::*;
+
+    use crate::collision_sounds::{INVALID_COLLISION_SOUND, collision_sound_type};
+
+    /// One part in its own group, admitted with the local id 10 — the shape
+    /// [`StoredScene::note_omega`] and [`StoredScene::prim_omega`] read, and the
+    /// one Q504's `PRIM_OMEGA` and `PRIM_COLLISION_SOUND` rules write.
+    fn solo() -> (StoredScene, u32) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || 10,
+        );
+        let id = scene.groups[0].parts[0].local_id;
+        (scene, id)
+    }
+
+    /// The entry `PrimTargetOmega` 11225 records for a write: the axis and the
+    /// two rates as the rule named them, and `part.AngularVelocity` as
+    /// `UpdateAngularVelocity` left it — which is the omega past the setter's
+    /// NaN and infinity guard, or the zero vector where the write's gain was
+    /// zero and `target_omega` answered nothing to store.
+    fn set(axis: [f32; 3], spinrate: f32, gain: f32, omega: [f32; 3]) -> OmegaSet {
+        OmegaSet {
+            axis,
+            spinrate,
+            gain,
+            omega,
+        }
+    }
+
+    // ── `Vector3.operator/` ────────────────────────────────────────────────
+
+    /// The two divisions `PrimOmega` runs (11250 and 11256 at Pin10
+    /// 7dbaf74dd6): a length above zero divides component-wise, and a zero or
+    /// negative one answers the zero vector rather than three NaNs. The
+    /// reciprocal is not taken first — the pin divides, and `1.0 / length`
+    /// then a multiply is a different rounding.
+    #[test]
+    fn divide_axis_answers_the_zero_vector_for_a_length_that_is_not_positive() {
+        assert_eq!(divide_axis([3.0, 0.0, 0.0], 3.0), [1.0, 0.0, 0.0]);
+        assert_eq!(divide_axis([0.0, 0.0, 2.0], 2.0), [0.0, 0.0, 1.0]);
+        // The division itself, not a reciprocal times a multiply: `1.0 / 3.0`
+        // is the figure the pin stores and a reciprocal would drift from it.
+        assert_eq!(divide_axis([1.0, 0.0, 0.0], 3.0)[0], 1.0 / 3.0);
+        assert_eq!(divide_axis([0.0, 1.0, 0.0], 0.0), [0.0, 0.0, 0.0]);
+        assert_eq!(divide_axis([1.0, 2.0, 3.0], -1.0), [0.0, 0.0, 0.0]);
+        // A NaN length is not above zero, so it takes the guard too rather
+        // than answering three NaNs.
+        assert_eq!(divide_axis([1.0, 2.0, 3.0], f32::NAN), [0.0, 0.0, 0.0]);
+    }
+
+    // ── `s_primOmegas` and `PrimOmega` ─────────────────────────────────────
+
+    /// `PrimOmega` (11244-11259) on a part no script has spun: the pin's
+    /// `TryGetValue` gate is false, so the read answers the scene's angular
+    /// velocity alone — its own direction, its own rate, and a gain of 0 for no
+    /// spin. A fresh part holds the zero vector, which is the case the
+    /// recording's `read-32` carries.
+    #[test]
+    fn prim_omega_answers_the_scene_alone_where_the_table_holds_no_entry() {
+        let (scene, id) = solo();
+        assert_eq!(scene.omega_set(id), None);
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 0.0], 0.0, 0.0)));
+        // A part the region does not hold is absent, as every live-state read
+        // is: the pin's null host runs no rule at all.
+        assert_eq!(scene.omega_set(9999), None);
+        assert_eq!(scene.prim_omega(9999), None);
+    }
+
+    /// The pin's table branch: where the entry still describes the spin the
+    /// part carries, `PrimOmega` answers the axis and the two rates **the write
+    /// named** and not the omega the part holds — which is the difference the
+    /// recording's `om-long-axis` carries, a gain of 1 read off the scene's
+    /// angular velocity alone answering the rate and nothing of the gain.
+    #[test]
+    fn prim_omega_answers_the_write_while_the_entry_describes_the_spin() {
+        let (scene, id) = solo();
+        // A unit axis at a spin rate of 2 and a gain of 3, the recording's
+        // `om-unit`.
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 2.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]));
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 1.0], 2.0, 3.0)));
+
+        // An axis of length 3 at a spin rate of 2 and a gain of a half, the
+        // recording's `om-long-axis`: the axis normalises, the rate is the spin
+        // rate times that length, and the gain is the write's own.
+        assert!(
+            scene.script_angular_velocity(id, [6.0, 0.0, 0.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([3.0, 0.0, 0.0], 2.0, 0.5, [6.0, 0.0, 0.0]));
+        assert_eq!(scene.prim_omega(id), Some(([1.0, 0.0, 0.0], 6.0, 0.5)));
+
+        // A gain of 0 stops the spin, the recording's `om-stop`: `target_omega`
+        // answers the zero vector, the part holds it, and the entry still names
+        // the axis and the rate the write asked for — so the read answers the
+        // axis standing and the gain 0, and not the zero vector a read of the
+        // scene alone would give.
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 0.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([1.0, 0.0, 0.0], 5.0, 0.0, [0.0, 0.0, 0.0]));
+        assert_eq!(scene.prim_omega(id), Some(([1.0, 0.0, 0.0], 5.0, 0.0)));
+
+        // A zero-length axis: the entry describes the zero spin the part holds,
+        // the guard at both divisions answers the zero vector, and the rate is
+        // the stored spin rate times that zero.
+        scene.note_omega(id, set([0.0, 0.0, 0.0], 5.0, 1.0, [0.0, 0.0, 0.0]));
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 0.0], 0.0, 1.0)));
+    }
+
+    /// The table's gate is a comparison and not a presence test: where the part
+    /// has since stopped spinning from the write — physics, a drag, a region
+    /// restart — the entry no longer describes it and the read falls back to
+    /// the scene alone. `Vector3` equality compares component-wise, so a NaN
+    /// never matches itself and the fallback is what a NaN entry takes too.
+    #[test]
+    fn prim_omega_falls_back_where_the_entry_no_longer_describes_the_spin() {
+        let (scene, id) = solo();
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 2.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]));
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 1.0], 2.0, 3.0)));
+
+        // The physics engine turns the part: the entry's omega is no longer the
+        // part's, and the read answers the live vector's own direction, its own
+        // rate and a gain of 1 for the spin.
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 5.0]),
+            "the part takes an angular velocity"
+        );
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 1.0], 5.0, 1.0)));
+
+        // And a NaN on the entry's side never matches the part's, because
+        // `Vector3` equality compares component-wise, so the fallback answers
+        // the live spin rather than the entry's axis.
+        scene.note_omega(id, set([0.0, 0.0, 1.0], 2.0, 3.0, [f32::NAN, 0.0, 0.0]));
+        assert_eq!(scene.prim_omega(id), Some(([0.0, 0.0, 1.0], 5.0, 1.0)));
+    }
+
+    /// `s_primOmegas` is a `ConditionalWeakTable` the pin never saves (11235),
+    /// and Ferroan's counterpart is retired at the four sites a part leaves the
+    /// runtime: `commit_link`, `commit_solo` and `remove_group`'s two arms. A
+    /// hidden part takes no entry and answers none, which is the pin's null
+    /// host and its gone part both running no rule.
+    #[test]
+    fn the_omega_entry_retires_with_the_part_and_a_hidden_part_takes_none() {
+        let (scene, id) = solo();
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 2.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]));
+        assert!(scene.omega_set(id).is_some());
+
+        // The removal retires it, and with it the read that fell back to the
+        // scene: a part the region no longer holds answers nothing.
+        assert!(scene.remove_group(id));
+        assert_eq!(scene.omega_set(id), None);
+        assert_eq!(scene.prim_omega(id), None);
+    }
+
+    /// A hidden part takes no entry and answers none, and the two guards are
+    /// not one: the hide makes a lookup pretend the part is gone, so an entry
+    /// noted before it stands under the hide and answers again when the hide
+    /// lifts, while a note made during it is refused. An id the region does not
+    /// hold is refused by the same guard's second half.
+    #[test]
+    fn a_hidden_or_unknown_part_takes_no_omega_entry() {
+        let (scene, id) = solo();
+        assert!(
+            scene.script_angular_velocity(id, [0.0, 0.0, 2.0]),
+            "the part takes an angular velocity"
+        );
+        scene.note_omega(id, set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]));
+        assert!(scene.omega_set(id).is_some());
+
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(id);
+        assert_eq!(scene.omega_set(id), None);
+        assert_eq!(scene.prim_omega(id), None);
+        // A note made under the hide is refused, and the entry above is not
+        // overwritten by it.
+        scene.note_omega(id, set([1.0, 0.0, 0.0], 9.0, 9.0, [1.0, 0.0, 0.0]));
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&id);
+        assert_eq!(
+            scene.omega_set(id),
+            Some(set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]))
+        );
+
+        // An id the region does not hold takes no entry at all.
+        scene.note_omega(9999, set([0.0, 0.0, 1.0], 2.0, 3.0, [0.0, 0.0, 2.0]));
+        assert_eq!(scene.omega_set(9999), None);
+    }
+
+    // ── `ScriptFieldEdit::CollisionSound` ──────────────────────────────────
+
+    /// The arm over the pin's two setters (`SceneObjectPart.cs` 1693-1728 at
+    /// Pin10 7dbaf74dd6): `CollisionSound` derives `CollisionSoundType` from
+    /// the key alone — the all-ones key -1, the zero key 0, anything else 1 —
+    /// and `CollisionSoundVolume` takes a negative volume as `0.0f`. Neither
+    /// schedules an update and each marks the group on a real change, so the
+    /// arm answers no CRC step and pushes no properties.
+    #[test]
+    fn the_collision_sound_write_derives_the_type_and_guards_the_volume() {
+        let (scene, id) = solo();
+        let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap();
+        // A fresh part holds the zero key, the type 0 and a volume of 0.0.
+        let fresh = scene.script_part(id).expect("the part");
+        assert_eq!(fresh.collision_sound, Uuid::nil());
+        assert_eq!(fresh.collision_sound_type, 0);
+
+        // A script's own key: the derived type is 1 and the volume is the
+        // rule's own, already held to SL's 0.0-1.0 by the setter's clamp.
+        let effect = scene.apply_script_field(
+            id,
+            &ScriptFieldEdit::CollisionSound {
+                sound: key,
+                volume: 0.25,
+            },
+        );
+        let part = scene.script_part(id).expect("the part");
+        assert_eq!(part.collision_sound, key);
+        assert_eq!(part.collision_sound_type, 1);
+        assert_eq!(part.collision_sound_volume, 0.25);
+        assert_eq!(effect.crc_delta, vec![(id, 0)]);
+        assert!(effect.properties.is_empty());
+
+        // SL's "suppress", the empty string's resolution: the all-ones key,
+        // the derived type -1, and a negative volume the setter reads as zero.
+        scene.apply_script_field(
+            id,
+            &ScriptFieldEdit::CollisionSound {
+                sound: INVALID_COLLISION_SOUND,
+                volume: -1.0,
+            },
+        );
+        let part = scene.script_part(id).expect("the part");
+        assert_eq!(part.collision_sound, INVALID_COLLISION_SOUND);
+        assert_eq!(part.collision_sound_type, -1);
+        assert_eq!(part.collision_sound_volume, 0.0);
+
+        // The zero key a script spells out: the derived type 0, and a volume of
+        // 1.0 held there rather than clamped further, the setter's own guard
+        // being `value >= 0`.
+        scene.apply_script_field(
+            id,
+            &ScriptFieldEdit::CollisionSound {
+                sound: Uuid::nil(),
+                volume: 1.0,
+            },
+        );
+        let part = scene.script_part(id).expect("the part");
+        assert_eq!(part.collision_sound, Uuid::nil());
+        assert_eq!(part.collision_sound_type, 0);
+        assert_eq!(part.collision_sound_volume, 1.0);
+
+        // The derivation is the key's and not the volume's: three keys, one
+        // volume, three types.
+        for (sound, want) in [
+            (INVALID_COLLISION_SOUND, -1i8),
+            (Uuid::nil(), 0),
+            (key, 1),
+            (Uuid::from_u128(7), 1),
+        ] {
+            assert_eq!(collision_sound_type(sound), want, "{sound}");
+            scene.apply_script_field(id, &ScriptFieldEdit::CollisionSound { sound, volume: 0.5 });
+            assert_eq!(
+                scene
+                    .script_part(id)
+                    .expect("the part")
+                    .collision_sound_type,
+                want,
+                "{sound}"
+            );
+        }
     }
 }

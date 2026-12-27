@@ -39,12 +39,18 @@
 // — so a port that answers the right number with the wrong type is a difference
 // here and not only in a rendering.
 //
-// Two of the row's fifteen rules are not recorded because Ferroan has no store
-// for them: PRIM_OMEGA (32), whose read answers the pin's unsaved `s_primOmegas`
-// table, and PRIM_COLLISION_SOUND (53), whose write resolves a UUID or an
-// inventory sound name. Neither is the physics actor a shape write rebuilds,
-// which is a store the row has and this recording does not reach.
-// docs/found/Q504.md names each and the split it proposes.
+// All fifteen of the row's rules are recorded. The two the first pass left out
+// are here from Q504's second pass: PRIM_OMEGA (32), whose read answers the
+// pin's unsaved `s_primOmegas` table and whose write is the only one of the
+// fifteen that reaches a part's angular velocity, and PRIM_COLLISION_SOUND (53),
+// whose write resolves a key or a sound's name in the prim's own inventory.
+// Three reaches of those two are not, each for a figure the recording cannot
+// witness either: the physical-actor branch of `PrimTargetOmega` (11220-11222),
+// which no harness prim takes; the miss shout of `PrimSetCollisionSound`
+// (9895-9899), which a third DEBUG_CHANNEL line would carry and which Ferroan
+// has no rule-body seam for; and `aggregateScriptEvents`'s child-only full
+// update. docs/found/Q504.md names each. The physics actor a shape write
+// rebuilds is still outside this recording, as D147 puts it.
 
 using System.Security.Cryptography;
 using System.Text;
@@ -89,23 +95,38 @@ internal static partial class Program
     /// <summary>The box prim's name before the run.</summary>
     private const string PPSPrimName = "PPSPrim";
 
+    /// <summary>A sound key the set's inventory holds nothing for, written out as
+    /// the quoted text PRIM_COLLISION_SOUND's name is read from. The rule takes
+    /// the text a key carries rather than the key, so the case spells it as an LSL
+    /// string literal and the recording carries one resolution path — the parse,
+    /// not the inventory scan — on every placement. A sound item named in a
+    /// script's own inventory would be a second path and a fourth fixture
+    /// dependency; the scan is exercised by nothing here and its absence is
+    /// recorded in the note.</summary>
+    private const string PPCSSoundKey = "\"9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35\"";
+
     // ── The cases (Q504, the P4.G12.7d row) ─────────────────────────────────────
 
     /// <summary>One case per line the script says on channel 0, in the order
     /// they run. The reads come first so the recording carries what a fresh prim
     /// answers, then the writes each followed by the read of the rule it wrote,
-    /// then the wrong-type cases, then the walk's two stops, then the three link
+    /// then the wrong-type cases, then the walk's two stops, then the link
     /// selectors.</summary>
     private static readonly (string Name, string Expr)[] PPSCases =
     {
-        // The thirteen reads before any write. `read-31` is the rule with no
-        // getter case in the pin, so it answers an empty list.
+        // The fifteen reads before any write. `read-31` is the rule with no
+        // getter case in the pin, so it answers an empty list. `read-32` and
+        // `read-53` are the two the first pass left out: a fresh prim's omega is
+        // the scene's zero angular velocity read through `PrimOmega`'s else
+        // branch — the zero vector, 0.0 and a gain of 0.0 — and a fresh prim's
+        // collision sound is the zero key at volume 0.0.
         ("read-3", "R1(3)"),
         ("read-4", "R1(4)"),
         ("read-5", "R1(5)"),
         ("read-24", "R1(24)"),
         ("read-30", "R1(30)"),
         ("read-31", "R1(31)"),
+        ("read-32", "R3([32])"),
         ("read-39", "R1(39)"),
         ("read-40", "R1(40)"),
         ("read-41", "R3([41])"),
@@ -113,6 +134,7 @@ internal static partial class Program
         ("read-50", "R1(50)"),
         ("read-51", "R3([51])"),
         ("read-52", "R1(52)"),
+        ("read-53", "R3([53])"),
         // The object-wide three: physics, temporary-on-rez and phantom. Each
         // write is followed by its own read, and the fourth group writes all
         // three at once to witness that they leave one another standing.
@@ -179,6 +201,36 @@ internal static partial class Program
         ("dm-high", "DM(250.0, 0)"),
         ("dm-low", "DM(-5.0, 0)"),
         ("dm-int", "DM(3, 0)"),
+        // The damage case the review's FIX 3 named: an amount that is not a
+        // number at all. `llSqrt(-1.0)` is NaN in LSL, `Math.Clamp(NaN, 0f, 100f)`
+        // is NaN (`PrimSetDamage` 6712 stores it and the group's `Damage` keeps
+        // it), and `PrimDamage`'s `Math.Max(0f, NaN)` is NaN rather than the 0.0
+        // a float maximum that answers the other operand would give — measured
+        // under .NET 10.0.15 on 27 December 2026, the runtime the oracle builds
+        // against. The read answers the NaN and the generic type, and the
+        // recording's `-damage` line carries the same NaN for the part.
+        ("dm-nan", "DMNan()"),
+        // The two rules the first pass left out. PRIM_OMEGA's write is the only
+        // one of the fifteen that reaches a part's angular velocity, and its
+        // read answers the write's own axis, spin rate and gain while the prim
+        // still spins from it: a unit axis at a gain of 3 reads back the axis,
+        // the rate and the 3; an axis of length 3 reads back the normalised axis
+        // and the rate times that length, which a read off the scene's angular
+        // velocity alone would give the same axis and rate but a gain of 1; and
+        // a gain of 0 stops the spin, which leaves the stored axis standing
+        // where the scene's zero vector would answer the zero vector.
+        ("om-unit", "OM(<0.0, 0.0, 1.0>, 2.0, 3.0)"),
+        ("om-long-axis", "OM(<3.0, 0.0, 0.0>, 2.0, 0.5)"),
+        ("om-stop", "OM(<1.0, 0.0, 0.0>, 5.0, 0.0)"),
+        // PRIM_COLLISION_SOUND's three resolutions and its clamp: a key that
+        // parses, the zero key, and the empty string SL reads as "suppress",
+        // which stores the scene's all-ones key and derives the type -1 the
+        // read then answers as NULL_KEY. The last writes the clamp's far side,
+        // 5.0 held to 1.0.
+        ("cs-key", "CS(PPCSoundKeyLiteral, 0.5)"),
+        ("cs-zero", "CS(\"00000000-0000-0000-0000-000000000000\", 0.0)"),
+        ("cs-suppress", "CS(\"\", 1.0)"),
+        ("cs-clamp", "CS(PPCSoundKeyLiteral, 5.0)"),
         // The wrong types. Each names a value the pin's pattern test refuses,
         // and each is followed by the read of the rule it named: the rule is
         // skipped, the walk goes on, and the part keeps what it had.
@@ -189,6 +241,15 @@ internal static partial class Program
         ("bad-damage-str", "BadDamageStr()"),
         ("bad-damage-type", "BadDamageType()"),
         ("bad-material-str", "BadMaterialStr()"),
+        // The two new rules' refusals. PRIM_OMEGA's axis is the pin's
+        // `is not Vector3` and its two rates go through a `try`/`catch` around
+        // `Convert.ToDouble`, so a string refuses the rule; PRIM_COLLISION_SOUND's
+        // name is the pin's `is not string`, and a float that reads as a number
+        // is not one. Each leaves the part where the case before it put it, and
+        // the read of the rule shows that: the omega still answers the stop above
+        // and the collision sound still answers the clamp's key.
+        ("bad-omega-str", "BadOmegaStr()"),
+        ("bad-cs-num", "BadCollisionSoundNum()"),
         // What was applied before the refusal: allow-unsit applies, the
         // scripted-only rule after it is skipped for a string, and the click
         // action after that applies. The three reads tell the three apart.
@@ -205,6 +266,14 @@ internal static partial class Program
         ("link-child", "LinkChild()"),
         ("link-child-shape", "LinkChildShape()"),
         ("link-set-shape", "LinkSetShape()"),
+        // The two new rules across a selection. -1 names every prim in the
+        // group, and each of the two stores per prim: the omega on the prim the
+        // script names and not on the root, and the collision sound on each part's
+        // own columns. The host's read and link 2's read tell the two apart in
+        // the two linkset sections and answer the same part in the box section,
+        // where link 2 names nothing.
+        ("link-omega", "LinkOmega()"),
+        ("link-collision", "LinkCollision()"),
     };
 
     // ── The script ──────────────────────────────────────────────────────────────
@@ -234,6 +303,20 @@ internal static partial class Program
         + "string ST(integer a, vector o, rotation q)\n"
         + "{\n    llSetPrimitiveParams([41, a, o, q]);\n    return R3([41]);\n}\n\n"
         + "string DM(float d, integer t)\n{\n    llSetPrimitiveParams([51, d, t]);\n    return R3([51]);\n}\n\n"
+        // The review's FIX 3 case: an amount that is not a number. `llSqrt` of a
+        // negative is NaN, `PrimSetDamage`'s `Math.Clamp` lets it through and
+        // `PrimDamage`'s `Math.Max(0f, NaN)` answers it rather than the other
+        // operand, so the read carries the NaN and the generic type.
+        + "string DMNan()\n{\n    llSetPrimitiveParams([51, llSqrt(-1.0), 0]);\n    return R3([51]);\n}\n\n"
+        // The two rules the first pass left out. PRIM_OMEGA's three values are
+        // the axis, the spin rate and the gain in the rule's own order, and its
+        // read answers the write's own three while the prim still spins from it.
+        + "string OM(vector a, float s, float g)\n{\n    llSetPrimitiveParams([32, a, s, g]);\n    return R3([32]);\n}\n\n"
+        // PRIM_COLLISION_SOUND's name and volume. The name is the pin's
+        // `is not string`, so a key goes in as the text the key carries.
+        + "string CS(string k, float v)\n{\n    llSetPrimitiveParams([53, k, v]);\n    return R3([53]);\n}\n\n"
+        + "string BadOmegaStr()\n{\n    llSetPrimitiveParams([32, \"x\", 1.0, 1.0]);\n    return R3([32]);\n}\n\n"
+        + "string BadCollisionSoundNum()\n{\n    llSetPrimitiveParams([53, 5.0, 0.5]);\n    return R3([53]);\n}\n\n"
         // The wrong types. `PrimFloat` is strict — it names float, double and
         // int and refuses everything else, a string that parses included — and
         // it refuses two of the seven, the damage's amount and the material's
@@ -278,7 +361,17 @@ internal static partial class Program
         + "{\n    llSetLinkPrimitiveParams(2, [30, 1]);\n    return RL(2, [30]);\n}\n\n"
         + "string LinkSetShape()\n"
         + "{\n    llSetLinkPrimitiveParams(-1, [30, 2]);\n"
-        + "    return R1(30) + \" / \" + RL(2, [30]);\n}\n\n";
+        + "    return R1(30) + \" / \" + RL(2, [30]);\n}\n\n"
+        // The two new rules on a multi-part selection. -1 writes the host and the
+        // child, and each answer is that prim's own: PRIM_OMEGA's store is keyed
+        // by the part and PRIM_COLLISION_SOUND's three columns are per part, so a
+        // set-wide write is two writes and the read after it tells them apart.
+        + "string LinkOmega()\n"
+        + "{\n    llSetLinkPrimitiveParams(-1, [32, <0.0, 1.0, 0.0>, 1.0, 2.0]);\n"
+        + "    return R3([32]) + \" / \" + RL(2, [32]);\n}\n\n"
+        + "string LinkCollision()\n"
+        + "{\n    llSetLinkPrimitiveParams(-1, [53, " + PPCSSoundKey + ", 0.25]);\n"
+        + "    return R3([53]) + \" / \" + RL(2, [53]);\n}\n\n";
 
     /// <summary>The script: the exact-text functions, the list renderers, this
     /// set's helpers and the two literals the sit-target cases name, then one
@@ -300,14 +393,15 @@ internal static partial class Program
         }
     }
 
-    /// <summary>The two literals a case names by name: the sit rotation and the
-    /// far offset. They are written out here rather than inlined in the case
-    /// table so the table reads as the shape of the run and the two exact floats
-    /// stay in one place.</summary>
+    /// <summary>The literals a case names by name: the sit rotation, the far
+    /// offset and the sound key. They are written out here rather than inlined in
+    /// the case table so the table reads as the shape of the run and the exact
+    /// floats and the one key stay in one place.</summary>
     private static string PPSLiteral(string expr) =>
         expr
             .Replace("PPSSitRotLiteral", "<0.0, 0.0, 0.70710678, 0.70710678>")
-            .Replace("PPSSitFarLiteral", "<400.0, -400.0, 350.0>");
+            .Replace("PPSSitFarLiteral", "<400.0, -400.0, 350.0>")
+            .Replace("PPCSoundKeyLiteral", PPCSSoundKey);
 
     // ── The run ─────────────────────────────────────────────────────────────────
 
@@ -400,7 +494,15 @@ internal static partial class Program
     /// PRIM_CAST_SHADOWS and PRIM_HEALTH answer the pin's literal whatever the
     /// part holds, so the flag word is the only read that shows what the three
     /// object-wide rules stored, and PRIM_DAMAGE stores on the group's root, so
-    /// both parts of a linkset answer the same damage from either section.</summary>
+    /// both parts of a linkset answer the same damage from either section.
+    /// The flag word has one contaminated case. The collision-sound rule ends at
+    /// part.aggregateScriptEvents(), and on a group root that reaches
+    /// SceneObjectGroup.aggregateScriptEvents (3078-3086), which writes the
+    /// root's effective word onto every part that is not the root; the effective
+    /// word carries InventoryEmpty when the root's own inventory is empty
+    /// (SceneObjectPart.cs 2646-2650), so linkset-child records 00000801 for a
+    /// child that holds the group's only script. Ferroan does not reproduce the
+    /// copy (TB458) and its replay allows that one bit on that one part.</summary>
     private static void WritePPSScene(StringBuilder sb, string what, SceneObjectPart part, SceneObjectGroup group)
     {
         Line(sb, what + "-flags after " + ((uint)part.Flags).ToString("X8"));
@@ -416,6 +518,16 @@ internal static partial class Program
             + F(part.GravityModifier) + " " + F(part.Restitution) + " "
             + F(part.Friction) + " " + F(part.Density));
         Line(sb, what + "-damage after " + F(group.Damage));
+        // Q504's second pass. The three collision-sound fields are the part's own
+        // and the pin writes all three from one rule, so all three are recorded;
+        // `CollisionSoundType` is `XmlIgnore`d there and carries no column here,
+        // which is what makes it worth a line of its own. The angular velocity is
+        // the part's, and the unsaved per-prim spin entry the rule's read answers
+        // from is witnessed by that read and not by a field.
+        Line(sb, what + "-collisionsound after " + part.CollisionSound);
+        Line(sb, what + "-collisiontype after " + part.CollisionSoundType);
+        Line(sb, what + "-collisionvolume after " + F(part.CollisionSoundVolume));
+        Line(sb, what + "-omega after " + V(part.AngularVelocity));
     }
 
     /// <summary>One section's said lines in the order they fired, each with its

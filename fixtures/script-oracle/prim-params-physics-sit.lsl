@@ -102,6 +102,36 @@ string DM(float d, integer t)
     return R3([51]);
 }
 
+string DMNan()
+{
+    llSetPrimitiveParams([51, llSqrt(-1.0), 0]);
+    return R3([51]);
+}
+
+string OM(vector a, float s, float g)
+{
+    llSetPrimitiveParams([32, a, s, g]);
+    return R3([32]);
+}
+
+string CS(string k, float v)
+{
+    llSetPrimitiveParams([53, k, v]);
+    return R3([53]);
+}
+
+string BadOmegaStr()
+{
+    llSetPrimitiveParams([32, "x", 1.0, 1.0]);
+    return R3([32]);
+}
+
+string BadCollisionSoundNum()
+{
+    llSetPrimitiveParams([53, 5.0, 0.5]);
+    return R3([53]);
+}
+
 string AllThree()
 {
     llSetPrimitiveParams([3, 1, 4, 0, 5, 0]);
@@ -192,6 +222,18 @@ string LinkSetShape()
     return R1(30) + " / " + RL(2, [30]);
 }
 
+string LinkOmega()
+{
+    llSetLinkPrimitiveParams(-1, [32, <0.0, 1.0, 0.0>, 1.0, 2.0]);
+    return R3([32]) + " / " + RL(2, [32]);
+}
+
+string LinkCollision()
+{
+    llSetLinkPrimitiveParams(-1, [53, "9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.25]);
+    return R3([53]) + " / " + RL(2, [53]);
+}
+
 default
 {
     state_entry()
@@ -202,6 +244,7 @@ default
         llSay(0, "read-24 " + R1(24));
         llSay(0, "read-30 " + R1(30));
         llSay(0, "read-31 " + R1(31));
+        llSay(0, "read-32 " + R3([32]));
         llSay(0, "read-39 " + R1(39));
         llSay(0, "read-40 " + R1(40));
         llSay(0, "read-41 " + R3([41]));
@@ -209,6 +252,7 @@ default
         llSay(0, "read-50 " + R1(50));
         llSay(0, "read-51 " + R3([51]));
         llSay(0, "read-52 " + R1(52));
+        llSay(0, "read-53 " + R3([53]));
         llSay(0, "w-3-on " + WI(3, 1));
         llSay(0, "w-3-off " + WI(3, 0));
         llSay(0, "w-4-on " + WI(4, 1));
@@ -239,6 +283,14 @@ default
         llSay(0, "dm-high " + DM(250.0, 0));
         llSay(0, "dm-low " + DM(-5.0, 0));
         llSay(0, "dm-int " + DM(3, 0));
+        llSay(0, "dm-nan " + DMNan());
+        llSay(0, "om-unit " + OM(<0.0, 0.0, 1.0>, 2.0, 3.0));
+        llSay(0, "om-long-axis " + OM(<3.0, 0.0, 0.0>, 2.0, 0.5));
+        llSay(0, "om-stop " + OM(<1.0, 0.0, 0.0>, 5.0, 0.0));
+        llSay(0, "cs-key " + CS("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.5));
+        llSay(0, "cs-zero " + CS("00000000-0000-0000-0000-000000000000", 0.0));
+        llSay(0, "cs-suppress " + CS("", 1.0));
+        llSay(0, "cs-clamp " + CS("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 5.0));
         llSay(0, "bad-flag-str " + BadFlagStr());
         llSay(0, "bad-shape-str " + BadShapeStr());
         llSay(0, "bad-click-str " + BadClickStr());
@@ -246,6 +298,8 @@ default
         llSay(0, "bad-damage-str " + BadDamageStr());
         llSay(0, "bad-damage-type " + BadDamageType());
         llSay(0, "bad-material-str " + BadMaterialStr());
+        llSay(0, "bad-omega-str " + BadOmegaStr());
+        llSay(0, "bad-cs-num " + BadCollisionSoundNum());
         llSay(0, "applied-before " + AppliedBefore());
         llSay(0, "stop-nonint " + StopNonInt());
         llSay(0, "stop-unknown " + StopUnknownAfter());
@@ -253,5 +307,7 @@ default
         llSay(0, "link-child " + LinkChild());
         llSay(0, "link-child-shape " + LinkChildShape());
         llSay(0, "link-set-shape " + LinkSetShape());
+        llSay(0, "link-omega " + LinkOmega());
+        llSay(0, "link-collision " + LinkCollision());
     }
 }

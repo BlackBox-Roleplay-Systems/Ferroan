@@ -30277,20 +30277,24 @@ impl Scene {
             // ── Q504's physics, sit and behaviour rules ─────────────────────
             //
             // The pin's cases at 8017 PRIM_PHYSICS, 8018 PRIM_PHANTOM and 8019
-            // PRIM_TEMP_ON_REZ (one shared case), 8072 PRIM_CLICK_ACTION, 8080
-            // PRIM_SIT_TARGET, 8090 PRIM_PHYSICS_SHAPE_TYPE, 8250 PRIM_CAST_SHADOWS,
-            // 8255 PRIM_ALLOW_UNSIT and 8256 PRIM_SCRIPTED_SIT_ONLY (one shared
-            // case), 8267 PRIM_SIT_FLAGS, 8273 PRIM_DAMAGE, 8282 PRIM_HEALTH and
+            // PRIM_TEMP_ON_REZ (one shared case), 8057 PRIM_OMEGA, 8072
+            // PRIM_CLICK_ACTION, 8080 PRIM_SIT_TARGET, 8090 PRIM_PHYSICS_SHAPE_TYPE,
+            // 8250 PRIM_CAST_SHADOWS, 8255 PRIM_ALLOW_UNSIT and 8256
+            // PRIM_SCRIPTED_SIT_ONLY (one shared case), 8267 PRIM_SIT_FLAGS,
+            // 8273 PRIM_DAMAGE, 8282 PRIM_HEALTH, 8287 PRIM_COLLISION_SOUND and
             // 8384 PRIM_PHYSICS_MATERIAL. The bodies are in
             // `scene_prim_params_physics_sit`, so this file carries the dispatch
             // and nothing else, and the paths are spelled out rather than added to
             // the `use` above so the group merges against whatever another row adds
             // to that list at the same time.
             //
-            // PRIM_OMEGA (8057), PRIM_COLLISION_SOUND (8287) and the physics actor
-            // the shape write rebuilds are not here; the first two need a store the
-            // walk would have to invent and the third is D147's. docs/found/Q504.md
-            // names each.
+            // 8057 PRIM_OMEGA and 8287 PRIM_COLLISION_SOUND join the group in
+            // Q504's second pass: the first stores the pin's unsaved
+            // `s_primOmegas` entry beside the part's own angular velocity and
+            // the second writes the part's two collision-sound columns, so
+            // neither needed a store the walk could not reach. The physics actor
+            // the shape write rebuilds is still not here and is D147's.
+            // docs/found/Q504.md names each.
             crate::prim_params::PRIM_ALLOW_UNSIT | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
                 self.prim_sit_bit_set(local_id, code, values)
             }
@@ -30302,7 +30306,11 @@ impl Scene {
             // arm that reads none is the pin's own behaviour and not a gap.
             crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
             crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
+            crate::prim_params::PRIM_COLLISION_SOUND => {
+                self.prim_collision_sound_set(local_id, values)
+            }
             crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
+            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
             crate::prim_params::PRIM_PHYSICS
             | crate::prim_params::PRIM_PHANTOM
             | crate::prim_params::PRIM_TEMP_ON_REZ => {
@@ -30566,8 +30574,9 @@ impl Scene {
                 // PRIM_PHYSICS_MATERIAL has **no** getter case in the pin, and
                 // `get_value_count` answers 0 for it, so the default arm below is
                 // its read: it consumes nothing and contributes nothing.
-                // PRIM_OMEGA (9266) and PRIM_COLLISION_SOUND (9172) are not here,
-                // as on the set side.
+                // 9266 PRIM_OMEGA and 9172 PRIM_COLLISION_SOUND join the group in
+                // Q504's second pass, over `PrimOmega` 11244-11259 and
+                // `PrimCollisionSound` 9909-9914.
                 crate::prim_params::PRIM_ALLOW_UNSIT
                 | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
                     self.prim_sit_bit_get(local_id, code, out);
@@ -30581,6 +30590,9 @@ impl Scene {
                 crate::prim_params::PRIM_CLICK_ACTION => {
                     self.prim_click_action_get(local_id, out);
                 }
+                crate::prim_params::PRIM_COLLISION_SOUND => {
+                    self.prim_collision_sound_get(local_id, out);
+                }
                 crate::prim_params::PRIM_DAMAGE => {
                     self.prim_damage_get(local_id, out);
                 }
@@ -30588,6 +30600,9 @@ impl Scene {
                 // keeps none, so the read is the literal the pin adds.
                 crate::prim_params::PRIM_HEALTH => {
                     out.push(ListValue::Float(0.0));
+                }
+                crate::prim_params::PRIM_OMEGA => {
+                    self.prim_omega_get(local_id, out);
                 }
                 crate::prim_params::PRIM_PHYSICS
                 | crate::prim_params::PRIM_PHANTOM
