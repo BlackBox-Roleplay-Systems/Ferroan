@@ -44,6 +44,18 @@
 //! no LSL item hands over an empty list and the walk does not run, which is the
 //! common case and the one every recording but the `scripted` section holds.
 //!
+//! The stored `DisableScripts` flag is read from the frame on **every** job that
+//! reaches a walk, and is not a fact the spawn carries. The pin tests
+//! `RegionInfo.RegionSettings.DisableScripts` inside `CreateScriptInstance`
+//! (`SceneObjectPartInventory.cs` 494), at the moment each script instance is
+//! created, so an estate write that moves the flag between two rezzes governs
+//! both and a re-enabled region starts the next rez's scripts again. The frame
+//! thread owns the model (D39), so the read is a request like any other this
+//! worker makes, made after the placement and before the walk — the moment the
+//! pin's own read falls in. A job whose list is empty costs no read. A frame
+//! that has stopped answers nothing and this worker starts no script then, the
+//! scene that would have received them being gone with it.
+//!
 //! A lookup that fails is the pin's null: `AssetService.Get` answers null for
 //! an asset that is not there and for an outage alike
 //! (`LocalAssetServiceConnector.cs` 139–163), and
@@ -75,21 +87,22 @@ use crate::rez_drive::start_rez_scripts;
 /// [`TerrainFrame::script_rez_inbox`]; `assets` is the region's asset service
 /// client, the same one the agent's rez worker reads.
 ///
-/// The three script facts (Q450e) are the ones [`crate::rez_drive::spawn`]
-/// takes, and for the same reasons: `engines` is the region's engine layout,
-/// `scripts_disabled` the stored `RegionSettings.DisableScripts` the pin's
-/// `CreateScriptInstance` gates on (`SceneObjectPartInventory.cs` 494), and
-/// `chat` the started items' chat route, which the rezzed object's `on_rez`
-/// says ride.
+/// Two of the three script facts (Q450e) are the ones [`crate::rez_drive::spawn`]
+/// takes, and for the same reasons: `engines` is the region's engine layout and
+/// `chat` the started items' chat route, which the rezzed object's `on_rez` says
+/// ride. The third is not. `rez_drive::spawn` carries the stored
+/// `RegionSettings.DisableScripts` the region read when it opened; this worker
+/// reads the live flag from the frame on every job instead, because the pin
+/// tests it per script instance (`SceneObjectPartInventory.cs` 494) and an
+/// estate write moves it while the region runs.
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: Receiver<(RezJob, Sender<ScriptRezAnswer>)>,
     assets: AssetClient,
     engines: EngineLayout,
-    scripts_disabled: bool,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { run(frame, inbox, assets, engines, scripts_disabled, chat).await })
+    tokio::spawn(async move { run(frame, inbox, assets, engines, chat).await })
 }
 
 async fn run(
@@ -97,7 +110,6 @@ async fn run(
     mut inbox: Receiver<(RezJob, Sender<ScriptRezAnswer>)>,
     assets: AssetClient,
     engines: EngineLayout,
-    scripts_disabled: bool,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) {
     while let Some((job, reply)) = inbox.recv().await {
@@ -143,6 +155,29 @@ async fn run(
         if hand_off.is_empty() {
             continue;
         }
+        // The pin's gate, read where the pin reads it. `CreateScriptInstance`
+        // tests `RegionInfo.RegionSettings.DisableScripts` per script instance
+        // (`SceneObjectPartInventory.cs` 494), so the flag this walk runs under
+        // is the frame's live one and not a value the region read when it
+        // opened: an estate write between two rezzes governs the second, and a
+        // re-enabled region starts the next rez's scripts again. The frame
+        // thread owns the model (D39) and answers the read like any other
+        // request this worker makes, and the read costs nothing on the job that
+        // hands over no script. Both refusals below mean one thing — the frame
+        // has stopped — and a rez whose scene is gone starts nothing: the
+        // walk's own calls would fail on that frame, and guessing the flag
+        // instead of reading it is not a default a shutdown should fold into.
+        let scripts_disabled = match frame.region_info_state() {
+            Ok(pending) => pending.wait().await.ok(),
+            Err(_) => None,
+        }
+        .map(|(model, _)| model.settings.disable_scripts);
+        let Some(scripts_disabled) = scripts_disabled else {
+            tracing::warn!(
+                "ferroan-region: the frame did not answer the scripts-disabled read for the rez of asset {asset_id}; it has stopped, so no script of the rezzed object starts"
+            );
+            continue;
+        };
         let seeds: Vec<RegionScriptItem> = hand_off
             .scripts
             .iter()
@@ -321,14 +356,7 @@ mod tests {
         let inbox = frame
             .script_rez_inbox()
             .expect("the frame has a script-rez queue");
-        let worker = spawn(
-            Arc::clone(&frame),
-            inbox,
-            assets,
-            shipped_engines(),
-            false,
-            None,
-        );
+        let worker = spawn(Arc::clone(&frame), inbox, assets, shipped_engines(), None);
 
         let call = frame
             .script_rez(request())
@@ -558,14 +586,7 @@ mod tests {
         let inbox = frame
             .script_rez_inbox()
             .expect("the frame has a script-rez queue");
-        let worker = spawn(
-            Arc::clone(&frame),
-            inbox,
-            assets,
-            shipped_engines(),
-            false,
-            None,
-        );
+        let worker = spawn(Arc::clone(&frame), inbox, assets, shipped_engines(), None);
 
         let call = frame
             .script_rez(request())
@@ -645,6 +666,34 @@ mod tests {
             .unwrap();
     }
 
+    /// The region's chat route with one seated listener on it, installed before
+    /// the worker can start anything so the says a rezzed object's script raises
+    /// ride it as the packet rez's do. The answer is the route — the observer a
+    /// test counts built packets on — and the seat, whose `take` is what a test
+    /// reads the messages off.
+    async fn seated_chat(
+        frame: &Arc<TerrainFrame>,
+    ) -> (Arc<Mutex<StartChat>>, Arc<Mutex<Option<ChatListener>>>) {
+        let chat = Arc::new(Mutex::new(StartChat::new(frame)));
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .set_audience(Arc::new(move || {
+                    seats
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .as_ref()
+                        .map_or_else(ChatAudience::empty, ChatListener::audience)
+                }));
+        }
+        attach_viewer(frame, AGENT).await;
+        *seats.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(ChatListener::seat(AGENT, "Rez"));
+        (chat, seats)
+    }
+
     /// Wait until the delivery thread has built `count` channel-0 packets, then
     /// a short window that must add none, as [`crate::rez_drive`]'s wait does:
     /// a say delivered twice, or a `changed` the rez should not have posted,
@@ -704,23 +753,7 @@ mod tests {
         // The region's chat route, seated for the agent the viewer holds, before
         // the worker can start anything: the says ride it as the packet rez's
         // do.
-        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
-        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
-        {
-            let seats = Arc::clone(&seats);
-            chat.lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .set_audience(Arc::new(move || {
-                    seats
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .as_ref()
-                        .map_or_else(ChatAudience::empty, ChatListener::audience)
-                }));
-        }
-        attach_viewer(&frame, AGENT).await;
-        *seats.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(ChatListener::seat(AGENT, "Rez"));
+        let (chat, seats) = seated_chat(&frame).await;
         let observer = Arc::clone(&chat);
 
         let worker = spawn(
@@ -728,7 +761,6 @@ mod tests {
             inbox,
             assets,
             shipped_engines(),
-            false,
             Some(chat),
         );
 
@@ -746,20 +778,293 @@ mod tests {
         assert_eq!(answer.start_parameter, 7, "the call's parameter");
 
         wait_built(&observer, 2).await;
-        let heard = seats
+        assert_eq!(
+            heard_messages(&seats),
+            ["entered", "7"],
+            "the rezzed object's `state_entry`, then its `on_rez` carrying the call's own parameter"
+        );
+        worker.abort();
+    }
+
+    /// The lines the seated listener received, each as the text of its
+    /// channel-0 packet's message field. [`ChatListener::take`] empties the
+    /// seat, so a second call in one test hears nothing.
+    fn heard_messages(seats: &Arc<Mutex<Option<ChatListener>>>) -> Vec<String> {
+        seats
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .as_mut()
             .expect("the seat")
-            .take();
-        let messages: Vec<String> = heard
+            .take()
             .iter()
             .map(|packet| ferroan_protocol::field_str(&packet.chat_data.message))
-            .collect();
+            .collect()
+    }
+
+    /// The estate's debug request — the production door a `DisableScripts`
+    /// toggle takes, `frame.write_region_debug`, which is
+    /// `EstateManagementModule.cs` 1637-1639 and 1644 — and the two values it
+    /// answers with, asserted against the request. The test reads the flag back
+    /// rather than trusting the call: a write that never landed would make the
+    /// disabled rez below pass for the wrong reason.
+    async fn estate_scripts(frame: &TerrainFrame, disable_scripts: bool) {
+        let state = frame
+            .write_region_debug(disable_scripts, false, false)
+            .expect("a live frame takes the estate write")
+            .wait()
+            .await
+            .expect("a live frame answers it");
         assert_eq!(
-            messages,
+            state.disable_scripts, disable_scripts,
+            "the estate write did not land on the stored flag the pin reads"
+        );
+        assert_eq!(
+            state.scripts_enabled, !disable_scripts,
+            "`Scene.ScriptsEnabled` is the negation of the stored flag (1644)"
+        );
+    }
+
+    /// The stored flag the region opened with, installed the way the region
+    /// installs the loaded row — `set_region_info_model`, the call
+    /// `startup.rs` makes before its workers spawn. Scripts are off **before**
+    /// the worker spawns here, so a worker that carried the startup value would
+    /// start nothing for the rest of its life and no later write could reach it.
+    async fn open_with_scripts_disabled(frame: &TerrainFrame) {
+        let mut model = frame
+            .region_info_state()
+            .expect("a live frame answers the read")
+            .wait()
+            .await
+            .expect("a live frame answers its own read")
+            .0;
+        model.settings.disable_scripts = true;
+        frame
+            .set_region_info_model(model)
+            .expect("the frame takes the model")
+            .wait()
+            .await
+            .expect("the frame installs it");
+    }
+
+    /// Wait until the asset log holds `count` entries, then a quiet window in
+    /// which none more may arrive, as [`wait_built`] does for the delivered
+    /// lines. Bounded: a wait that ends only on a failure hangs the run instead
+    /// of reddening it. The window is 500 ms against a mock on the loopback,
+    /// where the enabled walk's seed fetch lands at once.
+    async fn wait_asked(asked: &Arc<Mutex<Vec<Uuid>>>, count: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let len = asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .len();
+            if len >= count {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "only {len} asset read(s) arrived, not {count}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .len(),
+            count,
+            "the worker asked for more assets in the quiet window"
+        );
+    }
+
+    /// The asset log's whole content, which is the witness these tests read.
+    fn asked_for(asked: &Arc<Mutex<Vec<Uuid>>>) -> Vec<Uuid> {
+        asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// How many channel-0 packets the delivery thread has built, which is the
+    /// second witness: a say the rezzed object's script raised reaches it.
+    fn built_count(chat: &Arc<Mutex<StartChat>>) -> usize {
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .built()
+    }
+
+    /// One `llRezObject` through the production call, waited for, with the
+    /// answer asserted to have placed the object. Every rezzed object in these
+    /// tests carries the recorded document and its one LSL item, so a refusal
+    /// here would be the plan's and not the estate's.
+    async fn rez_once(frame: &TerrainFrame) -> ScriptRezAnswer {
+        let call = frame
+            .script_rez(request())
+            .expect("the call is made on a live frame");
+        let answer = tokio::time::timeout(Duration::from_secs(60), call.wait())
+            .await
+            .expect("the worker answers rather than leaving the caller waiting")
+            .expect("a live frame answers its own call");
+        assert!(
+            answer.rezzed(),
+            "the recorded object rezzed nothing: {answer:?}"
+        );
+        answer
+    }
+
+    /// The review's own reproduction, and the cover it asks for: **one** worker,
+    /// one prim, one stored object, three rezzes, and the estate's flag moved
+    /// between them. The first runs while scripts are on and says its two lines;
+    /// the estate turns them off and the second places its object and starts
+    /// nothing; the estate turns them back on and the third says them again.
+    ///
+    /// That shape is what makes the test load-bearing. A worker that read the
+    /// flag once — at the region's open, or when its task started — answers all
+    /// three rezzes alike, so the second either starts a script it should not
+    /// (red on the asset log and on the lines delivered) or the third starts
+    /// none (red on the same). The pin tests
+    /// `RegionInfo.RegionSettings.DisableScripts` inside
+    /// `CreateScriptInstance` (`SceneObjectPartInventory.cs` 494), at the moment
+    /// each instance is created, and only a per-job read follows it.
+    ///
+    /// The object rezzes every time, which is the pin's behaviour: the gate sits
+    /// inside the script creation, after `RezObject` placed the group.
+    #[tokio::test]
+    async fn the_live_scripts_flag_governs_each_rez_of_one_worker() {
+        let (assets, asked) =
+            asset_server(lsl_carrying_object(), Some(SCRIPT_SOURCE.to_vec())).await;
+        let frame = rez_frame();
+        let inbox = frame
+            .script_rez_inbox()
+            .expect("the frame has a script-rez queue");
+        let (chat, seats) = seated_chat(&frame).await;
+        let observer = Arc::clone(&chat);
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            shipped_engines(),
+            Some(chat),
+        );
+
+        // The first rez, scripts on: the chain works before anything is moved,
+        // so a later red cannot be the mock or the engine failing throughout.
+        let answer = rez_once(&frame).await;
+        assert_eq!(answer.start_parameter, 7, "the call's parameter");
+        wait_built(&observer, 2).await;
+        assert_eq!(
+            heard_messages(&seats),
             ["entered", "7"],
-            "the rezzed object's `state_entry`, then its `on_rez` carrying the call's own parameter"
+            "the first rez's object says `state_entry`, then `on_rez` with the parameter"
+        );
+        wait_asked(&asked, 2).await;
+
+        // The estate turns scripts off, and the next rez places and starts
+        // nothing: the asset log reads object, seed, object, with no second
+        // seed after the third read.
+        estate_scripts(&frame, true).await;
+        rez_once(&frame).await;
+        wait_asked(&asked, 3).await;
+        assert_eq!(
+            asked_for(&asked),
+            [
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(SCRIPT_ASSET),
+                Uuid::from_u128(ASSET),
+            ],
+            "the estate disabled scripts, so the second rez read the object and no seed"
+        );
+        assert_eq!(
+            built_count(&observer),
+            2,
+            "the estate disabled scripts, so the second rez's object said nothing"
+        );
+
+        // The estate turns them back on, and the next rez starts them again.
+        estate_scripts(&frame, false).await;
+        let answer = rez_once(&frame).await;
+        assert_eq!(answer.start_parameter, 7, "the call's parameter");
+        wait_built(&observer, 4).await;
+        // The seat empties on every `take`, so what is heard here is the third
+        // rez's own two lines and `built_count`'s four is the running total.
+        assert_eq!(
+            heard_messages(&seats),
+            ["entered", "7"],
+            "the estate re-enabled scripts, so the third rez's object says both again"
+        );
+        wait_asked(&asked, 5).await;
+        assert_eq!(
+            asked_for(&asked),
+            [
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(SCRIPT_ASSET),
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(SCRIPT_ASSET),
+            ],
+            "the estate re-enabled scripts, so the third rez walked its seed again"
+        );
+        worker.abort();
+    }
+
+    /// The stored-row half of the cover: the region opens with `DisableScripts`
+    /// on, the first rez places its object and starts nothing, the estate turns
+    /// scripts back on, and the second rez starts them and says the call's
+    /// parameter. A worker that carried the value the region read when it opened
+    /// starts nothing here however many writes land after it spawned — the first
+    /// rez proves the worker was alive and refusing, the second proves the write
+    /// reached it.
+    #[tokio::test]
+    async fn a_region_that_opened_with_scripts_off_starts_them_after_the_estate_turns_them_on() {
+        let (assets, asked) =
+            asset_server(lsl_carrying_object(), Some(SCRIPT_SOURCE.to_vec())).await;
+        let frame = rez_frame();
+        let inbox = frame
+            .script_rez_inbox()
+            .expect("the frame has a script-rez queue");
+        open_with_scripts_disabled(&frame).await;
+        let (chat, seats) = seated_chat(&frame).await;
+        let observer = Arc::clone(&chat);
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            shipped_engines(),
+            Some(chat),
+        );
+
+        rez_once(&frame).await;
+        wait_asked(&asked, 1).await;
+        assert_eq!(
+            asked_for(&asked),
+            [Uuid::from_u128(ASSET)],
+            "the region opened with scripts off, so the first rez read the object and no seed"
+        );
+        assert_eq!(
+            built_count(&observer),
+            0,
+            "the first rez's object said nothing"
+        );
+
+        estate_scripts(&frame, false).await;
+        let answer = rez_once(&frame).await;
+        assert_eq!(answer.start_parameter, 7, "the call's parameter");
+        wait_built(&observer, 2).await;
+        assert_eq!(
+            heard_messages(&seats),
+            ["entered", "7"],
+            "the estate re-enabled scripts, so the second rez's object says both"
+        );
+        wait_asked(&asked, 3).await;
+        assert_eq!(
+            asked_for(&asked),
+            [
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(ASSET),
+                Uuid::from_u128(SCRIPT_ASSET),
+            ],
+            "the second rez walked its seed once scripts were back on"
         );
         worker.abort();
     }

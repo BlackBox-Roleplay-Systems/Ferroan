@@ -649,7 +649,9 @@ async fn stage_environment(
     // The stored `DisableScripts` answer, read once: the region-start walk
     // gates on it, and so does the rez worker, whose rezzed object's scripts
     // the pin's `CreateScriptInstance` refuses under the same setting
-    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    // (`SceneObjectPartInventory.cs` 494, Q450b). The script-rez worker takes no
+    // copy of it: the pin tests the flag per script instance, so that worker
+    // reads the frame's live one on every job it walks.
     let scripts_disabled = region_settings
         .as_deref()
         .is_some_and(|settings| settings.disable_scripts);
@@ -1674,10 +1676,15 @@ async fn stage_workers(
         //
         // Q450e gave it a second job: after the frame answers, the worker also
         // starts the scripts of whatever the placement rezzed, through the same
-        // door and the same walk the rez worker above runs. So it takes the same
-        // three script facts, and the chat route is shared under the region's
-        // mutex exactly as it is there — a rezzed object's `on_rez` says ride
-        // the same delivery thread as its owner's.
+        // door and the same walk the rez worker above runs. So it takes two of
+        // the same three script facts — the engine layout and the chat route,
+        // shared under the region's mutex exactly as it is there, because a
+        // rezzed object's `on_rez` says ride the same delivery thread as its
+        // owner's. The third it does not take: `scripts_disabled` below is the
+        // stored flag as the region opened, and the pin tests it per script
+        // instance (`SceneObjectPartInventory.cs` 494), so this worker reads the
+        // live flag from the frame on every job instead. An estate write that
+        // moves it while the region runs governs the rezzes after it.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1692,7 +1699,6 @@ async fn stage_workers(
                             inbox,
                             assets,
                             config.script_engines.clone(),
-                            scripts_disabled,
                             start_chat.clone(),
                         ));
                     }
