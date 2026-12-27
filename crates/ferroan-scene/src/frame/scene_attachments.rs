@@ -1186,14 +1186,27 @@ impl Scene {
             // the pin's 1205 runs after its copy: the asset XML the worker
             // serializes keeps the nil the group arrived with, as the pin's
             // does.
+            //
+            // The pin takes that id out of the item `CopyToInventory` returned
+            // (1198–1205), so a copy that never ran leaves `FromItemID` at the
+            // zero it arrived with and 844–846 then refuses the drop as a
+            // temporary attachment's (Q512). Ferroan's copy rides to the
+            // region's copy worker and can be refused on the way — a full take
+            // queue, a closed one, a group the rights guard denies — so the id
+            // below is written only once a job rode.
             let named = Uuid::new_v4();
-            self.derez_objects(
+            if !self.derez_objects(
                 agent,
                 crate::take::DerezAction::TakeCopy,
                 Uuid::nil(),
                 std::slice::from_ref(&root),
                 Some(named),
-            );
+            ) {
+                // No job rode, so no item will exist for the id to name: leave
+                // the group with the zero it arrived with, as a refused take
+                // leaves the prims. The queue's own bound reported the refusal.
+                return;
+            }
             self.objects.set_from_item(root, named);
             // 755 sits behind 752's `if` and not inside an `else`: the pin shows
             // the attachment in the wearer's inventory for the copied id as it

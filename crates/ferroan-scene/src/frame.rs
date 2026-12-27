@@ -37854,6 +37854,16 @@ impl Scene {
     /// `named_item` is [`crate::take::TakeJob::named_item`], which the packet's
     /// two callers never have: only the attachment copy at
     /// `scene_attachments.rs` names the item id the group will carry.
+    ///
+    /// The bool answers whether an admitted group's copy job rode, which is the
+    /// attachment copy's whole question: that caller publishes the id it named
+    /// only when the copy was admitted, because the pin's
+    /// `AddSceneObjectAsNewAttachmentInInv` (1198–1205) takes its id out of the
+    /// item `CopyToInventory` returned and never writes one for a copy that did
+    /// not run. False therefore covers every way no job went: no viewer, no
+    /// candidate past the describe or rights guard, a snapshot that kept nothing,
+    /// and a queue that refused or found itself closed. The packet's two callers
+    /// name no item and discard the answer, as they did before.
     fn derez_objects(
         &mut self,
         agent: Uuid,
@@ -37861,13 +37871,13 @@ impl Scene {
         destination: Uuid,
         local_ids: &[u32],
         named_item: Option<Uuid>,
-    ) {
+    ) -> bool {
         let Some(rights) = self
             .viewers
             .get(&agent)
             .map(|viewer| viewer.link.rights.clone())
         else {
-            return;
+            return false;
         };
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
@@ -37914,14 +37924,16 @@ impl Scene {
         if !denied.is_empty() {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
+        let mut rode = false;
         if !admitted.is_empty() {
-            self.enqueue_derez_copies(agent, action, destination, admitted, named_item);
+            rode = self.enqueue_derez_copies(agent, action, destination, admitted, named_item);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
         for root in plain {
             self.delete_without_trash(root);
         }
+        rode
     }
 
     /// The job half of [`Self::derez_objects`]: reserve the slot, snapshot the
@@ -38893,6 +38905,7 @@ mod tests {
     mod animation_replay;
     mod apparent_time_replay;
     mod attach;
+    mod attach_copy_handoff;
     mod attach_gates;
     mod attach_replay;
     mod attachment_save;

@@ -783,6 +783,16 @@ fn oa_scene(
     let mut part = crate::xml::blank_part();
     part.uuid = section.part;
     part.owner_id = section.owner;
+    // The owner masks the take tests give their own box
+    // (`attach.rs`'s `copyable_group`, 920–940; `frame.rs`'s `part` helper): a
+    // `blank_part` carries none, and 725–726's copy leg runs through
+    // `derez_objects`' `can_take`, whose `CanTakeCopyObject` arm needs `PERM_COPY`
+    // in the effective owner mask. Without them the copy is refused, and since
+    // Q512's first fix a refused copy publishes no item id, so every section
+    // would leave the group at the zero the pin recorded as `fromitem set`.
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
     part.name = section.prim_name.clone();
     part.group_position = section.part_at;
     part.shape.scale = [1.0, 1.0, 1.0];
