@@ -260,7 +260,8 @@ use crate::script_rez;
 use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
-    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
+    AppearanceSave, SetAppearanceInput, WornAttachment, apply_size, apply_texture_entries,
+    apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
@@ -18930,10 +18931,11 @@ impl Scene {
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
-    /// parameters and height. The region's worker re-reads the stored row and
-    /// writes it back through `setavatar`. A full queue refuses the job and
-    /// reports (`region.appearance-saves`); the look keeps the change, so a
-    /// later edit queues it again.
+    /// parameters and height and the presence's current worn attachments. The
+    /// region's worker re-reads the stored row and writes it back through
+    /// `setavatar`. A full queue refuses the job and reports
+    /// (`region.appearance-saves`); the look keeps the change, so a later edit
+    /// queues it again.
     ///
     /// A child writes nothing here, which is `SaveAppearance`'s authoritative
     /// write barrier (902-912) and not the queue-time guard `QueueAppearanceSave`
@@ -18976,10 +18978,38 @@ impl Scene {
             return;
         };
         let look = Arc::clone(&viewer.link.look);
+        // `sp.Appearance` at the pin (923), attachments included: the job
+        // carries the presence's own worn rows because the service's write
+        // replaces them (`AvatarService.SetAvatar` 92 deletes every row the new
+        // appearance does not carry), so a job that left them out would take off
+        // what the wearer has on and one that read the stored row back would
+        // leave an item the wearer took off on. The rows are read here, on the
+        // frame thread, at the moment the save fires, which is when the pin
+        // resolves `sp` and reads its appearance too. The guard at the top of
+        // this function is what makes that read total: the frame loop is the
+        // only writer of `presences`, so nothing takes the presence between the
+        // two, and an empty list here would delete every stored row rather than
+        // save nothing.
+        let attachments = self
+            .presences
+            .get(&agent)
+            .map(|avatar| {
+                avatar
+                    .appearance_attachments
+                    .get_attachments()
+                    .into_iter()
+                    .map(|record| WornAttachment {
+                        point: record.point,
+                        item: record.item,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),
             height: look.height,
+            attachments,
         };
         match tx.try_send(job) {
             Ok(()) => {}

@@ -237,17 +237,49 @@ pub fn apply_size(size: [f32; 3]) -> ([f32; 3], f32) {
     (clamped, clamped[2])
 }
 
+/// One worn attachment the presence carries when the save fires.
+///
+/// `IAvatarService.ToKeyValuePairs` groups the appearance's attachments by
+/// `AttachPoint` and writes one `_ap_<point>` row per point holding the
+/// comma-joined **item** ids
+/// (`Source/OpenSim.Services.Interfaces/IAvatarService.cs` 258–271 at Pin10
+/// `7dbaf74dd6`), so the asset is not part of the row and the reader answers it
+/// back as `UUID.Zero` (411). `point` is the raw map key:
+/// `AvatarAppearance.SetAttachment` strips the `0x80` append bit before it
+/// stores (`Source/OpenSim.Framework/AvatarAppearance.cs` 678–684), which is the
+/// bit the pin's own reader re-ORs (411).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WornAttachment {
+    pub point: i32,
+    pub item: Uuid,
+}
+
 /// A job the frame hands the region's save worker: `SaveAppearance` for one
 /// agent. The worker re-reads the stored row (`getavatar`), replaces its visual
-/// parameters and height with these — the look's values when the save is due,
-/// as C# resolves the presence when the timer fires — and writes it back
-/// through `setavatar`. The frame keeps no stored record, so a departure needs
-/// no cleanup job: the row outlives the presence and the worker reads it then.
+/// parameters, its height and its attachment rows with these — the presence's
+/// own values when the save is due, as C# resolves the presence when the timer
+/// fires — and writes it back through `setavatar`. The frame keeps no stored
+/// record, so a departure needs no cleanup job: the row outlives the presence
+/// and the worker reads it then.
+///
+/// The attachments travel because the write **replaces** the stored rows rather
+/// than adding to them. `SaveAppearance` hands the service the presence's whole
+/// appearance (`AvatarFactoryModule.cs` 923 at Pin10), and
+/// `AvatarService.SetAvatar` deletes every appearance row the new one does not
+/// carry (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92), because
+/// `ToAvatarAppearance` reads them additively. So a job that left the attachment
+/// rows out would delete the rows it did not know about, and a job that carried
+/// the stored ones back would keep an item the wearer has taken off worn at the
+/// next login.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
     pub visual_params: Vec<u8>,
     pub height: f32,
+    /// The attachments the presence wears, point by point in key order and
+    /// insertion order inside a point — `AvatarAppearance.GetAttachments`
+    /// (568–580) — which is the order the pin's grouped write emits them in.
+    pub attachments: Vec<WornAttachment>,
 }
 
 #[cfg(test)]

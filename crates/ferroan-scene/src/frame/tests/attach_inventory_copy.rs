@@ -208,3 +208,35 @@ fn a_copy_that_did_not_ride_writes_neither_the_record_nor_the_group() {
         "728's seat lands whatever 726 did"
     );
 }
+
+/// The save the wear arms carries the presence's own worn row, which is the
+/// half of Q571g's first FIX that the frame owes. `SaveAppearance` hands the
+/// avatar service the presence's whole appearance
+/// (`AvatarFactoryModule.cs` 923 at Pin10 `7dbaf74dd6`), and the service's
+/// write deletes every row the written appearance does not carry
+/// (`AvatarService.cs` 92), so a job that carried only the look would take the
+/// new row off again at the next save and the second arrival would rezz nothing.
+/// The rows are the model's, read when the save fires and not when it is
+/// queued: `1414`'s record and `1205`'s id name one item, and that is the row
+/// the job carries.
+#[test]
+fn the_save_job_carries_the_presence_s_worn_row() {
+    let (mut scene, _feed, mut save_rx) = copy_scene(Uuid::nil());
+    let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
+    attach_post(&mut scene, wearer(), root, 1);
+    let record = written_record(&scene);
+
+    // 861's deadline, driven the way `detach.rs`'s drop case drives it, so the
+    // job comes off the timer and not off a direct call.
+    scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+    let job = save_rx.try_recv().expect("the row write");
+    assert_eq!(job.agent, wearer());
+    assert_eq!(
+        job.attachments,
+        vec![WornAttachment {
+            point: record.point,
+            item: record.item
+        }],
+        "1414's record travels on the job, in the model's own order"
+    );
+}

@@ -45,25 +45,36 @@
 //! One task drains the save channel the frame's appearance timer fills, the way
 //! `take_drive` drains the copy channel. Each job is one agent's deferred row
 //! write (`SaveAppearance`): the worker re-reads the stored appearance
-//! (`getavatar`), replaces its visual parameters and height with the look's
-//! values when the save fired, and writes the row back through `setavatar`
-//! (`AvatarServicesConnector.SetAvatar`'s form).
+//! (`getavatar`), replaces its visual parameters, its height and its attachment
+//! rows with the values the save fired on, and writes the row back through
+//! `setavatar` (`AvatarServicesConnector.SetAvatar`'s form).
 //!
 //! C# resolves the `ScenePresence` when the timer fires and saves the appearance
 //! it holds, resolving each worn item's asset id through the inventory service
-//! first (`SetAppearanceAssets`). Ferroan keeps no per-agent record, so it reads
-//! the stored row at save time instead; for the default wearable set the
-//! inventory resolution changes nothing, and the row it writes is the row C#
+//! first (`SetAppearanceAssets`). Ferroan keeps no per-agent wearable record, so
+//! it reads the stored row at save time instead; for the default wearable set
+//! the inventory resolution changes nothing, and the row it writes is the row C#
 //! writes. The two flows part company when the presence's outfit differs from
 //! the stored row — an agent who changed outfit on a C# region and teleported
 //! here — and D171 records that gap and the rest of the appearance path's
-//! unported pin behaviour. A failed read or write is logged and the worker keeps
-//! draining, as C# ignores the `SetAppearance` result. Shutdown abandons a write
-//! in flight, as it abandons a take copy.
+//! unported pin behaviour.
+//!
+//! The attachments are the one part of the appearance the job carries rather
+//! than reads, because the service's write replaces the stored rows instead of
+//! adding to them: `AvatarService.SetAvatar` deletes every appearance row the
+//! new appearance does not have
+//! (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92 at Pin10
+//! `7dbaf74dd6`), so the rows the wearer has on travel on the job and the ones a
+//! stored row holds but the presence does not are deleted, as they are on the
+//! pin. A failed read or write is logged and the worker keeps draining, as C#
+//! ignores the `SetAppearance` result. Shutdown abandons a write in flight, as
+//! it abandons a take copy.
+
+use std::collections::BTreeMap;
 
 use ferroan_http::{Field, FieldMap};
-use ferroan_scene::set_appearance::AppearanceSave;
-use ferroan_services::avatar::{AvatarAppearance, AvatarData};
+use ferroan_scene::set_appearance::{AppearanceSave, WornAttachment};
+use ferroan_services::avatar::{AppearanceItem, AvatarAppearance, AvatarData};
 use ferroan_services::parse_i32;
 
 use crate::grid::{GridError, service_fields, service_form};
@@ -103,6 +114,12 @@ async fn save(uri: &str, job: &AppearanceSave) -> Result<(), SaveError> {
     let mut appearance = stored(&endpoint, job.agent).await?;
     appearance.visual_params = job.visual_params.clone();
     appearance.height = job.height;
+    // `m_scene.AvatarService.SetAppearance(id, sp.Appearance)` (923): the
+    // presence's own worn rows, which replace what the stored row holds. The
+    // service deletes every row the written appearance does not carry
+    // (`AvatarService.SetAvatar` 92), so an agent who took an attachment off
+    // loses it here and one who put it on keeps it, as on the pin.
+    appearance.attachments = attachment_rows(&job.attachments);
     let data = AvatarData::from_appearance(&appearance).map_err(|_| SaveError::Record)?;
     let mut fields = service_fields("setavatar");
     fields.insert("UserID".into(), Field::Str(job.agent.to_string()));
@@ -127,8 +144,31 @@ async fn save(uri: &str, job: &AppearanceSave) -> Result<(), SaveError> {
     }
 }
 
+/// The presence's worn rows as the appearance record holds them, grouped by
+/// point the way `IAvatarService.ToKeyValuePairs` groups them (258–271 at Pin10)
+/// before it writes one `_ap_<point>` row per point. The order inside a point is
+/// the presence's own — `GetAttachments` (568–580) walks the point keys in order
+/// and each list in insertion order — and the write emits it in that order,
+/// because the service's reader appends (`AvatarAppearance.SetAttachment(point |
+/// 0x80, …)` 411) and so a list's order is the order the avatar wears them in.
+///
+/// The asset is nil on every row the row can carry: `_ap_` holds item ids only,
+/// and the pin's own reader answers the asset back as `UUID.Zero` (411), which
+/// is what [`AppearanceItem`] holds here too.
+fn attachment_rows(rows: &[WornAttachment]) -> BTreeMap<i32, Vec<AppearanceItem>> {
+    let mut points: BTreeMap<i32, Vec<AppearanceItem>> = BTreeMap::new();
+    for row in rows {
+        points.entry(row.point).or_default().push(AppearanceItem {
+            item: row.item,
+            asset: uuid::Uuid::nil(),
+        });
+    }
+    points
+}
+
 /// `GetAvatar` (`AvatarServicesConnector.GetAvatar`) read back as the appearance
-/// record, so the write replaces only the visual parameters and height.
+/// record. The write replaces the visual parameters, the height and the
+/// attachment rows from the job and keeps this row's wearable set and serial.
 async fn stored(endpoint: &str, agent: uuid::Uuid) -> Result<AvatarAppearance, SaveError> {
     let mut fields = service_fields("getavatar");
     fields.insert("UserID".into(), Field::Str(agent.to_string()));
@@ -308,6 +348,15 @@ mod tests {
     const RESULTLESS: u128 = 103;
     const UNREADABLE: u128 = 104;
     const BAD_TYPE: u128 = 105;
+    /// The agent whose stored row carries an attachment the wearer has taken
+    /// off and whose job carries one they have put on (Q571g's first FIX).
+    const WORN: u128 = 106;
+
+    /// One inventory item id of an attachment row, in the `00000000-0000-4000-
+    /// 8000-…` shape `fixtures/avatar/appearance.json`'s write cases use.
+    fn worn_id(n: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(0x5711_0000_0000_4000_8000_0000_0000_0000 | n)
+    }
 
     /// A constructed stored row the stub reads back for the failure-path
     /// tests, in the wire form the pinned C# writes:
@@ -542,6 +591,10 @@ mod tests {
                 height: scenario["job"]["height"]
                     .as_f64()
                     .expect("the job's height") as f32,
+                // Neither recorded scenario wears an attachment, so neither
+                // its stored reply nor its write form carries an `_ap_` row
+                // and the job has none to hand on.
+                attachments: Vec::new(),
             };
             let stub = Stub {
                 stored_reply: Some(
@@ -654,6 +707,89 @@ mod tests {
         }
     }
 
+    /// The presence's worn rows replace the stored row's, which is what the
+    /// pin's write does. `SaveAppearance` hands the service the presence's own
+    /// appearance (`AvatarFactoryModule.cs` 923 at Pin10 `7dbaf74dd6`), and
+    /// `AvatarService.SetAvatar` deletes every appearance row the written
+    /// appearance does not carry
+    /// (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92), because
+    /// `ToAvatarAppearance` reads them additively (its own comment at 100–105
+    /// names the shirt that has been taken off). So the posted form carries the
+    /// job's `_ap_` rows and none of
+    /// the stored row's: the item the wearer put on arrives, and the one they
+    /// took off is left for the service to delete.
+    ///
+    /// The rows themselves are the pinned C#'s: `fixtures/avatar/appearance.json`'s
+    /// "constructed" write case records `ToKeyValuePairs` (`IAvatarService.cs`
+    /// 258–271) writing `_ap_7` as two comma-joined item ids in the presence's
+    /// own order and `_ap_3` alone, and
+    /// `constructed_appearances_write_the_pin8_rows`
+    /// (`crates/ferroan-services/src/avatar/appearance_tests.rs`) holds
+    /// `AvatarData::from_appearance` and the service's own stored row to those
+    /// bytes. An `_ap_` name needs no `XmlConvert.EncodeLocalName` escape — an
+    /// underscore and digits are already legal — so the stub serves the key as
+    /// the pinned handler writes it.
+    #[tokio::test]
+    async fn a_save_writes_the_presence_s_attachment_rows_over_the_stored_ones() {
+        let taken_off = worn_id(0xa1);
+        let worn = [worn_id(7), worn_id(8)];
+        let stored = STORED_XML.replace(
+            "</result></ServerResponse>",
+            &format!("<_ap_5>{taken_off}</_ap_5></result></ServerResponse>"),
+        );
+        let job = AppearanceSave {
+            agent: uuid::Uuid::from_u128(WORN),
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+            // Two rows at one point, in the presence's own order, as
+            // `GetAttachments` (568–580) hands them and `ToKeyValuePairs`
+            // writes them.
+            attachments: worn
+                .iter()
+                .map(|item| WornAttachment {
+                    point: 7,
+                    item: *item,
+                })
+                .collect(),
+        };
+        let stub = Stub {
+            stored_reply: Some(stored),
+            ..Default::default()
+        };
+        let (uri, stub, task) = spawn_stub(stub).await;
+        save(&uri, &job).await.expect("the write is accepted");
+        task.abort();
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(posts.len(), 1, "one write arrives");
+        let field = |name: &str| {
+            posts[0]
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            field("_ap_7").as_deref(),
+            Some(format!("{},{}", worn[0], worn[1]).as_str()),
+            "the presence's two rows at one point travel in its own order"
+        );
+        assert_eq!(
+            field("_ap_5"),
+            None,
+            "the row the wearer took off is not written back, so the service's \
+             delete-every-row write removes it"
+        );
+        assert_eq!(
+            field("Wearable 0:0").as_deref(),
+            Some("66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73"),
+            "the overwrite reaches the attachment rows and not the stored wearable set"
+        );
+    }
+
     /// A refused write (the `Failure` form) and a write reply with no `result`
     /// field are both `Refused`: the connector returns false in either case
     /// (AvatarServicesConnector.cs 168..177) and the worker logs it. The
@@ -672,6 +808,7 @@ mod tests {
             agent: uuid::Uuid::from_u128(agent),
             visual_params: vec![9, 8, 7],
             height: 1.95,
+            attachments: Vec::new(),
         };
         assert!(matches!(
             save(&uri, &job(REFUSED)).await,
@@ -702,6 +839,7 @@ mod tests {
                 agent: uuid::Uuid::from_u128(BAD_TYPE),
                 visual_params: vec![9, 8, 7],
                 height: 1.95,
+                attachments: Vec::new(),
             };
             let stub = Stub {
                 stored_reply: Some(reply),
@@ -739,6 +877,7 @@ mod tests {
             agent: uuid::Uuid::from_u128(agent),
             visual_params: vec![9, 8, 7],
             height: 1.95,
+            attachments: Vec::new(),
         };
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(job(UNREADABLE)).await.unwrap();
