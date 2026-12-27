@@ -1124,14 +1124,17 @@ pub(crate) fn run_snapshot_script(
 /// number; a post past it is dropped and reported as `script.url-events`.
 pub(crate) const URL_EVENTS: u64 = 64;
 
-/// The region's URL module as the engine's four URL calls reach it
-/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
-/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
-/// 4397-4428). The pin's calls are inline: every entry runs on the script
-/// thread inside one call, and the module's `http_request` post rides the
-/// engine's event queue, not the service lane (P4.21 is not a dependency).
-/// A missing module is a missing bridge — the calls answer the pin's
-/// no-module returns without reaching the host.
+/// The region's URL module as the engine's URL calls reach it: the four of
+/// P4.F3.9 (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+/// `llReleaseURL` — `LSLSystemAPI.cs` 15393-15422, the inline shims of
+/// `SyscallShim.cs` 4397-4428) and the three of P4.33b that answer and read a
+/// request (`llHTTPResponse`, `llGetHTTPHeader`, `llSetContentType` with
+/// `osSetContentType` beside them — 15337-15374 and 12681-12686). The pin's
+/// calls are inline: every entry runs on the script thread inside one call,
+/// and the module's `http_request` post rides the engine's event queue, not
+/// the service lane (P4.21 is not a dependency). A missing module is a
+/// missing bridge — the calls answer the pin's no-module returns without
+/// reaching the host.
 pub trait UrlHost: Send + Sync {
     /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
     /// 286-352): the module draws the key, registers it or denies, and the
@@ -1146,6 +1149,26 @@ pub trait UrlHost: Send + Sync {
     /// for the call. A bound refusal is the module's own no-op with its
     /// readout, not an error.
     fn release(&self, url: &str);
+    /// `llHTTPResponse` (Q844b): the module stores the answer against the
+    /// request (`UrlModule.HttpResponse`, `UrlModule.cs` 393-434) — the code,
+    /// the body under the stored content type's wrapping rule, and the
+    /// `responseSent` flag a second call reads to refuse itself. The pin's
+    /// body is void and so is this: a request the map does not hold, and one
+    /// whose body is past the module's bound, both leave the script with
+    /// nothing to see and the module's own readout with the refusal.
+    fn respond(&self, request: Uuid, status: i32, body: &str);
+    /// `llGetHTTPHeader` (Q844b): one header of the request under the name's
+    /// lowercase form (`UrlModule.GetHttpHeader`, `UrlModule.cs` 436-451).
+    /// The empty text is both the pin's miss and its `?? string.Empty`, and a
+    /// name past the module's bound answers it too.
+    fn header(&self, request: Uuid, name: &str) -> String;
+    /// `llSetContentType` and `osSetContentType` (Q844b): the mime string the
+    /// module stores against the request (`UrlModule.HttpContentType`,
+    /// `UrlModule.cs` 378-391). The call carries no mapping of its own — the
+    /// constant table and the HTML override are the callers' — and a type past
+    /// the module's bound leaves nothing stored, as a request the map does not
+    /// hold does.
+    fn content_type(&self, request: Uuid, type_name: &str);
 }
 
 /// One request's answer: the key the call returns, and the status word and
