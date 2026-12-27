@@ -32,18 +32,25 @@
 // `IniConfigSource`, so the shipped `osslDefaultEnable.ini` is not loaded here
 // and a section that sets no `[OSSL]` key gets the gate's own default:
 // `AllowOSFunctions` true and `OSFunctionThreatLevel` VeryLow (`OsslGate.cs`
-// 93-108), which makes every one of the seven a threat-level refusal — the
-// cheapest of the seven are Moderate and the dearest High. Fourteen sections
-// run that stance, each call with an attachment present and absent, because a
-// gate refusal throws (`OsslGate.Check` 121-128 wraps `Test`'s reason in a
-// `VMException`) and the script stops, so a state test placed ahead of the
-// check would say `done` in the absent half and damage the object in the worn
-// half where the pin kills it either way. The other two stances carry the two
-// texts the shipped ini produces for these names: an estate-token line, which
-// refuses with the bare reason because the test scene's estate owner is a random
-// UUID no agent holds (`Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs`
-// 157-158), and a `false` line, which is `functionControl == 0` and answers
-// "disabled in region configuration" (`OsslGate.cs` 213).
+// 93-108). Fourteen sections run the stance a shipped region reads instead —
+// `OsslShippedStance` below, the file's own keys, which `RegionServer.ini.example`
+// 1379 includes — because that is the configuration a shipped region runs, and it
+// answers these seven with two texts and not with the default's threat level:
+// six estate-token refusals and one `false` line's "disabled in region
+// configuration" (`OsslGate.cs` 213). Each of the fourteen carries an attachment
+// present and absent, because a gate refusal throws (`OsslGate.Check` 121-128
+// wraps `Test`'s reason in a `VMException`) and the script stops, so a state test
+// placed ahead of the check would say `done` in the absent half and damage the
+// object in the worn half where the pin kills it either way. The other two
+// sections carry one key each, which ties each text to the line that produced it
+// rather than to ten at once: an estate-token line, refused because the test
+// scene's estate owner is a random UUID no agent holds
+// (`Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs` 157-158), and a `false`
+// line, which is `functionControl == 0`. The threat level's text is the one no
+// shipped section reaches, the file giving every one of the seven an `Allow_`
+// line the gate answers on and never tests the level for;
+// `fixtures/ossl-gate/cases.txt` carries that branch from the same pin under a
+// placeholder name.
 //
 // The ten allowed sections then run the behaviour with `Allow_<fn> = true`,
 // which is `AllowedControlFlags.ALL` and short-circuits both tests. They are
@@ -205,12 +212,53 @@ internal static partial class Program
     /// <summary>The `[OSSL]` key that lets one call through the gate.</summary>
     private static string OsslAllow(string function) => "Allow_" + function + " = true";
 
+    /// <summary>
+    /// The `[OSSL]` stance a shipped region reads, which the fourteen
+    /// `shipped-*` sections carry and an empty section does not.
+    /// `RegionServer.ini.example` 1379 includes
+    /// `config-include/osslDefaultEnable.ini`, so a shipped region reads those
+    /// keys and a region with no `[OSSL]` section reads the gate's defaults
+    /// instead, and for these seven calls the two differ: the shipped file sets
+    /// `Allow_osForceDetachFromAvatar = false` at 210, which the gate answers
+    /// with "disabled in region configuration" rather than with the threat level
+    /// the default stance produces, and it gives the other six the estate form
+    /// instead of nothing, which the gate answers on the tokens and not on the
+    /// level. The `${OSSL|osslParcelO}` prefix the six carry is a Nini variable
+    /// the gate never expands — it reads the raw value and splits it on commas
+    /// (OsslGate.cs 138-205) — so what the shipped line means is the estate form,
+    /// and that is what a shipped case writes, as Q541's does at
+    /// ForcedLink.cs 444-448. The three keys the gate honours for every function
+    /// (11, 23 and 33) are written beside them so the recorded stance is the
+    /// file's and not the gate's default; `AllowMODFunctions` and
+    /// `AllowLightShareFunctions` (16 and 20) are not, because no `os*` call
+    /// reads them.
+    /// </summary>
+    private static string[] OsslShippedStance =>
+    [
+        "AllowOSFunctions = true",
+        "PermissionErrorToOwner = false",
+        "OSFunctionThreatLevel = VeryLow",
+        // osslDefaultEnable.ini 131, 132, 140, 156, 160, 161 and 210, in the
+        // file's own order.
+        "Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER",
+        "Allow_osForceDetachFromAvatar = false",
+    ];
+
     private static IEnumerable<OsslSection> OsslSections()
     {
         // The shipped stance, every call with an attachment absent and with one
         // present. The worn half wears silently and without an inventory item,
         // so what differs between the two halves is the module's `IsAttachment`
-        // and nothing else.
+        // and nothing else. Both halves carry `OsslShippedStance` and not an empty
+        // section: an empty section leaves the gate on its own defaults, which is
+        // a configuration no shipped region runs and which answers
+        // `osForceDetachFromAvatar` with the threat level rather than with the
+        // disabled text the file's `false` produces.
         foreach ((string name, string script) in new[]
         {
             ("force-attach", OsslForceAttachScript),
@@ -223,14 +271,18 @@ internal static partial class Program
         })
         {
             yield return new OsslSection(
-                "shipped-" + name + "-absent", script, [], UUID.Zero, 0, OsslWear.None, OsslEnd.Stopped);
+                "shipped-" + name + "-absent", script, OsslShippedStance, UUID.Zero, 0, OsslWear.None,
+                OsslEnd.Stopped);
             yield return new OsslSection(
-                "shipped-" + name + "-worn", script, [], UUID.Zero, 0, OsslWear.Temp, OsslEnd.Stopped);
+                "shipped-" + name + "-worn", script, OsslShippedStance, UUID.Zero, 0, OsslWear.Temp,
+                OsslEnd.Stopped);
         }
 
-        // The two other texts the shipped ini produces for these names: an
-        // estate-token line, refused because the test scene's estate owner is a
-        // random UUID, and a `false` line, which is the pin's zero control flags.
+        // The two texts the shipped ini produces for these names on their own,
+        // one key each: an estate-token line, refused because the test scene's
+        // estate owner is a random UUID, and a `false` line, which is the pin's
+        // zero control flags. `OsslShippedStance` carries both among its ten, and these
+        // two keep each text tied to the one key that produces it.
         yield return new OsslSection(
             "stance-estate-token", OsslForceAttachScript,
             ["Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER"],

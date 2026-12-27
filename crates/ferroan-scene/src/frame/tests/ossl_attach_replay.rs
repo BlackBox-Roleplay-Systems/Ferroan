@@ -227,8 +227,9 @@ struct OaSection {
     name: String,
     engine: String,
     /// The section's `[OSSL]` keys as `Name Value`, in the order the rig set
-    /// them. Empty is the shipped stance, which the recording writes as
-    /// `ossl (shipped)`.
+    /// them. A section the rig left with no keys records `ossl (shipped)` and
+    /// parses to an empty list; no section does now, because the fourteen
+    /// `shipped-*` ones carry the shipped file's own stance.
     ossl: Vec<String>,
     script: String,
     part: Uuid,
@@ -678,8 +679,11 @@ type OaSays = Arc<Mutex<Vec<(i32, Vec<u8>)>>>;
 type OaKilled = Arc<Mutex<Option<String>>>;
 
 /// The region ini one section's `ossl` lines build, so the gate Ferroan runs is
-/// the gate the pin ran and the two cannot drift. An empty list is the shipped
-/// stance, which is what a config with no `[OSSL]` key reads.
+/// the gate the pin ran and the two cannot drift. An empty list writes no
+/// `[OSSL]` section at all, which is what a config with no `[OSSL]` key reads:
+/// the gate's own defaults. The shipped sections do not run those — they carry
+/// the ten lines `osslDefaultEnable.ini` gives, so both sides read the shipped
+/// file's stance and not the gate's fallback for it.
 fn oa_ini(ossl: &[String]) -> String {
     let mut out = String::from("[Startup]\nphysics = Jolt\n");
     if ossl.is_empty() {
@@ -1533,9 +1537,19 @@ fn oa_drive(recording: &OaRecording, section: &OaSection, index: usize, failed: 
 }
 
 /// The sixteen sections that run the shipped stance and the two other stances
-/// the shipped ini produces. Every one of them is a gate refusal: the script
-/// stops at its first `os*` call, the shout names the call, the threat level and
-/// the reason, and the object is left exactly as the rig wore it.
+/// the shipped ini produces on one key each. Every one of them is a gate
+/// refusal: the script stops at its first `os*` call, the shout names the call
+/// and the reason, and the object is left exactly as the rig wore it.
+///
+/// The fourteen shipped sections run the shipped file's stance and not the
+/// gate's defaults, and the two are a different configuration that answers a
+/// different text. `osslDefaultEnable.ini` gives `osForceDetachFromAvatar` a
+/// `false` at 210, which the gate answers with "disabled in region
+/// configuration", and gives the other six the estate form, which the gate
+/// answers on the tokens and never on the threat level; a section with no
+/// `[OSSL]` key reaches the threat-level branch instead, which is a region no
+/// shipped server runs. This replay feeds Ferroan the same ten lines, so both
+/// sides refuse on the tokens and the stance cannot drift between them.
 #[test]
 fn ossl_attach_shipped_stance_refuses_every_call() {
     let (recording, _seen) = oa_recording();
@@ -1543,10 +1557,30 @@ fn ossl_attach_shipped_stance_refuses_every_call() {
     for (index, entry) in OA_SECTIONS.iter().enumerate().take(OA_GATE_SECTIONS) {
         let name = *entry;
         let section = recording.section(name);
-        assert!(
-            section.ossl.is_empty() || name.starts_with("stance-"),
-            "the {name} section is neither the shipped stance nor one of the two stances"
-        );
+        if name.starts_with("stance-") {
+            assert_eq!(
+                section.ossl.len(),
+                1,
+                "the {name} section carries {} `[OSSL]` lines, and one key each is what ties it to the one text it records",
+                section.ossl.len()
+            );
+        } else {
+            // The two lines that tell the shipped file apart from the gate's
+            // defaults: the `false` at 210 and the estate form at 156. Without
+            // both this battery is the old one, refusing on the threat level a
+            // region with no `[OSSL]` section reads.
+            assert!(
+                section
+                    .ossl
+                    .iter()
+                    .any(|line| line == "Allow_osForceDetachFromAvatar = false")
+                    && section.ossl.iter().any(|line| {
+                        line == "Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER"
+                    }),
+                "the {name} section carries {} `[OSSL]` line(s) and neither of the two that make the shipped file's stance",
+                section.ossl.len()
+            );
+        }
         assert!(
             oa_undriven(name).is_none(),
             "the {name} section is a gate refusal and this replay does not drive it: {}",
