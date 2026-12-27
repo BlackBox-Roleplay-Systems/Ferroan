@@ -61,6 +61,24 @@ pub(crate) const MESSAGE_BYTES: usize = 1023;
 /// (`fixtures/script-oracle/instant-message.txt`'s `im dialog` line).
 pub(crate) const DIALOG_MESSAGE_FROM_OBJECT: u8 = 19;
 
+/// `InstantMessageDialog.MessageFromAgent`: the dialog byte an agent's own
+/// message carries (Q636). Two pinned writes name it and agree on the number.
+/// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207 at Pin10
+/// `7dbaf74dd6`) passes the literal `0` in the constructor's dialog
+/// parameter, and `BotManager.SendInstantMessageForBot` (`BotManager.cs`
+/// 1449–1467) passes `(byte)InstantMessageDialog.MessageFromAgent` at 1459.
+/// The enum lives in OpenMetaverse, which the pin's source tree does not
+/// carry, so the number is read from the package the project builds against
+/// instead: `UtopiaSkye.OpenMetaverse` 1.2.9, the `PackageReference` the npc
+/// oracle's project file carries and which resolves `InstantMessageDialog`
+/// when it compiles the pinned `BotManager.cs`. That build puts
+/// `MessageFromAgent` at 0 and `MessageFromObject` at 19, the second agreeing
+/// with the byte the script oracle recorded, so the two pin writes are the
+/// same dialog and not a divergence between them. The fixture
+/// `fixtures/npc/bot-actions.txt` records the byte the pinned file's own cast
+/// wrote, which is the witness this constant is checked against.
+pub(crate) const DIALOG_MESSAGE_FROM_AGENT: u8 = 0;
+
 /// Phlox `CapInstantMessage` (`LSLSystemAPI.cs` 1723): `CapUtf8Bytes` with
 /// [`MESSAGE_BYTES`]. A character the cut would split is dropped whole, so the
 /// message stays valid text: the bytes are counted, the cut backs off every
@@ -71,6 +89,13 @@ pub(crate) const DIALOG_MESSAGE_FROM_OBJECT: u8 = 19;
 /// The cut reports a truncate on `script.instant-message-bytes` with the
 /// message's own byte count, as the object-say cut reports `script.chat-bytes`;
 /// the pin cuts silently.
+///
+/// Q636's bot instant-message door runs the same cut under the same route:
+/// `BotManager.SendInstantMessageForBot` (`BotManager.cs` 1449–1467 at Pin10)
+/// hands `InstantMessageModule.OnInstantMessage` (141–190) the message it was
+/// given and the pinned module bounds nothing, so the only cut either path
+/// runs is this one, and a readout that named two routes for one bound would
+/// say less than this one does.
 pub(crate) fn cap_message(message: &str) -> &str {
     let bytes = message.as_bytes();
     if bytes.len() <= MESSAGE_BYTES {

@@ -599,6 +599,13 @@ mod scene_stand_pose;
 mod scene_animation;
 mod scene_bot_nav;
 mod scene_camera_getters;
+// Q636's own module, and not a Q795c move: the five `BotManager` doors of
+// P5.47 and the two bodies they add, the bot's instant message and the bot's
+// touch. New methods of this row land there and not in this file, which is busy;
+// the declaration, the five `Request` variants, the five dispatch arms and the
+// five doors below are the only edits it carries, the shape Q474's and Q480a's
+// rows set.
+mod scene_bot_actions;
 // Q480c's follow-cam row: the two scene calls, the parameter walk with the
 // pin's code-9 mix-up kept and the one-viewer send. New methods of this row
 // land in `scene_camera_params.rs` and not in this file; the declaration and
@@ -2863,6 +2870,21 @@ pub(crate) enum Request {
     BanLinesRead {
         reply: oneshot::Sender<BanLines>,
     },
+    /// `BotManager.BotChat` (`BotManager.cs` 1411–1447, Q636): the gate, then
+    /// the switch over the chat type, whose three cases call the module's
+    /// `Whisper`, `Say` or `Shout` — the body Q630's chat doors run — and whose
+    /// absence of a `default` leaves every other type doing nothing. The answer
+    /// is [`crate::npc::BotChatVerdict`]. The text is already cut to
+    /// `region.npc-chat-bytes` by the door, which refuses a longer line on the
+    /// caller's thread and never posts.
+    BotChat {
+        bot: Uuid,
+        channel: i32,
+        kind: crate::npc::NpcChatKind,
+        text: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::BotChatVerdict>,
+    },
     /// The outfit names saved under one owner from the session's reverse map
     /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
     BotOutfits {
@@ -2876,6 +2898,18 @@ pub(crate) enum Request {
     BotState {
         bot: Uuid,
         reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
+    },
+    /// `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493, Q636): the gate,
+    /// then `NPCModule.Touch` (383–392) with no scene lookup, then
+    /// `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194). The answer is
+    /// [`crate::npc::NpcTouchVerdict`], which carries the grab the avatar raises
+    /// as a value: Ferroan holds no event fan-out, and the touch post behind
+    /// `ProcessObjectGrab` is P4.20a's and not this row's.
+    BotTouchObject {
+        bot: Uuid,
+        object: Uuid,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::NpcTouchVerdict>,
     },
     /// Every `(root, value)` pair the `llSetBuoyancy` handler (Q466a)
     /// forwarded to the worker's buoyancy seam, in call order. Test-only,
@@ -4220,6 +4254,19 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<Seat>>,
     },
+    /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207, Q636) behind
+    /// `BotManager`'s gate: the bot's own instant message, built with the bot's
+    /// name and the bot's position and handed to the region's transfer module
+    /// through the door the frame installs. The answer is
+    /// [`crate::npc::NpcInstantMessageVerdict`]. The text is already cut to
+    /// `script.instant-message-bytes` by the door, on the caller's thread.
+    SendInstantMessageForBot {
+        bot: Uuid,
+        target: Uuid,
+        text: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::NpcInstantMessageVerdict>,
+    },
     /// `sendRegionHandshakeToAll` (205-208), the terrain write's fan-out:
     /// `SendRegionHandshake` to every open client. The reply counts the clients
     /// the packet was offered to.
@@ -4430,6 +4477,15 @@ pub(crate) enum Request {
         hostname: String,
         reply: oneshot::Sender<()>,
     },
+    /// `BotManager.SitBotOnObject` (`BotManager.cs` 1470–1477, Q636): the gate
+    /// and Q629's sit body. The answer is whether the door ran, as Q634's and
+    /// Q635's are.
+    SitBotOnObject {
+        bot: Uuid,
+        part: Uuid,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the
     /// `[Sounds] Module` gate, the `SoundModule` values the frame does not
     /// own. [`crate::sound::DEFAULT_MAX_DISTANCE`], 0 and `true` until the
@@ -4445,6 +4501,14 @@ pub(crate) enum Request {
     Stall {
         duration: Duration,
         reply: oneshot::Sender<()>,
+    },
+    /// `BotManager.StandBotUp` (`BotManager.cs` 1479–1486, Q636): the gate and
+    /// Q629's stand body. The answer is whether the door ran, for the reason
+    /// [`Request::SitBotOnObject`] names.
+    StandBotUp {
+        bot: Uuid,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
     },
     /// `BotManager.StartFollowingAvatar` (`BotManager.cs` 1082–1105, Q634):
     /// the gate, the target's seat, `StopAllMovement`, the follow option read
@@ -8978,6 +9042,146 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `BotManager.BotChat` (`BotManager.cs` 1411–1447, Q636): the bot's chat
+    /// door. The gate at 1414–1417 first, then the switch at 1419, and its three
+    /// cases (1421–1429) run Q630's chat body with the same channel and the same
+    /// text — the row's "chat matches P5.43 for the same text" — so the line, the
+    /// name and the position are one path and not a second one.
+    ///
+    /// The bound is charged here, on the caller's thread, before the text is
+    /// copied, as [`Self::npc_chat`] charges it: `region.npc-chat-bytes` under
+    /// [`crate::npc::CHAT_ROUTE`], and a line past it answers
+    /// [`crate::npc::BotChatVerdict::PastBound`] without the frame thread
+    /// running. That refusal happens before the gate is read, so it carries
+    /// neither the gate's verdict nor the module's, as Q630's does not either.
+    pub fn bot_chat(
+        &self,
+        bot: Uuid,
+        channel: i32,
+        kind: crate::npc::NpcChatKind,
+        text: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::BotChatVerdict>, TerrainError> {
+        if !crate::npc::chat_within_bound(text, crate::npc::CHAT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::BotChatVerdict::PastBound);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::BotChat {
+            bot,
+            channel,
+            kind,
+            text: text.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207) behind
+    /// `BotManager`'s gate (Q636): the bot's instant message, built with the
+    /// bot's name and the bot's position, as the row's "an IM uses the bot's
+    /// name and position" says, and handed to the door the region installed for
+    /// the transfer module.
+    ///
+    /// The text is cut here, on the caller's thread, by
+    /// [`cap_message`] — the object path's `script.instant-message-bytes` cut on
+    /// a character border, under the route its entry names — so the copy into
+    /// the frame's request already carries what will be sent and the bound's
+    /// readout precedes the frame.
+    ///
+    /// The target is not checked and is not required to be in the region: the
+    /// avatar raises the message to whoever the caller named and
+    /// `InstantMessageModule.OnInstantMessage` (`InstantMessageModule.cs`
+    /// 141–190) switches on the dialog and says nothing about the recipient, so
+    /// an IM to an absent agent is built and sent the same way. What the transfer
+    /// module does with it is that module's and not this row's.
+    pub fn send_instant_message_for_bot(
+        &self,
+        bot: Uuid,
+        target: Uuid,
+        text: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::NpcInstantMessageVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SendInstantMessageForBot {
+            bot,
+            target,
+            text: cap_message(text).to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.SitBotOnObject` (`BotManager.cs` 1470–1477, Q636): the bot's
+    /// sit door. The gate first, then Q629's [`Self::npc_sit`] body at 1476, so
+    /// the seat is the same seat.
+    ///
+    /// The answer is whether the door ran and is false for a bot the gate
+    /// refuses; it is not the module's `bool`, because the pin's method answers
+    /// void and throws [`Self::npc_sit`]'s answer away at 1476 — a bot with no
+    /// presence answers `true` here exactly as it does at the pin. The module's
+    /// own answer stays observable through [`Self::npc_sit`].
+    pub fn sit_bot_on_object(
+        &self,
+        bot: Uuid,
+        part: Uuid,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SitBotOnObject {
+            bot,
+            part,
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.StandBotUp` (`BotManager.cs` 1479–1486, Q636): the bot's
+    /// stand door. The gate first, then Q629's [`Self::npc_stand`] body at 1485,
+    /// so the stand is the same stand.
+    ///
+    /// The answer is whether the door ran, for the reason
+    /// [`Self::sit_bot_on_object`] names. A bot that is not seated stands up
+    /// anyway: `ScenePresence.StandUp` clears the sit state it finds and raises
+    /// no complaint when there is none.
+    pub fn stand_bot_up(&self, bot: Uuid, owner: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StandBotUp { bot, owner, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493) over
+    /// `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194, Q636): the bot's touch door.
+    /// The gate first — `NPCModule.Touch` (383–392) reads its dictionary and no
+    /// scene, so a touch names a part and never a region — and then the part's
+    /// touchability and the grab.
+    ///
+    /// The answer raises [`crate::npc::NpcTouch`] as a value and does not post:
+    /// Ferroan holds no event fan-out, and at the pin the avatar's three grab
+    /// events are the scene's own handlers, subscribed at `Scene.cs`
+    /// 3650–3652. Delivering the grab is the caller's step, and the touch post
+    /// that follows it at the pin is P4.20a's (Q837), which this row adds no
+    /// second path beside.
+    pub fn bot_touch_object(
+        &self,
+        bot: Uuid,
+        object: Uuid,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::NpcTouchVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotTouchObject {
+            bot,
+            object,
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Seat a neighbour view child at `pose` before `CreateAgent` returns.
     /// The child flag is set and the physics actor is not. `SendInitialData`
     /// is not suppressed.
@@ -10994,6 +11198,19 @@ fn answer(
         Request::BanLinesRead { reply } => {
             let _ = reply.send(scene.ban_lines.clone());
         }
+        Request::BotChat {
+            bot,
+            channel,
+            kind,
+            text,
+            owner,
+            reply,
+        } => {
+            // `BotManager.BotChat` (`BotManager.cs` 1411–1447) (Q636), over the
+            // Q630 chat body.
+            let answer = scene.bot_chat(bot, channel, kind, &text, owner);
+            let _ = reply.send(answer);
+        }
         Request::BotOutfits { owner, reply } => {
             // The reverse map's names for one owner (Q631), sorted.
             let answer = scene.bot_outfit_names(owner);
@@ -11002,6 +11219,17 @@ fn answer(
         Request::BotState { bot, reply } => {
             // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
             let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BotTouchObject {
+            bot,
+            object,
+            owner,
+            reply,
+        } => {
+            // `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493) over
+            // `NPCAvatar.Touch` (168–194) (Q636).
+            let answer = scene.bot_touch_object(bot, object, owner);
             let _ = reply.send(answer);
         }
         #[cfg(test)]
@@ -12593,6 +12821,19 @@ fn answer(
             });
             let _ = reply.send(seat);
         }
+        Request::SendInstantMessageForBot {
+            bot,
+            target,
+            text,
+            owner,
+            reply,
+        } => {
+            // `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207) (Q636), built
+            // with the bot's name and the bot's position and handed to the
+            // region's transfer-module door.
+            let answer = scene.send_instant_message_for_bot(bot, target, &text, owner);
+            let _ = reply.send(answer);
+        }
         Request::SendRegionHandshake { terrain, reply } => {
             let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
         }
@@ -12756,6 +12997,17 @@ fn answer(
             scene.external_hostname = hostname;
             let _ = reply.send(());
         }
+        Request::SitBotOnObject {
+            bot,
+            part,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SitBotOnObject` (`BotManager.cs` 1470–1477) (Q636),
+            // over the Q629 sit body.
+            let answer = scene.sit_bot_on_object(bot, part, owner);
+            let _ = reply.send(answer);
+        }
         Request::Sound {
             max_distance,
             region_handle,
@@ -12771,6 +13023,12 @@ fn answer(
         Request::Stall { duration, reply } => {
             std::thread::sleep(duration.min(Duration::from_secs(2)));
             let _ = reply.send(());
+        }
+        Request::StandBotUp { bot, owner, reply } => {
+            // `BotManager.StandBotUp` (`BotManager.cs` 1479–1486) (Q636), over
+            // the Q629 stand body.
+            let answer = scene.stand_bot_up(bot, owner);
+            let _ = reply.send(answer);
         }
         Request::StartFollowingAvatar {
             bot,
@@ -24719,6 +24977,19 @@ impl Scene {
     /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
     /// pin sends on a write that stores nothing and why this row does not
     /// reproduce it.
+    ///
+    /// The `changed` half (Q848) rides the same effect. Every rule above reaches
+    /// the pin's `UpdateTextureEntry`, which accumulates the flags the write
+    /// changed and fires them as one event (`SceneObjectPart.cs` 5295–5384):
+    /// `llSetColor` and `llSetLinkColor` through `SetFaceColorAlpha`'s two
+    /// branches (`SceneObjectPart.cs` 3993 and 4022), `llSetAlpha` and
+    /// `llSetLinkAlpha` through their own `UpdateTextureEntry` calls
+    /// (`LSLSystemAPI.cs` 7279 and 7297), and the texture-id, repeat, offset and
+    /// rotation rules through the pin's `SetTexture` (`LSLSystemAPI.cs` 7249),
+    /// which fires only when its own compare said something changed. So a colour
+    /// write raises COLOR, a texture write raises TEXTURE, and a write that
+    /// changes both raises one event carrying both. A rule that stored nothing
+    /// raises nothing, as `UpdateTextureEntry`'s clean-entry return does.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
@@ -24751,6 +25022,11 @@ impl Scene {
                 bytes: entry.to_bytes(),
             },
         );
+        if effect.changed != 0 {
+            // The pin fires inside `UpdateTextureEntry`, ahead of the update it
+            // schedules and of `SetColor`'s own send.
+            self.post_part_changed(local_id, effect.changed);
+        }
         if effect.full {
             self.offer_appearance(local_id, effect.anim);
         }
@@ -33742,6 +34018,14 @@ impl Scene {
     /// Click action does not schedule a full update. Material sends physics
     /// properties to the editing client. An extra-params edit uses
     /// `ScheduleFullAnimUpdate`. A child shape edit restarts the root rez clock.
+    ///
+    /// A viewer's own edit raises `changed` as a script's does (Q848), because
+    /// the pin raises it from the part's setter and not from the caller: a
+    /// texture entry through `UpdateTextureEntry`, a shape block through
+    /// `UpdateShape`'s unconditional `Changed.SHAPE`. The mask arrives on the
+    /// effect and the guard below reads it, so the three kinds whose setter
+    /// triggers nothing — extra params, click action, the legacy material
+    /// property — post nothing without a match of their own.
     fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
         for edit in edits {
             let local_id = match edit {
@@ -33755,6 +34039,9 @@ impl Scene {
                 continue;
             }
             let effect = self.objects.apply_appearance(local_id, edit);
+            if effect.changed != 0 {
+                self.post_part_changed(local_id, effect.changed);
+            }
             if effect.full {
                 self.offer_appearance(local_id, effect.anim);
             }
@@ -33769,10 +34056,18 @@ impl Scene {
     /// `CanInteractWithPrimMedia` read, [`StoredScene::apply_media`]'s write,
     /// and — on success only, as the pin's schedules run — the viewer offer:
     /// a plain full update for the update and the navigate
-    /// (`ScheduleFullUpdate`, 443 and 535), and the
+    /// (`ScheduleFullUpdate`, 444 and 529), and the
     /// `ScheduleFullAnimUpdate` decision (3416–3435) for the script set. A
     /// write that threw after its first change keeps what it wrote and gets
     /// no offer, exactly as the pin's exception skips its schedule.
+    ///
+    /// The same success gate carries Q848's `changed` post. The pin fires
+    /// `Changed.MEDIA` right after each of those schedules — 446 for the entry
+    /// update and 531 for the navigate, and 200 inside `SetMediaEntry` itself —
+    /// so all three arms of this write raise it and a write the gates refused
+    /// raises nothing. Parcel media has no part, so
+    /// `scene_parcel_media_command_list` has nothing to post and the flag stays
+    /// on the prim path.
     fn object_media_write(
         &self,
         agent: Uuid,
@@ -33854,6 +34149,7 @@ impl Scene {
             return Err(crate::media_write::MediaError::NoPart);
         };
         if run.outcome.is_ok() && run.wrote {
+            self.post_part_changed(local_id, crate::changed::CHANGED_MEDIA);
             self.offer_appearance(local_id, if is_set_entry { anim } else { false });
         }
         run.outcome
@@ -37422,6 +37718,7 @@ mod tests {
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
+    mod bot_actions_replay;
     mod bot_create_remove_identity_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
@@ -37430,6 +37727,7 @@ mod tests {
     mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
+    mod changed_flags;
     mod changed_replay;
     mod character;
     mod collision_sound_behaviors;
@@ -88107,7 +88405,7 @@ mod tests {
     }
 
     /// Q609's viewer half: a successful update offers every open viewer the
-    /// full update — the pin's `ScheduleFullUpdate` (443) — and the texture
+    /// full update — the pin's `ScheduleFullUpdate` (444) — and the texture
     /// in that offer is the stored one, byte for byte. This is the row's
     /// "the face flag and the texture update match a capture": the capture is
     /// the offered block, and the flag is read from it rather than from the
