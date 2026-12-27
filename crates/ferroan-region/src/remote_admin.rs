@@ -196,6 +196,28 @@ const ADMIN_LOAD_XML: &str = "admin_load_xml";
 /// `XmlRpcSaveXMLMethod` (1883–1932), registered as `admin_save_xml` (152).
 /// P5.77a (Q734).
 const ADMIN_SAVE_XML: &str = "admin_save_xml";
+/// `XmlRpcAccessListClear` (1977–1997), registered as `admin_acl_clear` (157).
+/// P5.77b (Q698).
+const ADMIN_ACL_CLEAR: &str = "admin_acl_clear";
+/// `XmlRpcAccessListAdd` (1999–2046), registered as `admin_acl_add` (158).
+/// P5.77b (Q698).
+const ADMIN_ACL_ADD: &str = "admin_acl_add";
+/// `XmlRpcAccessListRemove` (2048–2096), registered as `admin_acl_remove` (159).
+/// P5.77b (Q698).
+const ADMIN_ACL_REMOVE: &str = "admin_acl_remove";
+/// `XmlRpcAccessListList` (2098–2127), registered as `admin_acl_list` (160).
+/// P5.77b (Q698).
+const ADMIN_ACL_LIST: &str = "admin_acl_list";
+/// `XmlRpcEstateReload` (2129–2143), registered as `admin_estate_reload` (161).
+/// P5.77b (Q698).
+const ADMIN_ESTATE_RELOAD: &str = "admin_estate_reload";
+/// `XmlRpcRefreshSearch` (2310–2334), registered as `admin_refresh_search`
+/// (164). P5.77b (Q698) registers it with the answer this build gives; the
+/// search module itself is Phase 6.
+const ADMIN_REFRESH_SEARCH: &str = "admin_refresh_search";
+/// `XmlRpcRefreshMap` (2336–2363), registered as `admin_refresh_map` (165).
+/// P5.77b (Q698).
+const ADMIN_REFRESH_MAP: &str = "admin_refresh_map";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -218,6 +240,13 @@ const NULL_REFERENCE: &str = "Object reference not set to an instance of an obje
 /// drift; `docs/found/Q734.md` records the bound as Ferroan's own.
 const MAX_SCENE_XML_BYTES: usize = ferroan_scene::MAX_OAR_OBJECT_XML_BYTES;
 
+/// `IndexOutOfRangeException`'s text on the runtime the oracle builds the pin
+/// with, which `XmlRpcAccessListAdd` 2021 and `XmlRpcAccessListRemove` 2071
+/// throw for a user name `Split()` leaves one word: `parts[1]` on an array of
+/// one. The text is the runtime's and not the pin's, so it moves with the pin's
+/// target framework and `acl.json` carries it rather than this constant being
+/// the only place it is written down.
+const INDEX_OUT_OF_RANGE: &str = "Index was outside the bounds of the array.";
 /// The region the P5.75b and P5.76 method bodies read (Q691, Q693).
 ///
 /// The pin reaches its scene through `m_application.SceneManager`
@@ -461,6 +490,13 @@ pub struct AdminServices {
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
     pub auth: Option<crate::authentication::AuthClient>,
+    /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
+    /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
+    /// asks the scene for its `IMapImageUploadModule` and uploads through it,
+    /// and a scene holding none answers `success` false. `enabled` is that
+    /// module's `m_enabled` (124), and a listener built without services is a
+    /// scene holding none.
+    pub map_image: crate::map_upload::MapImageService,
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -485,7 +521,11 @@ pub const SHIPPED_PASSWORD: &str = "unknown";
 pub const SERVER_ERROR_METHOD: i32 = -32601;
 
 /// The method `RemoteAdminPlugin.cs` 176–177 adds only when `enabled_methods`
-/// is not empty, and P5.77b gives its body.
+/// is not empty. P5.77b gives that registration rule and the logging rule for
+/// the command text, and no body: this build has no console door to run a
+/// command string through, so the name registers under the rule and the
+/// dispatch answers the not-implemented throw, which the catch at 232–239 turns
+/// into `success` false and an `error` beside it.
 pub const CONSOLE_COMMAND_METHOD: &str = "admin_console_command";
 
 /// The method `XmlRpcCreateRegionMethod` (696) answers, whose body P5.75 (Q689)
@@ -995,6 +1035,23 @@ impl RemoteAdmin {
             ADMIN_RESTART => self.restart(members).await,
             ADMIN_LOAD_XML => self.load_xml(members).await,
             ADMIN_SAVE_XML => self.save_xml(members).await,
+            // Q698's seven, the pin's registrations 157–161 and 164–165. The
+            // four access-list bodies read and write the region's live estate
+            // model through the frame's own door and resolve the request's user
+            // names through the account service the region already posts to;
+            // the reload re-reads the store; the two refreshes ask the two
+            // modules the pin asks and answer what a scene holding neither
+            // answers. [`CONSOLE_COMMAND_METHOD`] is not among them: this row
+            // gives its registration rule and its logging rule, and this build
+            // has no console door to run a command string through, which
+            // `entries/remote-admin.md` records.
+            ADMIN_ACL_CLEAR => self.acl_clear(members).await,
+            ADMIN_ACL_ADD => self.acl_add(members).await,
+            ADMIN_ACL_REMOVE => self.acl_remove(members).await,
+            ADMIN_ACL_LIST => self.acl_list(members).await,
+            ADMIN_ESTATE_RELOAD => self.estate_reload(members).await,
+            ADMIN_REFRESH_SEARCH => self.refresh_search(members),
+            ADMIN_REFRESH_MAP => self.refresh_map(members),
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -1921,6 +1978,495 @@ impl RemoteAdmin {
             "UserExists: request complete"
         );
         Ok(data)
+    }
+
+    /// `XmlRpcAccessListClear` (1977–1997), registered as [`ADMIN_ACL_CLEAR`]:
+    /// the region's estate allow list becomes empty.
+    ///
+    /// 1984 sets `success` true **before** the two checks at 1986 and 1989, so
+    /// either throw reaches the catch at 232–239 with the member already written
+    /// and the catch overwrites it false; the two `?` below drop it, which is
+    /// the reply the pin answers either way. 1991 assigns
+    /// `EstateSettings.EstateAccess = new UUID[]{}` — the property's setter, not
+    /// one of `EstateSettings`'s own list methods — and 1993–1994 store the row
+    /// when `RegionInfo.Persistent` is set. A Ferroan region configuration
+    /// carries no such flag, so the store is Q723's admission, which admits
+    /// nothing for a region the store holds no row for; the divergence is the
+    /// one [docs/found/Q723.md](../../../docs/found/Q723.md) already records.
+    ///
+    /// The reply carries `success` and nothing else: this body writes no count
+    /// member, unlike the add's and the remove's.
+    async fn acl_clear(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 1979: the entry line, ahead of the checks.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Clear Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        // 1991, then 1993–1994 through the admission the door runs.
+        self.estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Clear)
+            .await?;
+        // 1996: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Clear Request complete"
+        );
+        Ok(vec![("success".to_owned(), Value::Boolean(true))])
+    }
+
+    /// `XmlRpcAccessListAdd` (1999–2046), registered as [`ADMIN_ACL_ADD`]: the
+    /// request's user names resolved to accounts, then the ids those accounts
+    /// hold appended to the estate allow list.
+    ///
+    /// 2013's `Contains` is the deserializer's key test, so a `<nil/>` member is
+    /// present: the cast at 2017 succeeds on a null and 2019's `.Values` is the
+    /// null reference. Each element is boxed as a string at 2019, and 2021's
+    /// `name.Split()` takes **no argument**, which parts the name at every
+    /// whitespace character and keeps the empty entries — not at the space alone
+    /// and not dropping them. `acl.json` witnesses both halves: a name whose two
+    /// halves a tab joins parts into two names and resolves, while `"First  Last"`
+    /// parts into `First`, an empty last name and `Last`, so the lookup goes out
+    /// with the empty half and misses; `" First"` parts into an empty first name
+    /// and `Last` and misses the same way. A name `Split` leaves one word leaves
+    /// `parts[1]` out of range at 2022. The pin's own mis-parse;
+    /// [docs/found/Q698.md](../../../docs/found/Q698.md) records it.
+    ///
+    /// 2023–2027 skip a null account — a miss and a failed call, the
+    /// connector's catch handing the pin a null there too
+    /// (`UserAccountServicesConnector.cs` 364–400). 2029–2037 copy the live
+    /// list, append the ids it does not hold and count the new ones, so a
+    /// repeated id counts once. None of `EstateSettings`'s rules runs on the
+    /// pin's route: no 500 cap, no zero-id skip and no ban row taken away
+    /// with the entry, the difference from the estate module's allow branch
+    /// and the reason this body reaches [`TerrainFrame::estate_access_edit`] and not
+    /// [`TerrainFrame::estate_access_delta`]. The cap alone this port carries onto
+    /// that door; D-Q698 records it.
+    ///
+    /// 2038–2040 assign the array and store the row **inside** 2013's
+    /// `Contains("users")`, which closes at 2041, so a request that names no
+    /// `users` member writes neither the list nor the store and the door below
+    /// is not run for it. `acl.json` records that on its own terms: "add with
+    /// no users member" carries no estate service call, while "add an empty
+    /// users struct" — present, so the branch runs — and "add a user who is on
+    /// the list already" — which moves nothing — each carry one.
+    ///
+    /// The reply carries `added` and **no `success`** (2043), which is the one
+    /// of the four access-list bodies that answers no `success` at all.
+    async fn acl_add(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2001: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Add Request"
+        );
+        check_region_params(members)?;
+        let (region, frame) = self.region_for(members).map_err(Throw::new)?;
+        let mut added = 0usize;
+        if let Some(users) = find(members, "users") {
+            let rows = match users {
+                Value::Struct(rows) => rows,
+                // 2017 on a `<nil/>`: the cast holds, and 2019's `.Values` is
+                // the null reference.
+                Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                other => {
+                    return Err(Throw::new(cast_fault(
+                        other,
+                        "System.Collections.Hashtable",
+                    )));
+                }
+            };
+            let mut ids = Vec::new();
+            for (_, value) in rows {
+                // 2019: `foreach (string name in users.Values)` boxes each
+                // element, and a `<nil/>` element is the null `Split` throws on.
+                let name = match value {
+                    Value::String(text) => text.clone(),
+                    Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                    other => return Err(Throw::new(cast_fault(other, "System.String"))),
+                };
+                // 2021: `name.Split()`, the whitespace split above — every
+                // whitespace character a part, the empty parts kept.
+                let mut parts = name.split(|c: char| c.is_whitespace());
+                let (Some(first), Some(last)) = (parts.next(), parts.next()) else {
+                    return Err(Throw::new(INDEX_OUT_OF_RANGE.to_owned()));
+                };
+                // 2015 and 2016: the scene's account service, read for every
+                // lookup, so a listener built without services is the null the
+                // first one throws on — and an empty `users` struct with no
+                // service answers `added` 0, as the pin's loop that never runs
+                // does.
+                let Some(services) = self.services.as_ref() else {
+                    return Err(Throw::new(NULL_REFERENCE.to_owned()));
+                };
+                // 2022: a miss and a failed call are both the null account 2023
+                // skips.
+                if let Ok(Some(principal)) = crate::grid::account_principal_by_name(
+                    &services.accounts_uri,
+                    services.scope_id,
+                    first,
+                    last,
+                )
+                .await
+                {
+                    ids.push(principal);
+                    // 2026: the pin's debug line, the name as the request spelled
+                    // it and the region's own name.
+                    tracing::debug!(
+                        target: "ferroan::remote-admin",
+                        "adding \"{name}\" to ACL for \"{}\"",
+                        region.name
+                    );
+                }
+            }
+            // 2029–2037: the live list, the appends and the count.
+            added = self
+                .estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Add(ids))
+                .await?;
+        }
+        // 2043: `responseData["added"] = addedUsers;`, and no `success`.
+        let data = vec![("added".to_owned(), Value::Integer(added as i64))];
+        // 2045: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Add Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcAccessListRemove` (2048–2096), registered as [`ADMIN_ACL_REMOVE`]:
+    /// the request's user names resolved to accounts, then the ids those accounts
+    /// hold taken off the estate allow list.
+    ///
+    /// The shape is [`Self::acl_add`]'s down to the same whitespace `Split` at
+    /// 2071 and the same null-account skip at 2073–2076, and three things differ.
+    /// There is no per-account debug line. 2078–2086 removes through
+    /// `List.Remove`, which takes the **first** occurrence and is silent on a
+    /// miss, so an id the list holds once and the request names twice is removed
+    /// once and counted once, as `acl.json` records. And the reply carries
+    /// `removed` (2092) **and** `success` true (2093), in that order — the
+    /// ordinal sort hides it, and the pin's own member order does not. The
+    /// store guard is the same shape at 2062, closing at 2090 with 2088–2089
+    /// inside it, so a request naming no `users` stores nothing here either.
+    async fn acl_remove(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2050: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Remove Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        let mut removed = 0usize;
+        if let Some(users) = find(members, "users") {
+            let rows = match users {
+                Value::Struct(rows) => rows,
+                Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                other => {
+                    return Err(Throw::new(cast_fault(
+                        other,
+                        "System.Collections.Hashtable",
+                    )));
+                }
+            };
+            let mut ids = Vec::new();
+            for (_, value) in rows {
+                let name = match value {
+                    Value::String(text) => text.clone(),
+                    Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                    other => return Err(Throw::new(cast_fault(other, "System.String"))),
+                };
+                // 2071: `name.Split()`, the whitespace split [`Self::acl_add`]
+                // records.
+                let mut parts = name.split(|c: char| c.is_whitespace());
+                let (Some(first), Some(last)) = (parts.next(), parts.next()) else {
+                    return Err(Throw::new(INDEX_OUT_OF_RANGE.to_owned()));
+                };
+                let Some(services) = self.services.as_ref() else {
+                    return Err(Throw::new(NULL_REFERENCE.to_owned()));
+                };
+                if let Ok(Some(principal)) = crate::grid::account_principal_by_name(
+                    &services.accounts_uri,
+                    services.scope_id,
+                    first,
+                    last,
+                )
+                .await
+                {
+                    ids.push(principal);
+                }
+            }
+            // 2078–2087: the live list, the removals and the count.
+            removed = self
+                .estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Remove(ids))
+                .await?;
+        }
+        // 2092–2093: `removed`, then `success`.
+        let data = vec![
+            ("removed".to_owned(), Value::Integer(removed as i64)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        // 2095: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Remove Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcAccessListList` (2098–2127), registered as [`ADMIN_ACL_LIST`]:
+    /// every id on the estate allow list, each with the account's two names.
+    ///
+    /// 2110 reads the live list and 2113–2121 read one account per id through
+    /// `GetUserAccount(scopeID, user)`, skipping the nulls — which is a miss, a
+    /// failed call the connector's catch answers null, and an id the account
+    /// service holds no account for. The entry is keyed by the id's own text and
+    /// carries `FirstName + " " + LastName` (2119), so an account whose two names
+    /// are both empty still answers a member holding one space.
+    ///
+    /// The reply carries `users` (2123) and `success` true (2124). The pin's
+    /// `Hashtable` enumerates in a per-process hash order, so the members go out
+    /// in ordinal key order as every reply here does.
+    async fn acl_list(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2100: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List List Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        let allowed = self.estate_allowed(frame).await?;
+        let mut users = Vec::new();
+        for id in &allowed {
+            // 2115 and 2116: the scene's scope and its account service, read per
+            // id, so a listener built without services is the null the first
+            // lookup throws on — and a region holding an empty list answers the
+            // empty `users` struct either way.
+            let Some(services) = self.services.as_ref() else {
+                return Err(Throw::new(NULL_REFERENCE.to_owned()));
+            };
+            // 2117–2120: a null account is skipped.
+            if let Ok(Some((first, last))) =
+                crate::grid::account_name(&services.accounts_uri, services.scope_id, *id).await
+            {
+                users.push((id.to_string(), Value::String(format!("{first} {last}"))));
+            }
+        }
+        // 2123–2124: `users`, then `success`.
+        let data = vec![
+            ("users".to_owned(), Value::Struct(ordinal(users))),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        // 2126: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List List Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcEstateReload` (2129–2143), registered as [`ADMIN_ESTATE_RELOAD`]:
+    /// every scene's estate settings replaced by a fresh read of the store.
+    ///
+    /// 2134 comments the request struct out, so the body takes **no** region
+    /// parameter and runs no [`check_region_params`]: a request with neither
+    /// `region_id` nor `region_name` reloads like any other, and the only thing
+    /// the parameter checks reach is [`Self::check`]'s own cast of `Params[0]`.
+    /// `SceneManager.ForEachScene` (`SceneManager.cs` 519–524) walks the loaded
+    /// scenes, and a region process hosts one.
+    ///
+    /// Two of the pin's own gaps are reproduced rather than repaired. The
+    /// service is read inside the loop with no null guard, so a region with no
+    /// estate store answers the null-reference text — and a listener with no
+    /// scene never reaches the read and answers `success` true. And what the
+    /// read answers is assigned with no guard either. Every shipped
+    /// configuration names the in-process service (`Standalone.ini` 37–38, and
+    /// its three siblings, `[EstateDataStore] LocalServiceModule`), which
+    /// forwards to the configured store, and that store answers a default
+    /// `EstateSettings` when no row matches and `create` is false —
+    /// `SQLiteEstateData.DoLoad` 108–163 reads no row and creates nothing, and
+    /// wires `OnSave` at 111 whatever it read — so the access-list bodies' store
+    /// call would create the row. The connector that answers null on an empty
+    /// reply (`EstateDataConnector.cs` 174–204) is in the tree and no shipped
+    /// configuration names it. Ferroan's model is a value, not a reference: a
+    /// region the store holds no row for installs a fresh `EstateInfo`, which is
+    /// the default the pin installs, and admits no store write where the pin's
+    /// wired object would create one;
+    /// [docs/found/Q698.md](../../../docs/found/Q698.md) records the difference.
+    ///
+    /// The body is **not** `Scene.ReloadEstateData` (`Scene.cs` 6319–6332),
+    /// which the estate handler's `update_estate` action reaches: it logs on a
+    /// null load and clears every parcel environment when the override bit
+    /// flips, and 2137 calls neither. The assignment alone is
+    /// [`TerrainFrame::swap_estate`].
+    async fn estate_reload(
+        &self,
+        _members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 2131: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Estate Reload Request"
+        );
+        // 2136–2138: the loop over the manager's scenes. No scene is no
+        // iteration, and the store is never read.
+        let Some(region) = self
+            .region
+            .as_ref()
+            .and_then(|region| region.frame.as_ref().map(|frame| (region, frame)))
+        else {
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "Estate Reload Request complete"
+            );
+            return Ok(vec![("success".to_owned(), Value::Boolean(true))]);
+        };
+        let (region, frame) = region;
+        // 2137: `m_application.EstateDataService`, read inside the loop and
+        // unguarded. `None` is the null service
+        // [`crate::create_region::CreateContext::estate`] already records.
+        let Some(pool) = self
+            .create_context
+            .as_ref()
+            .and_then(|context| context.estate.as_ref())
+        else {
+            return Err(Throw::new(NULL_REFERENCE.to_owned()));
+        };
+        // 2137: `LoadEstateSettings(s.RegionInfo.RegionID, false)` — the second
+        // argument is `create`, and the pin passes false, so a region the store
+        // holds no row for answers null and nothing is created.
+        let loaded = ferroan_scene::load_estate(pool, region.id)
+            .await
+            .map_err(|error| {
+                Throw::new(format!("the region's estate could not be read: {error}"))
+            })?;
+        let (estate, base) = match loaded {
+            Some(row) => (ferroan_scene::EstateInfo::from_stored(&row), Some(row)),
+            // The pin assigns the null; see the doc above.
+            None => (ferroan_scene::EstateInfo::default(), None),
+        };
+        // 2137: the assignment, on the frame thread, and with it the row every
+        // later estate write overlays onto (Q723).
+        let pending = frame
+            .swap_estate(estate, base)
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        // 2140: `responseData["success"] = true`.
+        let data = vec![("success".to_owned(), Value::Boolean(true))];
+        // 2142: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Estate Reload Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcRefreshSearch` (2310–2334), registered as [`ADMIN_REFRESH_SEARCH`]:
+    /// the scene's search module asked to refresh.
+    ///
+    /// This build has no search module — Phase 6 owns it — so 2322's
+    /// `RequestModuleInterface<ISearchModule>()` answers null on every request
+    /// and the 2330 branch is the answer the body gives, which is also what
+    /// `acl.json` records for the pin's own fixture scene, a scene holding no
+    /// module for the same reason. P5.77b registers the name with that answer;
+    /// the refresh itself is not built here.
+    fn refresh_search(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2312: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Refresh Search Request"
+        );
+        // 2317–2320: the two checks, which is all the region reaches.
+        check_region_params(members)?;
+        self.region_for(members).map_err(Throw::new)?;
+        // 2330: `responseData["success"] = false`.
+        let data = vec![("success".to_owned(), Value::Boolean(false))];
+        // 2333: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Refresh Search Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcRefreshMap` (2336–2363), registered as [`ADMIN_REFRESH_MAP`]: the
+    /// scene's map image module asked to draw and post this region's tile.
+    ///
+    /// 2348–2360 ask for the module and, when the scene holds one, run
+    /// `UploadMapTile` through `Util.FireAndForget` and answer `success` true
+    /// (2355); a scene holding none answers `success` false (2359).
+    /// [`MapImageService::request`] is the same fire-and-forget — a permit on the
+    /// worker's own notify, which no caller waits for — and its
+    /// [`crate::map_upload::Trigger::Disabled`] is the module off, which
+    /// `MapImageServiceModule.AddRegion` (130–133) answers by registering no
+    /// interface at all.
+    ///
+    /// [`crate::map_upload::Trigger::Busy`] is Ferroan's own refusal and not the
+    /// pin's: `MapImageServiceModule.UploadMapTile` (194) has no guard, so a
+    /// request arriving while one draws starts a second upload and still answers
+    /// true, where this build's worker refuses the second draw and reports
+    /// `mapupload.busy`. The reply follows the pin, which tests only whether the
+    /// module is there.
+    fn refresh_map(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2338: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Refresh Map Request"
+        );
+        check_region_params(members)?;
+        self.region_for(members).map_err(Throw::new)?;
+        // 2348–2354: the module, and the upload when the scene holds one.
+        let success = match self.services.as_ref() {
+            // A listener built without services is a scene holding no module.
+            None => false,
+            Some(services) => match services.map_image.request() {
+                crate::map_upload::Trigger::Disabled => false,
+                crate::map_upload::Trigger::Accepted | crate::map_upload::Trigger::Busy => true,
+            },
+        };
+        // 2355 or 2359: `success`, true or false.
+        let data = vec![("success".to_owned(), Value::Boolean(success))];
+        // 2362: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Refresh Map Request complete"
+        );
+        Ok(data)
+    }
+
+    /// The allow-list edit's frame door (P5.77b, Q698): the frame thread runs the
+    /// pin's one list operation over the live estate model, admits Q723's store
+    /// write and answers the count the pin's reply carries. A frame the region
+    /// has stopped answers [`SCENE_NOT_RUNNING`], Ferroan's own message in the
+    /// shape the pin's catch writes for a method that threw (232–239); the pin's
+    /// body runs beside the scene it writes and cannot meet this.
+    async fn estate_access_edit(
+        &self,
+        frame: &TerrainFrame,
+        edit: ferroan_scene::EstateAccessEdit,
+    ) -> Result<usize, Throw> {
+        let pending = frame
+            .estate_access_edit(edit)
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))
+    }
+
+    /// The live estate allow list (P5.77b, Q698), through the frame's own
+    /// request-shaped reading of `Scene.RegionInfo`. The same refusal as
+    /// [`Self::estate_access_edit`] for a frame the region has stopped.
+    async fn estate_allowed(&self, frame: &TerrainFrame) -> Result<Vec<Uuid>, Throw> {
+        let pending = frame
+            .region_info_state()
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        let (model, _) = pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        Ok(model.estate.allowed)
     }
 
     /// The checks the pin runs before the body, in its order, answering the
@@ -3437,8 +3983,10 @@ fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Optio
 ///
 /// 176–177 adds [`CONSOLE_COMMAND_METHOD`] whenever the key is not empty, and
 /// 181–194 then either registers every name in the table or only the named ones.
-/// An empty key therefore registers everything except the console command,
-/// which is what the pin's own comment (172–175) says and what the code does.
+/// An empty key therefore registers everything except the console command. The
+/// pin's comment at 172–175 says the name "won't be available If you just leave
+/// the option out", but an absent key reads `all` at 170 and so registers it:
+/// only a key present and empty leaves it out.
 pub fn registered_names(enabled_methods: &str) -> Vec<String> {
     let mut names: Vec<String> = METHOD_NAMES.iter().map(|name| (*name).to_owned()).collect();
     if !enabled_methods.is_empty() {
@@ -5019,6 +5567,15 @@ fn write_value(out: &mut String, value: &Value) {
                 write_element(out, item);
             }
             out.push_str("</data></array>");
+        }
+        Value::Struct(members) if members.is_empty() => {
+            // The same rule as the `<string />` arm above, measured against the
+            // pinned `xmlrpc.dll` through the serializer and `XmlTextWriter` the
+            // oracle drives: an element with nothing written inside it
+            // self-closes. `acl.json` records the two of them, both from
+            // `admin_acl_list`'s `users`, which is an empty `Hashtable` on every
+            // estate nobody has granted yet.
+            out.push_str("<struct />");
         }
         Value::Struct(members) => {
             out.push_str("<struct>");
@@ -6791,7 +7348,8 @@ mod p576_rules {
     /// The name pair's two rules, pinned where the code is: the pin compares the
     /// two parts with `StringComparison.CurrentCultureIgnoreCase`
     /// (`SceneGraph.cs` 1032–1033 at Pin10) and this row folds ASCII
-    /// (`remote_admin.rs` 1407). The divergence and the measurement behind it
+    /// (`remote_admin.rs` 3095, re-pointed by Q698 from the 1407 `docs/found/Q694b.md`
+    /// records as already wrong, and by the merge from 3050). The divergence and measurement
     /// are [D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture](../../../docs/decisions/D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture.md);
     /// this test holds this side of the two faces that measurement names, in the
     /// shape `the_two_symbol_faces_diverge_and_this_pins_what_ships` uses for the

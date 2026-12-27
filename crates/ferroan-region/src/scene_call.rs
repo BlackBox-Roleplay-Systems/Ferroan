@@ -295,6 +295,12 @@ pub(super) fn scene_call_with_address(
         SceneCall::Places(ids) => answered(frame.chat_positions(&ids), |places| {
             Ok(SceneReply::Places(places))
         }),
+        // Q836's viewer chat: the listen match and the pose lookup in one
+        // round trip, the match first, so the script hears the line before the
+        // circuit serves the avatars with the poses it answers.
+        SceneCall::ViewerChat(chat, ids) => answered(frame.viewer_chat(chat, &ids), |places| {
+            Ok(SceneReply::Places(places))
+        }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
