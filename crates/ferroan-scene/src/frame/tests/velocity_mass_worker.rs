@@ -1156,7 +1156,11 @@ fn the_groups_mass_is_the_sum_of_unequal_parts() {
     );
     assert_apart("the linkset's two parts", own, theirs);
     let sum = own + theirs;
-    assert_apart("the sum against the root counted once per member", sum, 2.0 * own);
+    assert_apart(
+        "the sum against the root counted once per member",
+        sum,
+        2.0 * own,
+    );
     assert_apart("the sum against the root alone", sum, own);
 
     let from_root = assert_float(
