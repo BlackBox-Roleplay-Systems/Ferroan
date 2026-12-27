@@ -17,10 +17,14 @@
 //!
 //! Ferroan carries the boundary fold as one call site in `drive_region_start`,
 //! taken at a handler start the pin reaches with the script `Waiting`: the
-//! drive's first start while no handler is in flight, and the first handler of
-//! a state change, whose `StateChangePrep` sets `Waiting` again
-//! (RuntimeState.cs 529). It is not taken at a resume, and not at a start the
-//! pin reaches from a drain. The recording witnesses the drain half — its
+//! drive's first start, which needs no handler in flight *and* a posted
+//! delivery the host made from the scheduler's own pop rather than out of the
+//! session's held window, and the first handler of a state change, whose
+//! `StateChangePrep` sets `Waiting` again (RuntimeState.cs 529). It is not
+//! taken at a resume, and not at a start the pin reaches from a drain — which
+//! includes a drain that begins a drive of its own, where nothing is in flight
+//! either and the window's queue is the only thing that tells the two apart.
+//! The recording witnesses the drain half — its
 //! `sp_drop` line is an open drive's `changed` after the `state_entry` that
 //! turned profiling on and stored a large global, and the pin answers the peak
 //! with nothing stored (`fixtures/script-oracle/script-profiler.lsl` 127) —
@@ -293,6 +297,33 @@ default {
     }
 
     changed(integer change) {
+    }
+}
+"#;
+
+/// The queued-event test's script. `state_entry` turns profiling on, holds the
+/// hoard and then sleeps, so the load's own drive returns with the handler still
+/// parked and the session unfinished — the moment a post is `QueueEvent`'d
+/// rather than started. `touch_start` exists so the post has a handler to be
+/// dropped for having none, and holds nothing: what the test reads is which
+/// handler start folded the hoard the parked one left standing.
+///
+/// The sleep is longer than the 400 ms the timer test uses, by enough that the
+/// post below is made against a session that is still parked on a loaded host: a
+/// wake that fired first would deliver the touch at the pin's `Waiting` pop,
+/// where the fold is the right answer, and the test would read red for the wrong
+/// reason. The settle's ten-second cap leaves room for it.
+const SLEEP_QUEUED_SCRIPT: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+        HOARD
+        llSleep(2.0);
+    }
+
+    touch_start(integer count) {
     }
 }
 "#;
@@ -610,6 +641,78 @@ fn a_head_delivered_behind_a_resumed_handler_folds_nothing() {
         folded > delivered + FOLD_MARGIN,
         "the hoard was no longer foldable after the delivery, so the reading \
          above witnessed no fold refused: delivered {delivered}, folded {folded}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A touch the sleep parked behind is the pin's queued event, and the drain that
+/// delivers it folds nothing.
+///
+/// The session is unfinished when the post arrives — `state_entry` turned
+/// profiling on, held the hoard and parked on the sleep — so the pin queues it
+/// against `Sleeping` (`ProcessEventQueue`'s else branch, 1862-1864 at Pin10)
+/// rather than starting a handler for it, and the sleep's wake delivers it from
+/// `TransitionToWait`'s drain, whose `DoEvent` (1542-1545) samples nothing. The
+/// peak therefore stands at the `llScriptProfiler` reading the parked handler
+/// left, and not at the hoard that handler was holding when it parked.
+///
+/// This is the shape a flag read off "no handler in flight" alone gets wrong.
+/// By the time the window drains the sleep has been served and the session holds
+/// nothing, so the drive that delivers the touch begins with no handler in
+/// flight and looks exactly like the pin's `Waiting` pop — which it is not: the
+/// event came out of the queue the pin fills only from its `QueueEvent`
+/// branches. [`a_head_delivered_behind_a_resumed_handler_folds_nothing`] is the
+/// other half of that distinction and passes either way, because there the
+/// handler is still in flight when the drive is entered.
+///
+/// Delete the `posted_start_event` term from the drive's flag and the first
+/// reading below rises above the parked one by the hoard, which is the red this
+/// test exists for. Stop the deliver arm writing it and the second reading stops
+/// rising instead, which is the other half of the same witness: the fold was
+/// available at that moment, so a first reading that holds is a refusal and not
+/// a session that had stopped growing.
+#[test]
+fn a_touch_queued_behind_a_sleep_folds_nothing() {
+    let mut session = Session::start(SLEEP_QUEUED_SCRIPT, 0x0000_509b_0008);
+
+    // The load's own drive ran `state_entry`, which turned profiling on — the
+    // pin's reset-on-from-off puts the peak at the usage of that instant — held
+    // the hoard and parked on the sleep. Nothing has folded since, so this is
+    // the figure the parked handler left.
+    let parked = session.peak();
+    assert!(
+        parked > 0,
+        "the start's profiler call folded nothing: {parked}"
+    );
+
+    // The post is made while the session is unfinished, so it is the queued
+    // event and not a start.
+    session.touch();
+
+    // The sleep's wake serves the parked handler, the drive finishes, and the
+    // window drains behind it: the settle waits for that drive, as the region's
+    // pump does.
+    session.settle();
+    let delivered = session.peak();
+
+    assert!(
+        delivered < parked + FOLD_MARGIN,
+        "the queued touch's delivery folded the hoard the pin's drain leaves: \
+         parked {parked}, delivered {delivered}"
+    );
+
+    // The fold was available at that moment and was refused, so the reading
+    // above witnesses a refusal and not a session that had stopped growing. An
+    // idle post outside the floor is the pin's `Waiting` pop, the one delivery
+    // of the three that folds, and the engine's figure does not fall within a
+    // run, so what it answers stands above the delivered one by the hoard's own
+    // size whatever the sleep and the wake added.
+    session.touch();
+    let folded = session.peak();
+    assert!(
+        folded > delivered + FOLD_MARGIN,
+        "the hoard was no longer foldable after the drain, so the reading above \
+         witnessed no fold refused: delivered {delivered}, folded {folded}"
     );
     session.thread.stop().unwrap();
 }
