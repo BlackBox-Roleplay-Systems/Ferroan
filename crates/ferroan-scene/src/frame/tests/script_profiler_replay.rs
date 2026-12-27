@@ -39,12 +39,12 @@
 //! Which line a wrong implementation fails was measured by mutating each and
 //! re-running, not assumed. Four of the nine carry it: a peak folded
 //! unconditionally fails `sp_before`, the first line that moves; a fold that
-//! turns on with profiling and never turns off again fails `sp_frozen`; a
-//! flag compared against 1 rather than masked fails `sp_flag3`; and a
-//! boundary sample at every handler start rather than only at a posted
-//! event's fails `sp_drop`, the last line that moves — the pin reaches its
-//! one sampling handler start from the event queue's pop and delivers a
-//! load's burst from drains that sample nothing
+//! turns on with profiling and never turns off again fails `sp_frozen`; a flag
+//! compared against 1 rather than masked fails `sp_flag3`; and a boundary
+//! sample at every handler start rather than only at the one the queue pop
+//! starts fails `sp_drop`, the last line that moves — the pin reaches its one
+//! sampling handler start from the event queue's pop and delivers a load's
+//! burst from drains that sample nothing
 //! (`PhloxExecutionScheduler.cs` 1847-1858 against 1545 and 2204 at Pin10).
 //! Three the recording does not carry, because this engine's used memory
 //! neither grows between the two depths `sp_flag2` compares nor falls when a
@@ -355,12 +355,36 @@ fn start_profiler_script(
         }
         other => panic!("the script did not start: {other:?}"),
     };
-    let notes = match rx.recv_timeout(PROFILER_WAIT) {
-        Ok(RegionNote::Says(says)) => says,
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
+    // Every note the run hands the sink, not only the first. A fault or a kill
+    // arriving after the says would otherwise go unread and this would compare
+    // a recording against a session the engine had stopped; and a `Ran` note —
+    // which a cleared queue's hands over before the drive's own, and which the
+    // region's delivery ignores — would fail the test on a shape the engine
+    // hands over on purpose. One bounded wait for the first note, then a drain,
+    // because the run has already returned and what is in the channel is what
+    // the session handed over.
+    let first = match rx.recv_timeout(PROFILER_WAIT) {
+        Ok(note) => note,
+        Err(error) => panic!("no note arrived from the sink: {error}"),
     };
+    let mut notes = Vec::new();
+    collect_sink_note(&mut notes, first);
+    while let Ok(note) = rx.try_recv() {
+        collect_sink_note(&mut notes, note);
+    }
     (says, notes)
+}
+
+/// One note off the sink into the says the replay compares: the run's `Says`
+/// payloads in the order it made them, the drive's `Ran` completions drained
+/// and not compared, and a fault or a kill named here rather than left for a
+/// later line to trip over.
+fn collect_sink_note(notes: &mut Vec<HostSay>, note: RegionNote) {
+    match note {
+        RegionNote::Says(says) => notes.extend(says),
+        RegionNote::Ran(_) => {}
+        other => panic!("the sink got {other:?}, which closes the session"),
+    }
 }
 
 /// Every said line against the recording, byte for byte, each one named by
@@ -392,9 +416,9 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 /// first line that moves — a fold that turns on with profiling and never turns
 /// off again fails `sp_frozen`, a flag compared against 1 rather than masked
 /// fails `sp_flag3`, and a boundary sample at every handler start rather than
-/// only at a posted event's fails `sp_drop`. The three this recording does not
-/// carry, and the crate's test at the entry the shim calls does, are in this
-/// file's header.
+/// only at the one the queue pop starts fails `sp_drop`. The three this
+/// recording does not carry, and the crate's test at the entry the shim calls
+/// does, are in this file's header.
 #[test]
 fn the_profiler_recording_matches_the_pin() {
     let recording = profiler_recording();
