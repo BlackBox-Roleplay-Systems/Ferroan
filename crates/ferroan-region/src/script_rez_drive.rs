@@ -26,11 +26,16 @@
 //! runs for the agent's inventory rez; overlapping the reads would put a task on
 //! the region's per call, which D6 does not allow.
 //!
-//! Q450e added a second hold to that one, and it is the shorter of the two.
-//! The frame answers the caller and *then* hands the placed group's script
-//! items and the call's start parameter over on a channel the worker opens per
-//! job, so the answer — and with it the `object_rez` post the placement made —
-//! is on its way before this worker can have begun a single load. The walk is
+//! Q450e added a second hold to that one. The frame answers the caller and
+//! *then* hands the placed group's script items and the call's start parameter
+//! over on a channel the worker opens per job, so the answer — and with it the
+//! `object_rez` post the placement made — is on its way before this worker can
+//! have begun a single load. How long that hold runs is not fixed, and not
+//! necessarily shorter than the first: the walk fetches every seed the placed
+//! object carries in turn, up to `region.rez-script-seeds` of them, each behind
+//! the asset client's thirty-second timeout, so its length follows the object's
+//! script count and the asset service's latency, and every job queued behind it
+//! waits for that walk. The walk is
 //! [`crate::rez_drive::start_rez_scripts`], the same function the agent's rez
 //! runs, because the pin's door is the same one
 //! (`SceneObjectPartInventory.cs` 369–387) and the two differ only in the
