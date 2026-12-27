@@ -704,11 +704,14 @@ async fn stage_environment(
         // the calls this row exists to serve. Both modules are built from the
         // region's own configuration here, and the operator's outbound filter
         // runs on every connection the wire makes — the first request and every
-        // redirect hop. The host's name lookup goes to that wire and to no other
-        // lookup: both doors' pre-checks are answered by the frame loop for the
-        // script thread, so they hold the operator's map alone and a name the map
-        // does not carry is judged at the connect gate instead (`install`'s doc
-        // names the one shape that costs). A refusal leaves the region without
+        // redirect hop. The host's name lookup rides that wire's own `Dns` and the
+        // construction of the two module filters, and neither door: both doors'
+        // pre-checks are answered by the frame loop for the script thread, so they
+        // hold the operator's map alone and a name the map does not carry is judged
+        // at the connect gate instead (`install`'s doc names the one shape that
+        // costs). The filters resolve the hostnames the operator's `[Network]`
+        // lists carry here and not at their first refresh, because a refresh
+        // re-walks only the except list's hosts. A refusal leaves the region without
         // the doors and warns as the others do: the scene then answers the pin's
         // null-module return on every HTTP and remote-data path, which is the
         // state Q333, Q372, Q443 and Q568 shipped.

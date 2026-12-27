@@ -53,9 +53,13 @@
 //!
 //! A throw is the pin's answer at each site and is reproduced at each site.
 //! `HttpRequestModule.Initialise` lets Nini's `GetInt` and `GetFloat` throw out
-//! of the module load, so the region does not start
-//! ([`InstallError::Config`]); the three rate floats are read with `GetFloat`,
-//! whose rule is the same trimmed text and runtime parse `config.rs`'s
+//! of the module load, and at the pin the region does not start; here the install
+//! is refused with [`InstallError::Config`] and `stage_environment` warns, so the
+//! region starts **without** the two doors rather than not at all — the state
+//! Q333, Q372, Q443 and Q568 shipped, and the divergence is one of the readings
+//! `entries/script-outbound-doors.md` records; the three rate floats are read
+//! with `GetFloat`, whose rule is the same trimmed text and runtime parse
+//! `config.rs`'s
 //! `csharp_int` uses for integers, over a finite single-precision number.
 //! `XMLRPCModule.Initialise` wraps its own `GetInt` in a `try` whose catch
 //! swallows every throw (113-119), so a port that is not an integer leaves the
@@ -162,10 +166,14 @@ use crate::xmlrpc_door::XmlRpcDoor;
 /// literal never reaches it — [`Dns::lookup`] answers one itself — so what is
 /// left is a name, and the answers are reported in the family the filter judges.
 ///
-/// It is a **blocking** call, and [`ScriptOutboundDoors::install`] attaches it to
-/// the wire alone: the frame loop answers the script thread's scene calls and the
-/// filter's pre-check runs there, so a resolver on the doors' lookup would put
-/// `getaddrinfo` on the frame loop (D6, AGENTS.md §6).
+/// It is a **blocking** call, and [`ScriptOutboundDoors::install`] attaches it in
+/// two places and no third: the wire's own `Dns`, whose lookup runs on
+/// `ferroan-http-wire`, and the construction of the two modules, where
+/// `Filter::new` resolves a hostname the operator's lists carry. Neither module
+/// keeps the resolver, so none outlives `install`, and both doors are given the
+/// operator's map alone: the frame loop answers the script thread's scene calls
+/// and the filter's pre-check runs there, so a resolver on a door's lookup would
+/// put `getaddrinfo` on the frame loop (D6, AGENTS.md §6).
 #[must_use]
 pub fn system_resolver() -> Resolver {
     Arc::new(|host: &str| resolve_answers(host))
@@ -311,8 +319,9 @@ fn number(text: &str, section: &str, key: &str) -> Result<f32, InstallError> {
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
     /// A configuration key the pin reads without a catch holds a value that is
-    /// not the type it reads (`HttpRequestModule.cs` 117-137). The region does
-    /// not start, as the pin's module load does not start either.
+    /// not the type it reads (`HttpRequestModule.cs` 117-137). The pin's module
+    /// load throws and its region does not start; the install here is refused and
+    /// `stage_environment` warns, so the region starts without the two doors.
     #[error("the script outbound configuration was refused: {0}")]
     Config(String),
     /// The outbound filter refused the configured list: an entry past
@@ -814,6 +823,19 @@ impl ScriptOutboundDoors {
     #[must_use]
     pub const fn xmlrpc_port(&self) -> i32 {
         self.xmlrpc_port
+    }
+
+    /// The installed remote-data door, for a test that drives an outbound send
+    /// through the door a running region installs.
+    ///
+    /// [`Self::xmlrpc`] hands back the module so the listener row can register
+    /// `llRemoteData` on it; this hands back the door so a run can read what the
+    /// region itself answers when a script sends, which is the one outbound path
+    /// whose transport is not the pin's wire. `None` after [`Self::close`], like
+    /// the other two.
+    #[must_use]
+    pub fn remote(&self) -> Option<&XmlRpcDoor> {
+        self.remote.as_deref()
     }
 
     /// Take both doors off the frame and end them: the end of this row's work

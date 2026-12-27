@@ -45,6 +45,9 @@
 //! * a remote-data call opens a channel, an inbound request posted at the
 //!   installed module reaches the script on that channel and the script's
 //!   answer comes back as the answered reply;
+//! * an outbound send answers the request key the pin's `SendRemoteData` gives,
+//!   opens no socket, and writes its one line in the log once for the life of
+//!   the region rather than once per send;
 //! * `[XMLRPC] XmlRpcPort` decides whether the installed module is enabled, the
 //!   pin's `IsEnabled()`;
 //! * `close` ends both doors: the region's stop takes them off the frame, and a
@@ -57,10 +60,11 @@
 //! cannot reach it: the module's early `check_allowed` answers a refused address
 //! before the door's worker calls the wire at all, so the two guards agree on
 //! every case a script can construct and only a caller that goes straight to the
-//! wire can tell them apart. And `llSendRemoteData`'s outbound wire is not
-//! installed — `RemoteDataDoor::send` is synchronous and runs on the frame
-//! thread, so widening it is Q568's transport row (`docs/found/Q568.md`); the
-//! send answers the pin's failure shape here.
+//! wire can tell them apart. And `llSendRemoteData`'s outbound **wire** is still
+//! not installed — `RemoteDataDoor::send` is synchronous and runs on the frame
+//! thread, so widening it is Q568's transport row (`docs/found/Q568.md`); what
+//! the run above witnesses is the region's answer until that row lands, which is
+//! the pin's failure shape, no socket and one line in the log.
 //!
 //! The scripts are this file's own and are not hash-pinned to a fixture, because
 //! their URLs carry the ports the servers bound and a fixture's text cannot. The
@@ -93,6 +97,7 @@ use ferroan_region::script_outbound::now_seconds;
 use ferroan_region::xmlrpc::XmlRpcReply;
 use ferroan_region::xmlrpc::parse_call;
 use ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
+use ferroan_scene::remote_data::RemoteDataDoor;
 use ferroan_scene::{
     EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup, RegionNote, RegionScriptItem,
     RegionSink, TerrainFrame, blank_part,
@@ -162,6 +167,17 @@ const BLOCKED_ADDRESS: [u8; 4] = [10, 0, 0, 5];
 /// table does not name: only a resolver can answer it, and only `install`
 /// resolving the list with one makes the list carry an address for it.
 const HOST_DENY_NAME: &str = "deny-by-name.example";
+
+/// The two destinations an outbound send asks for. Neither is in the table the
+/// install is given, which is the shape the module's own gate lets through: a
+/// lookup that fails is the one its catch allows (`OutboundUrlFilter.cs`
+/// 432-463), so both calls reach the region's transport and neither is refused
+/// as a destination the filter names.
+const SEND_FIRST: &str = "http://send.example/";
+const SEND_SECOND: &str = "http://send-again.example/";
+const SEND_PART: u128 = PRIM_UUID;
+const SEND_ITEM: u128 = 0x843_0028;
+const SEND_ASSET: u128 = 0x843_0029;
 
 // ── The servers ──────────────────────────────────────────────────────────────
 
@@ -1084,6 +1100,126 @@ fn the_installed_remote_data_door_opens_a_channel_and_answers_a_request() {
             "tail".to_owned(),
         ],
         "the inbound event's lines are not the script's"
+    );
+    close(&mut doors, &runtime);
+}
+
+/// A buffer a `tracing` subscriber writes into, so a run reads the lines the code
+/// under test emitted and not only the flag beside them. The shape
+/// `remote_admin.rs`'s capture uses, over the same two testkit installers, which
+/// are what keep a callsite's cached interest from answering `never` for the
+/// whole process.
+#[derive(Clone)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Captured {
+        self.clone()
+    }
+}
+
+/// `llSendRemoteData` through the door a running region installs — the one
+/// outbound path whose transport is not the pin's wire, and until this run the
+/// only behaviour this row installed with no witness beside it (Q843's
+/// self-review). The other remote-data run opens a channel and answers an
+/// inbound request, and `xmlrpc_door.rs`'s own tests drive an inline transport
+/// rather than the region's, so nothing drove the one `install` hands
+/// `XmlRpcDoor`.
+///
+/// Three claims. The send still answers a request key the way the pin's
+/// `SendRemoteData` (383-399) answers one — the failure reaches the script later,
+/// through the module's own bookkeeping, and not as the all-zeros key a
+/// destination the filter refuses gets (`xmlrpc.rs` 1587-1593), which is why the
+/// two destinations are names rather than literals. No socket is opened: the
+/// region's transport answers the `Sdata` the pin's `SendRequest` catch (783-788)
+/// turns into a failed send, and the server this run started records nothing. And
+/// the line an operator reads is written **once** for the life of the region and
+/// not once per send, which is a property of the flag beside it rather than of
+/// the answer, so it is captured: the flag says the branch ran and only the log
+/// says how many lines were written.
+///
+/// Neither the scene route to this door nor the filter's refusal is what is under
+/// test here: `frame.rs`'s own `llSendRemoteData` test drives the route over a
+/// bound refusal, and `xmlrpc_door.rs`'s
+/// `the_send_precheck_admits_ftp_which_the_module_filter_refuses` pins the
+/// all-zeros key a refused destination gets over an inline transport.
+#[test]
+fn the_installed_remote_data_door_answers_a_send_the_region_has_no_wire_for() {
+    let server = Server::new();
+    server.serve();
+    let frame = frame_for((SEND_PART, SEND_ITEM, SEND_ASSET));
+    let (mut doors, runtime) = install(&frame, &config_for(&server, 45_398));
+    let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let _guard = ferroan_testkit::log_capture::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Captured(Arc::clone(&lines)))
+            .finish(),
+    );
+
+    let door = doors
+        .remote()
+        .expect("the region installed the remote-data door");
+    for (index, dest) in [SEND_FIRST, SEND_SECOND].into_iter().enumerate() {
+        let key = door
+            .send(1, Uuid::from_u128(SEND_ITEM), "a-channel", dest, 0, "sdata")
+            .expect("the send is answered and not refused by a bound");
+        assert_ne!(
+            key,
+            Uuid::nil(),
+            "send {} answers a request key the way the pin's SendRemoteData does; the \
+             all-zeros key is the module's filter refusal, and the transport never ran for it",
+            index + 1
+        );
+    }
+
+    let written = String::from_utf8(
+        lines
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+    )
+    .expect("the captured lines are UTF-8");
+    let warnings: Vec<&str> = written
+        .lines()
+        .filter(|line| line.contains("llSendRemoteData"))
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "one line for the life of the region and not one per send, so a script that \
+         sends in a loop does not fill the log:\n{written}"
+    );
+    assert!(
+        warnings[0].contains("send.example"),
+        "the line names the destination the first send asked for: {}",
+        warnings[0]
+    );
+    assert!(
+        !warnings[0].contains("send-again.example"),
+        "the second send wrote no line of its own:\n{written}"
+    );
+
+    assert!(
+        server.hits().is_empty(),
+        "a send with no outbound wire reached the socket: {:?}",
+        server.hits()
     );
     close(&mut doors, &runtime);
 }
