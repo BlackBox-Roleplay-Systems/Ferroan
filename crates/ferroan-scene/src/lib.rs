@@ -72,7 +72,7 @@
 //! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
 //! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
-//! Estate edits, the terrain upload's application, physics and wind `LayerData` are later rows; the upload machine itself is [`xfer_upload`], which no production path calls yet.
+//! Estate edits, physics and wind `LayerData` are later rows; the terrain upload's application is [`frame`]'s, and it drives [`xfer_upload`], the machine Q736 built and replayed and Q738's the first production caller.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
@@ -94,6 +94,7 @@ pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
 mod cast_ray;
+mod changed;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
@@ -111,6 +112,7 @@ mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
+pub mod environment_caps;
 pub mod environment_door;
 mod environment_module;
 mod error;
@@ -138,6 +140,7 @@ pub mod inventory_transfer;
 pub mod item_delete;
 mod keyframe;
 pub mod land_id;
+pub mod landmark_asset;
 pub mod light_share;
 mod link;
 pub mod linkset_store;
@@ -173,6 +176,7 @@ mod persist_pgsql;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
+mod prim_params_faces;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -184,6 +188,7 @@ mod rez;
 mod row_cell;
 mod script_clock;
 pub mod script_rez;
+pub mod script_store;
 pub mod server_teleport;
 pub mod set_appearance;
 pub mod set_home;
@@ -308,11 +313,12 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    CrossAttachment, DeleteRights, HeightmapInstall, HeightmapInstallRefusal, HopReturn, Leaving,
-    LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied,
-    OarObjectInbox, OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence,
-    PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING,
-    TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
+    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
+    OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
+    ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
+    TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};

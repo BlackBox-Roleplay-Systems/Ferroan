@@ -839,7 +839,48 @@ namespace OpenSim.Region.OptionalModules.World.NPC
         public void Broadcast(string message)
             => Chats.Add(new NpcChatCall(0, message, ChatTypeEnum.Broadcast));
 
-        public bool Touch(UUID objectID) => false;
+        /// <summary>
+        /// Q636: the parts the pinned `NPCModule.Touch` (NPCModule.cs 383-392)
+        /// handed this avatar, in call order, each with the answer the double
+        /// gave. `NPCAvatar.cs` is not compiled into this oracle, as the chat
+        /// calls above record, so what this witnesses is the module's own
+        /// dictionary gate (387) and the passthrough at 388 —
+        /// `return m_avatars[agentID].Touch(objectID);` — and not the avatar's
+        /// part lookup, its touchability test or its grab. Those are
+        /// `NPCAvatar.cs` 170-194 and are cited lines.
+        /// </summary>
+        public List<NpcTouchCall> Touches { get; } = new();
+
+        /// <summary>
+        /// The answer this avatar gives the next `Touch`, set per scenario. The
+        /// real one answers `true` only for a part with a touch event
+        /// (`NPCAvatar.cs` 174-178, 191-193) and `false` at every return before
+        /// it, so `false` is the shipped default and a scenario that wants the
+        /// other answer sets this.
+        /// </summary>
+        public bool TouchAnswer { get; set; }
+
+        public bool Touch(UUID objectID)
+        {
+            Touches.Add(new NpcTouchCall(objectID, TouchAnswer));
+            return TouchAnswer;
+        }
+    }
+
+    /// <summary>
+    /// One touch the pinned `NPCModule` handed an `NPCAvatar`: the part id it
+    /// passed and the answer the avatar gave back (NPCModule.cs 388). Q636.
+    /// </summary>
+    public sealed class NpcTouchCall
+    {
+        public NpcTouchCall(UUID objectID, bool answer)
+        {
+            ObjectID = objectID;
+            Answer = answer;
+        }
+
+        public UUID ObjectID { get; }
+        public bool Answer { get; }
     }
 
     /// <summary>
