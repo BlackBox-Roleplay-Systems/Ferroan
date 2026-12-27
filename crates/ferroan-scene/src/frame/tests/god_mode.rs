@@ -25,6 +25,7 @@ use super::*;
 use crate::npc::PresenceType;
 use ferroan_scripting::SceneArgs;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// `GodsModule.cs` 170's text, which the denial alert carries and which
 /// `DialogModule.SendAlertToUser` (94-98) hands to
@@ -45,6 +46,40 @@ fn answers(feed: &ViewerFeed) -> (Vec<i32>, Vec<String>) {
         }
     }
     (levels, alerts)
+}
+
+/// One drain of a feed, split the three ways a toggle step here is read: the
+/// packets the sweep sent, the (258) levels the controller answered and the
+/// denial alerts.
+///
+/// It exists because `packet_kinds` drops the (258) at `frame.rs` 61129 — the
+/// arm whose comment at 61125-61128 names this row — and drops the alert at
+/// 61036, while `answers` above keeps only those two. Reading one feed with
+/// both empties it on the first call and leaves the second assertion true
+/// whatever the handler did. That is the trap `answers`' own comment names, and
+/// the first cut of the sweep row below walked into it: its kill assertion read
+/// `[]` against `[('K', …)]` because `answers` had already taken the kill.
+///
+/// The four letters the sweep can produce are `packet_kinds`' own and mean the
+/// same things. Anything else on the feed is reported under `?` rather than
+/// filtered out, so a send neither the controller nor the sweep explains fails
+/// an assertion here instead of disappearing from it.
+fn toggle_step(feed: &ViewerFeed) -> (Vec<(char, u128)>, Vec<i32>, Vec<String>) {
+    let mut kinds = Vec::new();
+    let mut levels = Vec::new();
+    let mut alerts = Vec::new();
+    for packet in feed.take_avatar_packets(usize::MAX) {
+        match packet {
+            AvatarPacket::GrantGodlikePowers { level } => levels.push(level),
+            AvatarPacket::AgentAlert(text) => alerts.push(text),
+            AvatarPacket::Full(full) => kinds.push(('F', full.agent.as_u128())),
+            AvatarPacket::Appearance { agent, .. } => kinds.push(('A', agent.as_u128())),
+            AvatarPacket::Animations { agent, .. } => kinds.push(('M', agent.as_u128())),
+            AvatarPacket::Kill(ids) => kinds.push(('K', u128::from(ids[0]))),
+            _ => kinds.push(('?', u128::MAX)),
+        }
+    }
+    (kinds, levels, alerts)
 }
 
 /// A viewer attached with the rights level and `automatic_gods` on, landed and
@@ -317,4 +352,199 @@ fn the_toggle_moves_the_frame_s_own_reads_of_the_flag() {
         "173-181: the off step left IsGod at the rights level"
     );
     assert_live_reads(&mut scene, agent, false);
+}
+
+/// FIX 2's sweep, and the only case here that seats more than one presence:
+/// `GrantGodlikePowers` 5129-5130's `parcelGodCheck` (7396-7413) walks every
+/// presence and sends the ones that hide the toggler on another parcel a view
+/// or a kill, decided by the flag the toggle just moved. Every other case in
+/// this file seats one viewer, so none of the four selection terms at
+/// 7402-7405 was witnessed — a sweep that sent to every presence, or to none,
+/// would have passed all of them.
+///
+/// Two feeds are read and the subject's is read to be empty, because 7407's
+/// `SendViewTo(this)` and 7408's `SendKillTo(this)` both name the toggler and
+/// a sweep that sent to the subject as well would leave a copy the toggler's
+/// own feed cannot show. The parcels are the region fixture's and the two
+/// fields the sweep reads are stamped from them by their production writer,
+/// `stamp_arrival_parcel` (`frame.rs` 21402-21417), at arrival — nothing here
+/// writes `parcel` or `parcel_hide` by hand. The child is the one state the
+/// door produces rather than the map: `Request::MakeChild` is the pin's
+/// `MakeChildAgent`, which zeroes both fields (`ScenePresence.cs` 1796-1800),
+/// and that is why 7402's `IsChildAgent` term has no counterpart in the sweep
+/// and needs none.
+///
+/// `packet_kinds` drops the (258) and the alert and `answers` keeps only those
+/// two, so each of the three steps below reads its one drain with
+/// [`toggle_step`], which splits all three off the same call.
+#[tokio::test]
+async fn the_toggle_sweeps_only_the_presences_that_hide_the_toggler_elsewhere() {
+    let parcels = Arc::new(region_parcel_map().await);
+    // The geography the case rests on, asserted rather than assumed: the
+    // fixture's two claimed parcels hide avatars and the generated one does
+    // not (`parcels.rs` 227's `see_avs: true` against the fixture's `SeeAVs`
+    // of 0), and the two claimed parcels are two parcels.
+    let west = parcels.at_metres(6.0, 2.0).unwrap();
+    let east = parcels.at_metres(10.0, 2.0).unwrap();
+    let yours = parcels.at_metres(128.0, 128.0).unwrap();
+    assert!(!west.see_avs && !east.see_avs, "the fixture hides avatars");
+    assert!(yours.see_avs, "and the generated parcel does not");
+    assert_ne!(west.id, east.id, "the two claimed parcels are distinct");
+    assert_ne!(west.id, yours.id, "and neither is the generated one");
+    let (west_id, east_id, yours_id) = (west.id, east.id, yours.id);
+
+    let mut scene = scene_with(&parcels);
+    let toggler = Uuid::from_u128(0x858_0006);
+    let elsewhere = Uuid::from_u128(0x858_0007);
+    let here = Uuid::from_u128(0x858_0008);
+    let unhidden = Uuid::from_u128(0x858_0009);
+    let shut = Uuid::from_u128(0x858_000a);
+    let child = Uuid::from_u128(0x858_000b);
+
+    // An automatic-gods viewer, so 5127's `wasgod` is true at the premise and
+    // the first toggle moves the flag down. FIX 1's arrival sync has already
+    // told it 200, which is why the last step below is silent.
+    let (toggler_feed, _) = open_viewer_god(&mut scene, toggler, true);
+    // 7402's two client terms read the *subject's* circuit, so every subject
+    // needs one of its own attached before it arrives. Without these the sweep
+    // would reach nobody whatever 7405 said, and the two assertions that read
+    // a send off the toggler's feed would fail for the wrong reason.
+    let (elsewhere_feed, _elsewhere_open) = open_viewer(&mut scene, elsewhere, true);
+    let (_here_feed, _here_open) = open_viewer(&mut scene, here, true);
+    let (_unhidden_feed, _unhidden_open) = open_viewer(&mut scene, unhidden, true);
+    let (_shut_feed, shut_open) = open_viewer(&mut scene, shut, true);
+    let (_child_feed, _child_open) = open_viewer(&mut scene, child, true);
+    arrive_in(&mut scene, toggler, [6.0, 2.0, 25.0]);
+    // Hides the toggler and stands on another parcel: 7405's two terms are
+    // both true, so this is the one subject the sweep reaches.
+    arrive_in(&mut scene, elsewhere, [10.0, 2.0, 25.0]);
+    // Hides, but on the toggler's own parcel: 7405's second term refuses it.
+    arrive_in(&mut scene, here, [6.0, 2.0, 25.0]);
+    // On another parcel but not hidden: 7405's first term refuses it.
+    arrive_in(&mut scene, unhidden, [128.0, 128.0, 25.0]);
+    // Hidden on another parcel with its circuit open at arrival, then shut:
+    // 7402's two client terms refuse it. `Scene::send` does not gate on the
+    // circuit, so without the sweep's own `is_open` test this subject's view
+    // would still land.
+    arrive_in(&mut scene, shut, [10.0, 2.0, 25.0]);
+    shut_open.store(false, Ordering::Release);
+    // A root on another parcel that hides, then made a child.
+    arrive_in(&mut scene, child, [10.0, 2.0, 25.0]);
+
+    // West hides avatars as much as East does, so the toggler's own hide bit is
+    // true and the sweep never reads it: 7405 asks the *subject* whether it
+    // hides and asks the toggler only for the parcel id it stands on.
+    assert_eq!(scene.presences[&toggler].parcel, Some(west_id));
+    assert!(scene.presences[&toggler].parcel_hide);
+    for agent in [elsewhere, here, shut, child] {
+        assert!(
+            scene.presences[&agent].parcel_hide,
+            "{agent:#x} hides on the parcel it arrived on"
+        );
+    }
+    assert_eq!(scene.presences[&here].parcel, Some(west_id));
+    for agent in [elsewhere, shut, child] {
+        assert_eq!(
+            scene.presences[&agent].parcel,
+            Some(east_id),
+            "{agent:#x} stands on East, the parcel beside the toggler's"
+        );
+    }
+    assert_eq!(scene.presences[&unhidden].parcel, Some(yours_id));
+    assert!(
+        !scene.presences[&unhidden].parcel_hide,
+        "the generated parcel shows avatars"
+    );
+    // The gated subject is attached and reads closed, so what the sweep refuses
+    // is the gate and not an absent viewer.
+    assert!(scene.viewers.contains_key(&shut), "the viewer is attached");
+    assert!(!scene.is_open(&shut), "and its circuit is shut");
+    let elsewhere_local = u128::from(scene.viewers[&elsewhere].local_id);
+
+    let (reply, _answer) = oneshot::channel();
+    assert!(answer(
+        Request::MakeChild {
+            agent: child,
+            reply
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.presences[&child].body.is_child(),
+        "the door made it a child"
+    );
+    assert!(
+        scene.presences[&child].parcel.is_none() && !scene.presences[&child].parcel_hide,
+        "1796-1800: a child carries no land information, which is the whole \
+         reason 7402's IsChildAgent term needs no counterpart here"
+    );
+
+    // Everything the seating itself left on the two feeds, dropped. The
+    // subject's feed is read again after each step: 7408's `SendKillTo(this)`
+    // and 7407's `SendViewTo(this)` both name the toggler, so a sweep that
+    // sent to the subject as well would leave this one holding a copy the
+    // toggler's feed cannot show.
+    let _ = packet_kinds(&toggler_feed);
+    let _ = packet_kinds(&elsewhere_feed);
+
+    // 5129-5130 with the flag moving down: `SendKillTo(this)` for the one
+    // subject that hides on another parcel, and the (258) carrying 0 that
+    // 219 sends first. One drain, because the two readers each take the feed.
+    scene.apply_request_godlike_powers(toggler, false);
+    let (kinds, levels, alerts) = toggle_step(&toggler_feed);
+    assert_eq!(levels, vec![0], "the off step answers zero");
+    assert!(alerts.is_empty(), "and a god leaving is not denied");
+    assert_eq!(
+        kinds,
+        vec![('K', elsewhere_local)],
+        "7408: the kill lands on the toggler, for that subject and no other"
+    );
+    assert!(
+        packet_kinds(&elsewhere_feed).is_empty(),
+        "7408: and not to the subject, which is where the kill would land if \
+         the sweep had the two arguments the wrong way round"
+    );
+
+    // And with the flag moving up: `SendViewTo(this)`, which is the full
+    // update, the appearance and the animation pack, in that order.
+    scene.apply_request_godlike_powers(toggler, true);
+    let (kinds, levels, alerts) = toggle_step(&toggler_feed);
+    assert_eq!(
+        levels,
+        vec![crate::god_mode::GOD_LEVEL],
+        "the on step answers 200"
+    );
+    assert!(alerts.is_empty());
+    assert_eq!(
+        kinds,
+        vec![
+            ('F', elsewhere.as_u128()),
+            ('A', elsewhere.as_u128()),
+            ('M', elsewhere.as_u128()),
+        ],
+        "7407-7408: the view goes to the toggler for that subject and no other"
+    );
+    assert!(
+        packet_kinds(&elsewhere_feed).is_empty(),
+        "7407: and the subject's own feed holds neither the view nor a copy \
+         of it"
+    );
+
+    // 5129: `wasgod != IsViewerUIGod`. The viewer is already a god, so the
+    // flag does not move, the controller's own 217 guard answers nothing, and
+    // the sweep does not run — a handler that swept on every request would
+    // send the view a second time here.
+    scene.apply_request_godlike_powers(toggler, true);
+    let (kinds, levels, alerts) = toggle_step(&toggler_feed);
+    assert!(levels.is_empty(), "217: the level it was already told");
+    assert!(alerts.is_empty());
+    assert!(
+        kinds.is_empty(),
+        "5129: the flag did not move, so nothing was swept"
+    );
 }

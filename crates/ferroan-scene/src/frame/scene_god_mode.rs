@@ -138,12 +138,24 @@ impl Scene {
     /// its view to the toggler if they are now god, or kill it on the toggler
     /// if they are not.
     ///
-    /// The pin skips deleted presences, child agents, the toggler itself, and
-    /// presences with no active client. In Ferroan, deleted presences are
-    /// removed from the map, the toggler is skipped by the `!=` check, and
-    /// [`Scene::is_open`] covers the client check. Child agents are not
-    /// checked here; the toggle handler runs after arrival, when all viewers
-    /// with open circuits are root.
+    /// Three of the pin's four skips at 7402 have a counterpart here: a
+    /// deleted presence is gone from the map, the toggler is skipped by the
+    /// `!=` check, and [`Scene::is_open`] covers `ControllingClient == null`
+    /// and `!IsActive` in one test. The fourth, `IsChildAgent`, has no test
+    /// and needs none, because a child cannot carry either field 7405 reads.
+    /// `Request::MakeChild` zeroes `parcel` and `parcel_hide` (`frame.rs`
+    /// 12278-12279, the pin's `ScenePresence.cs` 1796-1800 under its "we dont
+    /// have land information for child"), and all five production writers of
+    /// `parcel_hide = true` refuse a child before writing it —
+    /// `send_parcel_at` 19539, `send_land_update_over` 20359,
+    /// `recheck_parcel_flags` 21240, `stamp_arrival_parcel` 21397 and
+    /// `note_parcel_crossings` 38014. A child therefore answers false at this
+    /// sweep's own hide test and is passed over before a child test could
+    /// matter. The sibling sweep at `kill_same_parcel_on_leaver` 21624 does
+    /// carry the test, because it filters on the parcel alone and a child's
+    /// `None` satisfies it; here the hide test already does.
+    /// `the_toggle_sweeps_only_the_presences_that_hide_the_toggler_elsewhere`
+    /// drives `Request::MakeChild` and reads what the sweep leaves.
     fn parcel_god_check(&self, toggler: Uuid, now_god: bool) {
         let Some(toggler_avatar) = self.presences.get(&toggler) else {
             return;
