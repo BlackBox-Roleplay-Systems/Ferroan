@@ -110,8 +110,7 @@ fn the_region_that_fills_the_post_drops_the_newest_and_reports_it() {
         deliveries.clear();
     }
     assert_eq!(
-        settled,
-        PARTS,
+        settled, PARTS,
         "the region did not deliver at the rate the bound is sized on"
     );
     // The accumulation beats never drain, so the post fills and the beats
@@ -125,8 +124,7 @@ fn the_region_that_fills_the_post_drops_the_newest_and_reports_it() {
     );
     let held = physics.collision_deliveries(&mut deliveries);
     assert_eq!(
-        held,
-        COLLISION_DELIVERIES,
+        held, COLLISION_DELIVERIES,
         "the post did not hold exactly its bound after filling"
     );
     assert_eq!(

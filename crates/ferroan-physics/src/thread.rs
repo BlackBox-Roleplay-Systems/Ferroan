@@ -3683,7 +3683,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 match engine.collision_sink.try_send(send) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => dropped += 1,
-                    Err(TrySendError::Disconnected(_)) => {},
+                    Err(TrySendError::Disconnected(_)) => {}
                 }
             }
             if dropped > 0 {
