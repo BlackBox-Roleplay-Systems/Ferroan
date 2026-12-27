@@ -15297,6 +15297,76 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
     );
 }
 
+/// Q847: the packet the region's instant-message door builds is the packet the
+/// pin sent, byte for byte.
+///
+/// The two tests above pin `im_payload`'s coding against the same capture and
+/// compare only its flag byte, because they build an `ImprovedInstantMessage`
+/// themselves. This one builds the message the way the door does — an
+/// [`OutboundMessage`] of the fields `llInstantMessage` hands the transfer
+/// module, through [`viewer_message`], which is `LLClientView.SendInstantMessage`'s
+/// own field choices (`LLClientView.cs` 1167-1256 at Pin10) — and compares the
+/// whole datagram. So what is pinned here is the mapping and not the encoder:
+/// the agent block's session id is `UUID.Zero` whatever the session id is (1183,
+/// under the pin's own `// sessionID zero?? TO check`), `MessageBlock.ID` is the
+/// session id the body set (1196-1200, `// this is odd`), the estate block is
+/// the four zero bytes 1248-1251 writes under its `// EstateBlock does not seem
+/// in use TODO`, and the name and the message leave through the same
+/// `Util.osUTF8Getbytes` cut the give's offer packet uses, NUL terminator
+/// included and under their own one-byte and two-byte lengths.
+///
+/// Every field is the capture's own, read back out of it, so the comparison is
+/// against bytes a C# server wrote and not against this side's arithmetic. One
+/// field is not: `fixtures/trailing/manifest.json` names the redaction, and it
+/// replaced the agent block's session id — which the server writes as zero —
+/// with `Uuid::from_u128(2)` so a reader could see the field at all. The
+/// capture's bytes at 26..42 are therefore undone to zero here, which is the
+/// value 1183 dictates and the only window the redaction changed inside the
+/// packet's own choices. The other four replaced ids are copied back unchanged,
+/// and the message id needs no undo because the session id this test feeds is
+/// the capture's own, so 1199-1200's `else` arm — the arm `llInstantMessage`
+/// always takes, 1692 setting `imSessionID = m_host.UUID.Guid` — writes it back.
+#[test]
+fn the_captured_csharp_instant_message_is_the_packet_the_door_builds() {
+    let captured_bytes = TRAILING_INSTANT_MESSAGE;
+    let packet = parse_packet(captured_bytes).unwrap();
+    let captured = packet
+        .decode::<ferroan_protocol::msgs::ImprovedInstantMessage>()
+        .unwrap();
+    // The manifest's `session at 26 to 2`: `LLClientView.cs` 1183 writes
+    // `UUID.Zero.ToBytes(data, 26)`, so the server's own byte there is zero.
+    let mut expected = captured_bytes.to_vec();
+    assert_eq!(
+        &expected[26..42],
+        &Uuid::from_u128(2).as_bytes()[..],
+        "the capture's session field is the redaction's, not the server's"
+    );
+    expected[26..42].copy_from_slice(&[0; 16]);
+
+    let outbound = ferroan_scene::instant_message::OutboundMessage {
+        from_agent_id: captured.agent_data.agent_id,
+        from_agent_name: message_str(&captured.message_block.from_agent_name),
+        to_agent_id: captured.message_block.to_agent_id,
+        dialog: captured.message_block.dialog,
+        from_group: captured.message_block.from_group,
+        message: message_str(&captured.message_block.message),
+        im_session_id: captured.message_block.id,
+        offline: captured.message_block.offline,
+        position: captured.message_block.position.into(),
+        binary_bucket: captured.message_block.binary_bucket.clone(),
+        parent_estate_id: captured.message_block.parent_estate_id,
+        region_id: captured.message_block.region_id,
+        timestamp: captured.message_block.timestamp,
+    };
+    let payload = im_payload(&ferroan_scene::instant_message::viewer_message(&outbound)).unwrap();
+    // `super::wire`, not this module's own `wire` of the same name: the local
+    // one goes through `build_packet`, which follows the template and would set
+    // the zero coding Q625's test above is about.
+    let datagram = super::wire(&payload, packet.sequence, true, false);
+
+    assert_eq!(datagram, expected, "the door's packet, byte for byte");
+}
+
 /// Q625, the other half of the same packet: the arm of `take_avatar_packets` that
 /// builds it, driven through the circuit rather than through the function it calls.
 /// The test above pins `im_payload` against the capture, but it calls `im_payload`
