@@ -17,12 +17,20 @@ now draws the id itself and hands it to the job
 (`crate::take::TakeJob::copy_item`, one root and one item), the worker stores the
 bundle under it, and the group and the record take it once the job has ridden.
 That is the frame's half and not the row's. A second login reads the record back
-from the avatar service, and this side's save worker writes that row with only the
-visual parameters and the height replaced
-(`crates/ferroan-region/src/appearance_save.rs`), so a worn attachment never
-reaches it and the live second arrival rezzes nothing yet.
+from the avatar service, and the only way the record reaches it is the appearance
+save: `SaveAppearance` hands the avatar service the presence's whole appearance
+(`AvatarFactoryModule.cs` 923 at Pin10 `7dbaf74dd6`) and `AvatarService.SetAvatar`
+(92) deletes every stored row the written appearance does not carry, so the job
+must carry the presence's worn rows and the worker must write them over the stored
+ones (`crates/ferroan-region/src/appearance_save.rs`). This side's job carried only
+the visual parameters and the height, so the write took every worn row off again
+and the live second arrival rezzed nothing; the job now carries the rows the
+presence wears when the save fires, read on the frame thread at that moment and not
+when the save is queued, and the row a taken-off attachment left goes with them.
 [D171](../../../docs/decisions/D171-q52-appearance-path-keeps.md) records that
-save-path flow as unported and reserves its amendment. Drawing it is the pin's own
+save-path flow as unported and reserves its amendment; this leg is its first part
+and the amendment is owed, written in that decision's own file and not here.
+Drawing it is the pin's own
 licence and not an invention: `CreateItemForObject`
 gives every copied item `UUID.Random()` (`InventoryAccessModule.cs` 881), and
 1205's is the one id a caller then overwrites. An ordinary Take keeps drawing its
@@ -55,10 +63,40 @@ inventory does not hold. The gate divergence is in
 [docs/found/Q571g.md](../../../docs/found/Q571g.md), which is at its word cap and
 carries the refusal one here alone.
 
+## The drawn id's delete waits for its own item
+
+The id 1205 publishes is the id 891 deletes, and on the pin the two cannot cross:
+the copy is synchronous and inserts the inventory item
+(`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) before 1205 publishes the
+id, so a `114` drop's `DeleteItems` (891) always finds its own row. Ferroan's copy
+rides the take worker (D6) and the delete rides the region's delete worker (Q571d),
+two queues with independent consumers (`crates/ferroan-region/src/startup.rs`), so
+a drop inside that window could reach `InventoryService.DeleteItems` before
+`AddInventoryItem` and leave the later insert an extra inventory item beside the
+object on the ground.
+
+The frame holds that delete instead of posting it. Every admitted copy is recorded
+in `Scene::attachment_copy_deletes` under the id it drew, holding no agent until a
+drop asks; `post_item_delete` (`src/frame/scene_detach.rs`) holds instead of
+sending while the item is on the registry, and the copy worker's own
+`Request::InventoryCreateUpdate` — posted at `crates/ferroan-region/src/take_drive.rs`
+321 behind the insert at 290 — releases the entry and posts the delete in that
+item's own order. The registry is bounded at 64 by
+[`region.attachment-copy-deletes`](../../../docs/limits/region.attachment-copy-deletes.md),
+the delete queue's own figure, because a held delete stands in for the slot on the
+queue it has not been posted to yet; an entry past that bound is not recorded, its
+copy still rides and the race is reported rather than silent, since refusing the
+take would lose the object rather than order it. Only a copy's own reply releases
+an entry. A buy names an item the frame never drew, and an attachment save (Q571h)
+names a worn item, which a held delete's item no longer is: the ground detach
+detaches the appearance record and zeroes `FromItemID` before it asks.
+
 The tests are `src/frame/tests/attach_inventory_copy.rs` over the fixture Q571c's
 `attach.rs` builds, two in `src/stored_scene.rs` for the slot's order against the
 overlay, and one each in `src/take.rs` and in `ferroan-region`'s `take_drive.rs`
-for the two ends of the carried id. That fixture's group carries the three masks
+for the two ends of the carried id, plus four the review round added there: the
+save's rows, the held delete, the drop that finds its insert already reported, and
+the full registry. That fixture's group carries the three masks
 `rez::build` gives a rezzed part, because the admission above refuses a blank
 part's zero masks: a case that witnessed the refusal would witness the guard and
 not the row, and the refusal has its own case at the foot of the file.
@@ -67,5 +105,9 @@ A battery drives four deliberate defects through the eight cases in this crate �
 the row never written, the job carrying no drawn id, a refusal reading as a job
 that rode, and the overlay outranking the slot — each restored before the next,
 and every one is killed, the first by three of the five and the last by both of
-`stored_scene`'s. The worker's end is in another package and so outside that
-battery's filters; its case is run on its own and passes.
+`stored_scene`'s. The review round's four are cut the same way and all four are
+killed: the hold cut from `post_item_delete` reddens the held case and nothing
+else, the handler's release cut reddens both drop cases, and the rows cut from the
+job here and from the worker's write there redden one case in each package — the
+worker's end being in another package and so outside this battery's filters, and
+run on its own.
