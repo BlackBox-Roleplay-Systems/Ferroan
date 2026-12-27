@@ -74,7 +74,9 @@
 //!   a refusal kills the call, an absent worker answers the pin's own arm. A
 //!   handler that swallowed the refusal and fell back to the cache or to zero
 //!   fails, which is what `Scene::motion`'s and `scene_get_object_mass`'s did
-//!   before they propagated.
+//!   before they propagated. The absent worker's two motion answers are seeded
+//!   to different vectors first, so the velocity field cannot stand in for the
+//!   spin field on the omega half.
 
 use super::*;
 
@@ -740,7 +742,12 @@ fn the_computed_centre_answers_the_part_and_zero_without_a_worker() {
 /// The second half is the contrast that keeps the test from proving the wrong
 /// thing: the same five asks on a rig with no worker at all answer the pin's
 /// own arms rather than dying, so what reddens in the first half is the refusal
-/// and not the absence of a worker.
+/// and not the absence of a worker. That rig's two caches are seeded through
+/// the row's own writes to two different vectors first, because a blank rig
+/// holds `[0.0; 3]` in both and the motion pair's two fields are then
+/// indistinguishable — `llGetVel` answers `m_host.Velocity` and `llGetOmega`
+/// answers `RootPart.AngularVelocity`, and a handler that answered one field
+/// for both would pass.
 ///
 /// The local-frame write at the end is an honest arm and labelled as one below.
 /// It reddens if the write stops dying, and not if `scene_set_spin`'s rotation
@@ -755,6 +762,30 @@ fn a_worker_that_cannot_be_asked_kills_every_read_and_no_worker_does_not() {
         .hyphenated()
         .to_string();
     rig.physics.stop();
+
+    // The worker-less rig's two caches are seeded through this row's own writes,
+    // in the world frame so no rotation read stands between the ask and the
+    // landing, and to two different vectors. On the blank `box_group` rig both
+    // caches are `[0.0; 3]`, so an omega expectation read from the velocity
+    // field would agree with one read from the angular field and the second
+    // half below would witness nothing about which field `llGetOmega` falls
+    // back to. The seed is asserted and not assumed: a write a guard refused
+    // would leave both caches zero and put that comparison back to vacuous.
+    let seeded = [
+        (SCENE_SET_VELOCITY, [7.0, 0.0, 0.0]),
+        (SCENE_SET_ANGULAR_VELOCITY, [0.0, 0.0, 2.0]),
+    ];
+    for (func, force) in seeded {
+        let call = workerless.set(func, workerless.root, force, 0);
+        let answer = workerless.scene.scene_call(&call, None, None);
+        assert_void("the worker-less seed write", &answer);
+    }
+    assert_eq!(
+        workerless.stored(workerless.root),
+        (seeded[0].1, seeded[1].1),
+        "the two seed writes did not land, so the motion arms below would agree \
+         whatever field each read fell back to"
+    );
 
     for (name, func, keyed) in [
         ("llGetVel", SCENE_GET_VEL, false),
@@ -778,14 +809,16 @@ fn a_worker_that_cannot_be_asked_kills_every_read_and_no_worker_does_not() {
         );
 
         // The pin's own arm for the same ask with no actor behind it: the
-        // motion pair's stored cache, the two mass reads' `pa is null` zero
-        // and the centre the divisor guard holds at zero.
+        // motion pair's stored cache — `m_host.Velocity` for `llGetVel` and
+        // `RootPart.AngularVelocity` for `llGetOmega`, which are two different
+        // fields and not one answer twice over — the two mass reads'
+        // `pa is null` zero and the centre the divisor guard holds at zero.
         let call = workerless.read(func, workerless.root, &texts);
         let answer = workerless.scene.scene_call(&call, None, None);
+        let (stored_velocity, stored_spin) = workerless.stored(workerless.root);
         let want = match func {
-            SCENE_GET_VEL | SCENE_GET_OMEGA => {
-                SceneAnswer::Value(SceneValue::Vector(workerless.stored(workerless.root).0))
-            }
+            SCENE_GET_VEL => SceneAnswer::Value(SceneValue::Vector(stored_velocity)),
+            SCENE_GET_OMEGA => SceneAnswer::Value(SceneValue::Vector(stored_spin)),
             SCENE_GET_MASS | SCENE_GET_OBJECT_MASS => SceneAnswer::Value(SceneValue::Float(0.0)),
             _ => SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
         };
