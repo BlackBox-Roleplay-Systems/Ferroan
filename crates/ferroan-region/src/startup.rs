@@ -3436,7 +3436,9 @@ async fn stage_shutdown(
 
 #[cfg(test)]
 mod tests {
-    use super::{EmailStartup, RegionConfig, end_of_stop, start_email, wait_for_an_end};
+    use super::{
+        EmailStartup, RegionConfig, end_of_stop, stage_environment, start_email, wait_for_an_end,
+    };
     use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
     use std::collections::BTreeSet;
@@ -4222,5 +4224,104 @@ mod tests {
              name and `admin_refresh_map` answers the pin's null-module \
              `success` false in a region whose ini turns the module on"
         );
+    }
+
+    /// Q843: the region's own entry point installs both outbound doors, out of the
+    /// region's own configuration.
+    ///
+    /// This is the behavioural half of the witness above, and it runs the stage
+    /// rather than reading it. Text cannot tell a live call from one nothing
+    /// reaches — the review made the production installer unreachable in its copy
+    /// and the source-structure witness stayed green — and the run below is what
+    /// reddens that. It is the only test in the repository that calls
+    /// `stage_environment`; `tests/script_outbound_door.rs` builds its own frame
+    /// and calls `ScriptOutboundDoors::install` itself, so every run there stays
+    /// green with this stage's call deleted. What neither covers is the remote
+    /// data's **external** caller: nothing binds `[XMLRPC] XmlRpcPort` in Ferroan
+    /// (`xmlrpc.rs` 47-54, "Nothing is bound here… The inbound body reaches
+    /// `handle_request` from whichever listener serves the port"), while the pin's
+    /// `PostInitialise` asks `MainServer.Instance.GetHttpServer(port)` for one and
+    /// registers `llRemoteData` on it (`XMLRPCModule.cs` 137-138). That listener
+    /// is another row's, and the side-by-side against it stays pending.
+    ///
+    /// The frame holds no objects, so `start_loaded_scripts` starts nothing and the
+    /// stage reaches its tail without the SLua engine or a store. The doors are
+    /// closed before the frame drops, the way `stage_shutdown` does, so no wire
+    /// worker outlives the test.
+    ///
+    /// The mutations this reddens are the stage's own and the read's: the call
+    /// deleted, moved out of the stage's reach, or gated behind a condition a
+    /// shipped region does not meet; a stage that leaves the seat `None` however
+    /// the install answered; and an install built out of the pin's defaults rather
+    /// than the region's configuration, which the port below names and no
+    /// source-structure witness can see.
+    #[tokio::test]
+    async fn the_region_entry_point_installs_both_outbound_doors() {
+        /// A port no default carries, so a doors value built without the region's
+        /// ini cannot answer it. Nothing binds it: see the doc above.
+        const XMLRPC_PORT: i32 = 43210;
+        let server = ferroan_config::Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Startup]\nemailmodule = DefaultEmailModule\n\
+             [XMLRPC]\nXmlRpcPort = 43210\n",
+        )
+        .expect("the fixture ini parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000003\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture regions parse");
+        let mut config =
+            RegionConfig::from_configs(&server, &regions).expect("the region config builds");
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+                .expect("the frame starts"),
+        );
+        let mut instant_message = None;
+        let mut script_outbound = None;
+        let (_scripts_disabled, _start_chat, _backup, _environment, _services, _email_egress) =
+            stage_environment(
+                &mut config,
+                &Some(Arc::clone(&frame)),
+                &None,
+                Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+                &mut instant_message,
+                &mut script_outbound,
+            )
+            .await
+            .expect("the stage runs to its end over a shipped region's configuration");
+
+        let mut doors = script_outbound.take().expect(
+            "the region's entry point installed no outbound doors, so llHTTPRequest \
+             and llOpenRemoteDataChannel answer the pin's null module in a shipped \
+             region while every run that calls `ScriptOutboundDoors::install` itself \
+             stays green",
+        );
+        assert_eq!(
+            doors.xmlrpc_port(),
+            XMLRPC_PORT,
+            "the doors were not built out of the region's own configuration, so the \
+             stage installed something the ini never named"
+        );
+        assert!(
+            doors.xmlrpc().is_some() && doors.remote().is_some(),
+            "the stage put a seat on the run that holds neither door, so the region \
+             ships one outbound path and answers the pin's null module on the other"
+        );
+        // The seat the stage wrote is the seat `stage_shutdown` ends, so closing it
+        // here takes both doors back off the frame and the run holds nothing past
+        // the region.
+        doors.close().await;
+        assert!(
+            doors.xmlrpc().is_none() && doors.remote().is_none(),
+            "`close` left a door on a frame the region has stopped serving, which is \
+             the state `stage_shutdown` exists to end"
+        );
+        drop(frame);
     }
 }
