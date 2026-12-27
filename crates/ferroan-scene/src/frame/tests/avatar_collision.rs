@@ -179,8 +179,8 @@ fn the_frame_runs_the_avatar_door_over_what_the_worker_delivered() {
 
     // The avatar falls onto the platform. The delivery names the platform's
     // local id and not terrain, so the list takes it and the land flag stays
-    // down: `RaiseCollisionScriptEvents`'s non-empty path (7340–7360), which
-    // rebuilds both fields from the delivery rather than adding to them.
+    // down: `RaiseCollisionScriptEvents`'s non-empty path rebuilds both
+    // fields from the delivery at 7364–7365 rather than adding to them.
     let landing = until(&physics, &mut scene, &mut map, agent, SETTLE, |now| {
         !now.0.is_empty() || now.1
     });
@@ -199,9 +199,9 @@ fn the_frame_runs_the_avatar_door_over_what_the_worker_delivered() {
 
     // Moved clear of every support, the worker's next dispatch names nothing for
     // this avatar and the post carries an empty delivery. The list is non-empty
-    // at this point, so the drain's early return does not apply and the clear
-    // runs: the pin's 7226–7233, which returns without touching either field
-    // only when both are already empty.
+    // at this point, so the door's nothing-to-do return does not apply — the
+    // pin's 7233–7234, which returns without touching either field only when
+    // both are already empty — and the clear runs, the pin's 7249–7250.
     scene.teleport_bot(agent, clear_of_everything);
     let first_clear = until(&physics, &mut scene, &mut map, agent, CLEAR, |now| {
         now.0.is_empty() && !now.1
