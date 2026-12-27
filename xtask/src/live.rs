@@ -2541,6 +2541,98 @@ pub(crate) fn require_jolt_physics(
     }
 }
 
+/// The two lines a Ferroan region can log at start, naming which owner of the
+/// pose it resolved (Q830). `ferroan-scene`'s `PoseOwner::log_resolved` writes
+/// one of them and nothing else, and only for a frame opened from the region's
+/// own ini, so a run whose log carries neither never made the decision.
+pub(crate) const POSE_OWNER_CHARACTERS: &str = "[POSE OWNER] characters";
+const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
+
+/// Which owner a Ferroan region with physics on has to have named.
+///
+/// The harness writes `[Startup] physics = Jolt` for a Jolt run and no such key
+/// for a `basicphysics` run (`Physics::ferroan_startup_lines`), and
+/// `PoseOwner::resolve` reads that key and nothing else, so the two runs resolve
+/// to two different owners and each answer is checkable against the log. A run
+/// with no physics flag asks the ini no question, and the stand-in is what D38
+/// says it is - except for the Q830 physics course, whose witness is mandatory
+/// whatever the flag selected and is spelled out at the gate rather than mapped
+/// here, because the course needs the character and not the selection.
+pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
+    // A match and not `Physics::is_jolt`: that predicate is compiled only for
+    // the Linux harness and the tests, and this mapping is read by the Windows
+    // leg's cross check, where the predicate does not exist. Exhaustive, so a
+    // fourth selection reddens here rather than resolving to the stand-in by
+    // falling into an arm written for three.
+    match physics {
+        Physics::Jolt => POSE_OWNER_CHARACTERS,
+        Physics::Shipped | Physics::Basic => POSE_OWNER_STAND_IN,
+    }
+}
+
+/// A Ferroan region's log names the owner of the pose it resolved, and names the
+/// one this run's ini resolves to.
+///
+/// Exactly one of the two phrases, and it is the expected one. Two would mean a
+/// start reported two answers to one question, which is the fault
+/// `PoseOwner::resolve`'s "resolved once" comment exists to prevent; none would
+/// mean the decision was never logged, which is the fault this check is for.
+pub(crate) fn pose_owner_log_ok(text: &str, owner: &str) -> bool {
+    let mut named = None;
+    for line in [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN] {
+        if text.contains(line) {
+            if named.is_some() {
+                return false;
+            }
+            named = Some(line);
+        }
+    }
+    named == Some(owner)
+}
+
+/// The pose-owner witness for one start, read from **this process's capture
+/// alone**.
+///
+/// The sibling Serilog search [`physics_log_text`] does is right for a C# region,
+/// whose module lines go to its own file and not to stdout. It is wrong here. The
+/// line this witness looks for is written by `ferroan-scene` through `tracing`, so
+/// it lands in the capture the spawn truncates with `fs::File::create` and nowhere
+/// else, and that truncation is what makes the capture this start's. A search that
+/// also admitted a file beside it let an empty capture plus a sibling log holding
+/// the characters line pass a gate that had witnessed nothing at all.
+///
+/// `required_by` names where the demanded owner comes from, because two callers ask
+/// and only one of them asks for what its own ini resolved to. A run mapped through
+/// [`expected_pose_owner`] demands the line its ini's `[Startup] physics` produces;
+/// the Q830 physics course demands the characters line whatever the flag selected,
+/// and the refusal has to say which of the two it was, or it tells the operator the
+/// ini resolves to an owner it never asked for.
+pub(crate) fn require_pose_owner(
+    log: &Path,
+    region: &str,
+    owner: &str,
+    required_by: &'static str,
+) -> Result<(), String> {
+    let text = read_capped(log)?;
+    if pose_owner_log_ok(&text, owner) {
+        Ok(())
+    } else {
+        let found = [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN]
+            .iter()
+            .filter(|line| text.contains(*line))
+            .copied()
+            .collect::<Vec<_>>();
+        Err(format!(
+            "a Ferroan run did not log the owner of the pose it resolved for {region}: this start's log names {} and `{owner}` is what {required_by} requires",
+            match found.len() {
+                0 => "neither owner".to_string(),
+                1 => format!("only `{}`", found[0]),
+                _ => "both owners".to_string(),
+            }
+        ))
+    }
+}
+
 /// The one line a Ferroan region logs when its own ini put the frame on Jolt.
 ///
 /// The bytes are `ferroan-scene`'s `JOLT_SELECTION_LINE`
@@ -2621,6 +2713,11 @@ const PHYSICS_LOG_BYTES: u64 = 32 * 1024 * 1024;
 /// alone leaves the buffer it builds unbounded. [`read_evidence`] takes at most
 /// the budget's remaining bytes plus one and charges what it read, and a refusal
 /// names `live.physics-log-bytes`.
+///
+/// This is the C# regions' reader and the `--physics` witness's. The pose-owner
+/// witness does not use it: a `ferroan-scene` line lands in the process capture
+/// and nowhere else, so [`require_pose_owner`] reads the capture alone through
+/// [`read_capped_bytes`], under `live.evidence-log-bytes`.
 fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<String, String> {
     physics_log_text_within(log, cwd, window, PHYSICS_LOG_BYTES)
 }
@@ -2711,6 +2808,74 @@ fn physics_log_text_within(
     Ok(text)
 }
 
+fn read_capped(path: &Path) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&read_capped_bytes(path)?).into_owned())
+}
+
+/// The bound on the bytes one read of a region's text may hold, reported as
+/// `live.evidence-log-bytes` in `docs/limits/`. It covers the pose-owner
+/// witness's read of the capture and the readiness read [`log_contains`] makes
+/// while it waits for a region to start. The `--physics` witness joins the
+/// capture and every Serilog file into one text and is bounded on that total
+/// instead, under `live.physics-log-bytes`.
+const EVIDENCE_LOG_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Refuse an oversized evidence read, reported as `live.evidence-log-bytes` the
+/// way every bound this harness carries reports: the readout names the id, the
+/// configured bound and what was observed, and the returned error names what
+/// would hold it so the operator can see which read refused.
+fn refuse_evidence_bytes(route: &str, observed: u64) -> String {
+    ferroan_diag::refuse(
+        ferroan_diag::LIVE_EVIDENCE_LOG_BYTES,
+        ferroan_diag::Kind::Hard,
+        EVIDENCE_LOG_BYTES,
+        observed,
+        route,
+    );
+    format!(
+        "{route} holds {observed} bytes, past the {} bound",
+        ferroan_diag::LIVE_EVIDENCE_LOG_BYTES
+    )
+}
+
+/// One evidence file, read with its bound enforced **before** it allocates: the
+/// reader stops one byte past the bound, so an oversized file costs that one byte
+/// and nothing more.
+///
+/// `fs::read` loaded the whole file and only then compared its length, so a
+/// region that wrote a gigabyte put a gigabyte in memory before the check that
+/// refuses it ran, and the refusal carried no readout under a limit id. This is
+/// the shape the harness's other bounded reads already take
+/// ([`read_bounded_sdk`], `avatar_live.rs`'s `read_log_limited`).
+///
+/// The readout carries the file's own length rather than the truncated read's,
+/// taken from the open handle, so it describes the same file the bytes came from.
+fn read_capped_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let mut observed = file
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(EVIDENCE_LOG_BYTES + 1);
+    let mut bytes: Vec<u8> = Vec::new();
+    // `File` implements both `Read` and `Write` and this module imports the
+    // latter, so the borrow is named by trait rather than left to resolve.
+    Read::by_ref(&mut file)
+        .take(EVIDENCE_LOG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > EVIDENCE_LOG_BYTES {
+        observed = observed.max(bytes.len() as u64);
+        return Err(refuse_evidence_bytes(&path.display().to_string(), observed));
+    }
+    Ok(bytes)
+}
+
 /// One file of the evidence from `start`, bounded **before** it allocates
 /// (Q842c): the read takes at most the budget's remaining bytes plus one and
 /// refuses past it, so a runaway log is never allocated whole and the refusal
@@ -2763,16 +2928,12 @@ fn read_evidence(path: &Path, start: u64, budget: &mut u64) -> Result<Vec<u8>, S
 
 #[cfg(target_os = "linux")]
 pub(crate) fn log_contains(path: &Path, needle: &str) -> Result<bool, String> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            if bytes.len() > 32 * 1024 * 1024 {
-                return Err(format!("{} is larger than 32 MiB", path.display()));
-            }
-            Ok(String::from_utf8_lossy(&bytes).contains(needle))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("could not read {}: {error}", path.display())),
-    }
+    // The same bounded reader the evidence text uses, so a readiness wait cannot
+    // load a file the evidence bound would have refused.
+    let text = read_capped(path)?;
+    // A missing file reads as empty and answers no, as the read this replaced
+    // did; the guard keeps an empty needle from answering yes over nothing.
+    Ok(!text.is_empty() && text.contains(needle))
 }
 
 #[cfg(target_os = "linux")]
@@ -3692,6 +3853,243 @@ mod tests {
             "the same folder read whole still carries the replaced file's success"
         );
         dir.assert_removed();
+    }
+
+    /// The source that writes the two phrases, read at compile time so a rename
+    /// on the region's side reddens here and not only in a live run. The harness
+    /// and the region are separate crates and the phrases are their contract, so
+    /// each side naming the other's words in a comment is not a binding.
+    const POSE_OWNER_SOURCE: &str =
+        include_str!("../../crates/ferroan-scene/src/frame/character.rs");
+
+    #[test]
+    fn the_pose_owner_witness_is_the_line_the_region_writes() {
+        for line in [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN] {
+            assert!(
+                POSE_OWNER_SOURCE.contains(line),
+                "the region's `PoseOwner::log_resolved` no longer writes `{line}`, so \
+                 every Ferroan run with physics would fail this check"
+            );
+        }
+        assert_eq!(
+            POSE_OWNER_SOURCE.matches("[POSE OWNER]").count(),
+            2,
+            "the region writes one owner line per arm and no other; a third arm would \
+             need a third phrase here"
+        );
+    }
+
+    #[test]
+    fn the_pose_owner_check_reads_one_line_and_refuses_the_rest() {
+        let characters = format!(
+            "ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n"
+        );
+        let stand_in = format!(
+            "ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n"
+        );
+        assert!(
+            pose_owner_log_ok(&characters, POSE_OWNER_CHARACTERS),
+            "the line a Jolt region writes is the witness for that run"
+        );
+        assert!(
+            pose_owner_log_ok(&stand_in, POSE_OWNER_STAND_IN),
+            "the line a run with no physics key writes is the witness for that run"
+        );
+        assert!(
+            !pose_owner_log_ok(&characters, POSE_OWNER_STAND_IN),
+            "a run whose ini does not name Jolt cannot be satisfied by the characters line"
+        );
+        assert!(
+            !pose_owner_log_ok(&stand_in, POSE_OWNER_CHARACTERS),
+            "a run whose ini names Jolt cannot be satisfied by the stand-in line"
+        );
+        assert!(
+            !pose_owner_log_ok(
+                "INITIALIZATION COMPLETE FOR home - LOGINS ENABLED\n",
+                POSE_OWNER_STAND_IN
+            ),
+            "a region that logged no owner at all made no decision this check can read"
+        );
+        assert!(
+            !pose_owner_log_ok(&format!("{characters}{stand_in}"), POSE_OWNER_CHARACTERS),
+            "two lines are two answers to one question, and neither is the witness"
+        );
+        // The mapping the run's own flag decides, read back off the same enum the
+        // ini builder reads, so a harness that wrote one key and checked the other
+        // cannot pass.
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Jolt),
+            POSE_OWNER_CHARACTERS
+        );
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Basic),
+            POSE_OWNER_STAND_IN
+        );
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Shipped),
+            POSE_OWNER_STAND_IN,
+            "an unchecked run still resolves to the stand-in, so the constant says what \
+             the region would log rather than what the harness asks for"
+        );
+    }
+
+    /// Q830: the function the gate calls, driven over a log file on disk and not
+    /// over a hand-written string. The truth table above is the predicate's; this
+    /// is the refusal a run actually gets, and the sentence it carries, which is
+    /// what an operator reads when a Ferroan run fails for want of the line.
+    #[test]
+    fn the_pose_owner_check_refuses_a_run_whose_log_names_the_other_owner() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q830-pose-owner");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let ready = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n";
+        let characters = format!(
+            "2026-12-26 22:26:16,495 INFO  ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n"
+        );
+        let stand_in = format!(
+            "2026-12-26 22:26:16,495 INFO  ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n"
+        );
+
+        // The offset the gate exists for: a run whose ini names Jolt, and whose
+        // region logged the stand-in instead.
+        fs::write(&log, format!("{ready}{stand_in}")).unwrap();
+        let error =
+            require_pose_owner(&log, "Ferroan Test", POSE_OWNER_CHARACTERS, "the run's ini")
+                .expect_err("a run whose ini names Jolt cannot be satisfied by the stand-in line");
+        assert!(
+            error.contains("only `") && error.contains(POSE_OWNER_STAND_IN),
+            "the refusal does not name the owner the log carried: {error}"
+        );
+        assert!(
+            error.contains(POSE_OWNER_CHARACTERS),
+            "the refusal does not name the owner the run's ini resolves to: {error}"
+        );
+
+        // The same reader accepts the line the region really wrote, so the refusal
+        // above is an offset and not a check that fails every log.
+        fs::write(&log, format!("{ready}{characters}")).unwrap();
+        require_pose_owner(&log, "Ferroan Test", POSE_OWNER_CHARACTERS, "the run's ini")
+            .expect("the line the region wrote is the witness for that run");
+
+        // A start that logged no owner at all made no decision to read.
+        fs::write(&log, ready).unwrap();
+        let error = require_pose_owner(&log, "Ferroan Test", POSE_OWNER_STAND_IN, "the run's ini")
+            .expect_err("a start that logged no owner is not a witness");
+        assert!(error.contains("neither owner"), "{error}");
+
+        // Two answers to one question are no answer, and the sentence says which.
+        fs::write(&log, format!("{characters}{stand_in}")).unwrap();
+        let error =
+            require_pose_owner(&log, "Ferroan Test", POSE_OWNER_CHARACTERS, "the run's ini")
+                .expect_err("two owners are two answers to one question");
+        assert!(error.contains("both owners"), "{error}");
+    }
+
+    /// Q830: the negative check the independent review ran. An empty process
+    /// capture beside a Serilog file that holds the characters line is the state a
+    /// Ferroan region leaves when it wrote its module lines to its own file and
+    /// nothing to stdout, and the sibling search read it as a witness.
+    ///
+    /// The second half of the test is what makes the first one bite: the same two
+    /// files, read the way [`physics_log_text`] reads them, *do* hold the line, so
+    /// an implementation that searched siblings again would answer `Ok` here and
+    /// this test would fail rather than merely stop proving anything.
+    #[test]
+    fn the_pose_owner_witness_does_not_read_a_sibling_log() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q830-pose-owner-sibling");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let characters = format!(
+            "2026-12-26 22:26:16,495 INFO  ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n"
+        );
+        // Empty: this start wrote nothing to its own capture. The window is taken
+        // here, before the sibling exists, which is the order a real start runs in
+        // and what makes the sibling's whole content count as appended.
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let sibling = cwd.join("OpenSim.Server.RegionServer20261226.log");
+        fs::write(&sibling, &characters).unwrap();
+
+        let error = require_pose_owner(
+            &log,
+            "Ferroan Test",
+            POSE_OWNER_CHARACTERS,
+            "the physics course, whatever its ini",
+        )
+        .expect_err("an empty capture witnessed no owner, whatever a file beside it says");
+        assert!(error.contains("neither owner"), "{error}");
+
+        // The same files through the sibling search, which is what the gate used to
+        // hand this witness. It finds the line, and that is why the search has to
+        // stay off this read.
+        let joined = physics_log_text(&log, cwd, &window).expect("the sibling reads");
+        assert!(
+            joined.contains(POSE_OWNER_CHARACTERS),
+            "the sibling search is supposed to see the line, so the refusal above is an \
+             offset and not two files that hold no witness at all"
+        );
+    }
+
+    /// Q830: the evidence bound `docs/limits/live.evidence-log-bytes.md`
+    /// advertises, over one file exactly at it and one file past it.
+    /// `docs/LIMITS.md` asks every bound to leave a readout under a stable id, and
+    /// this is the only test in the harness that reads one back for this reader.
+    ///
+    /// Every file is sparse: the bound is 32 MiB and a test that wrote it would
+    /// spend the disk to prove a length comparison. What the test witnesses is the
+    /// refusal and the length it reports - the file's own, and not the truncated
+    /// read's - and that it leaves one readout behind.
+    ///
+    /// The readout is a delta and not an absolute: the counter is process-global
+    /// and libtest runs a crate's tests on several threads.
+    #[test]
+    fn the_evidence_bound_refuses_past_itself_and_leaves_a_readout() {
+        fn refusals() -> u64 {
+            let row = concat!(
+                "ferroan_limit_hits_total{limit=\"live.evidence-log-bytes\",",
+                "action=\"refuse\"} "
+            );
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| line.strip_prefix(row))
+                .and_then(|count| count.trim().parse().ok())
+                .unwrap_or(0)
+        }
+
+        let before = refusals();
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-evidence-bytes");
+        let sparse = |name: &str, len: u64| {
+            let path = dir.path().join(name);
+            fs::File::create(&path).unwrap().set_len(len).unwrap();
+            path
+        };
+
+        let exact = sparse("at-the-bound.log", EVIDENCE_LOG_BYTES);
+        assert_eq!(
+            read_capped(&exact).unwrap().len(),
+            EVIDENCE_LOG_BYTES as usize,
+            "a file exactly at the bound is read"
+        );
+
+        // Four times the bound, so the reported length cannot be the truncated
+        // read's: `take` stops at bound plus one, and the refusal still says the
+        // file holds four times that.
+        let big = sparse("past-the-bound.log", EVIDENCE_LOG_BYTES * 4);
+        let error = read_capped(&big).expect_err("four times the bound is past it");
+        assert_eq!(
+            error,
+            format!(
+                "{} holds {} bytes, past the live.evidence-log-bytes bound",
+                big.display(),
+                EVIDENCE_LOG_BYTES * 4
+            )
+        );
+
+        assert_eq!(
+            refusals() - before,
+            1,
+            "the file past the bound left one readout and nothing else did"
+        );
     }
 
     /// Q842c: the harness holds the region's witness line as a literal because
