@@ -246,13 +246,6 @@ mod tests {
         fn bodies(&self) -> Vec<String> {
             lock(&self.recorded).clone()
         }
-        /// The methods, in order: the `METHOD=` term of each body.
-        fn methods(&self) -> Vec<String> {
-            self.bodies()
-                .iter()
-                .filter_map(|body| body.split('&').next().map(str::to_owned))
-                .collect()
-        }
     }
 
     async fn mock_service(mock: MockMove) -> InventoryClient {
@@ -561,14 +554,21 @@ mod tests {
         );
     }
 
-    /// The recording's own `calls` for one case, narrowed to the two service
-    /// methods a move makes and mapped to the mock's wire names, as
-    /// `response_drive`'s `recorded_response_calls` does. The mover's own
-    /// `bulkUpdate` sends answer through the frame and not the mock service, and
-    /// they sit *between* the read-backs here — the pin sends one after each row
-    /// it reads — so they are skipped rather than ending the comparison. A name
-    /// outside both sets fails the test rather than slipping past it.
-    fn recorded_service_calls(case: &serde_json::Value) -> Vec<String> {
+    /// The recording's own `calls` for one case, in full and in the terms the
+    /// worker acts in: `METHOD=MOVEITEMS` and `METHOD=GETITEM` for the two
+    /// service calls, and `bulkUpdate` for every row the pin sent to the mover,
+    /// kept in the position `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+    /// 1694-1699) sent it in — read a block, send the row that came back, then
+    /// read the next. A name outside the three fails the test rather than
+    /// slipping past the comparison.
+    ///
+    /// The comparison this feeds does not narrow the recording away to the two
+    /// service methods: the mover's own sends answer through the frame and not
+    /// through the mock, but they sit *between* the read-backs, so dropping them
+    /// would leave the one comparison that reaches the pin's "one send per row
+    /// that came back" carrying no send at all. [`worker_calls`] puts the
+    /// worker's own sends back into those positions.
+    fn recorded_calls(case: &serde_json::Value) -> Vec<String> {
         case["expected"]["calls"]
             .as_array()
             .unwrap_or_else(|| panic!("{}: the case carries no calls", name(case)))
@@ -580,20 +580,58 @@ mod tests {
                 match call {
                     "moveItems" => "METHOD=MOVEITEMS".to_owned(),
                     "getItem" => "METHOD=GETITEM".to_owned(),
-                    "bulkUpdate" => String::new(),
+                    "bulkUpdate" => "bulkUpdate".to_owned(),
                     other => panic!(
                         "{}: the recording carries the call {other}, which is neither a service method nor the mover's own send",
                         name(case)
                     ),
                 }
             })
-            .filter(|call| !call.is_empty())
             .collect()
     }
 
+    /// The worker's own sequence in the recording's terms: one entry per request
+    /// the mock served, and one `bulkUpdate` after each read-back whose row the
+    /// worker handed back.
+    ///
+    /// The marker is the worker's and not the mock's — it stands for a row
+    /// `perform_move` returned, matched to the read-back that asked for that id
+    /// — so a worker that dropped the send for a row the service held leaves the
+    /// sequence short against the recording's, and one that returned a row no
+    /// read-back asked for fails the closing assertion. The pin sends each row
+    /// where it reads it; Ferroan collects the rows and seats them on the
+    /// mover's queue in one post (`TerrainFrame::move_items_done`), so what the
+    /// two share is one send per row and the packet order, which is what this
+    /// compares.
+    fn worker_calls(mock: &MockMove, updates: &[GiveCopy]) -> Vec<String> {
+        let mut unsent: Vec<Uuid> = updates.iter().map(|copy| copy.id).collect();
+        let mut calls = Vec::new();
+        for body in mock.bodies() {
+            let method = body.split('&').next().unwrap_or_default();
+            calls.push(method.to_owned());
+            if method == "METHOD=GETITEM" {
+                let fields = form_fields(&body);
+                let asked = values(&fields, "ID")
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| panic!("a GETITEM request carries no id: {body}"));
+                if let Some(at) = unsent.iter().position(|held| *held == fixture_uuid(asked)) {
+                    unsent.remove(at);
+                    calls.push("bulkUpdate".to_owned());
+                }
+            }
+        }
+        assert!(
+            unsent.is_empty(),
+            "the worker handed back {} row(s) no read-back asked for",
+            unsent.len()
+        );
+        calls
+    }
+
     /// `Scene.MoveInventoryItem` 1691, 1694-1699: one `MoveItems` for the whole
-    /// list, then one `GetItem` per block in packet order, and one row per block
-    /// the service had.
+    /// list, then one `GetItem` per block in packet order, and one send per row
+    /// that came back, in the position the pin sent it in.
     #[tokio::test]
     async fn a_recorded_move_makes_one_move_call_then_one_read_back_per_block() {
         let case = recorded_move("move-two-items");
@@ -601,7 +639,11 @@ mod tests {
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
         let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(mock.methods(), recorded_service_calls(&case));
+        assert_eq!(
+            worker_calls(&mock, &updates),
+            recorded_calls(&case),
+            "the worker's calls and sends, in the recording's own order"
+        );
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), rows.len());
         for (copy, row) in updates.iter().zip(&rows) {
@@ -714,7 +756,11 @@ mod tests {
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
         let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(mock.methods(), recorded_service_calls(&case));
+        assert_eq!(
+            worker_calls(&mock, &updates),
+            recorded_calls(&case),
+            "the read-back the service answered nothing for carries no send, and the read-back still ran"
+        );
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), 1, "the one row the service held");
         assert_eq!(updates.len(), rows.len());
@@ -738,7 +784,11 @@ mod tests {
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
         let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(mock.methods(), recorded_service_calls(&case));
+        assert_eq!(
+            worker_calls(&mock, &updates),
+            recorded_calls(&case),
+            "a refusal changes no call and no send: the recording's own sequence"
+        );
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), rows.len(), "both rows come back");
         for (copy, row) in updates.iter().zip(&rows) {
@@ -761,7 +811,7 @@ mod tests {
         // `moveItems` and nothing else. It records no `moved` line either, the
         // fake adding one per pair.
         assert!(case["expected"]["moved"].as_array().unwrap().is_empty());
-        assert_eq!(recorded_service_calls(&case), ["METHOD=MOVEITEMS"]);
+        assert_eq!(recorded_calls(&case), ["METHOD=MOVEITEMS"]);
         let mock = MockMove::new();
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
@@ -785,7 +835,21 @@ mod tests {
         *lock(&mock.item_status) = 500;
         let client = mock_service(mock.clone()).await;
         let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(mock.methods(), recorded_service_calls(&case));
+        // The recording is the served road and this test drives the outage the
+        // pin's connector catches and answers null with, so the recording's two
+        // sends are not this worker's to make. They come out of the comparison
+        // with the reason stated at the use and not silently, as the elision
+        // this replaces did, and `updates` below is what says the worker sent
+        // nothing for either read-back.
+        let outage: Vec<String> = recorded_calls(&case)
+            .into_iter()
+            .filter(|call| call != "bulkUpdate")
+            .collect();
+        assert_eq!(
+            worker_calls(&mock, &updates),
+            outage,
+            "both read-backs still run on the outage road"
+        );
         assert!(updates.is_empty(), "no row came back, so nothing is sent");
     }
 }

@@ -49,10 +49,12 @@ aborts it in the same cascade as the response and item-delete workers.
 
 Seven tests in the module's own `mod tests` drive the worker over a mock
 `/xinventory` service and compare it against the recording's `moves` array:
-the call order one case at a time, the mover's name in the move call and the
-pairs in packet order, the principal on every call, the four roads (a block the
-service has no row for, a refused move, an empty packet, a read-back that
-fails) each answering what the pin would.
+the call order one case at a time, the recording's own `bulkUpdate` sends kept
+in the positions the pin made them and matched against the rows the worker
+handed back rather than dropped from the comparison, the mover's name in the
+move call and the pairs in packet order, the principal on every call, the four
+roads (a block the service has no row for, a refused move, an empty packet, a
+read-back that fails) each answering what the pin would.
 
 The door in front of the worker is `scene_call.rs`'s `SceneCall::InventoryMove`
 arm, and `the_inventory_move_arm_carries_the_circuits_agent_and_every_block` in
