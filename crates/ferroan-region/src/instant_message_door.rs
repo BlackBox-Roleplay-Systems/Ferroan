@@ -34,7 +34,7 @@
 //!    C# server's own datagram at `fixtures/trailing/improved-instant-message.bin`.
 //! 2. **The hypergrid send** (183, `SendGridInstantMessageViaXMLRPC` 455):
 //!    **not installed.** It needs the pin's `PresenceService.GetAgents` and
-//!    `GridService.GetRegionByUUID` (489-600), and a Ferroan region has
+//!    `GridService.GetRegionByUUID` (489-602), and a Ferroan region has
 //!    neither. The region's own decision core, [`crate::instant_message`],
 //!    takes the presence pages and the region lookup as caller-supplied state
 //!    and answers its [`SendReport`](crate::instant_message::SendReport) from
@@ -51,13 +51,13 @@
 //!
 //! The door does not drive [`crate::instant_message::MessageTransfer`], the
 //! region's own port of the pin's decision loop, and that is deliberate rather
-//! than an oversight. `MessageTransfer::send` (313) walks caller-supplied
-//! snapshots — `scenes`, `presence_pages`, `regions`, `send_ok` — because the
-//! hypergrid arrival has no frame of its own to ask: it is handed the grid's
-//! answers and decides from them. A running region *is* the scene the pin's arm
-//! 1 asks, `GetScenePresence` is one [`TerrainFrame::seated`] lookup, and a
-//! snapshot would add a copy of every scene's presence and a window in which
-//! the snapshot is staler than the frame. Feeding the transfer module here
+//! than an oversight. `MessageTransfer::send` (313 in that file) walks
+//! caller-supplied snapshots — `scenes`, `presence_pages`, `regions`, `send_ok` —
+//! because the hypergrid arrival has no frame of its own to ask: it is handed
+//! the grid's answers and decides from them. A running region *is* the scene the
+//! pin's arm 1 asks, `GetScenePresence` is one [`TerrainFrame::seated`] lookup,
+//! and a snapshot would add a copy of every scene's presence and a window in
+//! which the snapshot is staler than the frame. Feeding the transfer module here
 //! would also answer `Delivery::None` for every message, since an empty
 //! `presence_pages` is what a region with no grid knowledge supplies. So the
 //! door reads the frame, and [`crate::instant_message`] stays the core the
@@ -281,7 +281,7 @@ fn deliver(
 }
 
 /// The pin's first arm: the presence gate at `MessageTransferModule.cs`
-/// 152-160, then `SendInstantMessage` at 165.
+/// 152-160, then `SendInstantMessage` at 168.
 ///
 /// A recipient with no presence here is the module's second and third arms'
 /// input and neither is installed, so the message is counted and dropped rather

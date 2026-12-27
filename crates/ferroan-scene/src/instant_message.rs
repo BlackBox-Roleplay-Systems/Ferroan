@@ -230,11 +230,12 @@ pub struct OutboundMessage {
 /// ([`crate::inventory_transfer::text_field_with_route`]) and report under the
 /// same two ids, `im.viewer-name-bytes` and `im.viewer-message-bytes`, on this
 /// route. The message cannot reach its cut: [`cap_message`] already left it at
-/// [`MESSAGE_BYTES`] or fewer, which is the 1023 bytes 1211 leaves room for.
-/// The name is the part's own, which nothing bounds, so it can.
+/// [`MESSAGE_BYTES`] or fewer, and 1211 leaves room for 1024 — one byte more
+/// than the script's own cap at `LSLSystemAPI.cs` 1713. The name is the part's
+/// own, which nothing bounds, so it can.
 ///
 /// The bucket is copied, not re-encoded: [`bucket`] already ran
-/// `Util.StringToBytes256` over it and 1231-1243 writes those bytes under a
+/// `Util.StringToBytes256` over it and 1240-1242 writes those bytes under a
 /// two-byte length, which the template's `Variable 2` does itself.
 pub fn viewer_message(message: &OutboundMessage) -> ImprovedInstantMessage {
     let id = if message.im_session_id == Uuid::nil() {

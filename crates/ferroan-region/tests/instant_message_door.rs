@@ -57,7 +57,7 @@ use uuid::Uuid;
 const RECIPIENT: Uuid = Uuid::from_u128(0x847_0001);
 /// The recipient who is not, the one whose message is counted and dropped.
 const ABSENT: Uuid = Uuid::from_u128(0x847_0002);
-/// The prim's owner, which the pin sends as `fromAgentID` (1688).
+/// The prim's owner, which the pin sends as `fromAgentID` (1690).
 const OWNER: u128 = 0x847_0003;
 /// The stored prim the script runs on. Its UUID is the pin's `imSessionID`
 /// (1692) and reaches the packet's `id`, which is why it is not nil: the XOR
@@ -76,18 +76,19 @@ const ESTATE: u32 = 7;
 /// The prim's position, which is both the packet's `position` and the last
 /// three numbers of the bucket's text.
 const POSITION: [f32; 3] = [96.0, 96.0, 20.0];
-/// The prim's name, which the pin sends as `fromAgentName` (1701) — the viewer
+/// The prim's name, which the pin sends as `fromAgentName` (1694) — the viewer
 /// shows the object's profile from it.
 const PRIM_NAME: &str = "Q847 Sender";
-/// The script's text. The pin cuts it at 1023 bytes and terminates it with a
-/// NUL on the wire (`Util.osUTF8Getbytes`, 1702); both cuts are Q369's and are
-/// not what this test is for.
+/// The script's text. The pin cuts it at 1023 bytes (`CapInstantMessage`, 1695,
+/// over `MaxInstantMessageBytes` at 1713) and terminates it with a NUL on the
+/// wire (`Util.osUTF8Getbytes`, `LLClientView.cs` 1211); both cuts are Q369's
+/// and are not what this test is for.
 const TEXT: &str = "hello from the script";
 
 /// The script the region starts: the absent recipient first, the present one
 /// second, so the delivery thread's order makes the second arrival proof the
 /// first was already counted. Each call puts the pin's 2000 ms on the clock
-/// before it sends (1679), which is why the wait below is measured in seconds.
+/// before it sends (1680), which is why the wait below is measured in seconds.
 ///
 /// The two keys are the constants above rather than literals of their own, so
 /// the key the script passes and the key the packet is compared against are one
@@ -304,23 +305,23 @@ async fn the_running_region_delivers_a_scripts_message() {
     assert_eq!(block.to_agent_id, RECIPIENT);
     assert_eq!(
         block.dialog, 19,
-        "InstantMessageDialog.MessageFromObject (1694)"
+        "InstantMessageDialog.MessageFromObject (1696)"
     );
     assert!(!block.from_group, "1697 hardcodes false");
-    assert_eq!(block.offline, 1, "1699");
-    assert_eq!(block.id, Uuid::from_u128(PRIM), "1691, the prim's own UUID");
+    assert_eq!(block.offline, 1, "1702");
+    assert_eq!(block.id, Uuid::from_u128(PRIM), "1692, the prim's own UUID");
     assert_eq!(block.parent_estate_id, ESTATE);
     assert_eq!(block.region_id, REGION);
     assert_eq!(block.position.to_array(), POSITION);
     assert_eq!(
         block.from_agent_name,
         format!("{PRIM_NAME}\0").into_bytes(),
-        "1701, the prim's name and its NUL"
+        "the name at LSLSystemAPI.cs 1694 and its NUL at LLClientView.cs 1206"
     );
     assert_eq!(
         block.message,
         format!("{TEXT}\0").into_bytes(),
-        "1702, the text and its NUL"
+        "the text at LSLSystemAPI.cs 1695 and its NUL at LLClientView.cs 1211"
     );
     assert_eq!(
         block.binary_bucket,
@@ -329,7 +330,7 @@ async fn the_running_region_delivers_a_scripts_message() {
             POSITION[0] as i32, POSITION[1] as i32, POSITION[2] as i32
         )
         .into_bytes(),
-        "the pin's bucket text and its NUL (1706): the recording's own bucket \
+        "the pin's bucket text and its NUL (1706-1707): the recording's own bucket \
          is `ImRegion/12/40/23` plus `00` \
          (`fixtures/script-oracle/instant-message.txt` 16)"
     );

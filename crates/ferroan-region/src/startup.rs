@@ -3651,6 +3651,109 @@ mod tests {
         );
     }
 
+    /// Q847: `stage_environment` installs the instant-message door before it
+    /// starts the script walk, the driver carries the route into the run and into
+    /// the shutdown, and the shutdown closes it.
+    ///
+    /// A source-structure witness, in the shape `main.rs`'s
+    /// `serve_installs_the_key_value_service_source` uses and for the reason
+    /// recorded above at Q694b's: the install is one statement inside a stage
+    /// whose driver binds the region's listeners, and `serve` is not reachable
+    /// from this crate's tests. The integration test at
+    /// `crates/ferroan-region/tests/instant_message_door.rs` proves what the door
+    /// does once it is on the frame — a real Phlox script's message off a seated
+    /// recipient's own feed — and it calls `ScriptInstantMessage::install` itself,
+    /// so every one of those tests stays green with this stage's call deleted.
+    /// That is the regression Q838 recorded and the one this row exists to end:
+    /// Q369 left `set_instant_message_door` with one caller, a test, and every
+    /// `llInstantMessage` in a shipped region returned at the nil door while the
+    /// whole suite passed.
+    ///
+    /// The four mutations this reddens are the install's own: its deletion, its
+    /// move below the walk, a driver that drops the route at its `let` instead of
+    /// carrying it (D240), and a shutdown that leaves the delivery thread running
+    /// past the region.
+    #[test]
+    fn stage_environment_installs_the_instant_message_door_before_the_walk() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close: the first brace
+        // at column zero, the way `main.rs`'s frame witness reads it.
+        let (_, below) = source
+            .split_once("async fn stage_environment(")
+            .expect("stage_environment");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        let install_at = stage
+            .find("ScriptInstantMessage::install(frame).await")
+            .expect("the stage does not install the instant-message door");
+        let walk_at = stage
+            .find("region_scripts::start_loaded_scripts(")
+            .expect("the stage does not start the script walk");
+        assert!(
+            install_at < walk_at,
+            "the door is installed after the script walk starts, so the first \
+             started item's first drive calls `llInstantMessage` against no door \
+             and the region ships the state Q369 left: the pin's null-module \
+             return on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10)"
+        );
+        assert!(
+            squash(stage).contains(
+                "ScriptInstantMessage::install(frame).await{Ok(route)=>*instant_message=Some(route),"
+            ),
+            "the stage installs the door and does not put the route in its out \
+             parameter, so the driver holds `None` for the whole run and the \
+             shutdown stage has nothing to close"
+        );
+
+        // The driver: both calls carry the route, so what the install built lives
+        // as long as the region and not as long as the `let` that received it.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let carries_route = |call: &str| {
+            let at = driver
+                .find(call)
+                .unwrap_or_else(|| panic!("{call}: the driver does not call the stage"));
+            let after = &driver[at..];
+            let end = after
+                .find(".await")
+                .unwrap_or_else(|| panic!("{call}: the driver's call has no await"));
+            squash(&after[..end]).contains("&mutinstant_message,")
+        };
+        assert!(
+            carries_route("stage_environment("),
+            "the driver does not carry the install's route into the run, so it \
+             holds `None` for the whole run however the stage answered"
+        );
+        assert!(
+            carries_route("stage_shutdown("),
+            "the driver does not carry the route to the shutdown stage, so the \
+             door's delivery thread outlives the region"
+        );
+
+        // And the shutdown closes what the stage installed.
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3])
+                .contains("ifletSome(mutroute)=instant_message.take(){route.close();}"),
+            "the shutdown stage does not close the route, so a scene call still \
+             in flight finds its queue connected and the frame waits on a thread \
+             the region has stopped serving"
+        );
+    }
+
     /// Answers the one host these cases configure, so the gate's DNS half needs no
     /// resolver on the host — the shape `config.rs`'s own fixture uses.
     struct LoopbackDns;

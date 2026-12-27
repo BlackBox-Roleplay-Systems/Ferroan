@@ -1056,7 +1056,7 @@ fn text_field(text: &str, max: usize, limit: &'static str) -> Vec<u8> {
 }
 
 /// [`text_field`] with the reporting route left to the caller. The give's own
-/// four call sites are the two above and the two at 1363-1364; the
+/// four call sites are the two above and the two at 1378-1379; the
 /// instant-message door (Q847) cuts the name and the message of an outgoing
 /// viewer packet through the same conversion, under the same two limit ids and
 /// on a route of its own, so the readout names the caller and not the packet.

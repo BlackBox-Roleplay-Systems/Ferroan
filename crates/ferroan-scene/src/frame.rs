@@ -3313,7 +3313,7 @@ pub(crate) enum Request {
     /// One viewer's instant-message packet (Q847), posted by the region's
     /// instant-message worker for a recipient this frame holds a presence for:
     /// `sp.ControllingClient.SendInstantMessage(im)`
-    /// (`MessageTransferModule.cs` 165 and 178 at Pin10). No answer, as
+    /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
     InstantMessageSend {
