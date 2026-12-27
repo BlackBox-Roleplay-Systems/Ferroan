@@ -1014,20 +1014,33 @@ fn not_in_a_correct_format(text: &str) -> String {
 /// `Value was either too large or too small for an Int32.` — which
 /// `Convert.ToInt32` throws for a float outside the 32-bit range and for one
 /// that is not finite, `NaN` included, and for a string of digits that does not
-/// fit.
+/// fit. Measured, and not read off a constant of this file's: the runtime the
+/// oracles run under answers this one text for a float above the range, for one
+/// below it, for `NaN` and for a string of digits above it, and no other text
+/// for any of them.
 const OVERFLOW_INT32: &str = "Value was either too large or too small for an Int32.";
 
 /// `Object reference not set to an instance of an object.` — which a cast from
 /// a null element throws in place of the `InvalidCastException` a boxed element
-/// gets, because there is no object to cast. An LSL list holds no nulls, so
-/// this is a shape the wire can carry and the language cannot (`executor.cpp`,
-/// `push_scene_element`'s kind table answers `RawElement::Null` for it).
+/// gets, because there is no object to cast. Measured, and the pairing is the
+/// measurement's: an unboxing cast from a null element throws this, and the same
+/// cast on a boxed element throws the cast message and not this. An LSL list
+/// holds no nulls, so this is a shape the wire can carry and the language
+/// cannot (`executor.cpp`, `push_scene_element`'s kind table answers
+/// `RawElement::Null` for it).
 const NOT_AN_OBJECT: &str = "Object reference not set to an instance of an object.";
 
 /// The boxed type name .NET gives an element of an LSL list, as the cast
 /// messages carry it. Measured per shape, and an LSL key is the engine's UUID
 /// object and not a string (`scene_link_inventory.rs` records the same arm of
 /// `push_scene_element` for the inventory keys).
+///
+/// The measurement is of the assemblies the engine links and not of their
+/// source: each name is what a boxed element of that shape reports in a cast
+/// message, and the same measurement reproduces the pair the recording already
+/// carries for a string cast to a vector, so it reads those assemblies and not a
+/// guess at them. The target a conversion refuses names is `System.IConvertible`,
+/// measured for each of the four this file refuses rather than reads.
 ///
 /// The null is the one element with no boxed object, and no cast message names
 /// it: every reader below meets the null first and answers `Ok` or
