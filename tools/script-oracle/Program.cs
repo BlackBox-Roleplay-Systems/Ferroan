@@ -116,7 +116,7 @@ internal static partial class Program
         Collected collected;
         try
         {
-            collected = ParentRun.Collect(plan, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            collected = ParentRun.Collect(plan);
         }
         catch (HostContentionException e)
         {
@@ -158,8 +158,9 @@ internal static partial class Program
         // cannot make it (Q853). It compares the folder against every set's files,
         // and a part knows the files of the sets it took and nothing of the
         // others' — not even their inputs, which a set does not all list before it
-        // records (`RegionSayOwnerSay.cs` 260 and 856-858 add each section's script
-        // to the list as it rezzes it, so the list is empty until `Record` runs).
+        // records: `RegionSayOwnerSay.cs` yields as its `Inputs` (260) the list its
+        // own sections fill one by one (246 declares it, 857-858 add to it), so the
+        // list is empty until `Record` has run.
         // Naming the committed files of the sets a part did not take as strays
         // would be a fault of this run and not of the folder. So a part reports no
         // stray, and says it did not look.

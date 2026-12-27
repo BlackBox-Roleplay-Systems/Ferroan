@@ -386,7 +386,7 @@ internal static class ParentRun
     /// verdict, and otherwise the code the tool answers with; nothing is written
     /// for a run that stopped.
     /// </summary>
-    public static Collected Collect(RunPlan plan, UTF8Encoding utf8)
+    public static Collected Collect(RunPlan plan)
     {
         var result = new Collected();
         List<RecordingSet> all;
@@ -457,7 +457,7 @@ internal static class ParentRun
             var started = Start(plan, runRoot, children);
             Watch(plan, runRoot, started, todo.Count);
             phase.Stop();
-            result.ExitCode = Gather(plan, runRoot, todo, result, utf8, started, phase.Elapsed);
+            result.ExitCode = Gather(runRoot, todo, result, started, phase.Elapsed);
             return result;
         }
         catch (HostContentionException e)
@@ -698,8 +698,8 @@ internal static class ParentRun
     /// Reads the sets the children staged, in the order the run has always listed
     /// them, and answers for the sets that stopped.
     /// </summary>
-    private static int Gather(RunPlan plan, string runRoot, List<RecordingSet> todo, Collected result,
-        UTF8Encoding utf8, List<ChildProcess> started, TimeSpan phase)
+    private static int Gather(string runRoot, List<RecordingSet> todo, Collected result,
+        List<ChildProcess> started, TimeSpan phase)
     {
         var answered = new HashSet<string>(WorkQueue.Answered(runRoot), StringComparer.Ordinal);
         var problems = new List<string>();
@@ -747,15 +747,26 @@ internal static class ParentRun
             {
                 byte[] recording = File.ReadAllBytes(Path.Combine(staged, set.Name + ".txt"));
                 result.Files.Add((set.Name + ".txt", recording));
-                foreach (var (name, text) in set.Inputs)
+                // What the child staged, and not what this process would have
+                // staged: a set's inputs are not all known until its sections have
+                // run. `RegionSayOwnerSay.cs` declares `m_scripts` at 246, clears
+                // and fills it in `Record` (250-254), adds to it at 857-858 and
+                // yields it as its `Inputs` (260), so the parent's own copy of
+                // that set — which never runs a section — lists none of the
+                // fourteen scripts the run rezzed, and the run's check for a file
+                // no set writes would name every one of them as a stray. The
+                // staged folder is the child's account of what the run produced,
+                // and its bytes are the ones `ChildRun.Stage` wrote.
+                foreach (string path in Directory.GetFiles(staged).OrderBy(path => path, StringComparer.Ordinal))
                 {
-                    string path = Path.Combine(staged, name);
-                    if (!WorkQueue.Exists(path))
-                    {
+                    string name = Path.GetFileName(path);
+                    if (name == set.Name + ".txt" || name == set.Name + ".sha256") continue;
+                    result.Files.Add((name, File.ReadAllBytes(path)));
+                }
+                foreach (var (name, _) in set.Inputs)
+                {
+                    if (!WorkQueue.Exists(Path.Combine(staged, name)))
                         problems.Add($"script oracle: the set {set.Name} staged no {name}");
-                        continue;
-                    }
-                    result.Files.Add((name, utf8.GetBytes(text)));
                 }
                 string digest = Path.Combine(staged, set.Name + ".sha256");
                 if (WorkQueue.Exists(digest)) result.Files.Add((set.Name + ".sha256", File.ReadAllBytes(digest)));
