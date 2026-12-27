@@ -1435,10 +1435,25 @@ fn a_stopped_scripts_take_is_released_and_its_start_takes_it_again() {
 /// pin's own `llReleaseControls` (3449) is the door that ends the grant and the
 /// record together.
 ///
-/// Without the record's drop at the permission end, a retake after
-/// `llReleaseControls` would re-register controls whose permission the item no
-/// longer holds: `register_taken_controls` checks the granter and the mask, and
-/// the mask is exactly what that call ended.
+/// What this test witnesses is the answer: no registration, no ignore bit, no
+/// packet and no grant written, before a take and after the permission end. It
+/// does not witness the record's part in either half, and the reason is worth
+/// writing because both look load-bearing. A registration is written at one
+/// place only (`Scene::register_taken_controls`), which writes the record beside
+/// it, so the release's holder scan finds nobody to release with or without the
+/// record; and `EndPermissions` clears the take-controls bit in the same call
+/// that drops the record, which `scene_controls_retake` reads itself and refuses
+/// on. Removing the release's gate leaves all 17 tests in this module green, and
+/// dropping the record at the permission end leaves this one green. Both stay
+/// because the pin has them (762-763, 3479-3485), and a route that moved the
+/// registration and the grant apart would leave them the only thing standing: a
+/// pruned item is one, whose record `Request::PruneSavedScripts` drops and whose
+/// registration survives, and no test prunes. What a test does witness of the
+/// record is its three words reaching the retake —
+/// `a_pass_on_without_accept_retake_releases_the_live_registration` and
+/// `a_stopped_scripts_take_is_released_and_its_start_takes_it_again` carry that,
+/// and so does the script thread's own
+/// `a_stop_releases_the_taking_scripts_controls_and_a_start_retakes_them`.
 #[test]
 fn a_control_request_for_an_item_with_no_record_does_nothing() {
     let frame = ctrl_frame(PERM_TAKE);

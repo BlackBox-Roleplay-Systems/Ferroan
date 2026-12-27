@@ -519,10 +519,15 @@ impl Scene {
             .presences
             .values()
             .any(|avatar| avatar.controls.has_script_controls(item));
-        // 3479-3485, with `forgetControls` true at every caller: the record goes,
-        // so a start or a restore takes nothing back. The scan above ran first,
-        // as the pin's `hadRecord` at 3478 is read before the removal at 3481 and
-        // feeds the holder scan at 3486.
+        // 3479-3485, with `forgetControls` true at every caller: the record goes.
+        // No test sees the removal, and the reason is the grant end below: every
+        // caller passes a revoke that clears the take-controls bit, and
+        // `scene_controls_retake` reads the grant and refuses on it, so a start
+        // takes nothing back with or without the record. It stays because the pin
+        // removes it here, and because a route that moved the record away from
+        // the grant would leave it the only thing standing. The scan above ran
+        // first, as the pin's `hadRecord` at 3478 is read before the removal at
+        // 3481 and feeds the holder scan at 3486.
         self.control_records.remove(&item);
         // 3509-3522 `ControlsHolder`: the granter when it holds them and is not
         // a child; else, with a record, any root avatar that does.
