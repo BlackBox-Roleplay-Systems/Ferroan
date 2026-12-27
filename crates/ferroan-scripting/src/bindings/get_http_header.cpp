@@ -15,13 +15,14 @@
 // nothing, so it is the frame's read side and not its write side (D39). The
 // read has a case quirk the recording has to tell apart. The module stores
 // each request header under the name the request sent
-// (`UrlModule.HttpRequestHandler`, UrlModule.cs 754-756:
+// (`UrlModule.HttpRequestHandler`, UrlModule.cs 751-757:
 // `requestData.headers[name] = headers[i]`), and the lookup lowercases the
 // name it was asked for (442: `header.ToLowerInvariant()`), so a request that
-// sent `Content-Type` is found by `llGetHTTPHeader(id, "content-type")` and
-// not by `llGetHTTPHeader(id, "Content-Type")`, which answers the empty text
-// like a header that was never sent. The handler reproduces the lookup, not
-// the storage.
+// sent `Content-Type` is unreadable under either spelling and answers the
+// empty text like a header that was never sent, while one that sent
+// `content-type` reads back under both. The recording holds one case of each,
+// and its `ct` and `ct-sent` lines are the four answers. The handler
+// reproduces the lookup, not the storage.
 //
 // The trampoline is a fragment of the shim's one translation unit, included by
 // the generated ferroan_bindings.inc at the register_scene site in
