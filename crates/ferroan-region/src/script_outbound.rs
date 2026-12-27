@@ -231,8 +231,12 @@ fn system_lookup(host: &str) -> Vec<IpAnswer> {
 /// One question to the host's resolver, run on the shared resolver thread.
 type DnsJob = Box<dyn FnOnce() + Send>;
 
-/// The process's one resolver thread, started on the first question and living
-/// for the region's life.
+/// The process's one resolver thread, started on the first question and **never
+/// joined**: its sender lives in a `static`, so the thread outlives every region
+/// stop and every region this process starts shares it. A lookup that runs past
+/// its wait therefore holds the thread for a later region too, which is the one
+/// consequence of the bound that is not the bound's own and is not recoverable
+/// here — `getaddrinfo` has no cancellation.
 ///
 /// One thread and not one per question: `Resolver` is a synchronous `Fn` called
 /// from threads that are not inside an async context — the wire worker is a plain
