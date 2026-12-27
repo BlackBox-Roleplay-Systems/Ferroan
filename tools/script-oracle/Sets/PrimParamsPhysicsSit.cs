@@ -1,0 +1,464 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// Q504 (P4.G12.7d), the physics, sit and behaviour rules of the prim-params walk.
+//
+// What the recording holds, and how its lines read:
+//
+//   pin <revision>                the pin the run was taken against.
+//   section <name>                one section's lines follow. Three sections run
+//                                 the same script on three hosts: `box`, a lone
+//                                 prim with the script in it; `linkset-root`, a
+//                                 two-prim linkset with the script in the root;
+//                                 and `linkset-child`, the same two prims with the
+//                                 script in the child. The three placements are
+//                                 the row's own care point — every rule is set and
+//                                 read on the root, on a child and through a link
+//                                 number that names several.
+//   engine <name>                 the engine the section ran on.
+//   script <sha256>               the SHA-256 of the section's script, hex.
+//   said <channel> <hex>          one llSay or one ShoutError, in the order the
+//                                 pin spoke them, the message as UTF-8 hex. A
+//                                 channel-0 line carries `"name " + answer`, the
+//                                 name being the case below. Channel 2147483647 is
+//                                 DEBUG_CHANNEL: the walk's two shout stops, which
+//                                 no script can listen on and which the recording
+//                                 keeps because the text is the pin's.
+//   <part>-flags after <hex>      the stored flag word the section left, hex.
+//   <part>-<field> after <value>  one stored field of the section's last part, in
+//                                 the clear: the reads the script cannot make of a
+//                                 part that is not its host, and the bit-exact
+//                                 reads of the four material floats and the
+//                                 damage. `<part>` is `box`, `root` or `child`.
+//
+// The answer of every case is rendered by the shared `R` (Sort.cs): the entry
+// count, then `|type:value` per entry, the type being LSL's own (1 integer,
+// 2 float, 5 vector, 6 rotation) and the float and vector exact through `F` and
+// `V` (Program.cs). The type is what tells the two no-op reads apart —
+// PRIM_CAST_SHADOWS answers the integer 0 and PRIM_HEALTH answers the float 0.0
+// — so a port that answers the right number with the wrong type is a difference
+// here and not only in a rendering.
+//
+// Two of the row's fifteen rules are not recorded because Ferroan has no store
+// for them: PRIM_OMEGA (32), whose read answers the pin's unsaved `s_primOmegas`
+// table, and PRIM_COLLISION_SOUND (53), whose write resolves a UUID or an
+// inventory sound name. Neither is the physics actor a shape write rebuilds,
+// which is a store the row has and this recording does not reach.
+// docs/found/Q504.md names each and the split it proposes.
+
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Ferroan.ScriptOracle;
+
+internal static partial class Program
+{
+    private sealed class PrimParamsPhysicsSitSet : RecordingSet
+    {
+        public override string Name => "prim-params-physics-sit";
+
+        public override string Record(string revision, bool yengine) =>
+            RunPrimParamsPhysicsSit(revision, yengine);
+
+        public override IEnumerable<(string Name, string Text)> Inputs =>
+            new[]
+            {
+                ("prim-params-physics-sit.lsl", PrimParamsPhysicsSitScript),
+                ("prim-params-physics-sit-cases.txt", CasesText(PPSCases)),
+            };
+    }
+
+    // ── The placements (Q504, the P4.G12.7d row) ────────────────────────────────
+
+    // Every constant carries a `PPS` prefix because every set is one partial
+    // class: an unprefixed name collides with another set's.
+
+    /// <summary>The box prim's placement and the linkset root's, at a
+    /// region-centre position the run stays inside.</summary>
+    private static readonly Vector3 PPSAt = new(128f, 128f, 30f);
+
+    /// <summary>The linkset root's turn before the run — 180 degrees about Z,
+    /// exact in float — so a child's world position leaves the root's +X side
+    /// and a rotation the child carries is distinguishable from one written on
+    /// the root.</summary>
+    private static readonly Quaternion PPSRootRot = new(0f, 0f, 1f, 0f);
+
+    /// <summary>The child's offset before the run.</summary>
+    private static readonly Vector3 PPSChildOffset = new(4f, 0f, 0f);
+
+    /// <summary>The box prim's name before the run.</summary>
+    private const string PPSPrimName = "PPSPrim";
+
+    // ── The cases (Q504, the P4.G12.7d row) ─────────────────────────────────────
+
+    /// <summary>One case per line the script says on channel 0, in the order
+    /// they run. The reads come first so the recording carries what a fresh prim
+    /// answers, then the writes each followed by the read of the rule it wrote,
+    /// then the wrong-type cases, then the walk's two stops, then the three link
+    /// selectors.</summary>
+    private static readonly (string Name, string Expr)[] PPSCases =
+    {
+        // The thirteen reads before any write. `read-31` is the rule with no
+        // getter case in the pin, so it answers an empty list.
+        ("read-3", "R1(3)"),
+        ("read-4", "R1(4)"),
+        ("read-5", "R1(5)"),
+        ("read-24", "R1(24)"),
+        ("read-30", "R1(30)"),
+        ("read-31", "R1(31)"),
+        ("read-39", "R1(39)"),
+        ("read-40", "R1(40)"),
+        ("read-41", "R3([41])"),
+        ("read-43", "R1(43)"),
+        ("read-50", "R1(50)"),
+        ("read-51", "R3([51])"),
+        ("read-52", "R1(52)"),
+        // The object-wide three: physics, temporary-on-rez and phantom. Each
+        // write is followed by its own read, and the fourth group writes all
+        // three at once to witness that they leave one another standing.
+        ("w-3-on", "WI(3, 1)"),
+        ("w-3-off", "WI(3, 0)"),
+        ("w-4-on", "WI(4, 1)"),
+        ("w-5-on", "WI(5, 1)"),
+        ("w-3-on-again", "WI(3, 1)"),
+        ("w-all-three", "AllThree()"),
+        // PRIM_CAST_SHADOWS is a no-op that reads no values, and PRIM_HEALTH
+        // accepts a float and drops it. Both reads answer the pin's literal
+        // whatever was written, and the types differ: 24 answers an integer and
+        // 52 a float.
+        ("w-24", "WI(24, 1)"),
+        ("w-52", "HM(0.75)"),
+        // The physics shape type: convex is admitted on any prim, and none is
+        // refused on the root and admitted on a child — which is the one rule
+        // here whose answer depends on the placement.
+        ("w-30-convex", "WI(30, 2)"),
+        ("w-30-prim", "WI(30, 0)"),
+        ("w-30-none", "WI(30, 1)"),
+        ("w-30-unchanged", "WI(30, 0)"),
+        // The material rule's mask: all four bits, then one bit alone, so the
+        // recording shows the three the mask did not name standing. The single
+        // bit case is named `w-31-friction` after the bit it was written for,
+        // but mask 4 is `SlConst.cs` 64's RESTITUTION and not FRICTION, which
+        // is 2, so the case moves restitution from 0.625 to 0.125 and leaves
+        // friction at 0.25 standing. The name is the recording's and the case
+        // file's and the fixture's stem, so renaming it would mean regenerating
+        // the set against a fresh run of all 158; the fact is carried here and
+        // in docs/found/Q504.md instead.
+        ("w-31-all", "WM(15, 1.25, 0.375, 0.625, 1.5)"),
+        ("w-31-friction", "WM(4, 9.0, 0.25, 0.125, 0.5)"),
+        // The two sit bits and the sit flags, whose stored two bits the read
+        // answers beside the three it derives.
+        ("w-39-on", "WI(39, 1)"),
+        ("w-40-on", "WI(40, 1)"),
+        ("w-50-bits", "WI(50, 48)"),
+        ("w-50-clear", "WI(50, 0)"),
+        // The click action. PAY reverts to NONE here, Ferroan carrying no
+        // declared-event mask for the pin's HasMoneyEvent to read; the read
+        // answers the byte the part stores.
+        ("w-43-touch", "WI(43, 1)"),
+        ("w-43-pay", "WI(43, 3)"),
+        ("w-43-drag", "WI(43, 4)"),
+        // The sit target: set, cleared, set explicitly active at a zero offset
+        // with a zero-length rotation, and clamped.
+        ("st-set", "ST(1, <0.5, 0.0, 0.25>, PPSSitRotLiteral)"),
+        ("st-clear", "ST(0, <0.5, 0.0, 0.25>, PPSSitRotLiteral)"),
+        ("st-zero-active", "ST(1, <0.0, 0.0, 0.0>, <0.0, 0.0, 0.0, 0.0>)"),
+        ("st-clamp", "ST(1, PPSSitFarLiteral, <0.0, 0.0, 0.0, 1.0>)"),
+        // The damage: the clamp's three regions, and an integer amount, which
+        // the pin's PrimFloat takes as a float.
+        ("dm-set", "DM(25.0, 0)"),
+        ("dm-high", "DM(250.0, 0)"),
+        ("dm-low", "DM(-5.0, 0)"),
+        ("dm-int", "DM(3, 0)"),
+        // The wrong types. Each names a value the pin's pattern test refuses,
+        // and each is followed by the read of the rule it named: the rule is
+        // skipped, the walk goes on, and the part keeps what it had.
+        ("bad-flag-str", "BadFlagStr()"),
+        ("bad-shape-str", "BadShapeStr()"),
+        ("bad-click-str", "BadClickStr()"),
+        ("bad-sittarget-vec", "BadSitTargetVec()"),
+        ("bad-damage-str", "BadDamageStr()"),
+        ("bad-damage-type", "BadDamageType()"),
+        ("bad-material-str", "BadMaterialStr()"),
+        // What was applied before the refusal: allow-unsit applies, the
+        // scripted-only rule after it is skipped for a string, and the click
+        // action after that applies. The three reads tell the three apart.
+        ("applied-before", "AppliedBefore()"),
+        // The walk's two stops. A non-integer rule code and an unknown rule
+        // number each shout once on DEBUG_CHANNEL and end the walk, so the rule
+        // after the stop never runs and the part keeps its earlier write.
+        ("stop-nonint", "StopNonInt()"),
+        ("stop-unknown", "StopUnknownAfter()"),
+        // The link selectors: -1 names every prim in the group, 2 names the
+        // child alone, and the read of the host beside the read of link 2 tells
+        // a selector that wrote the host from one that did not.
+        ("link-set", "LinkSet()"),
+        ("link-child", "LinkChild()"),
+        ("link-child-shape", "LinkChildShape()"),
+        ("link-set-shape", "LinkSetShape()"),
+    };
+
+    // ── The script ──────────────────────────────────────────────────────────────
+
+    /// <summary>The script's own functions: the two read renderers, the four
+    /// typed writers, the seven wrong-type cases, the two walk stops and the four
+    /// link selectors. Every name is this set's own, because the script is one
+    /// file and the engine compiles it alone.</summary>
+    private const string PPSHelpers =
+        "string R1(integer c)\n{\n    return R(llGetPrimitiveParams([c]));\n}\n\n"
+        + "string R3(list r)\n{\n    return R(llGetPrimitiveParams(r));\n}\n\n"
+        + "string RL(integer l, list r)\n{\n    return R(llGetLinkPrimitiveParams(l, r));\n}\n\n"
+        // The integer-valued rules: the walk's length for each is one, and the
+        // pin's test is `is not int`, so an integer is the only value that
+        // reaches the rule.
+        + "string WI(integer c, integer v)\n{\n    llSetPrimitiveParams([c, v]);\n    return R1(c);\n}\n\n"
+        // The material rule's five values, in the rule's own order — mask,
+        // density, friction, restitution, gravity — which is not the order
+        // llSetPhysicsMaterial takes. The read-back is llGetPhysicsMaterial's
+        // four, because the rule has no getter case of its own.
+        + "string WM(integer mask, float d, float f, float r, float g)\n"
+        + "{\n    llSetPrimitiveParams([31, mask, d, f, r, g]);\n    return R(llGetPhysicsMaterial());\n}\n\n"
+        // The health rule takes a float and drops it; the read is the pin's
+        // literal, not the value written.
+        + "string HM(float h)\n{\n    llSetPrimitiveParams([52, h]);\n    return R1(52);\n}\n\n"
+        // The sit target's three values and the damage's two.
+        + "string ST(integer a, vector o, rotation q)\n"
+        + "{\n    llSetPrimitiveParams([41, a, o, q]);\n    return R3([41]);\n}\n\n"
+        + "string DM(float d, integer t)\n{\n    llSetPrimitiveParams([51, d, t]);\n    return R3([51]);\n}\n\n"
+        // The wrong types. `PrimFloat` is strict — it names float, double and
+        // int and refuses everything else, a string that parses included — and
+        // the other six are the pin's own `is not` patterns over the rule's
+        // values. Each refuses its rule and the walk goes on.
+        + "string AllThree()\n{\n    llSetPrimitiveParams([3, 1, 4, 0, 5, 0]);\n    return R3([3, 4, 5]);\n}\n\n"
+        + "string BadFlagStr()\n{\n    llSetPrimitiveParams([39, \"x\"]);\n    return R1(39);\n}\n\n"
+        + "string BadShapeStr()\n{\n    llSetPrimitiveParams([30, \"x\"]);\n    return R1(30);\n}\n\n"
+        + "string BadClickStr()\n{\n    llSetPrimitiveParams([43, \"x\"]);\n    return R1(43);\n}\n\n"
+        // The sit target's offset is a string here, not a two-component vector:
+        // `<1.0, 2.0>` is not an LSL vector literal at all and the pin's compiler
+        // rejects the script before any of it runs, so the wrong type has to be a
+        // type the list can hold. A string is the one the other six cases use and
+        // the one no coercion turns into a vector.
+        + "string BadSitTargetVec()\n"
+        + "{\n    llSetPrimitiveParams([41, 1, \"not a vector\", <0.0, 0.0, 0.0, 1.0>]);\n    return R3([41]);\n}\n\n"
+        + "string BadDamageStr()\n{\n    llSetPrimitiveParams([51, \"5.0\", 0]);\n    return R3([51]);\n}\n\n"
+        + "string BadDamageType()\n{\n    llSetPrimitiveParams([51, 5.0, \"x\"]);\n    return R3([51]);\n}\n\n"
+        + "string BadMaterialStr()\n"
+        + "{\n    llSetPrimitiveParams([31, 15, \"x\", 0.4, 0.6, 1.5]);\n    return R(llGetPhysicsMaterial());\n}\n\n"
+        // What was applied before a refusal, and the two walk stops. The stop
+        // cases each shout once on DEBUG_CHANNEL, which is the only channel the
+        // run shouts on.
+        + "string AppliedBefore()\n"
+        + "{\n    llSetPrimitiveParams([39, 1, 40, \"x\", 43, 3]);\n"
+        + "    return R1(39) + \" / \" + R1(40) + \" / \" + R1(43);\n}\n\n"
+        + "string StopNonInt()\n"
+        + "{\n    llSetPrimitiveParams([<1.0, 0.0, 0.0>, 39, 1]);\n    return R1(39);\n}\n\n"
+        + "string StopUnknownAfter()\n"
+        + "{\n    llSetPrimitiveParams([39, 1, 8888, 43, 3]);\n"
+        + "    return R1(39) + \" / \" + R1(43);\n}\n\n"
+        // The link selectors. -1 is LINK_SET, every prim in the group including
+        // the host's own; 2 is the child alone, which in the box section names
+        // nothing and writes nothing.
+        + "string LinkSet()\n"
+        + "{\n    llSetLinkPrimitiveParams(-1, [39, 1, 50, 48]);\n"
+        + "    return R1(39) + \" / \" + R1(50);\n}\n\n"
+        + "string LinkChild()\n"
+        + "{\n    llSetLinkPrimitiveParams(2, [39, 0, 41, 1, <0.0, 1.0, 0.0>, <0.0, 0.0, 0.0, 1.0>]);\n"
+        + "    return RL(2, [39, 41]) + \" / \" + R1(39);\n}\n\n"
+        + "string LinkChildShape()\n"
+        + "{\n    llSetLinkPrimitiveParams(2, [30, 1]);\n    return RL(2, [30]);\n}\n\n"
+        + "string LinkSetShape()\n"
+        + "{\n    llSetLinkPrimitiveParams(-1, [30, 2]);\n"
+        + "    return R1(30) + \" / \" + RL(2, [30]);\n}\n\n";
+
+    /// <summary>The script: the exact-text functions, the list renderers, this
+    /// set's helpers and the two literals the sit-target cases name, then one
+    /// llSay line per case in list order.</summary>
+    private static string PrimParamsPhysicsSitScript
+    {
+        get
+        {
+            var sb = new StringBuilder(ExactText);
+            sb.Append(RenderList);
+            sb.Append(PPSHelpers);
+            sb.Append("default\n{\n    state_entry()\n    {\n");
+            foreach (var (name, expr) in PPSCases)
+            {
+                sb.Append("        llSay(0, \"").Append(name).Append(" \" + ").Append(PPSLiteral(expr)).Append(");\n");
+            }
+            sb.Append("    }\n}\n");
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>The two literals a case names by name: the sit rotation and the
+    /// far offset. They are written out here rather than inlined in the case
+    /// table so the table reads as the shape of the run and the two exact floats
+    /// stay in one place.</summary>
+    private static string PPSLiteral(string expr) =>
+        expr
+            .Replace("PPSSitRotLiteral", "<0.0, 0.0, 0.70710678, 0.70710678>")
+            .Replace("PPSSitFarLiteral", "<400.0, -400.0, 350.0>");
+
+    // ── The run ─────────────────────────────────────────────────────────────────
+
+    /// <summary>The three sections, one harness each: the lone prim, the
+    /// linkset with the script in the group's root, and the same linkset with
+    /// the script in its child. Every section is the same script on a different
+    /// host, so the sections' answers tell the three placements apart by name,
+    /// and the one rule whose answer depends on the placement — PRIM_PHYSICS_SHAPE_TYPE's
+    /// refusal of none on the root — shows in `root` and not in `child`.</summary>
+    private static string RunPrimParamsPhysicsSit(string revision, bool yengine)
+    {
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        string scriptHash = Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PrimParamsPhysicsSitScript)));
+
+        // ── box: the lone prim, the script in it ──
+        using (var h = PPSHarness(yengine))
+        {
+            var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+            {
+                Name = PPSPrimName,
+                UUID = Source,
+            };
+            var group = new SceneObjectGroup(part);
+            h.Scene.AddNewSceneObject(group, false);
+            group.AbsolutePosition = PPSAt;
+            var said = RunPPSSection(h, part);
+            Line(sb, "section box");
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + scriptHash);
+            WritePPSSaid(sb, said);
+            WritePPSScene(sb, "box", part, group);
+        }
+
+        // ── linkset-root: the script in the group's root ──
+        using (var h = PPSHarness(yengine))
+        {
+            var (root, child) = AddPPSLinkset(h);
+            var said = RunPPSSection(h, root.RootPart);
+            Line(sb, "section linkset-root");
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + scriptHash);
+            WritePPSSaid(sb, said);
+            WritePPSScene(sb, "root", root.RootPart, root);
+            WritePPSScene(sb, "child", child, root);
+        }
+
+        // ── linkset-child: the same two prims, the script in the child ──
+        using (var h = PPSHarness(yengine))
+        {
+            var (root, child) = AddPPSLinkset(h);
+            var said = RunPPSSection(h, child);
+            Line(sb, "section linkset-child");
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + scriptHash);
+            WritePPSSaid(sb, said);
+            WritePPSScene(sb, "root", root.RootPart, root);
+            WritePPSScene(sb, "child", child, root);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>The two-prim linkset the two linkset sections run on, linked
+    /// through the region's own path as the position and colour runs' are, with
+    /// the root turned 180 degrees about Z and the child offset from it, and the
+    /// child resolved after the link: `OnRezScript` resolves the script's host
+    /// through this very lookup, so a child the scene no longer resolves would
+    /// rez into a null host and answer the null host's answers.</summary>
+    private static (SceneObjectGroup Root, SceneObjectPart Child) AddPPSLinkset(SchedulerHarness h)
+    {
+        var root = SceneHelpers.AddSceneObject(h.Scene, "PPSRoot", Owner);
+        var childGroup = SceneHelpers.AddSceneObject(h.Scene, "PPSChild", Owner);
+        var child = childGroup.RootPart;
+        root.LinkToGroup(childGroup);
+        Require(h.Scene.GetSceneObjectPart(child.LocalId) != null,
+            "the scene does not resolve the child part after linking");
+        root.AbsolutePosition = PPSAt;
+        root.RootPart.UpdateRotation(PPSRootRot);
+        child.OffsetPosition = PPSChildOffset;
+        return (root, child);
+    }
+
+    /// <summary>One part's stored state after its run, as the scene holds it:
+    /// the flag word in hex, the three sit properties and the sit target's three
+    /// fields, the shape type and the click action, the four material floats in
+    /// `llGetPhysicsMaterial`'s order, and the group's damage. These are the
+    /// reads the script cannot make of a part that is not its host, and the ones
+    /// a rule's write leaves where the read of the rule itself cannot show them:
+    /// PRIM_CAST_SHADOWS and PRIM_HEALTH answer the pin's literal whatever the
+    /// part holds, so the flag word is the only read that shows what the three
+    /// object-wide rules stored, and PRIM_DAMAGE stores on the group's root, so
+    /// both parts of a linkset answer the same damage from either section.</summary>
+    private static void WritePPSScene(StringBuilder sb, string what, SceneObjectPart part, SceneObjectGroup group)
+    {
+        Line(sb, what + "-flags after " + ((uint)part.Flags).ToString("X8"));
+        Line(sb, what + "-allowunsit after " + (part.AllowUnsit ? 1 : 0));
+        Line(sb, what + "-scriptedsitonly after " + (part.ScriptedSitOnly ? 1 : 0));
+        Line(sb, what + "-sitflags after " + part.SitFlagsStored);
+        Line(sb, what + "-sittarget-set after " + (part.IsSitTargetSet ? 1 : 0));
+        Line(sb, what + "-sittarget-pos after " + V(part.SitTargetPosition));
+        Line(sb, what + "-sittarget-rot after " + RotQuad(part.SitTargetOrientation));
+        Line(sb, what + "-shape after " + part.PhysicsShapeType);
+        Line(sb, what + "-clickaction after " + part.ClickAction);
+        Line(sb, what + "-material after "
+            + F(part.GravityModifier) + " " + F(part.Restitution) + " "
+            + F(part.Friction) + " " + F(part.Density));
+        Line(sb, what + "-damage after " + F(group.Damage));
+    }
+
+    /// <summary>One section's said lines in the order they fired, each with its
+    /// channel: the debug-channel shouts sit beside the case says they belong
+    /// to, which is the order the pin spoke them in.</summary>
+    private static void WritePPSSaid(StringBuilder sb, List<(int Channel, string Message)> said)
+    {
+        foreach (var (channel, message) in said)
+        {
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+    }
+
+    /// <summary>One section's run: rez the script into <paramref name="part"/>,
+    /// pump until it said every case and waits, and return the lines. The run
+    /// fails loudly unless the script settled on every case, said on no channel
+    /// but the two the cases use, and shouted exactly the two times the walk's
+    /// stops shout.</summary>
+    private static List<(int Channel, string Message)> RunPPSSection(
+        SchedulerHarness h, SceneObjectPart part)
+    {
+        UUID item = h.RezScriptInto(part, PrimParamsPhysicsSitScript);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Count(s => s.Channel == 0) >= PPSCases.Length && h.RunStateOf(item) == "Waiting",
+                Cap))
+            throw new InvalidOperationException(
+                "the physics-sit script did not say every case: "
+                + h.Diagnose(item) + h.StatusOf(item) + DiagnoseLoader(h.Loader, item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the physics-sit script is " + h.RunStateOf(item));
+        foreach (var (channel, _) in h.SaidOn)
+            if (channel != 0 && channel != DebugChannel)
+                throw new InvalidOperationException("the physics-sit script said on channel " + channel);
+        int said = h.SaidOn.Count(s => s.Channel == 0);
+        if (said != PPSCases.Length)
+            throw new InvalidOperationException($"the physics-sit run said {said} channel-0 lines, not {PPSCases.Length}");
+        int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        if (debug != 2)
+            throw new InvalidOperationException($"the physics-sit run shouted {debug} times, not 2");
+        return h.SaidOn.ToList();
+    }
+
+    /// <summary>A harness for the physics-sit sections: the chat throttle's
+    /// config the said runs use and the ChatModule that records every llSay, as
+    /// the prim-params, colour and position sections run on.</summary>
+    private static SchedulerHarness PPSHarness(bool yengine)
+    {
+        var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+        return h;
+    }
+}
