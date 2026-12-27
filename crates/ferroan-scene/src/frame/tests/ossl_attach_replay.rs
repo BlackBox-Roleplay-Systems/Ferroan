@@ -1566,7 +1566,7 @@ fn oa_local_from_item(index: usize) -> Uuid {
 }
 
 /// The `[OSSL]` key that lets one call through the gate, in the shape the
-/// recording's own `allow-*` sections carry (`OsslAttach.cs` 205).
+/// recording's own `allow-*` sections carry (`OsslAttach.cs` 206, `OsslAllow`).
 fn oa_allow(function: &str) -> String {
     format!("Allow_{function} = true")
 }
