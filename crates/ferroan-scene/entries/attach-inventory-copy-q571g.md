@@ -44,8 +44,9 @@ copied there. And the frame cannot reproduce a refusal: the pin's 1202 indexes
 Ferroan job can be refused at admission or lost with a closed queue, so the row is
 written **only once the job has ridden** and a refusal leaves the group exactly as
 it arrived rather than pointing `FromItemID` and the record at an item the
-inventory does not hold. Both are in
-[docs/found/Q571g.md](../../../docs/found/Q571g.md).
+inventory does not hold. The gate divergence is in
+[docs/found/Q571g.md](../../../docs/found/Q571g.md), which is at its word cap and
+carries the refusal one here alone.
 
 The tests are `src/frame/tests/attach_inventory_copy.rs` over the fixture Q571c's
 `attach.rs` builds, two in `src/stored_scene.rs` for the slot's order against the
