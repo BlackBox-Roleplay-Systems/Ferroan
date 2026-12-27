@@ -42,7 +42,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
-use ferroan_diag::{Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_REQUEST_QUEUE, refuse};
+use ferroan_diag::{
+    Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACT_HOLD,
+    PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
+};
 
 use crate::camera_ray::{
     CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
@@ -88,6 +91,39 @@ const STOCK_HALF: [f32; 3] = [0.5, 0.5, 0.5];
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
 pub const REQUEST_QUEUE: usize = 256;
+
+/// Collidable deliveries one heartbeat's dispatch may leave for the frame
+/// before the post drops one (Q842b1, P4.20d2a).
+///
+/// The pin has no such leg. `DispatchContacts` invokes
+/// `part.SendCollisionUpdate` and therefore `PhysicsCollision` synchronously on
+/// the heartbeat thread (`JoltScene.cs` 3392 and `PhysicsActor.cs` 358-361 at
+/// Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), so the only queue between
+/// a contact and a script event is the script scheduler's own, and the frame
+/// thread is not in it. Ferroan's frame and its physics worker are separate
+/// threads (D6) and the frame makes exactly one wait per heartbeat — the pose
+/// reply — so the deliveries cross a post the frame drains and never waits on.
+///
+/// One heartbeat's worth is what the bound has to hold, because the frame drains
+/// once per tick and the two are one to one: a post that is refused here is a
+/// delivery the frame would not have read this tick either. One heartbeat's worth
+/// is one delivery per resting contacting prim, and that is a measured rate and
+/// not a guess: the P4.20d1 row of TASKS.md records 300 resting wood boxes asking
+/// for 72 000 deliveries over 240 beats, which is exactly one per box per beat,
+/// because `should_deliver_to_part` throttles an object contact to
+/// `CollisionFrameTracker.MinRepeatSeconds` (0.13 s, `CollisionFrameTracker.cs`
+/// 45) but returns a ground-only set every heartbeat and every one of those boxes
+/// rests on terrain. So this depth covers a region of some 2 000 resting prims and
+/// the whole 10 000-prim cap does not fit: a region that fills the post drops the
+/// newest delivery and is counted under `physics.collision-deliveries`, the same
+/// rule the contact ring behind this one states. A post that is closed rather
+/// than full — the region's handle was dropped while this worker ran a heartbeat
+/// the region had already posted — drops its deliveries in silence, because
+/// nobody is left to read them and no overflow happened. The pin has no leg to
+/// fill — its `DispatchContacts` reaches the part door synchronously — so the
+/// drop is Ferroan's own and the price of the frame and the worker being two
+/// threads.
+pub const COLLISION_DELIVERIES: usize = 2048;
 
 std::thread_local! {
     static OWNER: Cell<bool> = const { Cell::new(false) };
@@ -755,10 +791,28 @@ struct Engine {
     /// dispatch reads as `now`. The pin's tracker reads `JoltScene.SimTime` for
     /// the 0.13 s repeat window (`CollisionFrameTracker.cs` 45, opened and
     /// stamped by `ShouldDeliverToPart` at 58–67); only the prim path opens that
-    /// window and the prim path tells nobody here
-    /// (`RegionScene::frame_avatars`), so the accumulate is the frame's own
-    /// `frame_seconds` and not a wall clock.
+    /// window, and since Q842b1 the prim path is the one that tells, so the
+    /// accumulate is the frame's own `frame_seconds` and not a wall clock.
     simulate_time: f64,
+    /// Where the dispatch's collidable deliveries go (Q842b1). One per worker,
+    /// held beside `Self::sets` because both are the worker's own state across
+    /// heartbeats: the deliveries are what `JoltScene.ReportStep` hands
+    /// `SceneObjectPart.PhysicsCollision` synchronously at the pin
+    /// (`JoltScene.cs` 3392 at Pin9), and this is the post that carries the same
+    /// hand-off across Ferroan's two threads.
+    collision_sink: SyncSender<crate::collision::Delivery>,
+    /// The reports the dispatch has drained that no reader of
+    /// [`Physics::scene_contacts`] has taken yet (Q842b1), in push order and
+    /// bounded by `CONTACT_RING_CAP`, the ring's own cap and the bound that
+    /// door documents. Appended to by [`hold_unread`] and emptied by a read,
+    /// never replaced whole: a door that reads once after thirty heartbeats gets
+    /// the thirty beats' reports, which is the contract the door states and the
+    /// one the review of `99f3f6325e` found a whole-heartbeat replacement had
+    /// broken. A worker whose frame never reads the door fills this and then
+    /// refuses what is past the cap, counted as a `physics.contact-hold` drop —
+    /// its own id, and not `physics.contacts`, because the two bounds lose a
+    /// report for different reasons.
+    last_reports: Vec<crate::SceneContactReport>,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -797,6 +851,9 @@ pub struct InertiaData {
 /// Drop sets shutdown and detaches the thread. It does not join.
 pub struct Physics {
     share: Share,
+    /// The worker's end of the delivery post (Q842b1). The frame drains it with
+    /// [`Physics::collision_deliveries`] and never waits on it.
+    collisions: Receiver<crate::collision::Delivery>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -875,6 +932,7 @@ impl Physics {
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
         let (camera_tx, camera_rx) = mpsc::sync_channel(CAMERA_RAY_BACKLOG);
+        let (collision_tx, collision_rx) = mpsc::sync_channel(COLLISION_DELIVERIES);
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
         let stopping = Arc::new(AtomicBool::new(false));
         let share = Share {
@@ -894,7 +952,7 @@ impl Physics {
             .name("ferroan-physics".to_owned())
             .spawn(move || {
                 run(
-                    Engine::from_load(&loaded, stopping, stock, clock),
+                    Engine::from_load(&loaded, stopping, stock, clock, collision_tx),
                     heartbeats_rx,
                     requests_rx,
                     camera_rx,
@@ -904,6 +962,7 @@ impl Physics {
             .map_err(|_| SpawnError)?;
         Ok(Self {
             share,
+            collisions: collision_rx,
             thread: Some(thread),
         })
     }
@@ -1025,6 +1084,34 @@ impl Physics {
     #[must_use]
     pub fn avatar_tuning(&self) -> crate::AvatarTuning {
         self.share.avatar_tuning
+    }
+
+    /// Appends the collidable deliveries the worker's heartbeats left for the
+    /// frame (Q842b1, P4.20d2a) and answers how many it took.
+    ///
+    /// This never waits, on the post or on the worker. It is a `try_recv` loop
+    /// over a channel the worker fills with `try_send` at
+    /// `COLLISION_DELIVERIES` depth, so a frame that falls behind reads what is
+    /// there and leaves the rest for its next tick, and a worker that has stopped
+    /// answers nothing. The frame's one wait per heartbeat is the pose reply it
+    /// already makes; this leg adds no second one, which is what lets the
+    /// dispatch run on every heartbeat including the ones with no avatar in the
+    /// region.
+    ///
+    /// The deliveries come in the order the dispatch produced them: the frame's
+    /// own collidables first sorted by local id, then the empty updates
+    /// `EndFrame` asked for, also sorted. Each one is a whole heartbeat's worth
+    /// for that collidable, so a tick that falls behind loses nothing here and
+    /// simply tells later — the door reads each delivery's own state, and the
+    /// started and ended sets it keeps between deliveries are the door's, not the
+    /// post's.
+    pub fn collision_deliveries(&self, out: &mut Vec<crate::collision::Delivery>) -> usize {
+        let mut drained = 0;
+        while let Ok(delivery) = self.collisions.try_recv() {
+            out.push(delivery);
+            drained += 1;
+        }
+        drained
     }
 
     /// Post one heartbeat and wait for its step count.
@@ -1695,24 +1782,39 @@ impl Physics {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
     }
 
-    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
-    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
-    /// step and adds its vertical part to gravity while walking or in the air
-    /// (4130-4135), carrying its velocity as a push's is. A non-finite
-    /// acceleration is counted and refused, as the pin's non-finite guard counts
-    /// it; the stored acceleration stays.
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 494-500) over
+    /// `SetCharacterConstantForce` (`JoltPhysicsBackend.cs` 4442-4448 at Pin10,
+    /// 4453-4459 at Pin9): the force an attachment's
+    /// `llSetForce` left on its wearer, in newtons, and the flag saying whether
+    /// the script gave it in the avatar's own axes. `StepCharacter` reads the
+    /// derived acceleration each step and adds its vertical part to gravity
+    /// while walking or in the air (4130-4135 at Pin9, 4119-4124 at Pin10),
+    /// carrying its velocity as a push's is. A non-finite force is counted and
+    /// refused as the pin's non-finite guard counts it (496 at the actor on
+    /// Pin10, 4455 at the backend on Pin9); the stored pair stays.
     ///
-    /// Ferroan has no caller yet: the pin's caller is
-    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
-    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
-    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
-    /// that caller.
+    /// The seam carries the pair and not the acceleration, which is what the pin
+    /// carries: the actor keeps `_constantForce` and `_constantForceLocal`
+    /// (487-488), turns a local one by the cached facing and divides by the mass
+    /// on every push (502-508), and re-pushes when the facing changes (335-336).
+    /// Q464 (P4.G8.1) gave it that shape; Q174 (P3.26) left it taking an
+    /// already-turned acceleration with nowhere to keep the flag, which is the
+    /// divergence [docs/found/Q464.md](../../../../docs/found/Q464.md) records.
+    ///
+    /// Ferroan has no caller yet, and the reason is not the script layer: the
+    /// pin reaches this from `World.GetScenePresence(ParentGroup.AttachedAvatar)`
+    /// (`LSLSystemAPI.cs` 2272), and Ferroan's group side carries no
+    /// `AttachedAvatar` (Q571a), so a worn item's force has no wearer to hand it
+    /// to. `llSetForce`'s attachment arm answers the pin's null-presence path
+    /// until that routing exists; the seam and the pair it keeps are what is
+    /// ready for it.
     pub fn set_scene_character_constant_force(
         &self,
         handle: u32,
-        acceleration: [f32; 3],
+        force: [f32; 3],
+        local: bool,
     ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, force, local))
     }
 
     /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
@@ -2370,6 +2472,56 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.prim_mass(local)))
     }
 
+    /// `JoltPrim.SetScriptForce` (`JoltPrim.cs` 1873-1888, Pin10) — the
+    /// constant force `llSetForce` leaves on a physical prim, and the public
+    /// route to it: Q127 (P3.46) left [`RegionScene::set_script_force`]
+    /// `pub(crate)`, so Q464 (P4.G8.1) wrote the route and is its first
+    /// caller. The vector is in region axes as of the call: the pin's
+    /// `llSetForce` turns a local one by the calling prim's
+    /// `GetWorldRotation()` before it hands it over
+    /// (`LSLSystemAPI.cs` 2277-2278), and `force_local` only says the script
+    /// gave it in the prim's own axes, so the actor keeps a second copy turned
+    /// into the prim's frame and turns it with the body on every step. A
+    /// welded child hands the call to its root, both vectors survive a body
+    /// recreate, and the forced-set membership follows the pair no longer both
+    /// being zero.
+    ///
+    /// The answer is whether the part took it: `false` for a vector that is
+    /// not a number, which the actor's own guard counts as
+    /// `physics.prim-finite` on route `physics.script` and leaves the last
+    /// stored pair alone, and for a local the scene does not hold. A refusal
+    /// here is not an error — the pin's setter answers nothing and keeps
+    /// going — so it rides `Ok` and the counter, as [`Self::add_scene_prim_force`]
+    /// rides its own refusals.
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`]: a stopped or refusing worker.
+    pub fn set_scene_prim_script_force(
+        &self,
+        local: u32,
+        force: [f32; 3],
+        force_local: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_script_force(local, force, force_local)))
+    }
+
+    /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1856-1871, Pin10), as
+    /// [`Self::set_scene_prim_script_force`] is for the force: the constant
+    /// torque `llSetTorque` leaves on a physical prim, the same non-finite
+    /// count and refusal, the same welded-child forward and the same
+    /// forced-set membership over the pair.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_script_force`].
+    pub fn set_scene_prim_script_torque(
+        &self,
+        local: u32,
+        torque: [f32; 3],
+        torque_local: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_script_torque(local, torque, torque_local)))
+    }
+
     /// `JoltPrim.AddForce` for one placed part (`JoltPrim.cs` 2185–2197,
     /// Pin9): a push takes the force times the scene's push scale, anything
     /// else divides it by the last stored step, and a part that links to a
@@ -2444,9 +2596,10 @@ impl Physics {
     }
 
     /// The backend contact reports the region scene pushed during the
-    /// heartbeats since the last drain, in push order (`PushContact`,
-    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
-    /// a report past its cap is counted as `physics.contacts` and not held.
+    /// heartbeats since this door was last read, in push order (`PushContact`,
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A read empties the hold, and a
+    /// report past the hold's cap is counted as a `physics.contact-hold` drop
+    /// and not held; `physics.contacts` stays the ring's own drops.
     ///
     /// Since Q814 (P3.14c2) the ring also carries a character's own reports:
     /// `PushCharacterBodyContact` (3195–3216) from `OnContactRemoved`'s `End`
@@ -2461,14 +2614,25 @@ impl Physics {
     /// Q153e gives the ring its first production reader, but not through this
     /// door: the plane is written by the worker's own heartbeat, so the
     /// `Job::Heartbeat` arm drains the ring on the worker thread and hands it
-    /// to [`dispatch_avatar_planes`] there, and this method stays the test and
-    /// oracle door onto the same ring. The two drains compete, so a heartbeat
-    /// that asked for the characters empties the ring before a caller outside
-    /// gets to it; a test that wants both the reports and the planes has to run
-    /// the frames that carry no characters first, which is the order the crate's
-    /// own contact tests already use.
+    /// to `dispatch_collisions` there, and this method stays the test and
+    /// oracle door onto the same reports.
+    ///
+    /// Since Q842b1 (P4.20d2a) the dispatch runs on *every* heartbeat, because
+    /// the pin's `ReportStep` calls `DispatchContacts` unconditionally
+    /// (`JoltScene.cs` 3076 at Pin9) and a region with no presence in it still
+    /// has prims resting on prims. Every heartbeat therefore empties the ring,
+    /// so this door answers from what the dispatch has drained and no reader has
+    /// taken yet (`Engine::last_reports`, kept by `hold_unread`) rather than from
+    /// the ring, which would be empty after any step. The contract holds across
+    /// heartbeats: a caller that reads twice in a row gets the reports once and
+    /// then nothing, and a caller that reads after thirty heartbeats gets the
+    /// thirty beats' reports in push order. The hold is bounded by
+    /// `CONTACT_RING_CAP`, the cap this doc documents, and a report the bound
+    /// refuses is counted as a `physics.contact-hold` drop rather than discarded
+    /// in silence — which a region whose frame never reads this door does reach,
+    /// and which is that id's own report and not `physics.contacts`'s.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
-        self.with_scene(|scene| Ok(scene.drain_contacts()))
+        self.with_engine(|engine| Ok(std::mem::take(&mut engine.last_reports)))
     }
 
     /// The begins the fast-body sensor sweep has raised that the engine did
@@ -2598,9 +2762,22 @@ impl Physics {
         })
     }
 
+    /// Runs `work` on the physics thread against the region scene, creating it
+    /// first if this worker holds none.
     fn with_scene<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> Result<T, NativeError> {
+        self.with_engine(|engine| work(engine.scene.as_mut().ok_or(NativeError::System)?))
+    }
+
+    /// `Self::with_scene` against the whole engine, for the readouts that
+    /// are the worker's own state and not the region's: `scene_contacts` answers
+    /// from the reports the dispatch has drained and no reader has taken yet,
+    /// which the engine holds and not the scene.
+    fn with_engine<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Engine) -> Result<T, NativeError> + Send + 'static,
     ) -> Result<T, NativeError> {
         let (tx, rx) = mpsc::channel();
         self.share
@@ -2619,7 +2796,7 @@ impl Physics {
                         );
                         engine.scene = Some(scene);
                     }
-                    work(engine.scene.as_mut().ok_or(NativeError::System)?)
+                    work(engine)
                 })();
                 let _ = tx.send(result);
             })))
@@ -2674,6 +2851,7 @@ impl Engine {
         stopping: Arc<AtomicBool>,
         stock: bool,
         clock: Option<Arc<dyn crate::ray_budget::RayClock>>,
+        collision_sink: SyncSender<crate::collision::Delivery>,
     ) -> Self {
         // `JoltScene.CollisionSteps`, measured on the effective rate: a region
         // that substeps takes fewer solver slices per step. One backend step
@@ -2734,6 +2912,8 @@ impl Engine {
             budgets: crate::ray_budget::RayBudgets::new(),
             sets: crate::collision::ActorSets::new(),
             simulate_time: 0.0,
+            collision_sink,
+            last_reports: Vec::new(),
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -3308,44 +3488,125 @@ fn worker_cast(
 /// The actors are both halves of the pin's frame map: the scene's characters
 /// ([`RegionScene::frame_avatars`]) and the prims this frame's ids resolve to
 /// ([`RegionScene::frame_prims`]), which is what lets a continuing pair be
-/// reported at all. What the dispatch does with a prim's delivery is Q842b
-/// (P4.20d2) and this returns the planes and nothing else, so a prim is now
-/// tracked, held asleep and scored and still reaches no script.
-fn dispatch_avatar_planes(engine: &mut Engine, frame_seconds: f64) -> Vec<(u32, [f32; 4])> {
+/// reported at all.
+///
+/// The whole [`crate::FrameOutput`] leaves this, and not the planes alone
+/// (Q842b1, P4.20d2a). Q842a left the dispatch's sends to be dropped every
+/// heartbeat, because the pin's next step — `SceneObjectPart.PhysicsCollision`,
+/// the part door — was not ported and a delivery had nowhere to go. It is now:
+/// the frame drains [`Physics::collision_deliveries`] on its own tick and runs
+/// the door over each one, so `sends` is what a prim's script event is built
+/// from and the dispatch costs a region with nothing to tell one drain of an
+/// empty ring and an actor list none of whose members is subscribed.
+///
+/// **A heartbeat that took no step dispatches nothing** (Q842b1, the review of
+/// `99f3f6325e`). `Simulate` adds the heartbeat to `SimTime` (`JoltScene.cs`
+/// 2793 at Pin9) and then hands it to `SimulateSubsteps`, which returns at 3117
+/// when the accumulator took no step — before `ReportStep` (3154) and so before
+/// `DispatchContacts` (3076) — with the pin's own reason on that line: "nothing
+/// stepped: no reports, and no collision_end for contacts that were not
+/// re-checked". An empty dispatch over a live contact ends it, and a contact
+/// that was not re-checked has not ended, so the tracker keeps the frame it last
+/// built and the part keeps the land state the frame gave it. The clock still
+/// advances here, because the pin advanced it at 2793 before the branch. `steps`
+/// is the count the accumulator handed out; the single-step path always steps
+/// once and always reports (`StepOnce`, 2880-2892, whose `ReportStep` at 2891 is
+/// unconditional), so it never passes zero.
+fn dispatch_collisions(engine: &mut Engine, frame_seconds: f64, steps: i32) -> crate::FrameOutput {
     let Some(scene) = engine.scene.as_mut() else {
         // A worker that holds no region scene pushed no contact, so there is
-        // nothing to dispatch and no avatar to tell.
-        return Vec::new();
+        // nothing to dispatch and nobody to tell.
+        return crate::FrameOutput::default();
     };
     engine.simulate_time += frame_seconds.max(0.0);
-    let contacts = contact_reports(scene);
-    dispatch_frame(scene, &mut engine.sets, contacts, engine.simulate_time).planes
+    if steps <= 0 {
+        return crate::FrameOutput::default();
+    }
+    // The drain and the dispatch form are one read and one map over it, and the
+    // reports themselves are kept for [`Physics::scene_contacts`] rather than
+    // dropped with the form (Q842b1). Every heartbeat drains now, so a door that
+    // reads the ring after a step would otherwise always find it empty; what the
+    // drain took is therefore held until a reader takes it, in push order and
+    // bounded by the ring's own cap, which is the bound that door documents.
+    let (reports, contacts) = report_forms(scene);
+    hold_unread(&mut engine.last_reports, reports);
+    dispatch_frame(scene, &mut engine.sets, contacts, engine.simulate_time)
+}
+
+/// Keep one heartbeat's drained reports for the door that has not taken them
+/// yet, in push order and bounded by `CONTACT_RING_CAP` — the ring's own cap and
+/// the bound [`Physics::scene_contacts`] documents (Q842b1).
+///
+/// The bound is the ring's because the reports came out of it. The end refused is
+/// the ring's too: `ReportRing::push` counts and drops the newest report a full
+/// ring cannot take, and this hold refuses and counts the newest past its cap for
+/// the same reason, so a reader that arrives late gets the reports in push order
+/// up to the cap.
+///
+/// The count is `physics.contact-hold` and not `physics.contacts`. That id counts
+/// a report the *engine* could not keep, past a buffer the pin sizes; this one
+/// counts a report no reader has taken, and the two have different causes and
+/// different remedies. Sharing the id would turn the ring's readout into a
+/// permanent report for every region that has any contact at all and never opens
+/// the door, which is worse than the silent discard it replaces. A region that
+/// never reads the door reaches the cap and then refuses every report after it,
+/// once per heartbeat, throttled to one line per interval by the diagnostics
+/// helper's own rate; what it retains stops at the cap, and the readout says
+/// which of the two bounds was reached.
+fn hold_unread(held: &mut Vec<crate::SceneContactReport>, reports: Vec<crate::SceneContactReport>) {
+    let cap = super::native::CONTACT_RING_CAP;
+    let room = cap.saturating_sub(held.len());
+    let refused = reports.len().saturating_sub(room);
+    if refused > 0 {
+        drop_bound(
+            PHYSICS_CONTACT_HOLD,
+            Kind::Hard,
+            cap as u64,
+            (cap as u64).saturating_add(u64::try_from(refused).unwrap_or(u64::MAX)),
+            "physics.contact-hold",
+        );
+    }
+    held.extend(reports.into_iter().take(room));
+}
+
+/// The ring's reports and the dispatch's form of them, from one drain
+/// (`SceneContactReport::dispatch_form` per report), so the shipping path and
+/// the tests read the same pair and cannot drift apart.
+fn report_forms(
+    scene: &mut RegionScene,
+) -> (Vec<crate::SceneContactReport>, Vec<crate::ContactReport>) {
+    let reports = scene.drain_contacts();
+    let contacts = reports
+        .iter()
+        .map(crate::SceneContactReport::dispatch_form)
+        .collect();
+    (reports, contacts)
 }
 
 /// The ring's reports in the dispatch's own form: one drain per heartbeat, so a
 /// pair several substeps reported arrives once and the dispatch deduplicates it
-/// by its two child ids. [`dispatch_avatar_planes`] carries the pin's
+/// by its two child ids. [`dispatch_collisions`] carries the pin's
 /// `mergeSubsteps` reading this follows.
 ///
-/// [`dispatch_avatar_planes`] is the worker's only caller, and
-/// `the_frame_names_the_parts_a_contact_reports` in `native.rs` calls it beside
-/// [`dispatch_frame`], so the sequence the shipping path runs is the sequence a
-/// test reads and a mutation in either half cannot pass for green.
+/// The shipping path reaches this pair through [`report_forms`] and keeps the
+/// reports beside the form; `the_frame_names_the_parts_a_contact_reports` and
+/// `the_cost_of_a_region_of_resting_objects` in `native.rs` call this wrapper
+/// beside [`dispatch_frame`], so the sequence the shipping path runs is
+/// the sequence a test reads and a mutation in either half cannot pass for
+/// green. It is test-only because since Q842b1 the worker drains on every
+/// heartbeat and a production caller would find the ring empty.
+#[cfg(test)]
 pub(crate) fn contact_reports(scene: &mut RegionScene) -> Vec<crate::ContactReport> {
-    scene
-        .drain_contacts()
-        .iter()
-        .map(crate::SceneContactReport::dispatch_form)
-        .collect()
+    report_forms(scene).1
 }
 
-/// One `DispatchContacts` call over the reports [`contact_reports`] drained:
+/// One `DispatchContacts` call over the reports `report_forms` drained:
 /// the frame's ids, the actor list they resolve to beside the avatars, and the
 /// dispatch itself.
 ///
 /// `_frameIds` (`JoltScene.cs` 3420-3435, Pin10) is built before `BeginFrame`,
 /// so it reads the tracker's own last-frame state beside this frame's reports,
-/// and `_framePrims` (3436-3443) resolves it against the placed parts. Both
+/// and `_framePrims` (3436-3442) resolves it against the placed parts. Both
 /// lists go in as one actor map, because the dispatch's lookups read the pin's
 /// two maps through one `TryGetValue` each.
 ///
@@ -3499,19 +3760,71 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // one wait it makes today (Q153c). A heartbeat that did not ask for
             // the characters leaves it alone, so the readouts the crate's own
             // tests take after a step are untouched.
-            if let Some(job) = character_job {
+            if character_job.is_some() {
                 character_answer.states = match engine.scene.as_mut() {
                     Some(scene) => scene.drain_characters().unwrap_or_default(),
                     None => Vec::new(),
                 };
+            }
+            // `DispatchContacts` runs on every heartbeat and not only on the one
+            // that carries characters (Q842b1, P4.20d2a). The pin's step has no
+            // avatar in it: `ReportStep` calls it unconditionally
+            // (`JoltScene.cs` 3076 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`,
+            // the same `ReportStep` that drains the characters at 3060-3072), and a
+            // region with no presence in it still has prims resting on prims whose
+            // continuing `collision` the tracker's 0.13 s window lets through.
+            // Q153e hung this call on the character job because the plane was its
+            // only reader and the plane rode that job's post; the deliveries have a
+            // post of their own now, so the call leaves the job and the job reads
+            // what it still needs. It still runs after the step and the two drains
+            // and before the frame reads the answer, which is the pin's order.
+            // "Every heartbeat" is every heartbeat that stepped: the pin's
+            // `SimulateSubsteps` returns at `JoltScene.cs` 3117 at Pin9 on a
+            // heartbeat whose accumulator handed out no step, before `ReportStep`
+            // (3154) and so before `DispatchContacts` (3076), so `step.count` goes
+            // in and a heartbeat that stepped nothing dispatches nothing and keeps
+            // the tracker's last frame. An avatar this heartbeat did not tell keeps
+            // the plane it had.
+            let dispatched = dispatch_collisions(engine, frame_seconds, step.count);
+            if let Some(job) = character_job {
                 // `DispatchContacts` (Q153e), which is where an avatar's collision
-                // plane comes from: it runs after the step and the two drains and
-                // before the frame reads the answer, so the plane rides this one
-                // post with the states and the frame still waits once. See
-                // [`dispatch_avatar_planes`] for the pin's order and for the two
-                // divergences it records.
-                character_answer.planes = dispatch_avatar_planes(engine, frame_seconds);
+                // plane comes from: it runs before the frame reads the answer, so
+                // the plane rides this one post with the states and the frame still
+                // waits once. See [`dispatch_collisions`] for the pin's order and
+                // for the divergences it records.
+                character_answer.planes = dispatched.planes;
                 let _ = job.answer.send(character_answer);
+            }
+            // The deliveries cross on their own bounded post and the worker never
+            // waits on it: the frame drains [`Physics::collision_deliveries`] on
+            // its own tick, so a frame that is behind reads what is there and a
+            // region whose worker has stopped reads nothing. A full post drops the
+            // newest delivery — the one the frame would have read last — and the
+            // count is reported once for the heartbeat, the shape
+            // `physics.contacts` gives the contact ring behind this one. A closed
+            // post is not an overflow and is not counted: [`Physics::drop`] sets
+            // the stop flag, detaches this thread and takes the receiving half
+            // with it, and a heartbeat the region had already posted still runs
+            // to this send loop against a receiver that is gone. Nobody will read
+            // those deliveries — the region went away with its frame — so they
+            // are dropped in silence, the same distinction `Share::camera_ray`
+            // and `Share::try_post` draw between a full post and a closed one.
+            let mut dropped = 0u64;
+            for send in dispatched.sends {
+                match engine.collision_sink.try_send(send) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => dropped += 1,
+                    Err(TrySendError::Disconnected(_)) => {}
+                }
+            }
+            if dropped > 0 {
+                drop_bound(
+                    PHYSICS_COLLISION_DELIVERIES,
+                    Kind::Hard,
+                    COLLISION_DELIVERIES as u64,
+                    COLLISION_DELIVERIES as u64 + dropped,
+                    "physics",
+                );
             }
             reply.answer(result.map(|()| step));
         }
@@ -4145,6 +4458,95 @@ mod tests {
             refused_at.saturating_duration_since(started) < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    /// Q842b1, first-pass fix: a region dropped while a heartbeat it had
+    /// posted is still running must not report the delivery bound. `Drop` sets
+    /// the stop flag, detaches this thread and takes the post's receiving half
+    /// with it, and the heartbeat already posted runs to its send loop against
+    /// a closed channel: the resting wood box below wants contact events, so
+    /// that heartbeat's dispatch builds its delivery exactly as the scene
+    /// test's twelve heartbeats do, and the delivery meets `Disconnected`. The
+    /// region is gone, nobody will read the post, and no overflow happened —
+    /// only a full post drops and counts. The warm-up beats prove the setup
+    /// delivers before the drop, so this test reddens on an implementation
+    /// that counts the closed post too: the false `physics.collision-deliveries`
+    /// report is the only thing the two implementations differ in. The other
+    /// side of the same counter — the report a full post owes — is witnessed
+    /// in another process, `tests/collision_post_overflow.rs`, because the
+    /// absence claimed here and the presence fired there would otherwise
+    /// collide inside one binary's global cell.
+    #[test]
+    fn a_region_dropped_mid_heartbeat_reports_no_delivery_overflow() {
+        let config = Config::parse("[Jolt]\nPhysicsStepRate = 0").expect("the ini parses");
+        let dt = 1.0 / 11.0f32;
+        let physics = Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&vec![25.0; 256 * 256])
+            .expect("the terrain");
+        // The box rests 5 cm above the level map and settles inside the window:
+        // a box resting on terrain is the ground-only set the tracker never
+        // throttles, one delivery per heartbeat, the rate the bound is sized on.
+        physics
+            .sync_scene_prims(
+                Vec::new(),
+                vec![crate::ScenePrim {
+                    local: 1,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5, 0.5, 0.5],
+                    }),
+                    position: [128.5, 64.5, 25.55],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 1,
+                    friction: 0.5,
+                    restitution: 0.0,
+                    rotation_axis_locks: 0,
+                    wants_contact_events: true,
+                }],
+            )
+            .expect("the resting box is placed");
+        let mut deliveries = Vec::new();
+        let mut total = 0;
+        let mut last = 0;
+        for _ in 0..12 {
+            physics.heartbeat(f64::from(dt)).expect("the beat");
+            last = physics.collision_deliveries(&mut deliveries);
+            total += last;
+            deliveries.clear();
+        }
+        assert!(total > 0, "the resting box delivered nothing");
+        assert!(last > 0, "the resting box stopped delivering");
+        // The next heartbeat is held before its step; the region is dropped
+        // while it waits, and released once the worker has seen the stop, so
+        // its send loop runs against the closed post deterministically.
+        let share = physics.share.clone();
+        let (hold, gates) = hold_pair();
+        let worker = thread::spawn(move || share.heartbeat(f64::from(dt), Some(hold)));
+        gates
+            .entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("entered");
+        drop(physics);
+        gates
+            .saw_stop
+            .recv_timeout(Duration::from_secs(2))
+            .expect("saw stop");
+        gates.proceed.send(()).expect("proceed");
+        worker.join().expect("worker").expect("step");
+        assert!(
+            !ferroan_diag::metrics().contains("physics.collision-deliveries"),
+            "the closed post was counted as an overflow"
         );
     }
 
@@ -5545,6 +5947,127 @@ mod tests {
         assert!(
             landed.is_some(),
             "the character never came back to the ground it jumped from"
+        );
+    }
+
+    /// The `physics.contact-hold` drop count, read the way `native.rs`'s
+    /// contact-log and scene-ring cases read `physics.contacts`: the crate's
+    /// shared limit lock serialises the tests that report an id, so a delta taken
+    /// inside one is exact. The two ids are read apart because they count two
+    /// different losses, and this helper names the one the hold reports.
+    fn hold_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"physics.contact-hold\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The `physics.contacts` drop count — the contact ring's own readout, and the
+    /// one this id was kept apart from. The hold's case reads it beside its own
+    /// and asserts it does not move, which is the separation the two ids exist
+    /// for: a refusal of the hold says nobody took a report the drain kept, and
+    /// must not read as a report the engine could not keep.
+    fn ring_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// `count` reports, each naming its own index in `a`, so a test can tell which
+    /// end of the list a bound kept.
+    fn reports(count: usize) -> Vec<crate::SceneContactReport> {
+        (0..count)
+            .map(|index| crate::SceneContactReport {
+                a: u32::try_from(index).expect("an index fits a local id"),
+                b: 1,
+                phase: crate::SceneContactPhase::Begin,
+                point: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                relative_speed: 0.0,
+                impulse: 0.0,
+                user_a: 0,
+                child_user_a: 0,
+                user_b: 0,
+                child_user_b: 0,
+            })
+            .collect()
+    }
+
+    /// Q842b1, the review of `99f3f6325e`: the hold the dispatch keeps for
+    /// `Physics::scene_contacts` is bounded by the ring's own cap, keeps what it
+    /// can hold in push order, and counts what it refuses.
+    ///
+    /// `ReportRing::push` is the precedent this follows: a report a full ring
+    /// cannot take is counted and dropped, the ring keeps what it already holds,
+    /// and the drain still reports it in the order it filled. The hold is the
+    /// second place one report can be lost — the drain takes the report out of the
+    /// ring on every heartbeat, so a reader later than the cap would never see it
+    /// — and it is bounded by the same cap and refused at the same end. The count
+    /// is its own id, `physics.contact-hold`, and not the `physics.contacts` the
+    /// ring reports: a region that never opens the door would otherwise fill the
+    /// hold and then turn the ring's readout into a permanent report, so the two
+    /// losses say their own names. `docs/limits/physics.contact-hold.md` states
+    /// the bound, the end refused and what a hit on it means.
+    #[test]
+    fn the_unread_hold_is_bounded_by_the_ring_cap_and_counts_what_it_refuses() {
+        // The crate's shared limit lock, for the reason `native.rs`'s contact-log
+        // case names beside it.
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = hold_drops();
+        let ring_before = ring_drops();
+        let cap = crate::native::CONTACT_RING_CAP;
+        let mut held = Vec::new();
+        // A heartbeat's worth inside the cap is held whole and in push order, and
+        // a read empties it — the other half of "since this door was last read".
+        hold_unread(&mut held, reports(7));
+        assert_eq!(held.len(), 7);
+        assert_eq!(
+            held.iter().map(|report| report.a).collect::<Vec<u32>>(),
+            (0..7).collect::<Vec<u32>>(),
+            "the hold reordered the reports it took"
+        );
+        assert_eq!(std::mem::take(&mut held).len(), 7);
+        assert!(held.is_empty(), "the read left reports behind");
+        assert_eq!(
+            hold_drops(),
+            before,
+            "a hold inside its cap was counted as a refusal"
+        );
+        // Past the cap, the cap's worth already held survives and the newest
+        // reports are refused, counted once.
+        hold_unread(&mut held, reports(cap + 5));
+        assert_eq!(held.len(), cap, "the hold grew past the ring's own cap");
+        assert_eq!(
+            held.first().map(|report| report.a),
+            Some(0),
+            "the hold kept the newest reports and dropped the oldest"
+        );
+        assert_eq!(
+            held.last().map(|report| report.a),
+            Some(u32::try_from(cap - 1).expect("the cap fits a local id")),
+            "the hold did not keep the reports up to its cap"
+        );
+        assert_eq!(hold_drops(), before + 1, "the refusal was not counted");
+        // A second batch against a full hold refuses all of it and counts again,
+        // leaving what was held untouched.
+        hold_unread(&mut held, reports(3));
+        assert_eq!(held.len(), cap, "a full hold took more reports");
+        assert_eq!(
+            hold_drops(),
+            before + 2,
+            "the second refusal was not counted"
+        );
+        // The separation the two ids exist for. Neither refusal moved the ring's
+        // own readout, so `physics.contacts` still says only what the engine could
+        // not keep and a region that never opens the door cannot make it say
+        // otherwise forever.
+        assert_eq!(
+            ring_drops(),
+            ring_before,
+            "a refusal of the hold moved the contact ring's readout"
         );
     }
 

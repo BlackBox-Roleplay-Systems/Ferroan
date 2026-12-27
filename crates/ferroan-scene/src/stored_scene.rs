@@ -108,7 +108,7 @@
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -883,6 +883,185 @@ pub(crate) struct HoverState {
     pub repel: bool,
 }
 
+/// The constant force and torque `llSetForce` and `llSetTorque` left on one
+/// group root (Q464, P4.G8.1): the pin's `SceneObjectPart.m_force` and
+/// `m_torque` (`SceneObjectPart.cs` 404-405 at Pin10 `7dbaf74dd6`), which
+/// `SetForce` (3809-3818) and `SetTorque` (3823-3832) store on the root and
+/// `Force` (1760-1781) and `Torque` (1783-1804) read back, and which
+/// `llGetForce` and `llGetTorque` answer (`LSLSystemAPI.cs` 2289-2293 and
+/// 2142). Both vectors are in region axes: a local force arrives already turned
+/// by the caller (`LSLSystemAPI.cs` 2279 and 2303), so what is stored is the
+/// vector the read answers and not the script's argument.
+///
+/// Keyed by the **root's** local id, as `sale` and `linkset` are: the pin's two
+/// writes root-forward before they store and its two reads root-forward too, so
+/// a child prim's address answers and writes the root's pair and a child never
+/// carries one of its own.
+///
+/// The pair does not survive an archive round trip in Ferroan, and the gap is
+/// the archive row's and not this one's. The pin **does** persist both:
+/// `SceneObjectSerializer.cs` 1759-1760 writes a `Force` and a `Torque` element
+/// for every part, through the two property getters and so root-forward for a
+/// child, and 501-502 with 1196-1203 read them back through the two property
+/// setters, so a restore lands on `m_force` and pushes it to a live actor as
+/// well (1779 and 1802). That route is the `Force` property and not
+/// `SetScriptForce`, and the property clears the actor's local flag
+/// (`JoltPrim.cs` 1898, 1848), so a restored vector reaches a new body without
+/// the flag it was given under. Ferroan's writer emits the two elements as fixed
+/// zeros (`crate::xml` 470-471) and its reader lists them among the elements the
+/// object model does not keep (`crate::xml_read` 462-463), so neither half
+/// carries a stored force today.
+/// [docs/found/Q464.md](../../../docs/found/Q464.md) carries the survey and what
+/// each half would owe.
+///
+/// An entry is present only while one of the two is not zero, and a write that
+/// leaves both zero retires it. The pin stores the zero and answers it, and the
+/// two agree on the answer while the map stays bounded by the roots a script has
+/// a force running on rather than by every root it ever touched. It survives a
+/// link and a delink, because the pin keeps `m_force` and `m_torque` on the part
+/// itself (`SceneObjectPart.cs` 404-405) and `SceneObjectGroup.cs` never
+/// assigns them: after a link the surviving root's vector is still there, and
+/// after a delink the part's own vector is still there, an absorbed member's
+/// orphaned under its own id until the day it delinks and surfaces again —
+/// harmless, because local ids come from one region-wide allocator and are never
+/// reused. It retires only where the part leaves the region: at the
+/// `remove_group` sites, beside `look_at`, for the reason `look_at`'s own note
+/// gives — a root that leaves and another that takes its id must not inherit the
+/// first one's force.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScriptForces {
+    /// `m_force`, in region axes, in newtons.
+    pub force: [f32; 3],
+    /// `m_torque`, in region axes.
+    pub torque: [f32; 3],
+}
+
+/// Why the frame's physics sync was asked for a root, which is the pin's
+/// `applyDynamics` argument to `SceneObjectPart.AddToPhysics` (5039 at Pin10
+/// `7dbaf74dd6`) and nothing else. The pair `pa.Force = Force; pa.Torque =
+/// Torque;` at 5136–5148 is made inside that argument, so a mark that carries
+/// one says which of the pin's two `AddToPhysics` routes placed the actor the
+/// sync is now placing, and the two routes disagree about a root that had no
+/// actor before: the pair is given on one and not on the other. The pin has
+/// those two call sites of `AddToPhysics` and no third.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PhysicsDirty {
+    /// `UpdatePrimFlags`' missing-actor arm, `AddToPhysics(UsePhysics,
+    /// SetPhantom, building, false)` (`SceneObjectPart.cs` 4990–4992), together
+    /// with every edit, rez, link and removal route, none of which passes
+    /// `applyDynamics`: a new actor is given neither stored vector and starts at
+    /// the worker's zero pair while the part keeps both, so `llGetForce` goes on
+    /// answering a body that never received them. The default, as it is the arm
+    /// the pin's own flag update takes.
+    #[default]
+    Flags,
+    /// `SceneObjectGroup.ApplyPhysics` (3150), which reaches
+    /// `SceneObjectPart.ApplyPhysics` (2335) and passes `isPhysical` for
+    /// `applyDynamics` (2360), so a physical root's new actor is given the part's
+    /// pair at 5143–5146 whether or not it had one before. Its one live caller in
+    /// the pin tree is the ground detach's `so.ApplyPhysics()`
+    /// (`AttachmentsModule.cs` 882), which runs after `AttachToAgent` removed an
+    /// actor from every part at 1138–1142; `SceneObjectGroup.DetachToGround`
+    /// (2816–2842) calls it too and has no caller of its own.
+    ///
+    /// The part-level method 2360 sits in has one family of callers this row does
+    /// not carry: the duplicate copy at `SceneObjectGroup.cs` 3464 reaches it
+    /// under `building` true for a `userExposed` dupe, whose `MemberwiseClone`
+    /// (2384) carries `m_force` and `m_torque`, so a duplicated physical part's
+    /// new actor is given the copied pair. Ferroan has no copy or duplicate route
+    /// today, so no mark here carries that reason; the row that adds one owes it
+    /// this variant and a witness.
+    ApplyPhysics,
+}
+
+/// Records `reason` for `root` in the sync's dirty map. A root marked twice in
+/// one batch keeps [`PhysicsDirty::ApplyPhysics`], which is the merge
+/// [`RuntimeObjects::physics_dirty`]'s note gives and the reason this is one
+/// function and not ten `insert` calls: the pin's `ApplyPhysics` pushes the pair
+/// onto the actor that exists then, and every later route that keeps that actor
+/// keeps the pair with it, while a later route that destroys the actor leaves the
+/// root with no prims and the sync places nothing.
+fn mark_physics_dirty(dirty: &mut BTreeMap<u32, PhysicsDirty>, root: u32, reason: PhysicsDirty) {
+    if !matches!(dirty.get(&root), Some(PhysicsDirty::ApplyPhysics)) {
+        dirty.insert(root, reason);
+    }
+}
+
+/// One forward a Q464 (P4.G8.1) force handler decided to send to the worker,
+/// recorded test-build only in [`StoredScene::script_force_forwards`]. The
+/// worker keeps its own copy of a constant force and torque
+/// ([`ferroan_physics::Physics::set_scene_prim_script_force`]) and an impulse
+/// is consumed by the next step and stored nowhere at all, so on a frame with no
+/// worker — every unit-test frame, and the direct-call path — this record is the
+/// only observation that the handler ran the forward, in the shape the Q533
+/// float-on-water record and the Q472 vehicle record give theirs
+/// (`frame/scene_state.rs`'s `float_on_water_forwarded` and `vehicle_forwarded`).
+///
+/// It is the handler's *decision*, made whether or not a worker is present: the
+/// pin's `PhysActor` is a field of the part and always there once the group is
+/// physical, while Ferroan's worker is a handle the frame may not hold, and the
+/// two answers differ only on the path that has no worker to differ with.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ForceForward {
+    /// `Physics::set_scene_prim_script_force`, from `llSetForce` or
+    /// `llSetForceAndTorque`.
+    Force {
+        root: u32,
+        force: [f32; 3],
+        local: bool,
+    },
+    /// `Physics::set_scene_prim_script_torque`, from `llSetTorque` or
+    /// `llSetForceAndTorque`.
+    Torque {
+        root: u32,
+        torque: [f32; 3],
+        local: bool,
+    },
+    /// `Physics::add_scene_prim_force`, from `llApplyImpulse`. Its `push` is
+    /// the pin's own `false` at `SceneObjectGroup.applyImpulse` 3639, which is
+    /// why the variant carries no flag: the group method takes the impulse and
+    /// nothing else, so there is no argument for a local flag to reach.
+    Impulse { root: u32, force: [f32; 3] },
+    /// `Physics::add_scene_prim_angular_force`, from
+    /// `llApplyRotationalImpulse`, with the pin's own `false` at
+    /// `SceneObjectGroup.ApplyAngularImpulse` 3652.
+    AngularImpulse { root: u32, torque: [f32; 3] },
+}
+
+/// What one Q464 (P4.G8.1) seam call **answered**, recorded test-build only in
+/// [`StoredScene::script_force_seams`]. [`ForceForward`] is the handler's
+/// *decision* and is pushed before the call that decision is about, so on its own
+/// it witnesses the intent and not the delivery: a handler that stopped calling
+/// [`ferroan_physics::Physics::set_scene_prim_script_force`] and its three
+/// siblings would leave every forward in place, every stored pair written and the
+/// write log the recording is compared against unchanged. This record is pushed
+/// from the four call sites after the seam returned, so a replay comparing the
+/// two witnesses that a worker was reached and what it said.
+///
+/// The two setters answer `Result<bool>` and the two impulse seams answer
+/// `Result<()>`, so the variants name what an answer means and not which seam
+/// gave it. An impulse's `Ok(())` is the whole success it can carry, and its
+/// refusals arrive as `Err`: `NativeError::Bounds` for a vector that is not
+/// finite and `NativeError::Body` for a root the worker does not hold as
+/// dynamic. A setter refuses on `Ok(false)` and counts it on `physics.prim-finite`.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ForceSeam {
+    /// The seam answered its success: `Ok(true)` from a setter, whose worker took
+    /// the pair, and `Ok(())` from an impulse seam.
+    Took,
+    /// A setter seam answered `Ok(false)`: the worker's own finite guard refused
+    /// the vector, or the root was not in the worker. An impulse seam cannot
+    /// answer this — it carries no bool — so a refused impulse is `Stopped`.
+    Refused,
+    /// A seam answered `Err`: the worker stopped, or an impulse's own guard
+    /// refused the vector. The handler logs the reason. The pin's guard drops a
+    /// non-finite impulse silently and counts nothing, which is the divergence
+    /// `scene_forces.rs`'s angular-impulse note records.
+    Stopped,
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -987,6 +1166,16 @@ struct RuntimeObjects {
     /// the map would otherwise grow by one entry per armed-then-removed root
     /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
+    /// The constant force and torque `llSetForce` and `llSetTorque` left on a
+    /// root (Q464): the pin's `SceneObjectPart.m_force` and `m_torque`, keyed by
+    /// the root's local id. It retires at the write that takes both vectors to
+    /// zero and at the three `remove_group` sites, where its `remove` sits beside
+    /// the `look_at` and `targets` removes, and at those alone: a link and a
+    /// delink keep it where `look_at` above retires, the way the pin keeps the
+    /// two vectors on the part itself. No column carries it, so it is absent for
+    /// every root the region admitted and for every restored one
+    /// ([`ScriptForces`]).
+    script_forces: HashMap<u32, ScriptForces>,
     /// The waypoint targets a script has registered on a root (Q466): the
     /// pin's `m_targets`, `m_rotTargets` and `m_targetsByScript` on
     /// `SceneObjectGroup` (562-564 at Pin10), which live on the group and not
@@ -1102,9 +1291,13 @@ struct RuntimeObjects {
     windows: HashMap<u32, (i64, i64, i64)>,
     /// Root uuids `DeleteFromStorage` still has to remove.
     pending_delete: Vec<Uuid>,
-    /// Roots whose physics bodies the frame has not yet brought up to date.
-    /// At most one entry per live or removed root.
-    physics_dirty: BTreeSet<u32>,
+    /// Roots whose physics bodies the frame has not yet brought up to date, and
+    /// the reason each was marked ([`PhysicsDirty`]), which is the pin's
+    /// `applyDynamics` and so decides whether a new actor is given the stored
+    /// pair. At most one entry per live or removed root. A root marked twice in
+    /// one batch keeps [`PhysicsDirty::ApplyPhysics`], for the reason
+    /// [`mark_physics_dirty`] gives.
+    physics_dirty: BTreeMap<u32, PhysicsDirty>,
     /// An admitted part's keyframed motion, written by its own script
     /// (Q470's `llSetKeyframedMotion`). The admitted group stays immutable, so
     /// a script's motion rides here and [`StoredScene::part_keyframe`] reads it
@@ -1992,6 +2185,20 @@ pub(crate) struct StoredScene {
     /// take refusal tests read it to prove a refused call copies no group.
     #[cfg(test)]
     take_prepared: std::sync::atomic::AtomicUsize,
+    /// Every forward the Q464 force handlers decided to send to the worker, in
+    /// call order ([`ForceForward`]). Test builds only, and behind a lock of its
+    /// own rather than the runtime one: the handlers run on the frame thread and
+    /// the read-back on the test thread, and the runtime lock is held across the
+    /// stored-scene read the same handler makes, so sharing it would nest.
+    #[cfg(test)]
+    script_force_forwards: Mutex<Vec<ForceForward>>,
+    /// What each Q464 seam call answered, in call order ([`ForceSeam`]). Test
+    /// builds only, and behind a lock of its own for the reason the record above
+    /// gives. One entry per forward the frame went on to hand a worker, so a
+    /// handler that stopped calling the seam leaves this short of
+    /// `script_force_forwards` and the Q464 replay reads the gap.
+    #[cfg(test)]
+    script_force_seams: Mutex<Vec<ForceSeam>>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -2798,6 +3005,10 @@ impl StoredScene {
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            script_force_forwards: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            script_force_seams: Mutex::new(Vec::new()),
         };
         // Q668, the read half of the column bridge: every admitted root's
         // `prims.linksetdata` cell is read into the overlay here, which is
@@ -4603,6 +4814,22 @@ impl StoredScene {
         Some(entry.snapshot.vehicle.clone())
     }
 
+    /// Whether the addressed part is a vehicle, as the pin's hand-off reads it:
+    /// `m_vehicleParams` exists with a `Type` other than `TYPE_NONE`
+    /// (`SceneObjectPart.cs` 5143 at Pin10), the test that keeps a stored force
+    /// and torque off a new vehicle actor. [`Self::part_vehicle`] answers the
+    /// store, and a script's `TYPE_NONE` leaves it `None` (3874-3897), so the
+    /// kind this reads is a store a region load restored rather than one it
+    /// wrote. A hidden or unknown part answers false; the sync that asks this
+    /// places no body for one either, [`Self::physics_prims`] answering no
+    /// prims for a hidden root.
+    pub(crate) fn root_is_vehicle(&self, local_id: u32) -> bool {
+        match self.part_vehicle(local_id) {
+            Some(Some(vehicle)) => vehicle.kind != crate::vehicle::TYPE_NONE,
+            _ => false,
+        }
+    }
+
     /// One part's vehicle parameter store, as a script's vehicle call leaves it
     /// (Q472). The pin assigns `SceneObjectPart.m_vehicleParams` and marks no
     /// group changed — `SetVehicleType`, `SetVehicleFlags` and the three
@@ -5185,7 +5412,7 @@ impl StoredScene {
                 selected,
             },
         );
-        runtime.physics_dirty.insert(local_id);
+        mark_physics_dirty(&mut runtime.physics_dirty, local_id, PhysicsDirty::Flags);
     }
 
     /// Install `members` as the runtime linkset rooted at the first member
@@ -5295,6 +5522,11 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
+            // The stored pair is not retired here (Q464): the pin
+            // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
+            // 404-405) and the group never assigns them, so after a link the
+            // surviving root's vector is still there, and an absorbed member's
+            // entry orphaned under its own id surfaces again when it delinks.
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -5313,7 +5545,7 @@ impl StoredScene {
         runtime.link_meta.insert(root, meta);
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, root, window);
-        runtime.physics_dirty.insert(root);
+        mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags);
         true
     }
 
@@ -5361,6 +5593,11 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
+        // The stored pair is not retired here (Q464): a delinked
+        // part keeps the vector its own scripts wrote, the way it keeps its
+        // linkset store below (Q440) — `m_force` and `m_torque` are fields of
+        // the part (`SceneObjectPart.cs` 404-405) and the C# delink path
+        // touches neither.
         // The linkset store is not retired here (Q440): the pin's delink
         // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
         // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
@@ -5378,7 +5615,7 @@ impl StoredScene {
         );
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, id, window);
-        runtime.physics_dirty.insert(id);
+        mark_physics_dirty(&mut runtime.physics_dirty, id, PhysicsDirty::Flags);
         true
     }
 
@@ -5718,7 +5955,7 @@ impl StoredScene {
         let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
         runtime.windows.insert(root, (first, min, max));
         runtime.dirty.insert(root);
-        runtime.physics_dirty.insert(root);
+        mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags);
     }
 
     /// Write a name, a description, or both. A missing part is left alone.
@@ -6357,6 +6594,128 @@ impl StoredScene {
     ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
         let part = self.view(root)?.part;
         Some((part.phys_inertia.clone(), part.raw.phys_inertia.clone()))
+    }
+
+    /// `SceneObjectPart.Force` (1760-1781) as `llGetForce` answers it (Q464,
+    /// P4.G8.1): the group root's stored vector, in region axes, and zero for a
+    /// part the region no longer holds or a root with no entry. The pin's guard
+    /// is `m_host?.ParentGroup == null` (`LSLSystemAPI.cs` 2291), and
+    /// [`Self::hidden`] answers for every id [`Self::remove_group`] marked; a
+    /// script does not run on a group the region has deleted, so the two agree
+    /// on every call the pin can answer.
+    ///
+    /// The address may be any part of the group and the answer is always the
+    /// root's, as the pin's root-forwarding getter does: a child prim's own
+    /// `m_force` is never written and never read.
+    pub(crate) fn root_script_force(&self, local_id: u32) -> [f32; 3] {
+        self.script_forces(local_id)
+            .map_or([0.0; 3], |held| held.force)
+    }
+
+    /// `SceneObjectPart.Torque` (1783-1804) as `llGetTorque` answers it (Q464),
+    /// through `SceneObjectGroup.GetTorque` (3657-3660), which reads
+    /// `RootPart.Torque`. The same resolution and the same zero as
+    /// [`Self::root_script_force`].
+    pub(crate) fn root_script_torque(&self, local_id: u32) -> [f32; 3] {
+        self.script_forces(local_id)
+            .map_or([0.0; 3], |held| held.torque)
+    }
+
+    fn script_forces(&self, local_id: u32) -> Option<ScriptForces> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        self.runtime().script_forces.get(&root).copied()
+    }
+
+    /// `SceneObjectPart.SetForce` (3809-3818) as `llSetForce` reaches it (Q464):
+    /// the region-axes vector the root stores for `llGetForce`. The pin's method
+    /// root-forwards before it stores and then hands the pair to the actor
+    /// (`PhysActor?.SetScriptForce`, 3817); the hand-off is the frame's, through
+    /// the physics worker's own seam, and this is the store. The guards ahead of
+    /// it — the deleted group, the attachment, the physics flag and the missing
+    /// actor — are the LSL layer's and live in the handler, not here.
+    ///
+    /// A vector that leaves the root's pair both zero retires its entry, as
+    /// [`ScriptForces`] states; `false` is a part the region no longer holds.
+    pub(crate) fn set_root_script_force(&self, local_id: u32, force: [f32; 3]) -> bool {
+        self.write_script_forces(local_id, Some(force), None)
+    }
+
+    /// `SceneObjectPart.SetTorque` (3823-3832) as `llSetTorque` reaches it
+    /// (Q464), with the same resolution, the same retirement and the same
+    /// division of labour as [`Self::set_root_script_force`].
+    pub(crate) fn set_root_script_torque(&self, local_id: u32, torque: [f32; 3]) -> bool {
+        self.write_script_forces(local_id, None, Some(torque))
+    }
+
+    fn write_script_forces(
+        &self,
+        local_id: u32,
+        force: Option<[f32; 3]>,
+        torque: Option<[f32; 3]>,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let mut runtime = self.runtime();
+        let mut held = runtime
+            .script_forces
+            .get(&root)
+            .copied()
+            .unwrap_or_default();
+        held.force = force.unwrap_or(held.force);
+        held.torque = torque.unwrap_or(held.torque);
+        if held.force == [0.0; 3] && held.torque == [0.0; 3] {
+            runtime.script_forces.remove(&root);
+        } else {
+            runtime.script_forces.insert(root, held);
+        }
+        true
+    }
+
+    /// Record one forward the Q464 force handlers decided to send to the worker
+    /// ([`ForceForward`]). Test builds only; the production build carries no
+    /// field and this call is not compiled.
+    #[cfg(test)]
+    pub(crate) fn note_script_force_forward(&self, forward: ForceForward) {
+        if let Ok(mut held) = self.script_force_forwards.lock() {
+            held.push(forward);
+        }
+    }
+
+    /// Every forward [`Self::note_script_force_forward`] took, in call order.
+    /// Test builds only.
+    #[cfg(test)]
+    pub(crate) fn script_force_forwards(&self) -> Vec<ForceForward> {
+        self.script_force_forwards
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
+    }
+
+    /// Record what one Q464 seam call answered ([`ForceSeam`]). Test builds only;
+    /// the production build carries no field and this call is not compiled.
+    #[cfg(test)]
+    pub(crate) fn note_script_force_seam(&self, seam: ForceSeam) {
+        if let Ok(mut held) = self.script_force_seams.lock() {
+            held.push(seam);
+        }
+    }
+
+    /// Every answer [`Self::note_script_force_seam`] took, in call order, and one
+    /// per entry of [`Self::script_force_forwards`] the frame handed a worker.
+    /// Test builds only.
+    #[cfg(test)]
+    pub(crate) fn script_force_seams(&self) -> Vec<ForceSeam> {
+        self.script_force_seams
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
@@ -8181,7 +8540,7 @@ impl StoredScene {
         // (`SceneObjectPart.cs` 2494+). The frame's sync is this port's
         // actor path, and it re-syncs the roots marked dirty; the frame
         // calls it again in the same tick, so the static bodies land there.
-        self.runtime().physics_dirty.insert(root);
+        mark_physics_dirty(&mut self.runtime().physics_dirty, root, PhysicsDirty::Flags);
         Some(effect)
     }
 
@@ -9441,6 +9800,7 @@ impl StoredScene {
                     runtime.move_state.remove(id);
                     runtime.hover_state.remove(id);
                     runtime.buoyancy.remove(id);
+                    runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
@@ -9452,7 +9812,11 @@ impl StoredScene {
                 for id in &members {
                     runtime.parts.remove(id);
                 }
-                runtime.physics_dirty.insert(root_local_id);
+                mark_physics_dirty(
+                    &mut runtime.physics_dirty,
+                    root_local_id,
+                    PhysicsDirty::Flags,
+                );
                 return true;
             }
         }
@@ -9471,11 +9835,16 @@ impl StoredScene {
             runtime.move_state.remove(&root_local_id);
             runtime.hover_state.remove(&root_local_id);
             runtime.buoyancy.remove(&root_local_id);
+            runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
-                runtime.physics_dirty.insert(root_local_id);
+                mark_physics_dirty(
+                    &mut runtime.physics_dirty,
+                    root_local_id,
+                    PhysicsDirty::Flags,
+                );
             }
             return removed;
         };
@@ -9517,6 +9886,7 @@ impl StoredScene {
             runtime.move_state.remove(&id);
             runtime.hover_state.remove(&id);
             runtime.buoyancy.remove(&id);
+            runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
             // Q474: this admitted-only path retires the damage overlay too.
@@ -9535,7 +9905,11 @@ impl StoredScene {
         // so does the one its attach's inventory copy set (Q512).
         runtime.from_item_zeroed.remove(&root_local_id);
         runtime.from_item_named.remove(&root_local_id);
-        runtime.physics_dirty.insert(root_local_id);
+        mark_physics_dirty(
+            &mut runtime.physics_dirty,
+            root_local_id,
+            PhysicsDirty::Flags,
+        );
         true
     }
 
@@ -9585,8 +9959,12 @@ impl StoredScene {
         self.live_roots()
     }
 
-    /// Roots edited, rezzed or removed since the last call.
-    pub(crate) fn take_physics_dirty(&self) -> Vec<u32> {
+    /// Roots edited, rezzed or removed since the last call, each with the reason
+    /// it was marked ([`PhysicsDirty`]) and in local-id order, as the `BTreeMap`
+    /// the set was. The frame's sync reads the reason to decide whether a root it
+    /// is placing for the first time is given the stored pair; every other reader
+    /// takes the roots and drops it.
+    pub(crate) fn take_physics_dirty(&self) -> Vec<(u32, PhysicsDirty)> {
         std::mem::take(&mut self.runtime().physics_dirty)
             .into_iter()
             .collect()
@@ -10252,9 +10630,12 @@ impl StoredScene {
     /// (SceneObjectPart.cs 3206–3209), which schedules no update of its own.
     ///
     /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
-    /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
-    /// stamp at 884 is [`Self::stamp_rezzed`], which the caller raises beside
-    /// it. `false` is a hidden or unknown root. (Q571d)
+    /// the frame's physics sync reads (`take_physics_dirty`), and it is the one
+    /// mark that carries [`PhysicsDirty::ApplyPhysics`]: 882 is the pin's only
+    /// live `applyDynamics` true route, so a root whose wear removed its actor
+    /// gets the stored pair back on the body this mark places (Q464). The
+    /// `Rezzed` stamp at 884 is [`Self::stamp_rezzed`], which the caller raises
+    /// beside it. `false` is a hidden or unknown root. (Q571d)
     pub(crate) fn detach_to_ground(&self, root: u32, point: u8, pos: [f32; 3]) -> bool {
         if self.hidden(root) {
             return false;
@@ -10299,7 +10680,14 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
-        self.runtime().physics_dirty.insert(root);
+        // 882's `so.ApplyPhysics()`, and the reason the sync's re-push reads:
+        // this is the pin's one live `applyDynamics` true route, so a root the
+        // wear took its actor away from is given the stored pair back here.
+        mark_physics_dirty(
+            &mut self.runtime().physics_dirty,
+            root,
+            PhysicsDirty::ApplyPhysics,
+        );
         true
     }
 
@@ -10341,7 +10729,10 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
-        self.runtime().physics_dirty.insert(root);
+        // The wear asks for no `AddToPhysics` at all — 1138–1142 only removes —
+        // so this mark carries [`PhysicsDirty::Flags`] and the sync finds the
+        // root with no prims and takes its bodies away.
+        mark_physics_dirty(&mut self.runtime().physics_dirty, root, PhysicsDirty::Flags);
         true
     }
 
@@ -12796,7 +13187,7 @@ mod flag_tests {
 mod backup_tests {
     use std::sync::Arc;
 
-    use super::StoredScene;
+    use super::{PhysicsDirty, StoredScene};
     use crate::PhysicsScaleLimits;
     use crate::persist::BackupPolicy;
     use crate::prim_flags::PrimFlagEdit;
@@ -13215,11 +13606,17 @@ mod backup_tests {
         let before = scene.physics_prims(root_id);
         scene.take_physics_dirty();
         scene.schedule_terse_update(root_id);
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::Flags)]
+        );
         let after = scene.physics_prims(root_id);
         assert_eq!(before, after, "the ride writes no content");
         scene.schedule_terse_update(4242);
-        assert_eq!(scene.take_physics_dirty(), Vec::<u32>::new());
+        assert_eq!(
+            scene.take_physics_dirty(),
+            Vec::<(u32, PhysicsDirty)>::new()
+        );
     }
 
     /// Q125 (P3.44): the stored `RotationAxisLocks` byte reaches physics on
@@ -13269,7 +13666,10 @@ mod backup_tests {
         assert!(scene.take_physics_dirty().is_empty());
         assert_eq!(scene.physics_prims(root_id).len(), 1);
         assert!(scene.remove_group(root_id));
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::Flags)]
+        );
         assert!(scene.take_physics_dirty().is_empty());
         assert!(scene.physics_prims(root_id).is_empty());
         assert!(scene.physics_roots().is_empty());
@@ -15209,6 +15609,128 @@ mod link_runtime_tests {
         );
     }
 
+    /// The Q464 pair survives a link and a delink and retires only where the part
+    /// leaves the region. The pin keeps `m_force` and `m_torque` on the part
+    /// (`SceneObjectPart.cs` 404-405) and `SceneObjectGroup.cs` never assigns
+    /// them: after a link the surviving root's vector is still there, and after a
+    /// delink the part's own vector is still there, the absorbed member's entry
+    /// orphaned under its own id until the day it delinks and surfaces again.
+    /// `llGetForce` reads `RootPart.Force` (`LSLSystemAPI.cs` 2292), so a read
+    /// taken through a member answers the root's vector, never the member's. Each
+    /// drive below writes the pair first and asserts it is held, so what follows
+    /// witnesses the keeping or the retirement and not an entry that was never
+    /// written; re-adding either `script_forces.remove` the link and solo commits
+    /// used to carry turns a `contains_key` red, and deleting the stored path's or
+    /// the member loop's removal in `remove_group` turns an `is_empty` red.
+    ///
+    /// `remove_group`'s neither-map branch cannot be witnessed this way and is
+    /// not claimed. It answers an id the region never held, and
+    /// [`StoredScene::write_script_forces`] refuses exactly that id — `root_local`
+    /// has no entry for it, so the write returns `false` — which means no pair can
+    /// exist under it for a removal to retire. The line stands for symmetry with
+    /// the sites above it and its own absence is unobservable.
+    ///
+    /// The observation is the map and not [`StoredScene::root_script_force`]:
+    /// `remove_group` marks the ids it drops hidden, and the read answers zero for
+    /// a hidden id whatever the map holds, so a read-back after a removal would
+    /// pass with the retirement deleted.
+    #[test]
+    fn a_link_or_a_solo_commit_keeps_the_script_force_pair_and_a_removal_retires_it() {
+        // commit_link: the link absorbs the members. The surviving root keeps its
+        // own vector and the absorbed member's entry stays orphaned under its own
+        // id, the read resolving to the root's.
+        let (scene, first_id, second_id) = two_solos();
+        assert!(scene.set_root_script_force(first_id, [1.0, 2.0, 3.0]));
+        assert!(scene.set_root_script_torque(first_id, [4.0, 5.0, 6.0]));
+        assert!(scene.set_root_script_force(second_id, [7.0, 8.0, 9.0]));
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [7.0, 8.0, 9.0],
+            "the solo member holds its own vector before the link"
+        );
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "commit_link retired the surviving root's pair"
+        );
+        assert!(
+            scene.runtime().script_forces.contains_key(&second_id),
+            "commit_link retired the absorbed member's pair"
+        );
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [1.0, 2.0, 3.0],
+            "after the link the read resolves to the root's vector"
+        );
+        assert_eq!(
+            scene.root_script_torque(first_id),
+            [4.0, 5.0, 6.0],
+            "the link retired the root's torque"
+        );
+
+        // commit_solo on an absorbed member: the delink surfaces the orphaned
+        // entry, its own vector coming back while the root keeps its own.
+        assert!(scene.commit_solo(member(&scene, second_id), (Uuid::nil(), None)));
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [7.0, 8.0, 9.0],
+            "the delinked part did not surface its own vector"
+        );
+        assert_eq!(
+            scene.root_script_force(first_id),
+            [1.0, 2.0, 3.0],
+            "the delink retired the surviving root's vector"
+        );
+
+        // commit_solo on a solo: the part keeps the entry its own scripts wrote.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.set_root_script_force(first_id, [7.0, 8.0, 9.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held before the solo commit"
+        );
+        assert!(scene.commit_solo(member(&scene, first_id), (Uuid::nil(), None)));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "commit_solo retired the solo part's pair"
+        );
+
+        // remove_group's stored path: an admitted root with no runtime part leaves.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.set_root_script_force(first_id, [1.0, 2.0, 3.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held before the removal"
+        );
+        assert!(scene.remove_group(first_id));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "the stored root's removal left a pair behind"
+        );
+
+        // remove_group's runtime path: a committed linkset leaves at its root, through
+        // the member loop. The pair is written after the link so that this removal, and
+        // not commit_link, is what retires it.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, _second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(scene.set_root_script_force(first_id, [2.0, 3.0, 4.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held after the link, under the root the link made"
+        );
+        assert!(scene.remove_group(first_id));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "the committed linkset's removal left a pair behind"
+        );
+    }
+
     /// The pin's null host figures on the three shapes
     /// [`StoredScene::linkset_root`] answers [`None`] for: no owner at all, an
     /// owner the frame holds no part for, and a root the hidden set marks
@@ -16831,8 +17353,15 @@ mod detach_tests {
         assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0, "880");
         assert_eq!(root.shape.state, 0, "869, the root");
         assert_eq!(part(&scene, child_id).shape.state, 0, "869, the child");
-        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads.
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads,
+        // and it is the one mark that says the pin's route passes
+        // `applyDynamics` true (Q464): the wear took this root's actor away at
+        // `AttachmentsModule.cs` 1138–1142, so the sync places a body it has
+        // no record of and still has to give the stored pair back.
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::ApplyPhysics)]
+        );
         // 884's `Rezzed` stamp is deliberately not one of this door's writes:
         // `detach_to_ground`'s doc names `stamp_rezzed` as the caller's, and
         // `Scene::detach_single_attachment_to_ground_at` does. The witness is
@@ -16916,7 +17445,11 @@ mod detach_tests {
         assert_eq!(root.shape.state, 0);
         // The stored row stays the admitted seed: the runtime layer holds the
         // write, as every other runtime edit does.
-        assert!(scene.take_physics_dirty().contains(&root_id));
+        assert!(
+            scene
+                .take_physics_dirty()
+                .contains(&(root_id, PhysicsDirty::ApplyPhysics))
+        );
     }
 
     /// The runtime arm over a tree. The root is the group's only part there, so
