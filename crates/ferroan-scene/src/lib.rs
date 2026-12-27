@@ -94,6 +94,7 @@ pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
 mod cast_ray;
+mod changed;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
