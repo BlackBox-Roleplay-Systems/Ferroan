@@ -206,14 +206,24 @@ pub struct OwnerNameReach {
 }
 
 impl OwnerNameReach {
-    /// The reach a region start installs: the groups connector when the region
-    /// has one, and the `[UserAccountService] UserAccountServerURI` when it is
-    /// set. An empty URI is not installed, as
-    /// [`LaneAccountNames::new`](crate::grid::LaneAccountNames::new) reads it:
-    /// a region with no URI has the pin's null service and spends no request.
+    /// The reach a region start installs: the groups connector while its setup
+    /// gates answered, and the `[UserAccountService] UserAccountServerURI` when
+    /// it is set. Neither half is installed when the region has none — the empty
+    /// URI as [`LaneAccountNames::new`](crate::grid::LaneAccountNames::new) reads
+    /// it, the connector by [`GroupsClient::registered`], which is the pin's
+    /// `AddRegion` (100-108) test — and a region with neither has the pin's null
+    /// groups module and null user-management module and spends no request.
     pub fn new(groups: Option<&GroupsClient>, account_uri: Option<&str>) -> Self {
         Self {
-            groups: groups.map(|groups| {
+            // `registered` is 6980's `groups is not null` read from this side:
+            // the pin's `AddRegion` (100-108) registers the connector only while
+            // `m_Enabled`, and `Initialise` sets that after `Init` completes
+            // (84-85). An unregistered client answers `group_record` with `None`
+            // and spends no request, so a leg built on one could never answer —
+            // and keeping it would make `installed` true for a region the pin
+            // holds no groups module for, which is the reach installed for no
+            // reason and the frame's false branch never reached.
+            groups: groups.filter(|groups| groups.registered()).map(|groups| {
                 Arc::new(RegionGroups {
                     groups: groups.clone(),
                 }) as Arc<dyn GroupRecords>
@@ -515,11 +525,50 @@ mod tests {
 
         let uri = OwnerNameReach::new(None, Some("http://127.0.0.1:9000/"));
         assert!(uri.installed(), "a set account URI installed no leg");
+    }
 
-        let groups = GroupsClient::default();
+    /// The groups leg's own gate, both sides of it: `SceneObjectGroup.cs` 6980's
+    /// `groups is not null`, which the pin's `AddRegion` (100-108) reads off
+    /// `m_Enabled` and `Initialise` sets once `Init` completes (84-85). A
+    /// connector that answered no setup gate installs no leg — it answers
+    /// `group_record` with `None` and spends no request, so a leg built on one
+    /// could never answer, and keeping it would make `installed` true for every
+    /// region and leave the start's guard a formality. A connector that did
+    /// answer installs one.
+    ///
+    /// Both sides are in one test because a registered-only half would pass for
+    /// the wrong reason: the shipped default is unregistered, so without the
+    /// first half the second proves nothing about the gate. The remote
+    /// connector's gates are configuration alone — `from_config` builds its
+    /// source and opens no connection — so neither side needs a service behind
+    /// it.
+    #[test]
+    fn a_groups_connector_installs_its_leg_only_when_it_answered_its_gates() {
+        let shipped = GroupsClient::default();
+        assert!(
+            !shipped.registered(),
+            "the shipped default read as a connector that answered its setup gates"
+        );
+        assert!(
+            !OwnerNameReach::new(Some(&shipped), None).installed(),
+            "an unregistered groups connector installed a leg that can never answer"
+        );
+
+        let config = ferroan_config::Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+             ServicesConnectorModule=Groups Remote Service Connector\n\
+             GroupsServerURI=http://127.0.0.1:9000/\n",
+        )
+        .expect("the remote groups configuration parses");
+        let groups = GroupsClient::from_config(&config).expect("the connector answered its gates");
+        assert!(
+            groups.registered(),
+            "the configuration produced no registered connector, so the assertion \
+             below would pass for the wrong reason"
+        );
         assert!(
             OwnerNameReach::new(Some(&groups), None).installed(),
-            "a groups connector installed no leg"
+            "a registered groups connector installed no leg"
         );
     }
 }

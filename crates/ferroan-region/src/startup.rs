@@ -1893,6 +1893,12 @@ async fn stage_workers(
         // through `owner_name_resolved`. A region with neither service installs
         // no reach and answers the pin's false branch: no text box, and the
         // script's 1 s at `LSLSystemAPI.cs` 1787 still due.
+        //
+        // Both legs are gated inside `OwnerNameReach::new`, which drops a groups
+        // connector that answered no setup gate — `SceneObjectGroup.cs` 6980's
+        // `groups is not null`, the pin's `AddRegion` (100-108) test — and an
+        // empty account URI, so a region with neither installs no reach and the
+        // guard below is a branch and not a formality.
         let owners = ferroan_region::owner_name_drive::OwnerNameReach::new(
             Some(&config.groups),
             Some(&config.user_account_server_uri),
