@@ -540,6 +540,20 @@ impl Body {
         self.animator.add_scripted(animation, object_id)
     }
 
+    /// `ScenePresenceAnimator.AddAnimation` for a **bot's** door (Q637, behind
+    /// `BotManager.StartBotAnimation`, `BotManager.cs` 1515–1524): the same add
+    /// and the same child guard as [`Self::add_scripted_animation`], with the
+    /// sequence number a bot's client answers — `Animator::add_bot_animation`
+    /// names it. The stop is [`Self::remove_scripted_animation`] and needs no
+    /// second wrapper: `BotManager.StopBotAnimation` (1526–1535) passes the
+    /// pin's default `false`, which is the flag that wrapper already passes.
+    pub(crate) fn add_bot_animation(&mut self, animation: Uuid, object_id: Uuid) -> bool {
+        if self.is_child() {
+            return false;
+        }
+        self.animator.add_bot_animation(animation, object_id)
+    }
+
     /// `ScenePresenceAnimator.RemoveAnimation(animID, false)` for a script's
     /// call (Q476, P4.G9.2). A child changes nothing, as
     /// [`Self::add_scripted_animation`] does.

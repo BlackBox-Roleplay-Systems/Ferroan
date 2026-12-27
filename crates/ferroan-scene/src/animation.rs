@@ -1096,6 +1096,13 @@ impl Sequence {
     }
 }
 
+/// `NPCAvatar.NextAnimationSequenceNumber` (`NPCAvatar.cs` 654–658 at Pin10,
+/// Q637): a bot's client answers 1 and its setter does nothing, so every
+/// animation a bot adds carries 1 in the pack and its counter never climbs.
+/// [`Animator::add_bot_animation`] is the only reader; the [`Sequence`] above is
+/// `LLClientView`'s counter (456) and a real avatar's animations take from it.
+const BOT_ANIMATION_SEQUENCE: i32 = 1;
+
 /// `Util.GetTimeStampTicks()` stands in as the clock's sub-second part.
 fn clock_bits() -> i32 {
     let nanos = std::time::SystemTime::now()
@@ -1237,6 +1244,29 @@ impl Animator {
     pub fn add_scripted(&mut self, animation: Uuid, object_id: Uuid) -> bool {
         let sequence = self.sequence.next();
         if self.set.add(animation, sequence, object_id) {
+            self.pack_due = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `ScenePresenceAnimator.AddAnimation(animID, objectID)` for a **bot's**
+    /// presence (Q637, behind `BotManager.StartBotAnimation`,
+    /// `BotManager.cs` 1515–1524): the same add as [`Self::add_scripted`] and
+    /// one difference, the sequence number. The pin takes it from
+    /// `ControllingClient.NextAnimationSequenceNumber`
+    /// (`ScenePresenceAnimator.cs` 92 at Pin10), and a bot's controlling client
+    /// is the `NPCAvatar`, whose property answers `1` and whose setter does
+    /// nothing (`NPCAvatar.cs` 654–658) — so every animation a bot adds carries
+    /// 1 in the pack the viewers are sent, where a real avatar's counter climbs
+    /// from a clock-masked start. Nothing is spent from [`Self::sequence`] here
+    /// either, for the same reason: the pin's getter reads a field nothing
+    /// writes. The set's own bound and its already-plays test are the pin's and
+    /// are not repeated, and the caller refuses a child first, over the pin's
+    /// guard at `ScenePresenceAnimator.cs` 82–83.
+    pub fn add_bot_animation(&mut self, animation: Uuid, object_id: Uuid) -> bool {
+        if self.set.add(animation, BOT_ANIMATION_SEQUENCE, object_id) {
             self.pack_due = true;
             true
         } else {

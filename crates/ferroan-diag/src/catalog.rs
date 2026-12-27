@@ -512,6 +512,22 @@ pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// far past any patrolled route and bounds the teleport chain's recursion
 /// (713–720) at the same number. Charged under the route `bot.navigation`.
 pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
+/// Bytes one profile text field may carry at the two bot profile doors (Q637).
+/// The pin reads no cap on any of the three: `BotManager.cs` 1547-1550 stores
+/// `aboutText`, `email` and `profileURL` as given, and only `NPCAvatar`'s own
+/// `profileAbout` setter cuts, to the first 255 characters (101-111), which is
+/// at most 765 UTF-8 bytes and is a cap on the copy the NPC keeps and not on
+/// the `BotData` field beside it. Nothing sends any of the three: the four
+/// fields are written only here and read only by `GetBotProfile` (1573-1576),
+/// `NPCAvatar.SendAvatarProperties` (1001-1005) is empty so a bot sends no
+/// avatar-properties packet, and no packet field is sized from them. 1024 is
+/// therefore a bound on a stored string and not on a wire field, and it is the
+/// class `Util.StringToBytes1024` puts on the profile text the packet builder
+/// would write (`LLClientView.cs` 3380-3390, `Util.cs` 2905-2916) — above the
+/// pin's own 255-character cut, so a text the pin keeps whole this keeps whole
+/// too. Charged before any of the three is copied or kept, under the route
+/// `bot.profile`.
+pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
