@@ -14,7 +14,7 @@ and runs a handler's body over it. `src/frame.rs` carries the `mod` declaration
 (37757), `object_media_write`'s own `ActionTarget` (35200–35211) and the twelve
 gates' bodies; `src/frame/scene_state.rs` (508) carries the `group_powers`
 field, `src/frame/scene_open.rs` (455) and the two other `Scene` literals in
-`src/frame.rs` (39138, 64230) its initialiser, and `src/frame/inbound.rs`
+`src/frame.rs` (39139, 64231) its initialiser, and `src/frame/inbound.rs`
 (1292) the second stamp, on the `Inbound::DeleteRights` arm. Its tests are
 `src/frame/tests/permission_facts.rs`.
 
