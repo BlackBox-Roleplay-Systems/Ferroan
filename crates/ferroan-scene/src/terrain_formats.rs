@@ -71,8 +71,8 @@
 //! The two methods the row cites walk that table:
 //!
 //! * [`load_from_stream`] is `LoadFromStream` (440-443), the thin overload
-//!   every production caller uses (`EstateManagementModule.cs` 1751,
-//!   `RemoteAdminPlugin.cs` 2687, `ArchiveReadRequest.cs` 1284); it delegates
+//!   every one of the pin's production callers uses (`EstateManagementModule.cs`
+//!   1751, `RemoteAdminPlugin.cs` 2687, `ArchiveReadRequest.cs` 1284); it delegates
 //!   to the five-argument form (450-478) with zero displacement and rotation,
 //!   which [`load_from_stream_displaced`] ports in full: the first row whose
 //!   key the filename ends with decodes the body and [`crate::merge::merge`]
@@ -82,7 +82,13 @@
 //!   loader-level refusal [`TerrainError::JpegLoadUnsupported`] the dispatch
 //!   maps. A name no key matches logs 476 and throws the `TerrainException`
 //!   at 477, [`TerrainError::NoLoader`] here, with the channel untouched.
-//!   Every other loader error propagates as the pin's own catch lets it.
+//!   Every other loader error propagates as the pin's own catch lets it. Those
+//!   three callers are the pin's, and none of the three is called in this
+//!   workspace outside this module's tests. The two production calls that
+//!   decode a body and leave the merge to the caller both go through
+//!   [`decode_from_stream`]: the remote-admin URL path's, and the region's
+//!   terrain upload, which runs it off the frame thread and merges on it
+//!   (Q738, P5.18g).
 //! * [`save_to_stream`] is `SaveToStream` (562-580): the first row whose key
 //!   matches **and** whose `SupportedHeight` is above the channel's
 //!   [`Heightmap::max_height`] (568, strict — a channel of exactly 256 m
@@ -147,7 +153,7 @@
 //! nothing about which loader runs; the recorded order is still the table's,
 //! and the port holds it.
 //!
-//! What the port does **not** carry: `UpdateBakedMap` (462, 752-759) and the
+//! What the port does **not** carry: `UpdateBakedMap` (463, 752-759) and the
 //! `lock(m_scene)` around the merge are the frame's — the baked copy is
 //! `Heightmap::baked_copy`'s and the store row write is Q739's
 //! `apply_bake_terrain`, and the `&mut` channel is the lock's type-system

@@ -1109,22 +1109,33 @@ fn the_getter_answer_answers_under_the_list_budget() {
 
 /// The getter walk's read cap through the frame's own answer (Q501's review
 /// round): the byte charge bounds the answers built, and a rule the reader
-/// does not answer builds none — a per-face rule like `PRIM_COLOR` contributes
-/// no entry — so the walk counts its reads and stops on
+/// does not answer builds none, so the walk counts its reads and stops on
 /// `script.prim-params-get-reads`: the call is refused on that id with the
 /// count it would have taken. The harness cannot reach the cap from a
 /// recording: no captured script reads fifty-two thousand non-answering rules.
+///
+/// **The rule below has to be one that answers nothing, and since Q503 says a
+/// face rule is no longer one.** `PRIM_COLOR`'s read arm landed with Q503 and
+/// answers one colour per face the selection names — two entries per face
+/// across the group's 20 prims, so the 16,384-entry charge refuses at the
+/// 410th rule — which puts the answer budget in front of the read cap for
+/// every rule that answers anything. The cap is therefore reachable only
+/// through a rule whose reader refuses its argument. A vector where the face
+/// goes is that rule: `read_lenient_int` answers `None`, the arm returns
+/// before it reads the part's face, and the walk still counts the rule's
+/// reads over the group.
 #[test]
 fn the_getter_answer_refuses_past_the_read_cap() {
-    // 52,429 PRIM_COLOR rules over the 20-prim group: the first 52,428 rules
-    // read the group's 1,048,560 reads and the byte charge never trips, and
-    // the 52,429th would take the reads to 1,048,580, past the 2^20 cap, so
-    // it does not run.
+    // 52,429 PRIM_COLOR rules over the 20-prim group, each naming a vector
+    // where the face goes: the first 52,428 rules read the group's 1,048,560
+    // reads and answer nothing, so the byte charge never trips, and the
+    // 52,429th would take the reads to 1,048,580, past the 2^20 cap, so it
+    // does not run.
     let rules: Vec<ListValue> = (0..52_429)
         .flat_map(|_| {
             [
                 ListValue::Int(crate::prim_params::PRIM_COLOR),
-                ListValue::Int(0),
+                ListValue::Vector([1.0, 0.0, 0.0]),
             ]
         })
         .collect();

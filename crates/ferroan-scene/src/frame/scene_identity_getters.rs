@@ -720,7 +720,14 @@ impl Scene {
     /// differ). Ferroan's frame keeps no sit order, so this sorts by agent id:
     /// a deterministic stand-in that answers the same as the pin's for one
     /// sitter, which is what the row's recording seats.
-    fn identity_sitters(&self, root: u32) -> Vec<Uuid> {
+    ///
+    /// Q541's counts row reads the same list — `osGetSittingAvatarsCount` in
+    /// both forms is `m_sittingAvatars.Count`
+    /// (`LSLSystemAPI.cs` 14193 and 14196-14200) and `osGetLinkNumber`'s
+    /// sitting tail indexes it at `m_parts.Count + 1`
+    /// (`SceneObjectGroup.cs` 6918-6931) — so the walk is `pub(super)` and the
+    /// two rows cannot answer from two different walks.
+    pub(super) fn identity_sitters(&self, root: u32) -> Vec<Uuid> {
         let mut sitters: Vec<Uuid> = Vec::new();
         for (agent, avatar) in &self.presences {
             if avatar.body.child_agent() {

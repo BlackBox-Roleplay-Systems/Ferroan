@@ -92,6 +92,12 @@ internal static partial class Program
     {
         public override string Name => "linkinventory";
 
+        // The three sections each delete and recreate a fixed directory under
+        // the host's temp directory (IsolateSection below), so two runs on one
+        // computer must take turns over it: the tool holds the one whole-host
+        // lock for the whole of Record (Q840).
+        public override bool NeedsHostLock => true;
+
         public override string Record(string revision, bool yengine) =>
             RunOsslLinkInventory(revision, yengine);
 

@@ -119,14 +119,14 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST, SCRIPT_MIN_DELAY_EVENTS,
-    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
-    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
-    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST,
+    SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST,
+    SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
+    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
+    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -138,10 +138,10 @@ use crate::detect::DetectRecord;
 use crate::events::{
     ControlPost, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue,
     HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent, ObjectPost,
-    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
-    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
-    PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
+    ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
+    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef,
+    Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -149,7 +149,7 @@ use crate::executor::{
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
     memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
-    session_handles_target, session_handles_touch,
+    session_handles_target, session_handles_touch, session_subscription_mask,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -754,10 +754,6 @@ impl fmt::Display for ThreadError {
 
 impl Error for ThreadError {}
 
-/// One posted listen event's body: the channel, the speaker's name bytes,
-/// the sender key and the message bytes (`Command::PostListen`).
-type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
-
 /// The registration factory for the damage and health row's two `RunAsync`
 /// calls (Q474): the region frame installs one on the script thread at
 /// startup, and every region start builds `llDamage`'s and `llSetHealth`'s
@@ -928,24 +924,29 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
     },
     /// Post one listen event to the held region-start session `item`
-    /// (P4.6's stimulus seam: the region's chat delivery posts the events
-    /// its listens match, once the wiring rows land). The body is the
-    /// channel, the listener's name, the sender key and the message.
+    /// (Q836's production seam: the frame's listen delivery posts the event
+    /// every matching registration made, and P4.6's recording drives ride the
+    /// same post). The event is the channel, the listener's name, the sender
+    /// key and the message.
+    ///
+    /// It carries no reply and is never blocked on, as `PostRemoteData` does:
+    /// the frame posts while the script thread sits inside a scene call whose
+    /// answer the frame owes, so a wait for this command's admission would
+    /// deadlock the call in flight (D6, D39). An item the thread does not hold
+    /// is dropped, as it is at the pin, whose `PostScriptEvent` hands the event
+    /// to the scheduler for whatever item it is given and whose queue then drops
+    /// an event for a script that is not there, counting the drop
+    /// (`PhloxExecutionScheduler.cs` 1748-1756 at Pin10).
     PostListen {
         item: Uuid,
-        body: Receiver<ListenBody>,
-        reply: Sender<Result<(), ScheduleError>>,
+        post: ListenPost,
     },
     /// Post one `remote_data` event to the held region-start session
     /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
     /// module's completed requests and answers, and the open's own body
-    /// posts the channel event). Unlike `PostListen` this carries no reply
-    /// and is never blocked on: the frame posts it while the script thread
-    /// sits inside a scene call whose answer the frame owes, so a wait for
-    /// this command's admission would deadlock the call in flight. An item
-    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
-    /// answers false and its pump ignores the answer
-    /// (`XmlRequest.cs` 126).
+    /// posts the channel event). An item the thread does not hold is dropped,
+    /// as the pin's `PostScriptEvent` answers false and its pump ignores the
+    /// answer (`XmlRequest.cs` 126).
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
@@ -973,6 +974,20 @@ enum Command {
         item: Uuid,
         post: ObjectPost,
         reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// Route one viewer touch through the pin's pass rule (Q837): the
+    /// region's grab path posts `touch_start`, `touch` and `touch_end`
+    /// through here, one post per viewer packet, with the route naming the
+    /// touched part and — when the pin's pass rule carries the touch to it —
+    /// its root. The arm runs the pin's `ProcessObjectGrab` gate and pass
+    /// rule (`Scene.PacketHandlers.cs` 315-429 at Pin10 `7dbaf74dd6`), then
+    /// the pin's queue rules for every post it admits, as `PostObject` does
+    /// for one item. Like the never-wait posts this carries no reply: the
+    /// frame posts from inside the scene call's answer, so a wait for
+    /// admission would deadlock the call in flight.
+    PostObjectTouch {
+        route: ObjectTouchRoute,
+        post: ObjectPost,
     },
     /// The posted-object-event log of the held region-start session `item`,
     /// if it is held (Q272's observation seam): what each touch or collision
@@ -2294,7 +2309,7 @@ fn clear_touch_wake(host: &mut Host, held_id: u64, touch: &mut TouchState) {
 /// data is the next repeat's, its wake stays as the armed handle keeps it,
 /// and the event completes without becoming one of its own — the log entry
 /// is the drop the recording reads. Every other post runs
-/// `CheckAndResetTouchWait`'s touch hook (1634-1668) before the queue, as
+/// `CheckAndResetTouchWait`'s touch hook (1634-1664) before the queue, as
 /// the pin runs it at 1811-1813: `touch_start` opens the sequence for a
 /// script whose state handles `touch` and arms the repeat, `touch_end`
 /// closes the sequence and takes the wake off the heap, and a `touch` rides
@@ -2332,7 +2347,7 @@ fn object_post(
             // The pin's activation gate is the `touch` handler, not this
             // event's: a state that advertises `touch()` and not
             // `touch_start()` still opens the sequence (the region asks for
-            // both flags — `PhloxEngine.cs` 1130-1134's comment), and the
+            // both flags — `PhloxEngine.cs` 1132-1133's comment), and the
             // handler-less `touch_start` post drops at its delivery.
             if session_handles_touch(&held.session) {
                 held.touch.active = true;
@@ -2391,6 +2406,71 @@ fn object_post(
     }
     if !held.state.lane_parked {
         let _ = host.enqueue(held.held_id);
+    }
+    Ok(())
+}
+
+/// Validate one object post before it crosses to the script thread (Q272's
+/// caps, shared by [`ScriptThread::post_object`] and
+/// [`ScriptThread::post_object_touch`]): the detect record count at most
+/// [`POST_DETECT_RECORDS`], each record's key, owner and group at
+/// [`POST_DETECT_KEY_BYTES`] and its name at [`POST_DETECT_NAME_BYTES`],
+/// refused before the command queues and reported under
+/// `script.object-post-detect`; every post's ground position finite; and a
+/// `grab_update` flag on any event but `touch` a caller fault. The first
+/// refusal carries a readout of the quantity that tripped the bound — the
+/// record count, or the length of the first field past its cap, walked in
+/// key, owner, group and name order; the last two carry none, the shape the
+/// `remote_data` kind check takes.
+fn validate_object_post(post: &ObjectPost) -> Result<(), ScheduleError> {
+    let records = post.detect.len();
+    if records > POST_DETECT_RECORDS {
+        refuse(
+            SCRIPT_OBJECT_POST_DETECT,
+            Kind::Hard,
+            count(POST_DETECT_RECORDS),
+            count(records),
+            "object-post",
+        );
+        return Err(ScheduleError::Engine(
+            "the post's detect records exceed the cap".to_owned(),
+        ));
+    }
+    // The count check above bounded the array; the walk visits exactly
+    // the records it carries, with no index to bound and nothing to
+    // unwrap — the workspace's clippy refuses `expect` on an outside
+    // input whatever the proof beside it.
+    for record in post.detect.records() {
+        for (text, cap) in [
+            (record.key.as_str(), POST_DETECT_KEY_BYTES),
+            (record.owner.as_str(), POST_DETECT_KEY_BYTES),
+            (record.group.as_str(), POST_DETECT_KEY_BYTES),
+            (record.name.as_str(), POST_DETECT_NAME_BYTES),
+        ] {
+            let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if len > count(cap) {
+                refuse(
+                    SCRIPT_OBJECT_POST_DETECT,
+                    Kind::Hard,
+                    count(cap),
+                    len,
+                    "object-post",
+                );
+                return Err(ScheduleError::Engine(
+                    "a detect record's text exceeds the cap".to_owned(),
+                ));
+            }
+        }
+    }
+    if !post.pos.iter().all(|component| component.is_finite()) {
+        return Err(ScheduleError::Engine(
+            "the post's ground position is not finite".to_owned(),
+        ));
+    }
+    if post.grab_update && post.event != ObjectEvent::Touch {
+        return Err(ScheduleError::Engine(
+            "a grab update is a touch event".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -5489,15 +5569,35 @@ impl ScriptThread {
     }
 
     /// Post one listen event to the held region-start session `item`
-    /// (P4.6's stimulus seam): the region's chat delivery posts the events
-    /// its listens match, once the wiring rows land, and the recording's
-    /// drives are posted this way. The name and the message are the pin's
-    /// chat caps — the 255-byte name destination and the 1,024-byte
-    /// `CapChatBytes` message — and a longer one is refused before the copy
-    /// and reported under `script.chat-name` / `script.chat-bytes`. The
-    /// event joins the session's posted queue under the queue's own
-    /// admission, and the session is runnable for its next drive. An item
-    /// the thread does not hold is refused.
+    /// (Q836's production seam): the frame's listen delivery posts the event
+    /// every matching registration made, and P4.6's recording drives ride the
+    /// same post. The event joins the session's posted queue under the
+    /// queue's own admission, and the session is runnable for its next drive.
+    ///
+    /// Unlike the waits it replaced this never blocks (D6, D39). The frame
+    /// posts while the script thread sits inside a scene call whose answer the
+    /// frame owes, and the command loop only runs between execute calls, so a
+    /// wait for admission would deadlock the call in flight; the send is the
+    /// queue's own `try_send`, a full queue is [`ScheduleError::Backlog`] the
+    /// caller reports, and two lines of one speaker keep their order because
+    /// one command queue is FIFO. An item the thread does not hold is dropped
+    /// on the command loop, as the pin's `PostScriptEvent` answers false.
+    ///
+    /// The name and the message are the engine's own event caps —
+    /// `FERROAN_EXECUTOR_POST_NAME_BYTES` and `FERROAN_EXECUTOR_POST_MESSAGE_BYTES`
+    /// in `ferroan_executor.h` 92-93, which the shim refuses a longer event at —
+    /// and a longer one is refused before the copy. The pin bounds nothing on
+    /// the listen path; these two are Ferroan's bounds on outside input and the
+    /// only two numbers the engine's own head can carry. They are one number
+    /// and one id, because the store admits a delivered speaker name and a
+    /// message to that same bound, `LISTEN_TEXT_BYTES`, before it posts: a post
+    /// under it refuses at the engine a name or a line the match already
+    /// admitted, which the frame logs and drops
+    /// (`crates/ferroan-scene/src/frame/scene_listen.rs`), and one id holds
+    /// both halves (`script.listen-text-bytes`). Neither is the chat name
+    /// field's 255 or `CapChatBytes`'s 1,024, which cut the viewer's name
+    /// field and an outbound `llSay` (`LSLSystemAPI.cs` 1541, 1563, 1570 at
+    /// Pin10) and not what a script hears, and drop what the pin delivers.
     pub fn post_listen(
         &self,
         item: Uuid,
@@ -5507,11 +5607,11 @@ impl ScriptThread {
         message: &[u8],
     ) -> Result<(), ScheduleError> {
         let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
-        if name_len > count(POST_NAME_BYTES) {
+        if name_len > count(POST_LISTEN_NAME_BYTES) {
             refuse(
-                SCRIPT_CHAT_NAME,
+                SCRIPT_LISTEN_TEXT_BYTES,
                 Kind::Hard,
-                count(POST_NAME_BYTES),
+                count(POST_LISTEN_NAME_BYTES),
                 name_len,
                 "listen-post",
             );
@@ -5522,7 +5622,7 @@ impl ScriptThread {
         let message_len = u64::try_from(message.len()).unwrap_or(u64::MAX);
         if message_len > count(POST_MESSAGE_BYTES) {
             refuse(
-                SCRIPT_CHAT_BYTES,
+                SCRIPT_LISTEN_TEXT_BYTES,
                 Kind::Hard,
                 count(POST_MESSAGE_BYTES),
                 message_len,
@@ -5532,18 +5632,16 @@ impl ScriptThread {
                 "listen message exceeds the cap".to_owned(),
             ));
         }
-        let (reply, rx) = mpsc::channel();
-        let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::PostListen {
             item,
-            body: body_rx,
-            reply,
+            post: ListenPost {
+                channel,
+                name: name.to_vec(),
+                key,
+                message: message.to_vec(),
+            },
         })?;
-        // The copy runs only after the command queue admitted it.
-        body_tx
-            .send((channel, name.to_vec(), key, message.to_vec()))
-            .map_err(|_| ScheduleError::Closed)?;
-        rx.recv().map_err(|_| ScheduleError::Closed)?
+        Ok(())
     }
 
     /// Post one `remote_data` event to the held region-start session `item`
@@ -5697,58 +5795,40 @@ impl ScriptThread {
     /// the region's own wiring, unlike the pump's posts the pin drops
     /// silently.
     pub fn post_object(&self, item: Uuid, post: ObjectPost) -> Result<(), ScheduleError> {
-        let records = post.detect.len();
-        if records > POST_DETECT_RECORDS {
-            refuse(
-                SCRIPT_OBJECT_POST_DETECT,
-                Kind::Hard,
-                count(POST_DETECT_RECORDS),
-                count(records),
-                "object-post",
-            );
-            return Err(ScheduleError::Engine(
-                "the post's detect records exceed the cap".to_owned(),
-            ));
-        }
-        // The count check above bounded the array; the walk visits exactly
-        // the records it carries, with no index to bound and nothing to
-        // unwrap — the workspace's clippy refuses `expect` on an outside
-        // input whatever the proof beside it.
-        for record in post.detect.records() {
-            for (text, cap) in [
-                (record.key.as_str(), POST_DETECT_KEY_BYTES),
-                (record.owner.as_str(), POST_DETECT_KEY_BYTES),
-                (record.group.as_str(), POST_DETECT_KEY_BYTES),
-                (record.name.as_str(), POST_DETECT_NAME_BYTES),
-            ] {
-                let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
-                if len > count(cap) {
-                    refuse(
-                        SCRIPT_OBJECT_POST_DETECT,
-                        Kind::Hard,
-                        count(cap),
-                        len,
-                        "object-post",
-                    );
-                    return Err(ScheduleError::Engine(
-                        "a detect record's text exceeds the cap".to_owned(),
-                    ));
-                }
-            }
-        }
-        if !post.pos.iter().all(|component| component.is_finite()) {
-            return Err(ScheduleError::Engine(
-                "the post's ground position is not finite".to_owned(),
-            ));
-        }
-        if post.grab_update && post.event != ObjectEvent::Touch {
-            return Err(ScheduleError::Engine(
-                "a grab update is a touch event".to_owned(),
-            ));
-        }
+        validate_object_post(&post)?;
         let (reply, rx) = mpsc::channel();
         self.submit(Command::PostObject { item, post, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Route one viewer touch to the scripts of the parts it touches (Q837's
+    /// stimulus seam): the region's grab path posts `touch_start`, `touch`
+    /// and `touch_end` through here, one post per viewer packet, with the
+    /// route naming the touched part and — when the pin's pass rule carries
+    /// the touch to it — its root. The arm runs the pin's `ProcessObjectGrab`
+    /// gate and pass rule (`Scene.PacketHandlers.cs` 315-429 at Pin10
+    /// `7dbaf74dd6`) — the touched part's scripts take the post when any of
+    /// them subscribes the event, the root takes it when the touched part did
+    /// not handle it or the part carries `llPassTouches`, and each part posts
+    /// to every held item of it in inventory order, as `DrainPrimLane` does
+    /// (`PhloxEngine.cs` 2036-2044) — and then the pin's queue rules for
+    /// every post it admits, as [`ScriptThread::post_object`] does for one
+    /// item.
+    ///
+    /// As [`ScriptThread::post_dataserver`] this never waits: the frame posts
+    /// from inside the scene call's answer, so a wait for admission would
+    /// deadlock the call in flight; the send is the queue's own `try_send`,
+    /// and a full queue is [`ScheduleError::Backlog`] the caller can log. The
+    /// caps are [`ScriptThread::post_object`]'s and reported under the same
+    /// `script.object-post-detect` id: one touch post carries the toucher's
+    /// one detect record, and the record's texts ride the same caps.
+    pub fn post_object_touch(
+        &self,
+        route: ObjectTouchRoute,
+        post: ObjectPost,
+    ) -> Result<(), ScheduleError> {
+        validate_object_post(&post)?;
+        self.submit(Command::PostObjectTouch { route, post })
     }
 
     /// The posted-object-event log of the held region-start session `item`,
@@ -8206,51 +8286,38 @@ fn script_main(
                 };
                 let _ = reply.send(result);
             }
-            Command::PostListen { item, body, reply } => {
-                let result = match body.recv() {
-                    Ok((channel, name, key, message)) => match started.get_mut(&item) {
-                        None => Err(ScheduleError::Engine(
-                            "the item is not held on the script thread".to_owned(),
-                        )),
-                        Some(held) => {
-                            // The pin's admission runs in the queue's own
-                            // rules (the depth, the retain and the overflow
-                            // kinds); a dropped event is reported by the
-                            // queue's bound readout.
-                            let queued = held.posted.push(SessionPost::Listen(ListenPost {
-                                channel,
-                                name,
-                                key,
-                                message,
-                            }));
-                            if queued && !held.state.lane_parked {
-                                // A queued event is what makes the session
-                                // runnable, as the pin's QueueEvent marks
-                                // the script and the scheduler's next
-                                // DoTimeslices drives it. A session the lane
-                                // holds is parked until the answer resumes it
-                                // (P4.21), so the event waits in its posted
-                                // queue and the run queue does not wake it:
-                                // the pin starts an event only for a script in
-                                // `RuntimeState.Status.Waiting` and queues
-                                // every other state's, including one inside a
-                                // syscall
-                                // (`PhloxExecutionScheduler.cs` 1846-1868).
-                                // Waking a parked session instead gives the
-                                // next drive a lane call the lane already took,
-                                // which the take refuses and the drive then
-                                // faults the session with, losing the pending
-                                // answer and this event together. The fired
-                                // timer's admission makes the same check
-                                // (`region_work`).
-                                let _ = region_host.enqueue(held.held_id);
-                            }
-                            Ok(())
-                        }
-                    },
-                    Err(_) => Err(ScheduleError::Closed),
-                };
-                let _ = reply.send(result);
+            Command::PostListen { item, post } => {
+                // The pin's admission runs in the queue's own rules (the depth,
+                // the retain and the overflow kinds); a dropped event is reported
+                // by the queue's bound readout. An item the thread does not hold
+                // loses the event with no readout, as the remote-data post does:
+                // a script the region removed between the match and the post is
+                // the pin's `PostScriptEvent` answering false.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Listen(post));
+                    if queued && !held.state.lane_parked {
+                        // A queued event is what makes the session
+                        // runnable, as the pin's QueueEvent marks
+                        // the script and the scheduler's next
+                        // DoTimeslices drives it. A session the lane
+                        // holds is parked until the answer resumes it
+                        // (P4.21), so the event waits in its posted
+                        // queue and the run queue does not wake it:
+                        // the pin starts an event only for a script in
+                        // `RuntimeState.Status.Waiting` and queues
+                        // every other state's, including one inside a
+                        // syscall
+                        // (`PhloxExecutionScheduler.cs` 1846-1868).
+                        // Waking a parked session instead gives the
+                        // next drive a lane call the lane already took,
+                        // which the take refuses and the drive then
+                        // faults the session with, losing the pending
+                        // answer and this event together. The fired
+                        // timer's admission makes the same check
+                        // (`region_work`).
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
             }
             Command::PostRemoteData { item, post } => {
                 // The pin's pump posts through `PostScriptEvent`, which
@@ -8296,6 +8363,82 @@ fn script_main(
                     Some(held) => object_post(held, &mut region_host, runtime.now_ms(), post),
                 };
                 let _ = reply.send(result);
+            }
+            Command::PostObjectTouch { route, post } => {
+                // The pin's gate, read off the parts' subscription masks
+                // (Q837): the touched part takes the post when any held item
+                // of it subscribes the event (`part.ScriptEvents &
+                // scriptEvents.touch_start` and its two siblings,
+                // `Scene.PacketHandlers.cs` 315-429 at Pin10 `7dbaf74dd6`),
+                // and the root takes it when the touched part did not handle
+                // the event or the part carries `llPassTouches` (the pin's
+                // `if (!part.PassTouches) return;` before its root branch,
+                // gated on `partLocalId != rootLocalId`). Each part that
+                // takes it posts to every held item of it in inventory
+                // order, as the pin's `DrainPrimLane` hands the one
+                // `EventParams` to every `LSLText` item
+                // (`PhloxEngine.cs` 2036-2044); an item the thread does not
+                // hold is skipped, as the pin's `PostScriptEvent` answers
+                // false and the lane moves on, and an item with no handler
+                // for the event drops the post at its delivery, as the
+                // recording's no-handler section shows. The aggregate the
+                // gate reads is the held items' masks OR-ed together, as the
+                // pin's part aggregate ORs every entry of `m_scriptEvents`
+                // (`SceneObjectPart.cs` 5451-5465 at Pin10 `7dbaf74dd6`), and
+                // an entry leaves it only when the script instance is removed
+                // (`RemoveScriptEvents` 3212-3229, called from
+                // `SceneObjectPartInventory.cs` 787 and `Scene.Inventory.cs`
+                // 1935 and 2040): a stopped script keeps its entry,
+                // `StopScriptInstance` (838-845) removing nothing. A Ferroan
+                // session leaves `started` only when its drive faults or the
+                // engine refuses it, so a faulted script stops gating the post
+                // here and keeps gating it there; docs/found/Q837.md records
+                // that.
+                let bit = 1u64 << (post.event.index() as u64 - 1);
+                let mut child_handled = false;
+                for item in &route.items {
+                    if let Some(held) = started.get(item)
+                        && session_subscription_mask(&held.session) & bit != 0
+                    {
+                        child_handled = true;
+                        break;
+                    }
+                }
+                if child_handled {
+                    for item in &route.items {
+                        if let Some(held) = started.get_mut(item) {
+                            // `object_post` always answers Ok: the queue's own
+                            // refusals land in the posted log.
+                            let _ =
+                                object_post(held, &mut region_host, runtime.now_ms(), post.clone());
+                        }
+                    }
+                }
+                if (route.pass_touches || !child_handled)
+                    && let Some(root) = &route.root
+                {
+                    let mut root_handled = false;
+                    for item in &root.items {
+                        if let Some(held) = started.get(item)
+                            && session_subscription_mask(&held.session) & bit != 0
+                        {
+                            root_handled = true;
+                            break;
+                        }
+                    }
+                    if root_handled {
+                        for item in &root.items {
+                            if let Some(held) = started.get_mut(item) {
+                                let _ = object_post(
+                                    held,
+                                    &mut region_host,
+                                    runtime.now_ms(),
+                                    post.clone(),
+                                );
+                            }
+                        }
+                    }
+                }
             }
             Command::PostedEvents { item, reply } => {
                 let events = started.get_mut(&item).map(|held| held.posted_log.take());
@@ -12428,15 +12571,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// The listen-post caps refuse before the copy: the name and the message
-    /// are the chat caps the limits table records (`script.chat-name`,
-    /// `script.chat-bytes`), reported on the `listen-post` route, and an
-    /// over-long one is refused before the command is queued. The engine
-    /// boundary refuses the same caps.
+    /// The listen-post caps refuse before the copy, and both are the
+    /// delivered-text bound the limits table records
+    /// (`script.listen-text-bytes`, tied to [`POST_LISTEN_NAME_BYTES`] and
+    /// [`POST_MESSAGE_BYTES`] in `events.rs`), reported on the `listen-post`
+    /// route, and an over-long one is refused before the command is queued. The
+    /// engine boundary refuses the same caps.
     #[test]
     fn an_oversize_listen_post_is_refused_before_it_is_queued() {
         let mut thread = ScriptThread::start().unwrap();
-        let long_name = vec![b'a'; POST_NAME_BYTES + 1];
+        let long_name = vec![b'a'; POST_LISTEN_NAME_BYTES + 1];
         let error = thread
             .post_listen(item(240), 7, &long_name, [0x74; 16], b"hi")
             .unwrap_err();

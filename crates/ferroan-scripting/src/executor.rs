@@ -1493,6 +1493,31 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     session_event_handlers(session) & TOUCH_BIT != 0
 }
 
+/// The subscription mask one item's script advertises to the region (Q837):
+/// the declared handler bits of [`session_event_handlers`] plus the pin's
+/// one implication — a script that declares `touch()` also subscribes
+/// `touch_start` and `touch_end` (`LSLSystemAPI.MapEventFlag` 19607-19612
+/// at Pin10 `7dbaf74dd6`, applied per state by `SetScriptEventFlags`
+/// 559-570 and aggregated per part by `SceneObjectPart.aggregateScriptEvents`
+/// 5451-5465). The implication is one way and only for the touch trio:
+/// `TOUCH_START` maps to `touch_start` alone and `TOUCH_END` to `touch_end`
+/// alone, so a state with `touch()` and no `touch_start()` still takes the
+/// grab path's first post (`PhloxEngine.cs` 1132-1133's comment). Applying
+/// the implication to a mask that already carries it is idempotent — the
+/// bits are the same bits.
+pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    const TOUCH_START_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1);
+    const TOUCH_END_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1);
+    let declared = session_event_handlers(session);
+    declared
+        | if declared & TOUCH_BIT != 0 {
+            TOUCH_START_BIT | TOUCH_END_BIT
+        } else {
+            0
+        }
+}
+
 /// Whether the session's script declares the handler one of the four target
 /// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
 /// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which
@@ -3580,8 +3605,8 @@ fn region_continue_inner(
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
-    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
-    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
+    // event at (`POST_LISTEN_NAME_BYTES` and `POST_MESSAGE_BYTES` for a
+    // listen, `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
     // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
     // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and

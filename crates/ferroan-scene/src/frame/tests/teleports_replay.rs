@@ -908,6 +908,11 @@ fn assert_tp_door(name: &str, section: &TpSection, seen: &[(Uuid, ServerTeleport
                     "the {name} section's name leg carries another flag"
                 );
             }
+            ServerTeleport::Landmark { .. } => panic!(
+                "the {name} section's door call {order} is a landmark read, and none of the six \
+                 bodies asks for one: the landmark branch belongs to `llTeleportAgent` (Q482e), \
+                 whose binding row is Q482b and whose replay is the landmark leg's own"
+            ),
             ServerTeleport::Home => panic!(
                 "the {name} section's door call {order} is a home read, and none of the six bodies asks for one"
             ),
