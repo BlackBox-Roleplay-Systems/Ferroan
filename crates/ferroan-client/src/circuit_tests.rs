@@ -15131,7 +15131,11 @@ async fn an_inventory_move_packet_posts_the_scene_call() {
         *agent, expect.agent_id,
         "the move is addressed to the circuit's agent"
     );
-    assert_eq!(posted.items.len(), 2, "both blocks survive, in packet order");
+    assert_eq!(
+        posted.items.len(),
+        2,
+        "both blocks survive, in packet order"
+    );
     assert_eq!(posted.items[0].id, first, "the block's own item id");
     assert_eq!(posted.items[0].folder, folder, "the block's own folder id");
     assert_eq!(posted.items[0].name, "Renamed", "FieldToString's read");

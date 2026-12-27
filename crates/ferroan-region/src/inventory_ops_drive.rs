@@ -388,11 +388,9 @@ mod tests {
             .as_array()
             .and_then(|moved| moved.first())
             .and_then(serde_json::Value::as_str)?;
-        Some(fixture_uuid(
-            line.split(':')
-                .nth(1)
-                .unwrap_or_else(|| panic!("{}: a moved line has no principal", name(case))),
-        ))
+        Some(fixture_uuid(line.split(':').nth(1).unwrap_or_else(|| {
+            panic!("{}: a moved line has no principal", name(case))
+        })))
     }
 
     /// The job one recorded packet raised: the blocks in packet order, and the
@@ -509,7 +507,11 @@ mod tests {
         assert_eq!(copy.asset_id, fixture_uuid(text("asset_id")), "the asset");
         assert_eq!(copy.name, text("name"), "the name");
         assert_eq!(copy.description, text("description"), "the description");
-        assert_eq!(copy.asset_type, number("asset_type") as i32, "the asset type");
+        assert_eq!(
+            copy.asset_type,
+            number("asset_type") as i32,
+            "the asset type"
+        );
         assert_eq!(copy.inv_type, number("inv_type") as i32, "the inv type");
         assert_eq!(copy.folder, fixture_uuid(text("folder")), "the folder");
         assert_eq!(copy.flags, number("flags") as u32, "the flags");
@@ -546,7 +548,11 @@ mod tests {
             recorded["group_owned"].as_bool().unwrap(),
             "the group-owned flag"
         );
-        assert_eq!(copy.sale_price, number("sale_price") as i32, "the sale price");
+        assert_eq!(
+            copy.sale_price,
+            number("sale_price") as i32,
+            "the sale price"
+        );
         assert_eq!(copy.sale_type, number("sale_type") as u8, "the sale type");
         assert_eq!(
             copy.creation_date,

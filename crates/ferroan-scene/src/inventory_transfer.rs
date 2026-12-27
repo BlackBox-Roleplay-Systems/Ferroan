@@ -3969,7 +3969,12 @@ mod replay {
                 job.items.len(),
                 "{name}: every block is served or missing"
             );
-            for (row, element) in case.expected.bulk_updates.iter().zip(&case.expected.elements) {
+            for (row, element) in case
+                .expected
+                .bulk_updates
+                .iter()
+                .zip(&case.expected.elements)
+            {
                 let copy = move_row_to_copy(row);
                 assert!(
                     !case.input.missing.contains(&row.item_id),
