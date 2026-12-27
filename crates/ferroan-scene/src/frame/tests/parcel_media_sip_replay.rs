@@ -184,6 +184,12 @@ const SIP_SOURCES: [(&str, &str, &str); 4] = [
     ),
 ];
 
+/// The parcel sink the walk's sends land on: every element the frame emits, in the
+/// order it emitted it, behind a lock because the frame thread emits and the test
+/// reads. Named because three helpers take or return it and its shape alone is not
+/// a readable signature.
+type SipSink = Arc<Mutex<Vec<(Uuid, Vec<u8>)>>>;
+
 // ── The recording ────────────────────────────────────────────────────────────
 
 /// One `call` line: the function the script called and its argument's bytes.
@@ -374,10 +380,7 @@ impl SipSection {
 
     /// The section's channel-0 says, in order: the script's own labels.
     fn labels(&self) -> Vec<&HostSay> {
-        self.says
-            .iter()
-            .filter(|say| say.channel == 0)
-            .collect()
+        self.says.iter().filter(|say| say.channel == 0).collect()
     }
 
     /// The source, the case list and the file name the section's own `script` hash
@@ -386,7 +389,7 @@ impl SipSection {
         SIP_SOURCES
             .iter()
             .find(|(source, _, _)| sip_sha256(source.as_bytes()) == self.script)
-            .map(|entry| *entry)
+            .copied()
             .unwrap_or_else(|| {
                 panic!(
                     "the {} section ran a script the recording does not hold",
@@ -442,10 +445,7 @@ fn sip_sha256(bytes: &[u8]) -> String {
 
 /// The lowercase hex the recording carries for every text field.
 fn sip_hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A recorded hex field's bytes, asserted to hold only hex digits so a stray
@@ -457,7 +457,7 @@ fn sip_hex_field(text: &str, what: &str) -> Vec<u8> {
         "a {what} field is not hex: {text:?}"
     );
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "the hex in a {what} field has a half byte"
     );
     (0..text.len() / 2)
@@ -570,7 +570,10 @@ fn sip_case_names(cases: &str) -> Vec<String> {
 /// a case ends at the `llSay` that names it.
 fn sip_case_statements(source: &str, names: &[String]) -> Vec<String> {
     let lines: Vec<&str> = source.lines().collect();
-    assert!(lines.len() >= 6, "a recording script is shorter than its shell");
+    assert!(
+        lines.len() >= 6,
+        "a recording script is shorter than its shell"
+    );
     assert_eq!(lines[0], "default", "the script does not open a state");
     assert_eq!(lines[1], "{");
     assert_eq!(lines[2], "    state_entry()");
@@ -724,10 +727,7 @@ fn sip_recording() -> SipRecording {
             }
             "part-owner" => {
                 let field = sip_field(&mut words, "part-owner");
-                assert!(
-                    words.next().is_none(),
-                    "a part-owner line has extra words"
-                );
+                assert!(words.next().is_none(), "a part-owner line has extra words");
                 sip_current(&mut sections).part_owner = Some(parse_uuid(field));
             }
             "part-position" => {
@@ -1020,7 +1020,11 @@ fn sip_recording() -> SipRecording {
         // `GeneralEnable` are the pin's script words and Ferroan's `SessionState`
         // carries no equivalent — a kill retires the session — so they are facts of
         // the recording that tie each stance to its outcome and not of a compare.
-        let want = if section.is_gate() { "Killed" } else { "Waiting" };
+        let want = if section.is_gate() {
+            "Killed"
+        } else {
+            "Waiting"
+        };
         assert_eq!(section.state, want, "the {} section's state", section.name);
         assert_eq!(
             section.run_state, want,
@@ -1029,11 +1033,7 @@ fn sip_recording() -> SipRecording {
         );
         let enabled = if section.is_gate() { "False" } else { "True" };
         assert_eq!(section.enabled, enabled, "{}", section.name);
-        assert_eq!(
-            section.general_enable, enabled,
-            "{}",
-            section.name
-        );
+        assert_eq!(section.general_enable, enabled, "{}", section.name);
         assert_eq!(section.local_disable, "None", "{}", section.name);
         assert_eq!(section.queued, "0", "{}", section.name);
         assert!(
@@ -1067,9 +1067,7 @@ fn sip_recording() -> SipRecording {
             );
             assert!(section.item.is_some(), "a gate section records no item");
             assert!(
-                section.after.is_empty()
-                    && section.updates.is_empty()
-                    && section.sent.is_empty(),
+                section.after.is_empty() && section.updates.is_empty() && section.sent.is_empty(),
                 "a gate section reached a write, a walk or an update"
             );
             assert!(
@@ -1194,7 +1192,9 @@ fn sip_recording() -> SipRecording {
     // The four ids the two gate sections pin, which their kill shouts name.
     let master = sections[2].asset.expect("the master gate records no asset");
     let master_item = sections[2].item.expect("the master gate records no item");
-    let function = sections[3].asset.expect("the function gate records no asset");
+    let function = sections[3]
+        .asset
+        .expect("the function gate records no asset");
     let function_item = sections[3].item.expect("the function gate records no item");
     assert_eq!(master.to_string(), "00000000-0000-0000-0000-000000005218");
     assert_eq!(
@@ -1493,8 +1493,9 @@ fn sip_ini(section: &SipSection) -> ferroan_config::Config {
             text.push('\n');
         }
     }
-    ferroan_config::Config::parse(&text)
-        .unwrap_or_else(|error| panic!("the {} section's ini does not parse: {error}", section.name))
+    ferroan_config::Config::parse(&text).unwrap_or_else(|error| {
+        panic!("the {} section's ini does not parse: {error}", section.name)
+    })
 }
 
 /// The section's bands as the frame's own parcel bands, with the seven fields the
@@ -1549,7 +1550,7 @@ fn sip_parcels(section: &SipSection) -> crate::parcels::ParcelMap {
 /// not the band centres, because the walk's position guard reads the avatar's own
 /// pose and the two agents standing one over each band is what makes its scope a
 /// fact rather than a formality.
-fn sip_frame(section: &SipSection) -> (TerrainFrame, Arc<Mutex<Vec<(Uuid, Vec<u8>)>>>) {
+fn sip_frame(section: &SipSection) -> (TerrainFrame, SipSink) {
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(SIP_PART);
     part.owner_id = section.part_owner();
@@ -1576,7 +1577,12 @@ fn sip_frame(section: &SipSection) -> (TerrainFrame, Arc<Mutex<Vec<(Uuid, Vec<u8
         String::new(),
         sip_ini(section),
     )
-    .unwrap_or_else(|error| panic!("the {} section's frame does not build: {error}", section.name));
+    .unwrap_or_else(|error| {
+        panic!(
+            "the {} section's frame does not build: {error}",
+            section.name
+        )
+    });
 
     let sink = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&sink);
@@ -1628,7 +1634,7 @@ fn sip_frame(section: &SipSection) -> (TerrainFrame, Arc<Mutex<Vec<(Uuid, Vec<u8
 
 /// The elements the sink holds past `mark`, taken out of it, so the sink only ever
 /// holds elements nobody has read.
-fn sip_drain(sink: &Arc<Mutex<Vec<(Uuid, Vec<u8>)>>>, mark: usize) -> Vec<(Uuid, Vec<u8>)> {
+fn sip_drain(sink: &SipSink, mark: usize) -> Vec<(Uuid, Vec<u8>)> {
     let mut guard = sink.lock().expect("the sink is not poisoned");
     assert!(
         mark <= guard.len(),
@@ -1645,7 +1651,7 @@ fn sip_drain(sink: &Arc<Mutex<Vec<(Uuid, Vec<u8>)>>>, mark: usize) -> Vec<(Uuid,
 /// answers and no reply cap stands between the request and the one element.
 fn sip_read_band(
     frame: &TerrainFrame,
-    sink: &Arc<Mutex<Vec<(Uuid, Vec<u8>)>>>,
+    sink: &SipSink,
     section: &SipSection,
     band: &SipBand,
 ) -> Vec<(String, String)> {
@@ -1678,7 +1684,7 @@ fn sip_read_band(
         elements[0].0, agent,
         "the parcel answer went to another agent than the one asked"
     );
-    sip_stored(&String::from_utf8_lossy(&elements[0].1).into_owned())
+    sip_stored(&String::from_utf8_lossy(&elements[0].1))
 }
 
 /// One of Ferroan's own sends rendered into the recording's line: the agent the sink
@@ -1773,16 +1779,15 @@ fn sip_bound_case(section: &SipSection) -> Option<usize> {
         .filter(|(_, after)| after.min_x == band.min_x && after.media.len() > SIP_URL_BYTES)
         .map(|(index, _)| index / section.bands.len())
         .collect();
-    let first = match hits.first() {
-        Some(first) => *first,
-        None => return None,
-    };
+    let first = *hits.first()?;
     let bytes = &section.after[first * section.bands.len()].media;
     for index in hits {
         assert_eq!(
-            section.after[index * section.bands.len()].media, *bytes,
+            section.after[index * section.bands.len()].media,
+            *bytes,
             "the {} section's recording holds two different urls past the {}-byte bound, and one divergence is the whole of it",
-            section.name, SIP_URL_BYTES
+            section.name,
+            SIP_URL_BYTES
         );
     }
     Some(first)
@@ -2025,8 +2030,7 @@ fn sip_compare_sent(what: &str, section: &SipSection, driven: &SipDriven) {
     );
     for (index, want) in recorded.iter().enumerate() {
         assert_eq!(
-            driven.sent[index],
-            **want,
+            driven.sent[index], **want,
             "{what}: send {index} is not the pin's, whose own line is {want:?}"
         );
     }
@@ -2105,8 +2109,7 @@ fn sip_rez(section: &SipSection) -> SipRezzed {
         part_id: Uuid::from_u128(SIP_PART),
         asset_id: section.asset(),
     };
-    let allows =
-        section.part_band().flags & crate::parcels::edit::flags::ALLOW_OTHER_SCRIPTS != 0;
+    let allows = section.part_band().flags & crate::parcels::edit::flags::ALLOW_OTHER_SCRIPTS != 0;
     let (tx, rx) = mpsc::channel();
     let notes: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
@@ -2207,7 +2210,11 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
     let owner = recording.section("owner");
     assert!(owner.ossl.is_empty(), "the owner section states a gate key");
     assert_eq!(owner.cases.len(), 9, "the owner section holds nine cases");
-    assert_eq!(owner.updates.len(), 6, "the owner section raised six updates");
+    assert_eq!(
+        owner.updates.len(),
+        6,
+        "the owner section raised six updates"
+    );
     assert_eq!(owner.sent.len(), 6, "the owner section made six sends");
     // The three refusals and the SIP case send nothing, so the six sends are the six
     // cases that reached the store.
@@ -2231,7 +2238,10 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
             "owner-media-accepted",
             "https://oracle.invalid:8443/stream?a=1#b",
         ),
-        ("owner-media-refused", "https://oracle.invalid:8443/stream?a=1#b"),
+        (
+            "owner-media-refused",
+            "https://oracle.invalid:8443/stream?a=1#b",
+        ),
         ("owner-media-blank", ""),
     ];
     for (name, want) in arms {
@@ -2321,7 +2331,11 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
         3,
         "the other-owner section holds three cases"
     );
-    assert_eq!(other.sent.len(), 2, "the other-owner section made two sends");
+    assert_eq!(
+        other.sent.len(),
+        2,
+        "the other-owner section made two sends"
+    );
     assert_eq!(
         other.updates.len(),
         2,
@@ -2407,7 +2421,7 @@ fn the_owner_section_replays_on_the_frame_channel() {
         witness.media.len()
     );
     assert!(
-        !driven.sent.iter().any(|line| *line == witness),
+        !driven.sent.contains(&witness),
         "Ferroan made the bound case's send, so its bound refused nothing"
     );
     // Band A ends on the two fields the row writes with the two empties the cases left
@@ -2516,7 +2530,8 @@ fn the_owner_section_runs_through_the_rez_door() {
         rezzed.refused
     );
     assert_eq!(
-        rezzed.says, section.says,
+        rezzed.says,
+        section.says,
         "the owner section's says are not the pin's, which they should be in full: the door ran {} of {}",
         rezzed.says.len(),
         section.says.len()
@@ -2699,6 +2714,105 @@ fn the_script_url_bound_refuses_at_256_bytes() {
                 sends.is_empty(),
                 "a {}-byte url made {} sends, and the bound's refusal walks nobody",
                 length,
+                sends.len()
+            );
+        }
+    }
+}
+
+// ── The blank arm's own table ────────────────────────────────────────────────
+
+/// The blank arm on the three inputs the recording does not carry, which is the
+/// only place the measured `Char.IsWhiteSpace` table changes what the frame does.
+///
+/// The recording's two blank cases are `osSetParcelMusicURL("   ")` and
+/// `osSetParcelMediaURL("")` (cases lines 4 and 7), so the music arm is witnessed
+/// on a text of nothing but spaces and the media arm on the empty text — where
+/// `LandData.MediaURL = String.Empty` (2025) and `= url` (2031) are the same
+/// value, and a port that stored the argument without ever testing it would record
+/// the same line. The first case here drives the media arm on `"   "`, which is the
+/// input that tells the two arms apart.
+///
+/// The second is U+0085, the one control character .NET 10.0.15 — the runtime the
+/// pin's `net10.0` target runs on this host, and the only one it holds — answers
+/// whitespace for and Rust's `char::is_whitespace` agrees with. It is blank, so it
+/// empties the field and still walks.
+///
+/// The third is the measurement made behavioural, and it is the one that would
+/// catch a table read from an older .NET. U+001C is one of four control characters
+/// such a table counts and this runtime does not: on the pin a text of it is
+/// therefore **not** blank, it reaches `new Uri(url, UriKind.Absolute)` (2030 /
+/// 2055), the constructor throws `UriFormatException` on a text with no scheme —
+/// measured, not assumed, on the same runtime — and the `catch` at 2033 returns
+/// before the write at 2039 and the walk at 2040. A port that substituted a
+/// twenty-nine-code-unit table would empty the field here and send.
+#[test]
+fn the_blank_arm_turns_on_the_measured_table_and_not_on_the_argument() {
+    let recording = sip_recording();
+    let section = recording.section("owner");
+    let band = section.part_band();
+    assert!(
+        !band.music_url.is_empty() && !band.media_url.is_empty(),
+        "the owner section's band starts holding an empty url, so a refusal would read as a blank"
+    );
+
+    // The function, the stored field it writes, the text, the bytes the field holds
+    // before the case, and whether the pin's blank arm runs on that text.
+    let cases: [(&str, &str, &str, &[u8], bool); 3] = [
+        (
+            "osSetParcelMediaURL",
+            "media-url",
+            "   ",
+            &band.media_url,
+            true,
+        ),
+        (
+            "osSetParcelMusicURL",
+            "music-url",
+            "\u{85}",
+            &band.music_url,
+            true,
+        ),
+        (
+            "osSetParcelMediaURL",
+            "media-url",
+            "\u{1c}",
+            &band.media_url,
+            false,
+        ),
+    ];
+    for (function, field, text, before, blank) in cases {
+        let (frame, sink) = sip_frame(section);
+        let mark = sink.lock().expect("the sink is not poisoned").len();
+        let answer = sip_answer(&frame, sip_build_call(section, function, text.as_bytes()));
+        assert!(
+            matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+            "{function}({text:?}) answered {answer:?}, and no arm of it shouts or throws"
+        );
+        let sends = sip_drain(&sink, mark);
+        let got = sip_read_band(&frame, &sink, section, band);
+        if blank {
+            assert_eq!(
+                sip_field_value(&got, field),
+                String::new(),
+                "{function}({text:?}) is blank on the pin and left the {field} holding text"
+            );
+            assert_eq!(
+                sends.len(),
+                1,
+                "{function}({text:?}) made {} sends, and the blank arm empties the field and still walks",
+                sends.len()
+            );
+        } else {
+            assert_eq!(
+                sip_field_value(&got, field),
+                sip_hex(before),
+                "{function}({text:?}) is not blank on the pin and its Uri threw, so the {field} was left alone"
+            );
+            assert!(
+                sends.is_empty(),
+                "{} made {} sends, and the pin's catch returns before the walk",
+                function,
                 sends.len()
             );
         }
