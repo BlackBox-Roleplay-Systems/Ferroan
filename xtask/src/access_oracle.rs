@@ -424,7 +424,9 @@ pub fn run_script_oracle(writing: bool, tail: &[&str]) -> ExitCode {
         Ok(extra) => extra,
         Err(problem) => {
             eprintln!("oracle: {problem}");
-            eprintln!("usage: cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]");
+            eprintln!(
+                "usage: cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -455,7 +457,9 @@ fn script_oracle_extra(tail: &[&str]) -> Result<Vec<String>, String> {
     while i < tail.len() {
         match tail[i] {
             "--jobs" => {
-                let value = tail.get(i + 1).ok_or_else(|| "--jobs needs a value".to_owned())?;
+                let value = tail
+                    .get(i + 1)
+                    .ok_or_else(|| "--jobs needs a value".to_owned())?;
                 let children: i64 = value
                     .parse()
                     .map_err(|_| format!("--jobs needs a whole number, not '{value}'"))?;
@@ -468,8 +472,9 @@ fn script_oracle_extra(tail: &[&str]) -> Result<Vec<String>, String> {
                 extra.push(children.to_string());
             }
             "--only" => {
-                let value =
-                    tail.get(i + 1).ok_or_else(|| "--only needs a value".to_owned())?;
+                let value = tail
+                    .get(i + 1)
+                    .ok_or_else(|| "--only needs a value".to_owned())?;
                 let mut names = 0;
                 for part in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
                     if part.len() > 64
@@ -755,12 +760,16 @@ mod tests {
             Some(SCRIPT_ORACLE_MAX_CHILDREN),
             "the C# twin and the runner's copy must agree"
         );
-        let default = int_const_in(&text, "DefaultChildren").expect("the tool names its own default");
+        let default =
+            int_const_in(&text, "DefaultChildren").expect("the tool names its own default");
         assert!(
             (1..=SCRIPT_ORACLE_MAX_CHILDREN).contains(&default),
             "the tool's default of {default} children is outside its own cap"
         );
-        assert_eq!(int_const_in("    public const int MaxChildren = 3;", "MaxChildren"), Some(3));
+        assert_eq!(
+            int_const_in("    public const int MaxChildren = 3;", "MaxChildren"),
+            Some(3)
+        );
         assert_eq!(int_const_in("nothing here", "MaxChildren"), None);
     }
 
@@ -771,7 +780,10 @@ mod tests {
         // turns the eighth and ninth, and dropping the unknown-option arm turns
         // the twelfth.
         assert!(script_oracle_extra(&[]).is_ok());
-        assert_eq!(script_oracle_extra(&["--jobs", "6"]).unwrap(), ["--jobs", "6"]);
+        assert_eq!(
+            script_oracle_extra(&["--jobs", "6"]).unwrap(),
+            ["--jobs", "6"]
+        );
         assert_eq!(
             script_oracle_extra(&["--only", "scale,expr"]).unwrap(),
             ["--only", "scale,expr"]

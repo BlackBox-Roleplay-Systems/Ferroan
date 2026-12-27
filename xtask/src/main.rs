@@ -896,12 +896,8 @@ fn main() -> ExitCode {
         // Q853: the tail carries the tool's two further arguments, `--jobs <n>`
         // and `--only <set>[,<set>]`, and an empty tail is the run it has always
         // been.
-        ["script-oracle", "generate", tail @ ..] => {
-            access_oracle::run_script_oracle(true, tail)
-        }
-        ["script-oracle", "verify", tail @ ..] => {
-            access_oracle::run_script_oracle(false, tail)
-        }
+        ["script-oracle", "generate", tail @ ..] => access_oracle::run_script_oracle(true, tail),
+        ["script-oracle", "verify", tail @ ..] => access_oracle::run_script_oracle(false, tail),
         // Q810: the build half of the two above, with no recording run. CI
         // runs it for a pull request or a batch that touches the tool, because
         // the sets are one `partial class Program` and a member name two sets
