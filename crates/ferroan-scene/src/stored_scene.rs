@@ -943,7 +943,7 @@ pub(crate) struct ScriptForces {
 /// one says which of the pin's two `AddToPhysics` routes placed the actor the
 /// sync is now placing, and the two routes disagree about a root that had no
 /// actor before: the pair is given on one and not on the other. The pin has
-/// those two callers and no third.
+/// those two call sites of `AddToPhysics` and no third.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PhysicsDirty {
     /// `UpdatePrimFlags`' missing-actor arm, `AddToPhysics(UsePhysics,
@@ -963,6 +963,14 @@ pub(crate) enum PhysicsDirty {
     /// (`AttachmentsModule.cs` 882), which runs after `AttachToAgent` removed an
     /// actor from every part at 1138–1142; `SceneObjectGroup.DetachToGround`
     /// (2816–2842) calls it too and has no caller of its own.
+    ///
+    /// The part-level method 2360 sits in has one family of callers this row does
+    /// not carry: the duplicate copy at `SceneObjectGroup.cs` 3464 reaches it
+    /// under `building` true for a `userExposed` dupe, whose `MemberwiseClone`
+    /// (2384) carries `m_force` and `m_torque`, so a duplicated physical part's
+    /// new actor is given the copied pair. Ferroan has no copy or duplicate route
+    /// today, so no mark here carries that reason; the row that adds one owes it
+    /// this variant and a witness.
     ApplyPhysics,
 }
 
