@@ -6735,6 +6735,66 @@ mod tests {
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule.Initialise` (143–239) reads through
+    /// `ParseUserSetConfigSetting` (583–610): `[Permissions]` overwrites
+    /// `[Startup]` (`Util.cs` 2140–2174), the default is spelled as its own
+    /// name, `gods` folds into `Administrators` before the match (592–593), the
+    /// compare reads no case (598), and a value the pin cannot parse leaves the
+    /// default behind the pin's own error log (600–605). That last is not an
+    /// error here either: `ScriptEditors::read` reads no `Result` where
+    /// `permission_flag` does, because the pin carries on past its log line and
+    /// `config.rs` holds no logger to write one to.
+    #[test]
+    fn the_script_editor_set_reads_permissions_then_startup() {
+        let editors = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_editors
+        };
+        // No key anywhere: the shipped `[Permissions]` block carries it
+        // commented out with `all` as its documented default
+        // (`RegionServerDefaults.ini` 599–603).
+        let mut server = server();
+        assert_eq!(editors(&server), ScriptEditors::All);
+        // Both spellings of the restricted set, and no regard for case.
+        for value in [
+            "administrators",
+            "Administrators",
+            "ADMInistrators",
+            "gods",
+            "Gods",
+            "GODS",
+        ] {
+            server.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(editors(&server), ScriptEditors::Administrators, "{value}");
+        }
+        // `[Permissions]` overwrites `[Startup]`, and an empty or whitespace-only
+        // value is not a value: it falls through as `GetConfigVarFromSections`
+        // does, so the `[Startup]` key answers underneath it.
+        server.set("Permissions", "allowed_script_editors", "all");
+        server.set("Startup", "allowed_script_editors", "gods");
+        assert_eq!(editors(&server), ScriptEditors::All);
+        for blank in ["", "   "] {
+            server.set("Permissions", "allowed_script_editors", blank);
+            assert_eq!(
+                editors(&server),
+                ScriptEditors::Administrators,
+                "{blank:?} falls through to [Startup]"
+            );
+        }
+        // `[Startup]` alone answers.
+        server.set("Permissions", "allowed_script_editors", "");
+        assert_eq!(editors(&server), ScriptEditors::Administrators);
+        // A value the pin cannot parse leaves the default and does not stop the
+        // region: `ParseUserSetConfigSetting` logs and carries on (600–605).
+        for value in ["perhaps", "admin", "Administratorss", "0", "true"] {
+            server.set("Permissions", "allowed_script_editors", value);
+            server.set("Startup", "allowed_script_editors", "");
+            assert_eq!(editors(&server), ScriptEditors::All, "{value}");
+        }
+    }
+
     /// Whether a copy widens the item's permissions to its next owner is the
     /// region's `PropagatePermissions()` answer. With no permissions module no
     /// handler answers and the region propagates (`Scene.Permissions.cs`
