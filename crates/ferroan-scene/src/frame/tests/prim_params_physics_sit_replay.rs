@@ -73,6 +73,10 @@
 //! nothing to a Jolt actor — the seam D147 records for Q469's identical calls —
 //! so "phantom, physics and shape really reach the body" is not this row's
 //! claim and the recording cannot make it.
+//!
+//! One test at the foot of the file is not a replay of the recording and shares
+//! none of its harness but the frame builder: it witnesses the one shape of
+//! `PRIM_OMEGA` no recorded case writes, a rate that is a text.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -102,6 +106,12 @@ const PPS_CHILD_UUID: u128 = 0x5040_0002;
 /// The rezzed script's item id, one per section so a section's frame cannot be
 /// started with another's.
 const PPS_SCRIPT_ITEMS: [u128; 3] = [0x5040_0011, 0x5040_0012, 0x5040_0013];
+
+/// The part and the item of the text-rate witness below. It is not one of the
+/// recording's three sections, so it carries no pinned id, and the two are
+/// distinct from every section's so no frame can be started with another's.
+const PPS_TEXT_UUID: u128 = 0x5040_0003;
+const PPS_TEXT_ITEM: u128 = 0x5040_0014;
 
 /// The group's placement, the root's rotation and the child's offset
 /// (PrimParamsPhysicsSit.cs). The root is turned 180 degrees about Z, which is
@@ -996,4 +1006,64 @@ fn the_linkset_root_section_matches_the_phlox_recording() {
 #[test]
 fn the_linkset_child_section_matches_the_phlox_recording() {
     pps_run(2);
+}
+
+/// The one shape of `PRIM_OMEGA` the recording carries no line for, so the one
+/// shape this row witnesses outside it.
+///
+/// The rule's two rates are the only float reading in its file that is not the
+/// strict `PrimFloat` (`LSLSystemAPI.cs` 7324-7333): the pin wraps them in one
+/// `try` around `(float)Convert.ToDouble` (8062-8067) whose `catch` skips the
+/// rule, so a rate that is a text carrying a double spins the prim and a rate
+/// that is a vector leaves it alone. No recorded case writes anything but a
+/// number into a rate slot — `bad-omega-str`, the one that writes a text, puts
+/// its `"x"` in the axis, which 8060 refuses on either reading — and the strict
+/// reader `PRIM_DAMAGE`, `PRIM_COLLISION_SOUND` and `PRIM_PHYSICS_MATERIAL`'s
+/// four take would have skipped the first write below and left the part still.
+#[test]
+fn a_text_rate_spins_the_prim_and_a_vector_rate_leaves_it() {
+    let frame = pps_frame(vec![pps_part(
+        PPS_TEXT_UUID,
+        1,
+        PPS_AT,
+        PPS_IDENTITY,
+        [0.0; 3],
+        Some(PPS_TEXT_ITEM),
+    )]);
+    let says = start_pps_script(
+        &frame,
+        Uuid::from_u128(PPS_TEXT_UUID),
+        PPS_TEXT_ITEM,
+        r#"default {
+    state_entry() {
+        llSetPrimitiveParams([32, <0.0, 0.0, 1.0>, "2.0", 1.0]);
+        llSetPrimitiveParams([32, <0.0, 0.0, 1.0>, <1.0, 0.0, 0.0>, 1.0]);
+        llSay(0, "text-rate");
+    }
+}"#,
+        1,
+    );
+    assert_eq!(
+        says.len(),
+        1,
+        "the witness script spoke more than its one channel-0 line"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(PPS_TEXT_UUID))
+        .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_TEXT_UUID));
+    let part = frame
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("the part is not live in the frame"));
+    // The text rate converted: `<0,0,1>` at a spin rate of 2.0, the gain 1.0
+    // leaving the axis's own scale alone, which is `target_omega`'s else branch.
+    assert_eq!(part.angular_velocity, [0.0, 0.0, 2.0]);
+    // The vector rate was refused, so the entry still describes the first write
+    // and not a zero spin rate a permissive reading would have taken from it.
+    assert_eq!(
+        frame.objects.prim_omega(local),
+        Some(([0.0, 0.0, 1.0], 2.0, 1.0)),
+        "the stored spin does not describe the write the prim took"
+    );
 }

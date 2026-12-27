@@ -175,6 +175,7 @@ use crate::prim_flags::{PHANTOM, PHYSICS, TEMPORARY_ON_REZ};
 use crate::prim_params::{
     PRIM_ALLOW_UNSIT, PRIM_PHANTOM, PRIM_PHYSICS, PRIM_TEMP_ON_REZ, prim_float, rule_text,
 };
+use crate::prim_params_faces::read_converted_float;
 
 /// `SlConst.DAMAGE_TYPE_GENERIC` (`SlConst.cs` 58): the type `PRIM_DAMAGE`'s
 /// read answers beside the amount, the scene keeping no type of its own
@@ -478,10 +479,21 @@ impl Scene {
 
     /// PRIM_OMEGA (8057-8070), over `PrimTargetOmega` 11218-11226: the prim the
     /// script names spins about its own centre, so a child writes its own
-    /// angular velocity and not the root's. The axis is a vector and the two
-    /// rates go through `PrimFloat` (7324-7333), strict as the damage rule's
-    /// are, and the pin's `try`/`catch` around them refuses the rule for a value
-    /// that will not convert.
+    /// angular velocity and not the root's. The axis is a vector and anything
+    /// else leaves the prim alone (8060).
+    ///
+    /// The two rates are the one float reading in this file that is not
+    /// [`prim_float`]'s strict `PrimFloat` (7324-7333). The pin wraps them in
+    /// one `try` around `(float)Convert.ToDouble` (8062-8067) whose `catch`
+    /// skips the rule, which is what [`read_converted_float`] carries for
+    /// PRIM_COLOR's alpha (7881), PRIM_ROT_TEXTURE's rotation and PRIM_GLOW's
+    /// glow (7920), over [`crate::prim_params::alpha_to_f64`], the pin's
+    /// `Convert.ToDouble` itself: a text that parses a double spins the prim,
+    /// and a text that does not, a null, a vector, a rotation, a list and a key
+    /// whose string does not parse all leave it as it was. `PRIM_DAMAGE`,
+    /// `PRIM_COLLISION_SOUND` and `PRIM_PHYSICS_MATERIAL`'s four read through
+    /// the strict reader instead, so the two conversions differ here on a
+    /// numeric string, a null and a parseable key alone, and nowhere else.
     ///
     /// The physical-actor branch (`axis * (spinrate * gain)` when the part's
     /// actor is physical, 11220-11222) has no Ferroan counterpart this turn —
@@ -502,10 +514,10 @@ impl Scene {
         let Some(ListValue::Vector(axis)) = values.first() else {
             return;
         };
-        let Some(spinrate) = values.get(1).and_then(prim_float) else {
+        let Some(spinrate) = read_converted_float(values, 1) else {
             return;
         };
-        let Some(gain) = values.get(2).and_then(prim_float) else {
+        let Some(gain) = read_converted_float(values, 2) else {
             return;
         };
         let Some(facts) = self.objects.describe(local_id) else {
