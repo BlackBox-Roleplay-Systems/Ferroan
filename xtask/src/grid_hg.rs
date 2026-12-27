@@ -101,7 +101,7 @@ pub(super) const HG_ACCOUNT_FIRST: &str = "Test";
 pub(super) const HG_ACCOUNT_LAST: &str = "User";
 pub(super) const HG_ACCOUNT_EMAIL: &str = "test@example.invalid";
 /// The cap the verification's whole-log read stops at — the same 32 MiB
-/// `live.rs`'s `read_capped` and `log_contains` apply to the harness's log
+/// `live.rs`'s `log_contains` and `read_evidence` apply to the harness's log
 /// reads — which the read refuses past, under its own limit id.
 #[cfg(target_os = "linux")]
 pub(super) const HG_LOG_BYTES: u64 = 32 * 1024 * 1024;
