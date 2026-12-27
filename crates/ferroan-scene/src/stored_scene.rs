@@ -9314,9 +9314,22 @@ impl StoredScene {
 
     /// Put ends the frame could not post back at the front of the list, in the
     /// order they came out, so the script thread sees them before any end
-    /// recorded since (Q841). These are ends already recorded and counted
-    /// against [`MAX_PENDING_SCRIPT_ENDS`], so a retry does not push the list
-    /// past the bound; what the bound refuses is a *new* end.
+    /// recorded since (Q841).
+    ///
+    /// The put-back is inside [`MAX_PENDING_SCRIPT_ENDS`] and not on top of
+    /// it. [`Self::take_script_ends`] empties the list before the frame posts,
+    /// and the store is shared: the buy worker and the other contents doors
+    /// reach [`Self::remove_task_items`] while the frame holds the batch, so
+    /// ends recorded in the meantime have already filled the list to the bound.
+    /// Putting the batch back in front of them without counting it would carry
+    /// the list to twice the bound, and a wedged script thread would grow it by
+    /// the bound every frame with the readout never firing on the batch itself.
+    ///
+    /// So the two are merged under one bound: the put-back batch leads, being
+    /// the older ends, and what was recorded since fills what is left. An end
+    /// that does not fit is refused through [`ferroan_diag::SCRIPT_EXIT_PENDING`]
+    /// with the same readout the record side gives, one per end, and the older
+    /// end is the one that stays to be retried.
     pub(crate) fn push_script_ends(&self, ends: Vec<ScriptEnd>) {
         if ends.is_empty() {
             return;
@@ -9326,8 +9339,19 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let held = std::mem::take(&mut *pending);
-        pending.extend(ends);
-        pending.extend(held);
+        for end in ends.into_iter().chain(held) {
+            if pending.len() >= MAX_PENDING_SCRIPT_ENDS {
+                refuse(
+                    ferroan_diag::SCRIPT_EXIT_PENDING,
+                    Kind::Hard,
+                    MAX_PENDING_SCRIPT_ENDS as u64,
+                    pending.len() as u64 + 1,
+                    "script exit",
+                );
+                continue;
+            }
+            pending.push_back(end);
+        }
     }
 
     /// [`Self::retire_group`]'s body, with the script end split out into
@@ -17460,6 +17484,65 @@ mod script_end_tests {
                 .take(MAX_PENDING_SCRIPT_ENDS)
                 .collect::<Vec<_>>(),
             "the bound keeps the first ends and drops the rest of the batch"
+        );
+    }
+
+    /// The `refuse` counter `ferroan_diag` keeps for one limit id, read out of
+    /// the same metrics text the region's status serves. Another test in this
+    /// module raises `script.exit-pending` too, so the reading is a delta and
+    /// not an absolute.
+    fn exit_pending_hits(text: &str) -> u64 {
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::SCRIPT_EXIT_PENDING
+        );
+        text.lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The put-back is merged under the bound and not added to it.
+    /// `take_script_ends` empties the list before the frame posts and the store
+    /// is shared, so ends another door records while the frame holds the batch
+    /// fill the list to the bound; a refused post then has to put two full
+    /// batches back. The older batch leads and stays to be retried, the ends
+    /// recorded since are the ones refused, and the list never carries twice
+    /// [`MAX_PENDING_SCRIPT_ENDS`] — which is what extending the list with both
+    /// halves did, and what a wedged script thread would grow by the bound on
+    /// every frame with the readout never firing on the batch itself.
+    #[test]
+    fn the_put_back_is_merged_under_the_bound() {
+        let (scene, local, _script, _note) = scene_with_rows();
+        let bound = |base: u128| -> Vec<ScriptEnd> {
+            (0..MAX_PENDING_SCRIPT_ENDS as u128)
+                .map(|index| (local, Uuid::from_u128(base + index)))
+                .collect()
+        };
+        let older = bound(0x841_4000);
+        scene.record_script_ends(older.clone().into_iter());
+        let batch = scene.take_script_ends();
+        assert_eq!(batch, older, "the frame holds a full bound's worth of ends");
+
+        // A full bound's worth recorded by another door while the batch is out,
+        // so the list is at the bound when the post comes back refused.
+        let newer = bound(0x841_5000);
+        let before = ferroan_diag::metrics();
+        scene.record_script_ends(newer.iter().copied());
+        scene.push_script_ends(batch);
+
+        let taken = scene.take_script_ends();
+        assert!(
+            taken.len() <= MAX_PENDING_SCRIPT_ENDS,
+            "the list holds the bound and no more across the put-back, got {}",
+            taken.len()
+        );
+        assert_eq!(
+            taken, older,
+            "the put-back batch leads and the ends recorded since are refused"
+        );
+        assert!(
+            exit_pending_hits(&ferroan_diag::metrics()) > exit_pending_hits(&before),
+            "the ends that did not fit report `script.exit-pending`"
         );
     }
 }

@@ -29,10 +29,14 @@ use ferroan_scripting::StatsError;
 /// unload is posted, and the post itself is
 /// [`ScriptThread::end_scripts`](ferroan_scripting::ScriptThread::end_scripts),
 /// the command channel's non-blocking send: a full queue comes back as
-/// [`StatsError::Backlog`] and every end goes back on the store's list to be
-/// retried on the next iteration, so none is lost and none is waited for. A
-/// thread that has stopped takes [`StatsError::Closed`]: the region is closing,
-/// the sessions go with it and the frame's own release has already run.
+/// [`StatsError::Backlog`] and the batch goes back on the store's list, ahead
+/// of any end recorded while the frame held it, to be retried on the next
+/// iteration. The list stays inside `MAX_PENDING_SCRIPT_ENDS` across that
+/// retry — the put-back is merged under the bound, not added to it — so an end
+/// that does not fit is refused through `script.exit-pending` and the older
+/// end is the one that stays. None is waited for either way. A thread that has
+/// stopped takes [`StatsError::Closed`]: the region is closing, the sessions go
+/// with it and the frame's own release has already run.
 pub(super) fn drain_script_ends(scene: &mut Scene) {
     let ends = scene.objects.take_script_ends();
     if ends.is_empty() {
@@ -59,8 +63,10 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     match thread.end_scripts(&items) {
         Ok(()) => {}
         // `send_reserved` already refused and reported `script.command-queue`
-        // for this attempt; the ends go back at the front of the store's list
-        // so the thread sees them before any end recorded since.
+        // for this attempt; the ends go back at the front of the store's list,
+        // merged under its bound, so the thread sees them before any end
+        // recorded since. `frame/tests/script_end_post_replay.rs` drives this
+        // arm through a real refusal.
         Err(StatsError::Backlog) => scene.objects.push_script_ends(ends),
         Err(StatsError::Closed) => {
             log::debug!("ferroan-scene: the script thread has stopped; {items:?} end with it");
