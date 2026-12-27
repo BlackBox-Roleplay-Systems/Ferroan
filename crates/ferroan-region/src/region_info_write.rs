@@ -4091,8 +4091,18 @@ mod tests {
         }))
         .unwrap();
 
+        // The feed is drained on every turn of this poll and not once at the end.
+        // `AvatarPackets::push` replaces the coarse packet already waiting at the
+        // back of the queue, so the queue can never hold two coarse packets and a
+        // window spanning two gate periods reads as one; this poll is bounded by
+        // ten seconds against a gate period of four and a half, so that window is
+        // reachable and a count taken at the end would ask the feed for a number it
+        // cannot hold. Drained five milliseconds apart against a four and a half
+        // second period, each beat's packet is taken before the next one arrives.
+        let mut seen: Vec<AvatarPacket> = Vec::new();
         let row = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
+                seen.extend(feed.take_avatar_packets(usize::MAX));
                 if let SettingsSource::Row(Some(row)) =
                     open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
                         .await
@@ -4117,20 +4127,23 @@ mod tests {
         // runs from the reading taken before the job was posted to the one taken
         // after the row was stored, and the frame leg of the job answers before
         // `Save()` writes the row, so whatever the write's tail sent has landed
-        // by then. The gate's beats due inside the window are counted from the
-        // frame loop's own clock, so the feed must hold exactly those and no
-        // more: a broadcast planted in the write's tail is one packet past them,
-        // and a window that happens to span a beat is counted rather than
-        // allowed, so a host busy enough to outlast a gate period reddens
-        // nothing here.
+        // by then and is in `seen`, which the poll above drains as it arrives.
         //
         // The pin's tail is `Save()` then `TriggerRegionInfoChange()`
         // (`EstateManagementModule.cs` 795-796), whose broadcaster walks scene
         // presences (`Scene.cs` 1804); the covenant request the frame answers is
-        // two assignments and a reply, so a packet past the beats is a fan-out
+        // two assignments and a reply, so a packet past the bound is a fan-out
         // this row did not authorize.
+        //
+        // The bound is the gate's beats due inside the window, counted from the
+        // frame loop's own clock, and it is an upper bound and not an equality.
+        // The drain and the frame reading are two readings of two clocks, and a
+        // beat falling between them is counted and never held, so an equality
+        // would redden on the host's schedule; a packet past the bound cannot be
+        // the gate's, because the gate is what the bound counts.
+        seen.extend(feed.take_avatar_packets(usize::MAX));
         let after = frames_of(&frame).await;
-        let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
+        let pushed = seen;
         let coarse = coarse_among(&pushed);
         // The kinds are named before the number is counted. A count of coarse
         // packets alone would let a fan-out of any other kind through, and the
@@ -4146,13 +4159,13 @@ mod tests {
             pushed.len() - coarse.len(),
         );
         let beats = coarse_beats_due(before, after);
-        assert_eq!(
-            coarse.len(),
-            usize::try_from(beats).expect("a count of frames is never negative"),
+        let bound = usize::try_from(beats).expect("a count of frames is never negative");
+        assert!(
+            coarse.len() <= bound,
             "the covenant write's window ran from frame {before} to frame {after} \
-             and spans {beats} coarse beat(s), and the feed holds {} coarse \
-             packet(s) for a viewer already in the region; everything on the feed \
-             was {pushed:?}",
+             and spans {beats} coarse beat(s), so the gate can have put at most \
+             {bound} coarse packet(s) on this feed, and the feed holds {} for a \
+             viewer already in the region; everything on the feed was {pushed:?}",
             coarse.len(),
         );
 
