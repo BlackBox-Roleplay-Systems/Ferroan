@@ -626,26 +626,31 @@ internal static partial class Program
     /// child's working directory is the assembly folder, because the pin's
     /// <c>SceneHelpers</c> loads its service assemblies by bare dll name from
     /// there (<c>SceneHelpers.cs</c> 102 and 220, through
-    /// <c>ServerUtils.LoadPlugin</c>'s <c>Assembly.LoadFrom</c>, 240), so the
-    /// database under it is one file for the whole run and not one per child.
-    /// Removing that file between sections would pull it out from under every
-    /// other child's open connection, and on Windows the removal fails outright
-    /// on a file another process holds. A section's own folder sits under the run
-    /// root and goes with the run.
+    /// <c>ServerUtils.LoadPlugin</c>'s <c>Assembly.LoadFrom</c>, 240), and the
+    /// database the folder's default names then outlives every run that wrote it.
+    /// The engines no longer open it — the tool's harness wrapper points each one
+    /// at a state folder of the child's own (<c>WorkerState.cs</c>) — and a
+    /// section points its engine at a folder of its own on top of that, so no
+    /// removal between sections ever pulls a file out from under another child's
+    /// open connection; on Windows a removal fails outright on a file another
+    /// process holds. A section's own folder sits under the run root and goes
+    /// with the run.
     /// </para>
     /// </remarks>
     private static string IsolateSection(string section) => ChildRun.OwnFolder("linkinventory-" + section);
 
     /// <summary>
     /// Points this engine at <paramref name="folder"/> for its saved state and
-    /// bytecode, so the section's database is a file of its own and not the run's
-    /// one file under the working directory. The engine resolves
+    /// bytecode, so the section's database is a file of its own and not one the
+    /// child's other sets share. The engine resolves
     /// <c>[InWorldz.Phlox] ScriptEnginesPath</c> at Initialise and appends "Phlox"
     /// (<c>PhloxEngine.cs</c> 266, 368-374), and the state manager is made at
     /// RegionLoaded (<c>437</c>) — after both, which is why the harness's hook,
     /// called before them (<c>SchedulerHarness.cs</c> 78, 104, 109), is the place
-    /// to set it. The bytecode cache is untouched: the harness gives the loader a
-    /// rooted folder of its own and the seam wins (<c>PhloxScriptLoader.cs</c> 189).
+    /// to set it; this section's hook runs after the tool wrapper's own
+    /// (<c>WorkerState.cs</c>), so the section's folder wins. The bytecode cache
+    /// is untouched: the harness gives the loader a rooted folder of its own and
+    /// the seam wins (<c>PhloxScriptLoader.cs</c> 189).
     /// </summary>
     private static void OwnState(IConfigSource config, string folder) =>
         config.Configs["InWorldz.Phlox"].Set("ScriptEnginesPath", folder);

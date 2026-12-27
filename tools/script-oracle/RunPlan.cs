@@ -18,12 +18,12 @@
 // process-wide statics: the culture and the time zone, `YEngineProcessState`'s
 // gate over YEngine's compiler statics, and the assembly caches. Two children
 // never share one of them. Each child has a folder of its own under the run root
-// for what a set puts beside its recording, but its working directory is the
-// assembly folder, because the pin loads its service assemblies by bare dll name
-// from there (SceneHelpers.cs 102 and 220); the saved-state database every engine
-// opens under that folder (PhloxEngine.cs 266 and 437) is therefore one file for
-// the whole run, and the one set that removed it between its own sections points
-// its engine at a folder of its own (Sets/OsslLinkInventory.cs).
+// for what a set puts beside its recording and for the saved state its engines
+// open (WorkerState.cs), but its working directory is the assembly folder,
+// because the pin loads its service assemblies by bare dll name from there
+// (SceneHelpers.cs 102 and 220); the one file that folder's default database
+// lives in belongs to no run and is opened by none, and the one set that gives
+// each of its sections a folder of its own still does (Sets/OsslLinkInventory.cs).
 //
 // The bounds below are arguments of this tool and not sizes of data the server
 // reads from outside, so they follow Q840's host-lock bound and carry no
@@ -106,9 +106,10 @@ internal sealed class RunPlan
 
     /// <summary>
     /// This child's folder under the run root, where a set of it puts what no other
-    /// process on the host may share. It is not the child's working directory, which
-    /// is the assembly folder because the pin loads its service assemblies by bare
-    /// dll name from there (`SceneHelpers.cs` 102 and 220); the folder goes with the
+    /// process on the host may share and where its engines keep their saved state
+    /// (`WorkerState`). It is not the child's working directory, which is the
+    /// assembly folder because the pin loads its service assemblies by bare dll
+    /// name from there (`SceneHelpers.cs` 102 and 220); the folder goes with the
     /// run (Q853).
     /// </summary>
     public string WorkFolder =>

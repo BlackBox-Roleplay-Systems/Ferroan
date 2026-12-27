@@ -102,19 +102,18 @@ internal static partial class Program
         // itself, so it does not depend on where its parent started it, and the
         // parent starts every child in the same folder in any case.
         //
-        // One working directory for the whole run has one consequence: the
-        // saved-state database every engine opens under `ScriptEngines/Phlox` is
-        // one file for all of them, as it is one file for the three regions of a
-        // real server (PhloxEngine.cs 266 and 437) — and it outlives the run that
-        // wrote it. A row is keyed by the item id and the asset id, so a set that
-        // rez's under ids of its own restores the script a previous run left where
-        // it stopped instead of starting it fresh; the run therefore clears the file
-        // before it starts a child (ParentRun.ClearSharedScriptState, which carries
-        // the measurement). One file per run is as far as this goes: every harness
-        // builds its own config (SchedulerHarness.cs 72-79), so no process-wide key
-        // points every set at a folder of its own, and the one set that needs one
-        // takes it (Sets/OsslLinkInventory.cs, Q853). Two runs must not share one
-        // app folder at once, for the same reason.
+        // The working directory being the assembly folder no longer decides where
+        // the saved state goes (Q853's review): the tool's harness wrapper points
+        // every engine the child builds at a folder of the child's own under its
+        // work folder (WorkerState.cs), and the shared file the folder's default
+        // used to name is never opened and never deleted. The old shared database
+        // outlived the run that wrote it — a row is keyed by the item id and the
+        // asset id, so a set that rez's under ids of its own restored the script a
+        // previous run left where it stopped instead of starting it fresh — and
+        // emptying it before a child started destroyed another run's live database
+        // under it (WorkerState.cs carries both measurements). The sets that need a
+        // folder of their own still take one, their hook running after the
+        // wrapper's (Sets/OsslLinkInventory.cs).
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
         if (plan.IsChild) return ChildRun.Run(plan);
 
