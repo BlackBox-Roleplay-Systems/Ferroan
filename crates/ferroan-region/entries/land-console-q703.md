@@ -27,7 +27,7 @@ own thread and prints `Cleared all parcels from {0}` (2728) only after it, and
 not a runtime worker, so `TerrainFrame::land_clear`'s `Pending::blocking_wait` is
 safe there and is what keeps the line honest about a reset that has run and its two
 queues handed over. The reset, the two queues and the viewer sends are
-[ferroan-scene's](../ferroan-scene/entries/land-console-q703.md); what arrives here
+[ferroan-scene's](../../ferroan-scene/entries/land-console-q703.md); what arrives here
 is the five fields the line is printed from.
 
 Two of the handler's legs are Ferroan's own and not the pin's. The pin has no leg
