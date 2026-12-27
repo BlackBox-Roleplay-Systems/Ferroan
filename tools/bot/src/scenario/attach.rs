@@ -149,9 +149,8 @@ impl Made {
 
     /// Notes prims as made on the ground, to be deleted. Idempotent, and it has
     /// to be: [`note_scan`] notes what a walk scanned and the step that called
-    /// the walk notes what it asked for, and the same handle twice would send
-    /// two deletes, the second of which the region refuses — so a cleanup that
-    /// took everything away would report a refusal.
+    /// the walk notes what it asked for, and the same handle twice would send a
+    /// second delete for a handle the region no longer holds.
     fn note(&mut self, prims: &[SeenObject]) {
         for prim in prims {
             if !self.prims.contains(&prim.local_id) {
@@ -840,8 +839,8 @@ mod tests {
         assert_eq!(made.prims, vec![20]);
         assert!(made.worn.is_empty(), "a box is deleted, not detached");
         // The step that called the walk notes what it asked for as well, and the
-        // repeat has to be ignored rather than turned into a second delete the
-        // region refuses, which would report a good cleanup as a refusal.
+        // repeat has to be ignored rather than turned into a second delete for
+        // a handle the region no longer holds.
         note_scan(&mut made, &seen, Wanted::Box);
         made.note(&seen.prims);
         assert_eq!(made.prims, vec![20]);
