@@ -144,7 +144,7 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | JoinGroupReply | `SendJoinGroupReply` (LLClientView.cs:4250) | — | nothing — dropped | P5.27 (Q761) |
 | KillObject | `SendKillObject` (LLClientView.cs:2374) | `entity_feed.rs` `AvatarPacket::Kill` | does | — |
 | LandStatReply | `SendLandStatReply` (LLClientView.cs:3611) | — | nothing — dropped | P5.21 (Q742) |
-| LayerData | `SendWindData` | — | nothing — dropped | P5.55a (Q646) |
+| LayerData | `SendWindData` (LLClientView.cs:1900), called per client from `WindModule.WindUpdate` (`WindModule.cs:674`) | `wind.rs:715` `wind_update` (the version-deduped cache over `compress::wind_layer_data`) → `frame.rs:21165` `send_wind`, on the frame's own tick (`frame/run.rs:807`) → `circuit.rs:2664` `take_wind`, which `drain_wind` sends reliable and zero-coded | does | P5.81 (Q570) DONE (#638) |
 | LeaveGroupReply | `SendLeaveGroupReply` (LLClientView.cs:4275) | — | nothing — dropped | P5.27 (Q761) |
 | LoadURL | `SendLoadURL` (LLClientView.cs:3246) | — | nothing — dropped | P4.F3.4 (Q367) |
 | MoneyBalanceReply | `SendMoneyBalance` (LLClientView.cs:2320) | `entity_feed.rs` `AvatarPacket::MoneyBalanceReply` | does | — |
@@ -201,7 +201,7 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | UserInfoReply | `SendUserInfoReply` (LLClientView.cs:4453) | — | nothing — dropped | no row |
 | ViewerEffect | `SendViewerEffect` (LLClientView.cs:3367) | — | nothing — dropped | no row |
 
-The table holds 112 names: 109 packet names, of which 50 have a Ferroan send site and 59 do not, and three artifacts of the extraction that name no packet and so carry no verdict. They stay in the table because they are what the extraction produced, and the three are: `Out` from `OutPacket`, `LLClientView`'s own send entry point (`LLClientView.cs:12895`); `Outgoing` from `OutgoingPacket`, the wrapper that carries a send's client, buffer, sequence number and throttle category (`OutgoingPacket.cs:42`); and `SendUDP` from `SendUDPPacket`, the UDP server's send method (`LLUDPServer.cs:896`). Q738, merged after this survey's base, gave `ConfirmXfer` a send site, so the split reads 51 and 58 at the merged tip.
+The table holds 112 names: 109 packet names, of which 51 have a Ferroan send site and 58 do not, and three artifacts of the extraction that name no packet and so carry no verdict. They stay in the table because they are what the extraction produced, and the three are: `Out` from `OutPacket`, `LLClientView`'s own send entry point (`LLClientView.cs:12895`); `Outgoing` from `OutgoingPacket`, the wrapper that carries a send's client, buffer, sequence number and throttle category (`OutgoingPacket.cs:42`); and `SendUDP` from `SendUDPPacket`, the UDP server's send method (`LLUDPServer.cs:896`). The `LayerData` row's "nothing — dropped" was wrong at the base — the wind packet has a send site there, and the row now names it — so the base split reads 51 and 58 rather than 50 and 59. Q738, merged after this survey's base, gave `ConfirmXfer` a send site, so the split reads 52 and 57 at the merged tip.
 
 ## Event-queue events the pin sends to a viewer
 
