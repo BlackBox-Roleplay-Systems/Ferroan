@@ -3863,13 +3863,15 @@ mod tests {
     /// `ScriptOutboundDoors::install` themselves and so stay green with this
     /// stage's call deleted; that is the gap, and this test is what closes it.
     ///
-    /// The six mutations this reddens are the install's own: its deletion, its
+    /// The seven mutations this reddens are the install's own: its deletion, its
     /// move below the walk, a build that reads the pin's defaults instead of the
-    /// region's configuration, a driver that drops the seat at its `let` instead
-    /// of carrying it (D240), a shutdown that leaves the doors on a frame the
-    /// region has stopped serving, and a stage that hands the doors the resolver
-    /// instead of the map — which no test can redden, because the frame loop it
-    /// stalls only blocks in a region that resolves a real name.
+    /// region's configuration, a stage that gives the wire no resolver so a name
+    /// is judged against the operator's map alone, a stage that hands the doors
+    /// the resolver instead of the map — which no test can redden, because the
+    /// frame loop it stalls only blocks in a region that resolves a real name —
+    /// a driver that drops the seat at its `let` instead of carrying it (D240),
+    /// and a shutdown that leaves the doors on a frame the region has stopped
+    /// serving.
     #[test]
     fn stage_environment_installs_the_script_outbound_doors_before_the_walk() {
         fn squash(text: &str) -> String {
