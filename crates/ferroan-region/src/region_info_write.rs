@@ -3094,9 +3094,14 @@ mod tests {
     /// counted against a window that follows it and not one that precedes it.
     ///
     /// The period is the scene crate's own constant rather than a number
-    /// written here: if the gate's cadence ever moved, this count would move
-    /// with it and the check below would redden on a mismatch rather than keep
-    /// passing against a beat it no longer describes.
+    /// written here, and the check below treats that count as an upper bound
+    /// not an equality: the count says what the gate can have put on the feed,
+    /// never what it must have. Taking the period from the constant is what
+    /// keeps that bound true if the gate's cadence ever moved, because the
+    /// bound moves with it; a number written here would go stale in whichever
+    /// direction the move left it, a stale-high bound quietly widening what the
+    /// window authorizes and a stale-low one reddening on the host's schedule
+    /// instead of counting the beats the gate actually sends.
     fn coarse_beats_due(before: u64, after: u64) -> u64 {
         if after <= before {
             return 0;
