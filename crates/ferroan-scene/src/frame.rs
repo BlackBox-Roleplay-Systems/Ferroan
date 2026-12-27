@@ -410,6 +410,17 @@ mod scene_apparent_time;
 // the child by full path and the one clock helper it reads is `ferroan_scripting`'s,
 // imported there.
 mod scene_environment_calls;
+// Q463: the wind and cloud names' frame half, in its own file per the
+// row's busy-file rule, beside Q462's — the first row to read the scene's own
+// `WindModule` from a scene call, where Q570 built the module and the os rows
+// and the viewer packet read it. `frame.rs` carries the `mod` line and the two
+// dispatch arms below and adds no import: the module's and the cast helper's
+// types are reached from the child by full path. This row's other two names,
+// `llSetAgentEnvironment` and `llReplaceAgentEnvironment`, need the experience
+// permission leg of `CheckAgentEnvironmentCall`, which no seam on main carries
+// to a scene call; the child's header and docs/found/Q463.md record the reach
+// and the row that owns it.
+mod scene_wind_calls;
 // Q219b: the frame half of the OAR object load — the admission, the bounded
 // queue the region's reader feeds and one frame drains, and the placement each
 // event becomes. Its own file per this file's busy-file rule, and beside Q803's
@@ -586,6 +597,15 @@ mod physics_sit;
 // where Q198a's seat maths already is.
 mod scene_stand_pose;
 
+// Q479 (P4.G9.5)'s own module, not a Q795 move: the sit-target row's six handler
+// bodies — the `PrimSetSitTarget` value rules, the `SitTargetAvatar` reads off
+// `Scene::sit_claims`, the `llUnSit` parcel-power test and the `llSitOnLink`
+// experience gate — live in this file's own `impl Scene`, and this file carries
+// the declaration and the six dispatch arms in `Scene::scene_call`, in name
+// order. The sit, the stand and the occupancy are Q198/Q199a/Q199b's; this row
+// binds to them and opens no second one.
+mod scene_sit_target;
+
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
 // block for the methods its banner groups, and every method a move took
@@ -655,6 +675,15 @@ mod scene_prim_params_faces;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q542's (P4.G21.3) own module, not a Q795 move: the row's ten sit-range and
+// stand-target bodies and the one link resolver they share live in their own
+// `impl Scene` from the start, and this file carries the declaration, the ten
+// dispatch arms below and nothing else — the shape Q480d's, Q532's and Q474's
+// rows set. The two fields the row writes are reached through
+// `crate::stored_scene`'s `ScriptFieldEdit`, whose two arms the row adds there,
+// and no new import follows: the `scene_ids` names the arms match on arrive by
+// the glob above, as every row's do.
+mod scene_sit_ranges;
 // Q480a's own module, not a Q795 move: the row adds no banner group to this
 // file, so the two constant-getter relays (ids 48002-48003) live in their own
 // `impl Scene` from the start and this file carries only the declaration and
@@ -3195,6 +3224,19 @@ pub(crate) enum Request {
         send: crate::estate::EstateDeltaSend,
         reply: oneshot::Sender<crate::estate::EstateDeltaVerdict>,
     },
+    /// One remote-admin edit of the estate allow list (P5.77b, Q698):
+    /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
+    /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) assign
+    /// `Scene.RegionInfo.EstateSettings.EstateAccess` directly and never reach
+    /// `AddEstateUser` or `RemoveEstateUser`, so the pin's route carries none
+    /// of the estate module's cap, skips or ban removal — see
+    /// [`crate::estate::EstateAccessEdit`]. This port carries the cap onto
+    /// the add, D-Q698 recording it; the region resolves user names to ids
+    /// first, the reply is the count the pin's reply carries, and the store is Q723's admission.
+    EstateAccessEdit {
+        edit: crate::estate::EstateAccessEdit,
+        reply: oneshot::Sender<usize>,
+    },
     /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
     /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
     /// message, false))` (`DialogModule.cs` 189-195 at Pin10
@@ -3404,6 +3446,16 @@ pub(crate) enum Request {
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
         reply: oneshot::Sender<()>,
+    },
+    /// One viewer's instant-message packet (Q847), posted by the region's
+    /// instant-message worker for a recipient this frame holds a presence for:
+    /// `sp.ControllingClient.SendInstantMessage(im)`
+    /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
+    /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
+    /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
+    InstantMessageSend {
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -4751,6 +4803,25 @@ pub(crate) enum Request {
         point: u8,
         reply: Sender<bool>,
     },
+    /// Test-only. One weather volume created on the frame's own wind module,
+    /// the door Q463's recording replay needs and no LSL function in this tree
+    /// reaches: the pin's volume creators are the `osWindVolume*` OSSL family
+    /// (`OSSL_Api.cs` 1718-1753 at Pin10), which Ferroan has no binding for,
+    /// and the store behind `IWindModule.WindVolumes` is the other route
+    /// (`WindModule.cs` 634, `WindVolumeStore.cs` 55-80). The reply carries
+    /// the handle the store gave, so a refused spec answers its negative
+    /// `WindVolumeError` code and not a panic. The reply rides the plain
+    /// request channel and not a `oneshot`, as `Request::Wear`'s does: the
+    /// caller is a test on the main thread, which bounds the wait with
+    /// `recv_timeout` and a `oneshot::Receiver` cannot be awaited without a
+    /// runtime.
+    #[cfg(test)]
+    WindVolume {
+        spec: crate::wind_volumes::WindVolumeSpec,
+        creator: Uuid,
+        owner: Uuid,
+        reply: Sender<i32>,
+    },
     /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
     /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
     /// region's push builds — the caps source, the event sink and the
@@ -6082,11 +6153,12 @@ impl TerrainFrame {
 
     /// Install the instant-message door `llInstantMessage`'s scene-call handler
     /// reaches the region's transfer module through (Q369). `None` removes it.
-    /// Nothing installs one until a row mounts the module and the transport that
-    /// puts its message on the wire — P4.30 (Q331) ports the in-memory decision
-    /// core and leaves both pending — and the scene then runs the pin's
-    /// null-module case on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10),
-    /// which is the shipped region's behavior.
+    /// Q847 (P4.F3.5a) installs one over the in-region recipient, in
+    /// `crates/ferroan-region/src/instant_message_door.rs`; the pin's hypergrid
+    /// and offline arms are not installed and P4.30 (Q331) ports the decision
+    /// core they run through. With no door the scene runs the pin's null-module
+    /// case on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10), which is what
+    /// Q369 shipped.
     pub fn set_instant_message_door(
         &self,
         door: Option<Arc<dyn InstantMessageDoor>>,
@@ -6094,6 +6166,25 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::InstantMessageDoor { door, reply })?;
         Ok(answer)
+    }
+
+    /// `sp.ControllingClient.SendInstantMessage(im)` (Q847) for one agent:
+    /// [`crate::instant_message::viewer_message`] built the packet, and this puts it on
+    /// that agent's circuit. A recipient with no viewer takes no packet, which
+    /// is what the frame's own send does for every packet and what the pin's
+    /// `GetScenePresence` gate at `MessageTransferModule.cs` 152-160 decides
+    /// before it gets there.
+    ///
+    /// The post answers nothing and the caller does not wait on it, so this is
+    /// for the region's instant-message worker and not for a scene-call handler:
+    /// a handler runs inside the loop that would answer, and the worker is the
+    /// thread that asks.
+    pub fn send_instant_message(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InstantMessageSend { to, message })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -6536,6 +6627,21 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
+        Ok(answer)
+    }
+
+    /// One remote-admin edit of the estate allow list (P5.77b, Q698):
+    /// [`Scene::estate_access_edit`], the pin's three direct assignments of
+    /// `EstateSettings.EstateAccess` (1991, 2038, 2087) with the estate
+    /// module's skips and ban removal absent, its cap carried on the add as
+    /// D-Q698 records, and Q723's store admission. The answer is the count the
+    /// pin's reply carries while the cap holds. A stopped frame refuses it.
+    pub fn estate_access_edit(
+        &self,
+        edit: crate::estate::EstateAccessEdit,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAccessEdit { edit, reply })?;
         Ok(answer)
     }
 
@@ -11675,6 +11781,9 @@ fn answer(
             }
             let _ = reply.send(verdict);
         }
+        Request::EstateAccessEdit { edit, reply } => {
+            let _ = reply.send(scene.estate_access_edit(&edit));
+        }
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
         }
@@ -11853,6 +11962,9 @@ fn answer(
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
             let _ = reply.send(());
+        }
+        Request::InstantMessageSend { to, message } => {
+            scene.send(&to, AvatarPacket::InstantMessage(message));
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -13490,6 +13602,18 @@ fn answer(
                 .local_id_of_uuid(part)
                 .is_some_and(|local| scene.add_attachment(agent, local, point).is_some());
             let _ = reply.send(seated);
+        }
+        #[cfg(test)]
+        Request::WindVolume {
+            spec,
+            creator,
+            owner,
+            reply,
+        } => {
+            // The store's own create, which the module hands out at
+            // `WindModule.cs` 634 and implements at `WindVolumeStore.cs`
+            // 55-80: the handle, or the negative code and nothing stored.
+            let _ = reply.send(scene.wind.wind_volumes().create(creator, owner, &spec));
         }
         Request::WindlightRefresh { spec, reply } => {
             let _ = reply.send(scene.windlight_refresh(&spec));
@@ -22798,6 +22922,22 @@ impl Scene {
             SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
             SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
+            // Q479's sit-target row (P4.G9.5): the six sit functions and their
+            // answers. `llSitTarget` and `llLinkSitTarget` write the target
+            // through `ScriptFieldEdit::SitTarget`; the two `llAvatarOn…` calls
+            // read the `SitTargetAvatar` claim `Scene::sit_claims` holds;
+            // `llUnSit` stands the named agent through the region's own stand
+            // path; and `llSitOnLink` answers the pin's experience gate, which
+            // refuses a script no experience was ever bound to. The bodies and
+            // the value rules are the row's own module
+            // `frame/scene_sit_target.rs`, and no body of one lives here. The
+            // arms are in name order.
+            SCENE_AVATAR_ON_LINK_SIT_TARGET => self.scene_avatar_on_link_sit_target(call),
+            SCENE_AVATAR_ON_SIT_TARGET => self.scene_avatar_on_sit_target(call),
+            SCENE_LINK_SIT_TARGET => self.scene_link_sit_target(call),
+            SCENE_SIT_ON_LINK => self.scene_sit_on_link(call),
+            SCENE_SIT_TARGET => self.scene_sit_target(call),
+            SCENE_UN_SIT => self.scene_un_sit(call),
             SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
             SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
             // Q557's other seven of the row's nine getters, the same
@@ -23001,6 +23141,12 @@ impl Scene {
             SCENE_GET_ENVIRONMENT => self.scene_get_environment(call),
             SCENE_SET_ENVIRONMENT => self.scene_set_environment(call),
             SCENE_REPLACE_ENVIRONMENT => self.scene_replace_environment(call),
+            // Q463's two, in generated-id order after Q462's: the cloud answers
+            // the pin's constant and reads no scene state, and the wind takes
+            // the host's position plus the offset to the scene's own wind
+            // module and drops the vertical part the module may have added.
+            SCENE_CLOUD => self.scene_cloud(),
+            SCENE_WIND => self.scene_wind(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -23483,6 +23629,33 @@ impl Scene {
             SCENE_SET_CAMERA_AT_OFFSET => self.scene_set_camera_at_offset(call),
             SCENE_SET_LINK_CAMERA => self.scene_set_link_camera(call),
             SCENE_FORCE_MOUSELOOK => self.scene_force_mouselook(call),
+            // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
+            // sit-target reads over Q479's fields, the two stand-offset writes
+            // and their two link forms, and the two sit active range reads and
+            // their two link forms. The bodies are `LSLSystemAPI.cs` 11930,
+            // 11933, 12843-12848, 12851-12859, 12862-12868, 12871-12879, 14162,
+            // 14165-14170, 14173 and 14176-14180 at Pin10, over `GetLinkParts`
+            // 7050-7080 and `OsslSingleLinkPart` 12599-12604; the handlers are
+            // this row's own module, `frame/scene_sit_ranges.rs`, and no body of
+            // one lives here. The row's edit to this file is this comment, the
+            // ten arms, the `mod` line above and the `mod tests` line beside it.
+            // Every marker carries `gate=none`: each of the ten bodies reaches
+            // neither the gate nor a helper that does, and the pin's
+            // `osslDefaultEnable.ini` carries no `Allow_` line for any of them,
+            // so the generated arms run no master-switch test. The two writes
+            // land on the part through `ScriptFieldEdit::SitActiveRange` and
+            // `ScriptFieldEdit::StandOffset`, the two arms this row adds beside
+            // Q480d's three, which carry the pin's comparison and its group mark.
+            SCENE_GET_SIT_TARGET_POS => self.scene_os_get_sit_target_pos(call),
+            SCENE_GET_SIT_TARGET_ROT => self.scene_os_get_sit_target_rot(call),
+            SCENE_SET_SIT_ACTIVE_RANGE => self.scene_os_set_sit_active_range(call),
+            SCENE_SET_LINK_SIT_ACTIVE_RANGE => self.scene_os_set_link_sit_active_range(call),
+            SCENE_SET_STAND_TARGET => self.scene_os_set_stand_target(call),
+            SCENE_SET_LINK_STAND_TARGET => self.scene_os_set_link_stand_target(call),
+            SCENE_GET_SIT_ACTIVE_RANGE => self.scene_os_get_sit_active_range(call),
+            SCENE_GET_LINK_SIT_ACTIVE_RANGE => self.scene_os_get_link_sit_active_range(call),
+            SCENE_GET_STAND_TARGET => self.scene_os_get_stand_target(call),
+            SCENE_GET_LINK_STAND_TARGET => self.scene_os_get_link_stand_target(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -37825,6 +37998,14 @@ mod tests {
     mod set_home;
     mod simulator_data_replay;
     mod simulator_replay;
+    // Q542's sit-range and stand-target row's own tests: the ten calls' bounds,
+    // refusals and defaults, the sit the range admits and the one it refuses, the
+    // stand with and without a target and the saved object read back. The name is
+    // the row's and not the fixture's, which `sit_ranges_replay` beside it
+    // carries, as Q532's `ossl_health` and `ossl_health_replay` set.
+    mod sit_ranges;
+    mod sit_ranges_replay;
+    mod sit_target_replay;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;
@@ -37843,6 +38024,7 @@ mod tests {
     mod vehicle_replay;
     mod viewer_cache_fixture;
     mod viewer_time_replay;
+    mod wind_replay;
     mod xfer_wiring;
     use std::time::Duration;
 
