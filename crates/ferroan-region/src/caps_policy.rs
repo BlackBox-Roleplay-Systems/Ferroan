@@ -87,6 +87,17 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // string compare, which throws nothing, so the grant returns no error the
     // way the media grant's Nini `GetBoolean` throw does.
     crate::experience_caps::grant(&mut grants, config);
+    // EnvironmentModule registers EnvironmentSettings and ExtEnvironment from
+    // RegionLoaded's OnRegisterCaps (352-369), on the region's own event and
+    // not through the `[ClientStack.LindenCaps]` seed, so both names belong in
+    // the unconditional group above the section check. The module's own gate is
+    // `Initialise`'s 83: `Cap_EnvironmentSettings` exactly `localhost`, which
+    // `AddRegion` (110-111) and `RegionLoaded` both return on when it is not,
+    // so a region without that word subscribes to nothing and grants nothing.
+    // The same key carries `ExtEnvironment` — `RegionServerDefaults.ini` 926's
+    // own comment says so beside the key — and the pin registers the two names
+    // together or not at all.
+    crate::environment_caps::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }

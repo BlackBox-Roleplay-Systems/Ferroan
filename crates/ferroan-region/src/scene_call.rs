@@ -515,6 +515,27 @@ pub(super) fn scene_call_with_address(
             queued(frame.object_link(agent, parent, children))
         }
         SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        // Q837's three grab packets (P4.20a): the circuit decodes the touched
+        // part and the packet's first surface block, and the frame's apply
+        // arms post the pin's `touch_start`, `touch` and `touch_end` to the
+        // script thread without waiting. One post, no answer, as the pin's
+        // handlers return void.
+        SceneCall::ObjectGrab { local_id, surface } => {
+            queued(frame.object_grab(agent, local_id, grab_surface_of(surface)))
+        }
+        SceneCall::ObjectGrabUpdate {
+            object_id,
+            grab_position,
+            surface,
+        } => queued(frame.object_grab_update(
+            agent,
+            object_id,
+            grab_position,
+            grab_surface_of(surface),
+        )),
+        SceneCall::ObjectDeGrab { local_id, surface } => {
+            queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
+        }
         SceneCall::ObjectDuplicate {
             group_id,
             offset,
@@ -607,6 +628,17 @@ pub(super) fn scene_call_with_address(
             // saved and offered to a viewer who never asked.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::UploadTerrain(_) => {
+            // The same routing for Q738's `terrain`/`upload filename`, which
+            // the pin's `terrain` case (LLClientView.cs 11235-11262) gates on
+            // the same ask as the download at 11236 — `HandleUploadTerrain`
+            // (EstateManagementModule.cs 1826-1856) runs no gate of its own.
+            // The arm keeps the match exhaustive and refuses if it is reached
+            // directly, where the gate has not run and a viewer who may not
+            // issue estate commands would get a `RequestXfer` and a place
+            // held in the region.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
         // gate ahead of it. `HandleRequestRegionInfo`
         // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
@@ -683,7 +715,21 @@ pub(super) fn scene_call_with_address(
             ping_ms,
         } => queued(frame.xfer_request(agent, xfer_id, file_name, task_throttle, ping_ms)),
         SceneCall::XferConfirm { xfer_id, packet } => queued(frame.xfer_confirm(xfer_id, packet)),
-        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(xfer_id)),
+        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(agent, xfer_id)),
+        // Q738's upload: the viewer's `SendXferPacket` reaches the terrain
+        // upload machine through the frame the same way the download's chunks
+        // reach Q735's. The pin's `HandleSendXferPacket`
+        // (`LLClientView.cs` 10354-10358) runs no gate at all — it invokes
+        // `OnXferReceive`, whose one subscriber is the upload's own client
+        // (`EstateManagementModule.cs` 1845) and whose handler matches the id
+        // (`EstateTerrainXferHandler.cs` 89-90) — so this arm carries the agent
+        // the circuit received the packet on and lets the frame answer it only
+        // when that is the viewer the region's one place belongs to.
+        SceneCall::XferUploadPacket {
+            xfer_id,
+            packet,
+            data,
+        } => queued(frame.xfer_upload_packet(agent, xfer_id, packet, data)),
     }
 }
 
@@ -786,4 +832,56 @@ pub(super) fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
             data: edit.data,
         })
         .collect()
+}
+
+/// The circuit's decoded `SurfaceInfo` block as the frame's own type (Q837):
+/// the scene crate cannot name the client's, the client depends on the scene,
+/// not the other way, so the two types stand side by side with the same six
+/// fields and the post converts one to the other, field for field.
+pub(super) fn grab_surface_of(
+    surface: Option<ferroan_client::ObjectSurface>,
+) -> Option<ferroan_scene::GrabSurface> {
+    surface.map(|surface| ferroan_scene::GrabSurface {
+        uv_coord: surface.uv_coord,
+        st_coord: surface.st_coord,
+        face_index: surface.face_index,
+        position: surface.position,
+        normal: surface.normal,
+        binormal: surface.binormal,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// The converter keeps the six fields apart, each carrying its own value.
+    /// Neither of the two suites that reach this path can: the pin library's
+    /// grab datagrams fill every vector with `1 2 3`, so a swap of `UVCoord`
+    /// and `STCoord` here is invisible to them, and the scene's replay builds
+    /// `GrabSurface` directly and never crosses this function. The pin takes
+    /// the two by name (`LLClientView.cs` 9890–9915) and `DetectParams`'
+    /// write-only `SurfaceTouchArgs` setter stores `STCoord` as `touchST` and
+    /// `UVCoord` as `touchUV` (`Helpers.cs` 169–188, at 181–182).
+    #[test]
+    fn the_grab_surface_converter_keeps_the_six_fields_apart() {
+        let from = ferroan_client::ObjectSurface {
+            uv_coord: [1.0, 2.0, 3.0],
+            st_coord: [4.0, 5.0, 6.0],
+            face_index: 7,
+            position: [8.0, 9.0, 10.0],
+            normal: [11.0, 12.0, 13.0],
+            binormal: [14.0, 15.0, 16.0],
+        };
+        assert_eq!(
+            super::grab_surface_of(Some(from)),
+            Some(ferroan_scene::GrabSurface {
+                uv_coord: [1.0, 2.0, 3.0],
+                st_coord: [4.0, 5.0, 6.0],
+                face_index: 7,
+                position: [8.0, 9.0, 10.0],
+                normal: [11.0, 12.0, 13.0],
+                binormal: [14.0, 15.0, 16.0],
+            })
+        );
+        assert_eq!(super::grab_surface_of(None), None);
+    }
 }
