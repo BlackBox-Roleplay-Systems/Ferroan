@@ -40,17 +40,20 @@
 // here and not only in a rendering.
 //
 // All fifteen of the row's rules are recorded. The two the first pass left out
-// are here from Q504's second pass: PRIM_OMEGA (32), whose read answers the
+// are here from Q504's fourth pass: PRIM_OMEGA (32), whose read answers the
 // pin's unsaved `s_primOmegas` table and whose write is the only one of the
 // fifteen that reaches a part's angular velocity, and PRIM_COLLISION_SOUND (53),
 // whose write resolves a key or a sound's name in the prim's own inventory.
-// Three reaches of those two are not, each for a figure the recording cannot
-// witness either: the physical-actor branch of `PrimTargetOmega` (11220-11222),
-// which no harness prim takes; the miss shout of `PrimSetCollisionSound`
-// (9895-9899), which a third DEBUG_CHANNEL line would carry and which Ferroan
-// has no rule-body seam for; and `aggregateScriptEvents`'s child-only full
-// update. docs/found/Q504.md names each. The physics actor a shape write
-// rebuilds is still outside this recording, as D147 puts it.
+// Two reaches of those two are ported and no case here witnesses either: the
+// miss shout of `PrimSetCollisionSound` (9895-9899), carried on the scene call's
+// one shout slot and behind no recorded case because all six of the fixture's
+// collision-sound names resolve, and the child's scheduled full update
+// (`SceneObjectPart.cs` 5495-5501), a packet being neither a said line nor a
+// stored column. Two are not ported at all: the physical-actor branch of
+// `PrimTargetOmega` (11220-11222), which no harness prim takes, and
+// `aggregateScriptEvents`'s group-root branch and the declared-event mask it
+// rebuilds, whose copy TB458 records. docs/found/Q504.md names each. The physics
+// actor a shape write rebuilds is still outside this recording, as D147 puts it.
 
 using System.Security.Cryptography;
 using System.Text;
