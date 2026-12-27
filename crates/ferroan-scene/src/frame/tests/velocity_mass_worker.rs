@@ -44,6 +44,11 @@
 //!   turn, which a child stood at a rotation of its own makes visible.
 //! - `a_set_angular_velocity_spins_a_placed_body`: the spin reaches the body
 //!   and the body's orientation moves under it.
+//! - `a_vehicle_root_answers_the_pins_void_and_stores_nothing`: the vehicle
+//!   guard (2251-2252, 2276-2277) on a rig that is physical, so the guard is
+//!   the only thing stopping the write. On a part that was not physical the
+//!   guard behind it answers the void too and a handler that dropped this one
+//!   stays green.
 //! - `a_non_physical_part_answers_the_pins_void_and_stores_nothing`: the
 //!   `pa == null || !pa.IsPhysical` guard (2254-2257, 2279-2282). Ferroan's
 //!   guard has two halves — the worker's admission and the part's own
@@ -60,6 +65,15 @@
 //!   body and no recording can reach, because the binding always carries the key
 //!   and the pin's argument list always names one. It needs no worker; it is here
 //!   because the rig is the harness that builds a `SceneCall`.
+//! - `a_vector_argument_that_never_arrived_is_a_refusal`: the write side of
+//!   that class of arm, the vector the binding's `args=vi` marker always
+//!   drains. A handler that answered the pin's void instead would be
+//!   indistinguishable in every readout, and one that stored before refusing
+//!   fails on the cache.
+//! - `a_gone_host_answers_a_failure_on_no_part`: the row's gone host on both
+//!   of `scene_owner_local`'s arms, and the refusal's other half — a handler
+//!   that fell back to the rig's own root would store the write and still
+//!   answer a failure.
 //! - `a_child_reads_the_whole_group_and_the_root_s_spin`: the scope rule
 //!   `MassScopeTests.cs` pins at the harness, on a real linkset.
 //! - `the_center_of_mass_is_the_workers_own_while_the_root_is_physical`:
@@ -95,6 +109,12 @@ const VELOCITY_MASS_ROOT_UUID: u128 = 0x4650;
 
 /// The child of the two-part linkset rig.
 const VELOCITY_MASS_CHILD_UUID: u128 = 0x4651;
+
+/// A part key no rig carries, as a `SceneOwner::Part` whose owner names no live
+/// part. `local_id_of_uuid` answers `None` for it, which is the gone host's
+/// realistic route: a region-start session whose part was deleted still holds
+/// its own key.
+const VELOCITY_MASS_GONE_UUID: u128 = 0x4652;
 
 /// The owner every part of these rigs carries, distinct from both part keys so
 /// no lookup can answer for the wrong one.
@@ -166,6 +186,18 @@ impl VelocityMassRig {
     /// One read's scene call, with the text arguments it takes.
     fn read(&self, func: i32, host: u32, texts: &[&str]) -> SceneCall {
         velocity_mass_call(func, host, [0.0; 3], 0, texts)
+    }
+
+    /// One write whose vector argument never arrived: [`Self::set`]'s call with
+    /// the binding's `args=vi` marker's one vector drained. The pin's LSL
+    /// signature always carries the vector
+    /// (`llSetVelocity(Vector3 force, int local)`, `LSLSystemAPI.cs` 2675) and
+    /// the shim's marker always drains one, so this is the shape no body and no
+    /// recording produces and the one a broken binding would.
+    fn set_without_vector(&self, func: i32, host: u32, local: i32) -> SceneCall {
+        let mut call = self.set(func, host, [0.0; 3], local);
+        call.args.vectors.clear();
+        call
     }
 
     /// The linkset's child: the second local id the group holds, root first.
@@ -252,6 +284,19 @@ fn velocity_mass_group(physical: bool, rotation: [f32; 4]) -> crate::ObjectGroup
     if physical {
         group.parts[0].flags |= crate::prim_flags::PHYSICS;
     }
+    group
+}
+
+/// The rig's part with a vehicle store of `kind` on it, physical, which is what
+/// the write's vehicle guard reads. The store goes on the part's own record
+/// rather than through [`crate::StoredScene::set_vehicle`]: that writes the
+/// runtime overlay for a part that was never rezzed, and this handler reads
+/// `script_part`, which consults the live runtime part and then the admitted
+/// snapshot and not the overlay. A loaded group carries its store on the
+/// record, which is the route this takes.
+fn velocity_mass_group_vehicle(kind: i32) -> crate::ObjectGroup {
+    let mut group = velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0]);
+    group.parts[0].vehicle = Some(crate::vehicle::fresh(kind));
     group
 }
 
@@ -452,6 +497,42 @@ fn a_set_angular_velocity_spins_a_placed_body() {
     );
 }
 
+/// The pin's vehicle guard (2251-2252, 2276-2277), "don't mess with vehicles":
+/// `root.VehicleType != (int)Vehicle.TYPE_NONE`, answered by the void. The rig
+/// here is physical, which is what makes this guard the only thing between the
+/// call and the body — a part that was not physical would answer the void
+/// through the guard behind it as well, and a handler that dropped this one
+/// would stay green. Nothing lands, in the worker or in the stored cache, and
+/// the rig's own motion is compared against the figure `settle` left rather
+/// than against zero: the body is falling, and no heartbeat runs between the
+/// two readings, so the comparison is exact and a write that reached the body
+/// moves it.
+#[test]
+fn a_vehicle_root_answers_the_pins_void_and_stores_nothing() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group_vehicle(crate::vehicle::TYPE_SLED)]);
+    settle(&rig);
+    let before = rig.motion(rig.root);
+    let stored_before = rig.stored(rig.root);
+    for (name, func) in [
+        ("llSetVelocity", SCENE_SET_VELOCITY),
+        ("llSetAngularVelocity", SCENE_SET_ANGULAR_VELOCITY),
+    ] {
+        let call = rig.set(func, rig.root, [3.0, -1.0, 0.0], 0);
+        let answer = rig.ask(&call);
+        assert_void(name, &answer);
+    }
+    assert_eq!(
+        rig.motion(rig.root),
+        before,
+        "a vehicle root's body moved under a write the pin refuses"
+    );
+    assert_eq!(
+        rig.stored(rig.root),
+        stored_before,
+        "a vehicle root's stored cache moved under a write the pin refuses"
+    );
+}
+
 /// The pin's `pa == null || !pa.IsPhysical` guard (2254-2257, 2279-2282), on
 /// the part the recording's `rest` section holds: neither write lands, in the
 /// worker or in the stored cache, and the answer is the pin's void. The pin
@@ -585,6 +666,99 @@ fn a_key_argument_that_never_arrived_is_a_refusal() {
     assert!(
         matches!(&answer, SceneAnswer::Failed(text) if text.contains("llGetObjectMass")),
         "llGetObjectMass arrived without its key and answered {answer:?}"
+    );
+}
+
+/// The write side of the same class of arm: `llSetVelocity` and
+/// `llSetAngularVelocity` without their vector. The pin's LSL signature always
+/// carries one (`LSLSystemAPI.cs` 2675, 2669) and the shim's `args=vi` marker
+/// always drains one, so no body and no recording can reach this arm either; it
+/// is the difference between a broken binding and a world answer, and a handler
+/// that answered the pin's void for both would be indistinguishable in every
+/// readout while reporting a Ferroan failure as the world's own refusal. The
+/// rig is physical, because the arm sits behind the pin's four guards and a part
+/// that was not physical would answer the void before it. Nothing is stored on
+/// the refusal: the body keeps the motion `settle` left it and the cache keeps
+/// what it was, which is the arm's whole claim and the half a handler that
+/// refused after writing would fail.
+#[test]
+fn a_vector_argument_that_never_arrived_is_a_refusal() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    let before = rig.motion(rig.root);
+    let stored_before = rig.stored(rig.root);
+    for (name, func) in [
+        ("llSetVelocity", SCENE_SET_VELOCITY),
+        ("llSetAngularVelocity", SCENE_SET_ANGULAR_VELOCITY),
+    ] {
+        let call = rig.set_without_vector(func, rig.root, 0);
+        let answer = rig.ask(&call);
+        assert!(
+            matches!(&answer, SceneAnswer::Failed(text) if text.contains(name)),
+            "{name} arrived without its vector and answered {answer:?}"
+        );
+    }
+    assert_eq!(
+        rig.motion(rig.root),
+        before,
+        "a refused write reached the body"
+    );
+    assert_eq!(
+        rig.stored(rig.root),
+        stored_before,
+        "a refused write reached the stored cache"
+    );
+}
+
+/// The row's gone host, which is **not** the pin's null host: both write bodies
+/// answer `m_host?.ParentGroup == null` by returning (`LSLSystemAPI.cs` 2671,
+/// 2677), so the pin's null host is its void, and what Ferroan refuses here is a
+/// call whose owner names no live part in the store — a state neither of the
+/// pin's two guards tests. Both of `scene_owner_local`'s arms feed it and both
+/// are driven, because a handler that resolved only one of them would still
+/// answer a failure for the other: a part key no live part carries, the realistic
+/// route, and a local id past the `u32` the store keys parts by, which no rezzed
+/// script posts and which exists for the `try_from` arm's own sake. The refusal
+/// lands on no part at all, which is the arm's other half: a handler that fell
+/// back to the rig's own root would store the write and still answer a failure.
+#[test]
+fn a_gone_host_answers_a_failure_on_no_part() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    let before = rig.motion(rig.root);
+    let stored_before = rig.stored(rig.root);
+    for (route, owner) in [
+        (
+            "a part key no live part carries",
+            SceneOwner::Part(Uuid::from_u128(VELOCITY_MASS_GONE_UUID)),
+        ),
+        (
+            "a local id past the store's u32",
+            SceneOwner::Local(u64::from(u32::MAX) + 1),
+        ),
+    ] {
+        for (name, func) in [
+            ("llSetVelocity", SCENE_SET_VELOCITY),
+            ("llSetAngularVelocity", SCENE_SET_ANGULAR_VELOCITY),
+        ] {
+            let mut call = rig.set(func, rig.root, [3.0, -1.0, 0.0], 0);
+            call.owner = owner;
+            let answer = rig.ask(&call);
+            assert!(
+                matches!(&answer, SceneAnswer::Failed(text) if text.contains(name)),
+                "{route}: {name} from a gone host answered {answer:?}"
+            );
+        }
+    }
+    assert_eq!(
+        rig.motion(rig.root),
+        before,
+        "a gone host's write reached the body"
+    );
+    assert_eq!(
+        rig.stored(rig.root),
+        stored_before,
+        "a gone host's write reached the stored cache"
     );
 }
 
