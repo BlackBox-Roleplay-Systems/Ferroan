@@ -19873,7 +19873,8 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
     }
 }
 
-/// The answer the stub scene gives for one recorded case: the two lists the
+/// The answer the stub scene gives for one record — a case or one of
+/// `uuid-ladder`'s rows, which carry the same three fields: the two lists the
 /// pin's handler built, or the refusal the pin's own exception produces.
 ///
 /// The refusal is the region bridge's, not this test's invention. `service-
@@ -19881,7 +19882,9 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
 /// service's exception, and `echo-user-id-unparseable` the `new UUID(pi.UserID)`
 /// at `PresenceModule.cs` 131 throwing on a row the constructor will not read.
 /// All three send nothing, and `presence_bridge.rs`'s replay is what ties that
-/// decision to `split` itself.
+/// decision to `split` itself. A ladder row whose *parameter* the constructor
+/// will not read is not a refusal here: its two recorded lists are both empty,
+/// and two empty lists send nothing, which is what the pin sent.
 fn recorded_notices(case: &serde_json::Value) -> Option<ScenePresenceNotifications> {
     let rows = match &case["answer"] {
         serde_json::Value::Null => return None,
@@ -19911,6 +19914,147 @@ fn recorded_notices(case: &serde_json::Value) -> Option<ScenePresenceNotificatio
     })
 }
 
+/// One recorded datagram through the door, end to end: `parse_packet`, then
+/// `State::handle`, then the post the circuit makes and the answer the stub
+/// scene gives it, then the packets off the task outbox compared byte for byte
+/// with the recording's own `sent` rows, flags and all but the four sequence
+/// bytes the circuit's counter supplies.
+///
+/// `record` is a case or one of `uuid-ladder`'s rows, and both carry the six
+/// fields this reads: the datagram the pin's send path wrote (`in`), the service
+/// call that came of it (`calls`), the rows the stub service answered (`answer`),
+/// the two lists the pinned handler built (`online`, `offline`) and the packets
+/// it sent (`sent`).
+async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &serde_json::Value) {
+    let pinned = hex_bytes(record["in"].as_str().unwrap());
+    // The recording is the datagram the send path wrote, so it decodes: a
+    // `ToBytes()` recording with the flag set and the body unencoded would
+    // not, and would prove nothing about the door.
+    let parsed = parse_packet(&pinned).unwrap();
+    assert_eq!(parsed.id, GenericMessage::ID, "{name}: the message");
+    // The pin's own encoder leaves the sequence at zero and writes no acks;
+    // the circuit's counter supplies its own, so those four bytes are the
+    // part not compared below.
+    assert_eq!(parsed.sequence, 0, "{name}: the recording carries none");
+    assert!(parsed.acks.is_empty(), "{name}: the recording carries none");
+
+    let wanted_calls: Vec<Vec<String>> = record["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            call.as_array()
+                .unwrap()
+                .iter()
+                .map(|term| term.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect();
+    // A record the circuit does not post for has no answer to compare: the
+    // recorded call list is empty, so what the stub would have answered
+    // says nothing about the channel.
+    let stubbed = if wanted_calls.is_empty() {
+        None
+    } else {
+        recorded_notices(record)
+    };
+
+    let posted: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let recorder = Arc::clone(&posted);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    let notices = stubbed.clone();
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let mut posted = recorder.lock().unwrap_or_else(|poison| poison.into_inner());
+        let SceneCall::RequestOnlineNotification(args) = call else {
+            posted.push(vec!["(a post this row does not answer)".to_string()]);
+            return Ok(SceneReply::Missing).into();
+        };
+        posted.push(args);
+        match notices.clone() {
+            Some(notices) => Ok(SceneReply::PresenceNotifications(notices)).into(),
+            None => Err(SceneRefused).into(),
+        }
+    }));
+    let (tx, mut rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
+    state.generic_requests = Some(GenericRequests {
+        tx,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, expect, &pinned).await;
+    // The bridge runs on a spawned task and the serve loop is not here, so
+    // the post and the answer are both read off what that task left. The
+    // task posts before it sends, so a full post list means the channel is
+    // already settled; yielding is what lets it run at all, and the bound
+    // ends the wait either way.
+    let mut answer = None;
+    for _ in 0..256 {
+        let queued = posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len();
+        if queued >= wanted_calls.len() {
+            if let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+                answer = Some(notices);
+            }
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    // Scoped rather than dropped by hand, so the guard is provably gone before
+    // the await below and `await_holding_lock` has nothing to read.
+    {
+        let queued = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(*queued, wanted_calls, "{name}: what the circuit posted");
+    }
+    match (&stubbed, &answer) {
+        (Some(_), None) => panic!("{name}: the region answered and nothing came back"),
+        (None, Some(_)) => panic!("{name}: an answer came back the pin threw on"),
+        _ => {}
+    }
+
+    if let Some(notices) = answer {
+        state.apply_generic_answer(notices).unwrap();
+    }
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let notifications: Vec<(&'static str, &Vec<u8>)> = sent
+        .iter()
+        .filter_map(|bytes| match parse_packet(bytes).unwrap().id {
+            id if id == OnlineNotification::ID => Some(("OnlineNotification", bytes)),
+            id if id == OfflineNotification::ID => Some(("OfflineNotification", bytes)),
+            _ => None,
+        })
+        .collect();
+    let wanted = record["sent"].as_array().unwrap();
+    assert_eq!(
+        notifications.len(),
+        wanted.len(),
+        "{name}: {} notification for {} recorded",
+        notifications.len(),
+        wanted.len()
+    );
+    for ((sent_name, raw), row) in notifications.iter().zip(wanted) {
+        let recorded = hex_bytes(row["bytes"].as_str().unwrap());
+        assert_eq!(
+            *sent_name,
+            row["name"].as_str().unwrap(),
+            "{name}: the message"
+        );
+        // The flags and everything after the sequence, on the same
+        // exception the pinned-datagram tests above make.
+        assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
+        assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
+    }
+}
+
 /// Q862's door from the datagram to the two notifications, over the recording
 /// `tools/presence-module-oracle` writes from the pinned `PresenceModule`
 /// (`fixtures/presence-module/observations.json`).
@@ -19924,17 +20068,18 @@ fn recorded_notices(case: &serde_json::Value) -> Option<ScenePresenceNotificatio
 /// that come back off the task outbox are compared byte for byte with the
 /// case's `sent` rows, flags and all but the four sequence bytes.
 ///
-/// Three of the twenty cases are bound rather than replayed. `uuid-ladder` and
-/// `uuid-ctor` carry no datagram at all — they probe the uuid constructor and
-/// the ladder, and are replayed where the rule lives, in `ferroan-protocol`'s
-/// `presence_module_uuid` and in `presence_bridge.rs`. `no-module` ran with the
-/// pin's module configuration not naming `PresenceModule`, so nothing was
-/// registered, nothing was posted and nothing went out; Ferroan has no module
-/// configuration for presence to gate on, its presence connector being built
-/// from the required `[PresenceService] PresenceServerURI`, so the case has no
-/// port side to compare with and `docs/found/Q862.md` records the gate.
+/// Of the twenty cases, seventeen are replayed here and one is not: `no-module`
+/// ran with the pin's module configuration not naming `PresenceModule`, so
+/// nothing was registered, nothing was posted and nothing went out; Ferroan has
+/// no module configuration for presence to gate on, its presence connector being
+/// built from the required `[PresenceService] PresenceServerURI`, so the case has
+/// no port side to compare with and `docs/found/Q862.md` records the gate. The
+/// last two cases carry no case-level datagram: `uuid-ctor`'s thirty rows probe
+/// the constructor and are replayed in `ferroan-protocol`'s
+/// `presence_module_uuid`, and `uuid-ladder`'s fourteen rows each carry one, which
+/// is replayed below after the cases — thirty-one datagrams in all.
 ///
-/// The one substituted piece in a replayed case is the serve loop's read of the
+/// The one substituted piece in a replayed record is the serve loop's read of the
 /// answer channel: this takes the answer off it and calls
 /// `apply_generic_answer`, which is that arm's whole body.
 /// `a_group_chat_session_dialog_posts_the_scene_call` stops at the post; this
@@ -19968,142 +20113,45 @@ async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
     let mut gated = 0;
     for case in cases {
         let name = case["case"].as_str().unwrap();
-        let Some(text) = case["in"].as_str() else {
-            // The two constructor probes: no datagram, so nothing to replay.
+        if case["in"].as_str().is_none() {
+            // The two constructor probes: no case-level datagram, so nothing to
+            // replay here. The ladder's rows carry one each, below.
             assert!(
                 matches!(name, "uuid-ladder" | "uuid-ctor"),
                 "{name} carries neither a datagram nor a probe's name"
             );
             continue;
-        };
+        }
         if !case["module"].as_bool().unwrap() {
             assert_eq!(name, "no-module", "{name} is the gate case");
             gated += 1;
             continue;
         }
         replayed += 1;
-
-        let pinned = hex_bytes(text);
-        // The recording is the datagram the send path wrote, so it decodes: a
-        // `ToBytes()` recording with the flag set and the body unencoded would
-        // not, and would prove nothing about the door.
-        let parsed = parse_packet(&pinned).unwrap();
-        assert_eq!(parsed.id, GenericMessage::ID, "{name}: the message");
-        // The pin's own encoder leaves the sequence at zero and writes no acks;
-        // the circuit's counter supplies its own, so those four bytes are the
-        // part not compared below.
-        assert_eq!(parsed.sequence, 0, "{name}: the recording carries none");
-        assert!(parsed.acks.is_empty(), "{name}: the recording carries none");
-
-        let wanted_calls: Vec<Vec<String>> = case["calls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|call| {
-                call.as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|term| term.as_str().unwrap().to_string())
-                    .collect()
-            })
-            .collect();
-        // A case the circuit does not post for has no answer to compare: the
-        // recorded call list is empty, so what the stub would have answered
-        // says nothing about the channel.
-        let stubbed = if wanted_calls.is_empty() {
-            None
-        } else {
-            recorded_notices(case)
-        };
-
-        let posted: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-        let recorder = Arc::clone(&posted);
-        let mut state = State::new(captured_config(), ArrivalConfig::default());
-        state.peer = Some(peer());
-        state
-            .throttle
-            .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
-        let notices = stubbed.clone();
-        state.login_scene = Some(Arc::new(move |_agent, call| {
-            let mut posted = recorder.lock().unwrap_or_else(|poison| poison.into_inner());
-            let SceneCall::RequestOnlineNotification(args) = call else {
-                posted.push(vec!["(a post this row does not answer)".to_string()]);
-                return Ok(SceneReply::Missing).into();
-            };
-            posted.push(args);
-            match notices.clone() {
-                Some(notices) => Ok(SceneReply::PresenceNotifications(notices)).into(),
-                None => Err(SceneRefused).into(),
-            }
-        }));
-        let (tx, mut rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
-        state.generic_requests = Some(GenericRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
-
-        let io = FakeIo::default();
-        handle_packet(&mut state, &io, &expect, &pinned).await;
-        // The bridge runs on a spawned task and the serve loop is not here, so
-        // the post and the answer are both read off what that task left. The
-        // task posts before it sends, so a full post list means the channel is
-        // already settled; yielding is what lets it run at all, and the bound
-        // ends the wait either way.
-        let mut answer = None;
-        for _ in 0..256 {
-            let queued = posted
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .len();
-            if queued >= wanted_calls.len() {
-                if let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
-                    answer = Some(notices);
-                }
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let queued = posted.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert_eq!(*queued, wanted_calls, "{name}: what the circuit posted");
-        drop(queued);
-        match (&stubbed, &answer) {
-            (Some(_), None) => panic!("{name}: the region answered and nothing came back"),
-            (None, Some(_)) => panic!("{name}: an answer came back the pin threw on"),
-            _ => {}
-        }
-
-        if let Some(notices) = answer {
-            state.apply_generic_answer(notices).unwrap();
-        }
-        state.advance_throttle(Duration::from_secs(600));
-        release_throttled(&mut state, &io).await;
-
-        let sent = io.sent.lock().unwrap();
-        let notifications: Vec<(&'static str, &Vec<u8>)> = sent
-            .iter()
-            .filter_map(|bytes| match parse_packet(bytes).unwrap().id {
-                id if id == OnlineNotification::ID => Some(("OnlineNotification", bytes)),
-                id if id == OfflineNotification::ID => Some(("OfflineNotification", bytes)),
-                _ => None,
-            })
-            .collect();
-        let wanted = case["sent"].as_array().unwrap();
-        assert_eq!(
-            notifications.len(),
-            wanted.len(),
-            "{name}: {} notification for {} recorded",
-            notifications.len(),
-            wanted.len()
-        );
-        for ((name, raw), row) in notifications.iter().zip(wanted) {
-            let recorded = hex_bytes(row["bytes"].as_str().unwrap());
-            assert_eq!(*name, row["name"].as_str().unwrap(), "{name}: the message");
-            // The flags and everything after the sequence, on the same
-            // exception the pinned-datagram tests above make.
-            assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
-            assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
-        }
+        replay_recorded_datagram(&expect, name, case).await;
     }
     assert_eq!(replayed, 17, "cases ran with the pin's module loaded");
     assert_eq!(gated, 1, "case ran without it");
+
+    // The ladder's fourteen rows are fourteen more datagrams of the same shape,
+    // each carrying one parameter spelling instead of a whole scenario. The eight
+    // whose text the constructor will not read are the ones worth here: the
+    // circuit posts the text anyway, because the pin's handler does, and what
+    // comes back off the outbox is nothing, which is what the pin sent.
+    let rows = cases
+        .iter()
+        .find(|case| case["case"].as_str() == Some("uuid-ladder"))
+        .expect("the recording carries the ladder")["rows"]
+        .as_array()
+        .expect("the ladder's rows");
+    for row in rows {
+        let name = format!("uuid-ladder/{}", row["row"].as_str().expect("the row name"));
+        replayed += 1;
+        replay_recorded_datagram(&expect, &name, row).await;
+    }
+    assert_eq!(rows.len(), 14, "the recording carries fourteen ladder rows");
+    assert_eq!(
+        replayed, 31,
+        "datagrams ran end to end: the seventeen cases and the ladder's rows"
+    );
 }

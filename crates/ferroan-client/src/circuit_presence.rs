@@ -17,7 +17,7 @@
 //! chain and the serve loop's select arm are the whole of its edit there. Every
 //! item is `pub(super)`. The bound is `client.generic-requests`
 //! ([`MAX_GENERIC_REQUESTS`],
-//! [docs/limits/client.generic-requests.md](../../../../docs/limits/client.generic-requests.md)).
+//! [docs/limits/client.generic-requests.md](../../../docs/limits/client.generic-requests.md)).
 //!
 //! The parameter list of one message needs no bound of its own. It arrives inside
 //! a datagram, and the inbound path refuses a datagram past `MAX_DATAGRAM` with
@@ -63,7 +63,7 @@ impl State {
     /// parameters' raw bytes are on the pin's path and dropped there, and this
     /// port carries the text alone; a method that had to see a field the text
     /// rule mangles would have to read the packet again.
-    /// [docs/tranquillity-bugs/tb464](../../../../docs/tranquillity-bugs/tb464-onbinarygenericmessage-is-invoked-with-no-subscriber.md)
+    /// [docs/tranquillity-bugs/tb464](../../../docs/tranquillity-bugs/tb464-onbinarygenericmessage-is-invoked-with-no-subscriber.md)
     /// files it.
     ///
     /// Two of the pin's three ways to do nothing are this match's `_` arm. An
@@ -206,11 +206,13 @@ impl State {
         if online.is_empty() {
             return Ok(());
         }
-        let mut message = OnlineNotification::default();
-        message.agent_block = online
-            .into_iter()
-            .map(|agent_id| online_notification::AgentBlock { agent_id })
-            .collect();
+        let message = OnlineNotification {
+            agent_block: online
+                .into_iter()
+                .map(|agent_id| online_notification::AgentBlock { agent_id })
+                .collect(),
+            ..Default::default()
+        };
         self.enqueue_agent_notification(&message)
     }
 
@@ -220,11 +222,13 @@ impl State {
         if offline.is_empty() {
             return Ok(());
         }
-        let mut message = OfflineNotification::default();
-        message.agent_block = offline
-            .into_iter()
-            .map(|agent_id| offline_notification::AgentBlock { agent_id })
-            .collect();
+        let message = OfflineNotification {
+            agent_block: offline
+                .into_iter()
+                .map(|agent_id| offline_notification::AgentBlock { agent_id })
+                .collect(),
+            ..Default::default()
+        };
         self.enqueue_agent_notification(&message)
     }
 
