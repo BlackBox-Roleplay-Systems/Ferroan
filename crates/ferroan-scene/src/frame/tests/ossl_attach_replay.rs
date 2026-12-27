@@ -1940,3 +1940,73 @@ fn ossl_attach_force_detach_takes_a_wear_with_no_item_out_of_the_scene() {
         "the detach-present drive posted an inventory save and the pin's 930-932 temp branch writes none"
     );
 }
+
+/// `osGetNumberOfAttachments` over an avatar whose text is not a UUID: the
+/// handler's parse refusal, 14013's second test. No recorded section reaches it
+/// — both count sections run one fixture whose three keys are all UUIDs — so
+/// this is the only drive of that refusal, and the pin's body is the witness on
+/// its own side: `!UUID.TryParse(avatar, out UUID id)` returns the empty list
+/// (`LSLSystemAPI.cs` 14011-14013), which is the answer below.
+///
+/// The refusal is not the rig's: the same run asks the wearer's own count over
+/// the chest wear this drive seats, and expects the pin's pair, so a handler
+/// that answered the empty list for every avatar reddens here and one that
+/// answered pairs for every avatar reddens on the first say. A malformed avatar
+/// and one the region does not hold answer alike and cannot be told apart on
+/// either side, which is why the recording carries neither as a separate fact.
+#[test]
+fn ossl_attach_count_refuses_an_avatar_that_is_not_a_uuid() {
+    let (recording, _seen) = oa_recording();
+    let chest = recording.chest;
+    let body = format!(
+        "        list bad = osGetNumberOfAttachments(\"nope\", [{chest}]);\n        \
+         list worn = osGetNumberOfAttachments(\"{wearer}\", [{chest}]);\n        \
+         llSay(0, \"bad n \" + (string)llGetListLength(bad));\n        \
+         llSay(0, \"worn n \" + (string)llGetListLength(worn));\n        \
+         llSay(0, \"worn p \" + (string)llList2Integer(worn, 0) + \" c \" \
+               + (string)llList2Integer(worn, 1));\n        \
+         llSay(0, \"done\");",
+        wearer = recording.wearer,
+    );
+    let local = oa_local_drive(
+        &recording,
+        "count-bad-avatar",
+        OA_LOCAL_INDEX + 5,
+        "osGetNumberOfAttachments",
+        0,
+        Uuid::nil(),
+        &oa_local_script("osGetNumberOfAttachments over a malformed avatar", &body),
+    );
+    assert!(
+        local.run.started,
+        "the count-bad-avatar drive's run was refused and its grant did not hold"
+    );
+    assert!(
+        local.run.kill.is_none(),
+        "the count-bad-avatar drive was killed and the pin's body answers the empty list: {:?}",
+        local.run.kill
+    );
+    let said: Vec<String> = local
+        .run
+        .says
+        .iter()
+        .map(|(channel, text)| {
+            assert_eq!(
+                *channel, 0,
+                "the count-bad-avatar drive said on channel {channel} and not on the public one"
+            );
+            String::from_utf8_lossy(text).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            "bad n 0".to_owned(),
+            "worn n 2".to_owned(),
+            format!("worn p {chest} c 1"),
+            "done".to_owned(),
+        ],
+        "the count-bad-avatar drive said {said:?} and the pin answers the empty list for a \
+         key it cannot parse and the pair for one it can"
+    );
+}

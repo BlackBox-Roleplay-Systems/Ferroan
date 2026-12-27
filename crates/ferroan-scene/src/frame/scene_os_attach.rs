@@ -331,11 +331,14 @@ impl Scene {
 
     /// `osGetNumberOfAttachments` (`LSLSystemAPI.cs` 14009-14023): the gate,
     /// then the strided pair answer — the point asked for and its count — over
-    /// the points the script named. Four cases the recording tells apart and
-    /// the body keeps apart: an empty point list, an avatar that is not a UUID
-    /// and an avatar that is not on the region each answer the empty list
-    /// (14013-14015), and none of the three is a wearer with nothing at the
-    /// point asked, which answers one pair of zeros. A point at or below zero
+    /// the points the script named. Four cases the body keeps apart: an empty
+    /// point list, an avatar that is not a UUID and an avatar that is not on
+    /// the region each answer the empty list (14013-14015), and none of the
+    /// three is a wearer with nothing at the point asked, which answers one
+    /// pair of zeros. The recording carries three of them: the one count
+    /// fixture names three keys and all three are UUIDs, so the parse refusal's
+    /// leg has no section and the drive beside it in
+    /// `tests/ossl_attach_replay.rs` is its witness. A point at or below zero
     /// is appended and answers 0 (14020), so the negative point stays negative
     /// in the answer rather than becoming the guard, and a point named twice is
     /// answered twice.
