@@ -96,7 +96,18 @@ pub fn say(agent: Agent, text: &str) -> ChatFromViewer {
     message
 }
 
-pub fn box_at(agent: Agent, position: Vec3, scale: Vec3) -> ObjectAdd {
+/// One prim, at `position`, of `scale` metres and turned by `rotation`.
+///
+/// Both regions take the scale and the rotation off this packet and keep them,
+/// which is what makes them the only two claims a rezzed piece can make about
+/// its own shape. Pin10 `LLClientView.cs` `HandleObjectAdd` (9658) passes
+/// `datablk.Rotation` to `Scene.AddNewPrim` (2691), whose
+/// `GetShapeFromAddPacket` (13021) takes `Scale = addPacket.ObjectData.Scale`
+/// verbatim; the group it builds gets `rot` as the root part's `RotationOffset`
+/// (`SceneObjectGroup.cs` 2259, `SceneObjectPart.cs` 495), and that is the field
+/// the object-data block writes back out (`LLClientView.cs` 7729, 60 bytes with
+/// the rotation at offset 36 as three floats and a rebuilt W).
+pub fn prim_at(agent: Agent, position: Vec3, scale: Vec3, rotation: Quat) -> ObjectAdd {
     let mut message = ObjectAdd::default();
     message.agent_data.agent_id = agent.agent_id;
     message.agent_data.session_id = agent.session_id;
@@ -113,8 +124,14 @@ pub fn box_at(agent: Agent, position: Vec3, scale: Vec3) -> ObjectAdd {
     message.object_data.ray_start = position;
     message.object_data.ray_end = position;
     message.object_data.scale = scale;
-    message.object_data.rotation = Quat::IDENTITY;
+    message.object_data.rotation = rotation;
     message
+}
+
+/// `ObjectAdd` for an unrotated prim. [`prim_at`] is the same message with the
+/// rotation a pitched piece carries.
+pub fn box_at(agent: Agent, position: Vec3, scale: Vec3) -> ObjectAdd {
+    prim_at(agent, position, scale, Quat::IDENTITY)
 }
 
 /// `ObjectAdd` with a real ray. [`box_at`] is the coincident placement.

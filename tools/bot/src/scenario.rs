@@ -1564,7 +1564,8 @@ async fn build_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
         object.pcode == world::PCODE_PRIM
             && near_vec(object.scale, [scale.x, scale.y, scale.z], 0.15)
     })
-    .await?;
+    .await
+    .map_err(|failure| failure.message)?;
     let renamed = "Ferroan Harness Prim";
     let name = world::rename(owner_agent, seen.local_id, renamed);
     owner
@@ -1589,7 +1590,8 @@ async fn build_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
             && near_vec(object.position, [moved.x, moved.y, moved.z], 1.0)
             && near_vec(object.scale, [scaled.x, scaled.y, scaled.z], 0.15)
     })
-    .await?;
+    .await
+    .map_err(|failure| failure.message)?;
     let delete = world::delete_object(owner_agent, updated.local_id);
     owner
         .send(&delete, true)
@@ -2470,23 +2472,62 @@ fn logout_requests(path: &Path, name: &str) -> Result<usize, String> {
     Ok(text.matches(&needle).count())
 }
 
+/// Why a two-circuit object wait did not agree, and the evidence it kept.
+///
+/// A prim one circuit saw and the other did not is still a prim the region
+/// made, and its local id is the only handle on it. Returning only the message
+/// threw that id away, so a run whose confirmation timed out could not delete
+/// what it had created and left the piece standing in the region. The failure
+/// travels with the one piece that is uniquely identified, and the caller both
+/// fails the confirmation and cleans up with it.
+#[derive(Debug)]
+pub(crate) struct ObjectWait {
+    /// What went wrong, in the words the run reports.
+    pub message: String,
+    /// The object one circuit matched and the two did not agree on, when the
+    /// wait saw exactly one distinct prim. `None` when neither circuit matched
+    /// or when it matched more than one, because then no single id is the one
+    /// the caller meant and deleting either would be a guess.
+    pub partial: Option<SeenObject>,
+}
+
+impl ObjectWait {
+    fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            partial: None,
+        }
+    }
+}
+
 async fn wait_object<F>(
     owner: &mut Session,
     other: &mut Session,
     mut pred: F,
-) -> Result<SeenObject, String>
+) -> Result<SeenObject, ObjectWait>
 where
     F: FnMut(SeenObject) -> bool,
 {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut from_owner = None;
     let mut from_other = None;
+    // Every distinct prim either circuit matched, so a timeout can tell "the
+    // region made one prim and one circuit missed it" from "the predicate
+    // matches several prims and none of them is the one to delete".
+    let mut distinct = std::collections::BTreeSet::new();
     while std::time::Instant::now() < deadline {
-        owner.drive(STEP).await.map_err(|error| error.to_string())?;
-        other.drive(STEP).await.map_err(|error| error.to_string())?;
+        owner
+            .drive(STEP)
+            .await
+            .map_err(|error| ObjectWait::plain(error.to_string()))?;
+        other
+            .drive(STEP)
+            .await
+            .map_err(|error| ObjectWait::plain(error.to_string()))?;
         while let Some(packet) = owner.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
+                    distinct.insert(object.full_id);
                     from_owner = Some(object);
                 }
             }
@@ -2494,6 +2535,7 @@ where
         while let Some(packet) = other.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
+                    distinct.insert(object.full_id);
                     from_other = Some(object);
                 }
             }
@@ -2506,7 +2548,40 @@ where
             return Ok(left);
         }
     }
-    Err("the two bots did not see the same object update".to_string())
+    let partial = partial_match(&distinct, from_owner, from_other);
+    let seen = match (from_owner, from_other) {
+        (Some(left), Some(right)) => format!(
+            "the two bots did not see the same object update: {} at {:?} against {} at {:?}",
+            left.full_id, left.position, right.full_id, right.position
+        ),
+        (Some(_), None) => "the owner saw the object and the other bot did not".to_string(),
+        (None, Some(_)) => "the other bot saw the object and the owner did not".to_string(),
+        (None, None) => "the two bots did not see the same object update".to_string(),
+    };
+    Err(ObjectWait {
+        message: seen,
+        partial,
+    })
+}
+
+/// The piece to delete when a two-circuit object wait timed out.
+///
+/// `None` unless exactly one distinct prim matched, because then no single id is
+/// the one the caller meant and deleting either would be a guess. A prim one
+/// circuit saw and the other did not is still a prim the region made, and its
+/// local id is the only handle on it, so dropping it - which is what this wait
+/// used to do - leaves a timed-out piece standing in the region after a run that
+/// failed and was required to delete it.
+fn partial_match(
+    distinct: &std::collections::BTreeSet<Uuid>,
+    from_owner: Option<SeenObject>,
+    from_other: Option<SeenObject>,
+) -> Option<SeenObject> {
+    if distinct.len() == 1 {
+        from_owner.or(from_other)
+    } else {
+        None
+    }
 }
 
 async fn wait_name(
@@ -3223,5 +3298,48 @@ mod tests {
             "a refused reply must not be recorded"
         );
         server.abort();
+    }
+
+    /// A timed-out wait keeps the one prim it can name and drops the guess. The
+    /// cleanup deletes what it is handed, so a partial that was dropped left the
+    /// piece standing after a run that had to delete it, and a partial that was
+    /// guessed would have deleted a prim nobody confirmed.
+    #[test]
+    fn a_timed_out_wait_keeps_one_known_prim_and_drops_a_guess() {
+        let prim = |local_id: u32| SeenObject {
+            local_id,
+            full_id: Uuid::from_u128(u128::from(local_id)),
+            position: [0.0; 3],
+            scale: [0.0; 3],
+            pcode: world::PCODE_PRIM,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let one = std::collections::BTreeSet::from([Uuid::from_u128(7)]);
+        // The owner saw it and the watcher did not. The confirmation still fails,
+        // and the id is the piece to delete.
+        for seen in [Some(prim(727)), None] {
+            let other = if seen.is_some() {
+                None
+            } else {
+                Some(prim(727))
+            };
+            assert_eq!(
+                partial_match(&one, seen, other).map(|found| found.local_id),
+                Some(727),
+                "one circuit saw the prim and the other did not"
+            );
+        }
+        // Neither circuit matched: there is nothing to delete.
+        assert_eq!(
+            partial_match(&std::collections::BTreeSet::new(), None, None),
+            None
+        );
+        // Two distinct prims matched, so no single id is the one the caller meant.
+        let two = std::collections::BTreeSet::from([Uuid::from_u128(7), Uuid::from_u128(8)]);
+        assert_eq!(
+            partial_match(&two, Some(prim(727)), Some(prim(728))),
+            None,
+            "a guess is not a partial match"
+        );
     }
 }
