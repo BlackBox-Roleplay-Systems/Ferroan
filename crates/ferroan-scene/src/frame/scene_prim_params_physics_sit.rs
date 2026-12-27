@@ -692,15 +692,9 @@ impl Scene {
         local_id: u32,
         values: &[ListValue],
     ) -> Option<String> {
-        let Some(name) = values.first().and_then(rule_text) else {
-            return None;
-        };
-        let Some(volume) = values.get(1).and_then(prim_float) else {
-            return None;
-        };
-        let Some(part) = self.objects.script_part(local_id) else {
-            return None;
-        };
+        let name = values.first().and_then(rule_text)?;
+        let volume = values.get(1).and_then(prim_float)?;
+        let part = self.objects.script_part(local_id)?;
         let Some(sound) = collision_sound_id(&part, &name) else {
             return Some(format!("Could not find sound '{name}'"));
         };

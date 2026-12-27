@@ -30285,6 +30285,7 @@ impl Scene {
     /// `thrown` collects the exception text of the one rule whose conversions
     /// the pin's own case did not catch — PRIM_TYPE (Q502's review round) — and
     /// the walk ends there, so the caller answers the kill instead of a walk.
+    #[allow(clippy::too_many_arguments)]
     fn prim_param_write(
         &self,
         host: Option<&ObjectPart>,
