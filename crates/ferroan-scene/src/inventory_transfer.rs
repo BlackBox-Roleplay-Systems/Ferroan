@@ -1024,10 +1024,11 @@ pub fn off_region_message(
 }
 
 /// `Util.osUTF8Getbytes` destination for the sender name, terminator
-/// included (`LLClientView.cs` 1206).
-const NAME_MAX: usize = 255;
+/// included (`LLClientView.cs` 1206). The instant-message door (Q847) cuts the
+/// same field of the same packet through [`text_field_with_route`].
+pub(crate) const NAME_MAX: usize = 255;
 /// The same for the message, at 1024 (1211).
-const MESSAGE_MAX: usize = 1024;
+pub(crate) const MESSAGE_MAX: usize = 1024;
 
 /// `Util.osUTF8Getbytes(text, dst, max, true)`: the text cut to `max - 1` bytes
 /// of UTF-8, a character that does not fit ending the cut, and one NUL appended
@@ -1051,6 +1052,20 @@ const MESSAGE_MAX: usize = 1024;
 /// hold and Rust's cannot, is skipped by the encoder's own pair handling; the
 /// inventory client's text is already valid UTF-8 by the time it reaches here.
 fn text_field(text: &str, max: usize, limit: &'static str) -> Vec<u8> {
+    text_field_with_route(text, max, limit, "give")
+}
+
+/// [`text_field`] with the reporting route left to the caller. The give's own
+/// four call sites are the two above and the two at 1378-1379; the
+/// instant-message door (Q847) cuts the name and the message of an outgoing
+/// viewer packet through the same conversion, under the same two limit ids and
+/// on a route of its own, so the readout names the caller and not the packet.
+pub(crate) fn text_field_with_route(
+    text: &str,
+    max: usize,
+    limit: &'static str,
+    route: &'static str,
+) -> Vec<u8> {
     if text.is_empty() || max == 0 {
         return Vec::new();
     }
@@ -1073,7 +1088,7 @@ fn text_field(text: &str, max: usize, limit: &'static str) -> Vec<u8> {
             configured: max as u64,
             observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: Action::Truncate,
-            route: "give",
+            route,
             agent_id: None,
         });
     }
