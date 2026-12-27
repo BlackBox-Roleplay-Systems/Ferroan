@@ -45,7 +45,7 @@
 //!   purpose. The pin zerocodes `ImprovedTerseObjectUpdate` (15) against its
 //!   own template (`LLClientView.cs` 4968–4973, "zero code is not as spec")
 //!   and `RemoveInventoryItem` (270) (`LLClientView.cs` 2920), where Ferroan
-//!   takes the bit from the template (`docs/PROTOCOL.md` 117). Those two are
+//!   takes the bit from the template (`docs/PROTOCOL.md`). Those two are
 //!   the only packets this document publishes where the servers differ, and
 //!   the difference is framing rather than content. The **reliable** bit is
 //!   published, because a packet the pin sends reliably and Ferroan sends
@@ -74,8 +74,8 @@
 //!   without a block goes with them.
 //!
 //! A decoded `omitted_trailing_blocks` is neither published nor masked: the
-//! generated encoder reads it only to drop the trailing count byte of an *empty*
-//! block list (`crates/ferroan-protocol/build.rs` 804–829), and a packet left
+//! generated `encode_body` reads it only to drop the trailing count byte of an
+//! *empty* block list (`crates/ferroan-protocol/build.rs`), and a packet left
 //! without a block goes before it reaches that.
 //!
 //! Everything else is compared byte for byte. Every datagram is re-encoded from
@@ -120,8 +120,9 @@
 //! decodes and a run that produced one is not a run this comparison read. That
 //! is a guard on the run and not a description of a setting: the pin defaults
 //! `SupportViewerObjectsCache` to true (`LLUDPServer.cs` 361, read from
-//! `[ClientStack.LindenUDP]` at 424), and `xtask/src/grid.rs` 370-383 writes a
-//! key only for a stored scene or a prim capture, which `attach` is neither —
+//! `[ClientStack.LindenUDP]` at 424), and `region_server_ini` in
+//! `xtask/src/grid.rs` writes a key only for a stored scene or a prim capture,
+//! which `attach` is neither —
 //! its home store is `Standard` — so the run carries the pin's default. None of
 //! the nine windows measured produced one.
 //!
@@ -168,7 +169,7 @@ const PCODE_AVATAR: u8 = 47;
 /// disagree about it by design — see the module doc.
 const PUBLISHED: u8 = PacketFlags::RELIABLE;
 /// Where a terse block's local id sits: the first four bytes, little endian
-/// (`crates/ferroan-scene/src/terse.rs` 377 for an avatar and 441 for a prim).
+/// (`crates/ferroan-scene/src/terse.rs`'s `avatar_block` and `prim_block`).
 const LOCAL_AT: usize = 4;
 /// The packet the scenario sends to put its objects away. The first one behind
 /// the module's six closes the window: what follows is cleanup, not the module.
@@ -927,7 +928,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 // `AttachmentPoint.LeftHand`, where the scenario wears the first
-                // copy (`tools/bot/src/scenario/attach.rs` 68).
+                // copy (`tools/bot/src/scenario/attach.rs`'s `LEFT_HAND`).
                 point: 5,
                 lose: false,
                 permission: false,

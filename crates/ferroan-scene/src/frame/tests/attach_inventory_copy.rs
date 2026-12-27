@@ -32,11 +32,11 @@ use crate::frame::scene_detach::AttachmentRecord;
 const COPY_TAIL: u128 = 0x1111_1111_2222_4333_8444_5555_5555_5561;
 
 /// Q571c's box under `from_item`, carrying the three masks `rez::build` gives a
-/// rezzed part (`crates/ferroan-scene/src/rez.rs` 323–325). The fixture beside
-/// it leaves every mask at zero, which no rezzed object carries, and 1198's copy
-/// runs Ferroan's `DeRezObjects` admission rather than the pin's ungated
-/// `CopyToInventory`: `can_take`'s `TakeCopy` arm reads `EffectiveOwnerPerms`
-/// and needs `PERM_COPY` (`object_permissions.rs` 262 over 367–369). A blank
+/// rezzed part. The fixture beside it leaves every mask at zero, which no
+/// rezzed object carries, and 1198's copy runs Ferroan's `DeRezObjects`
+/// admission rather than the pin's ungated `CopyToInventory`: `can_take`'s
+/// `TakeCopy` arm reads `EffectiveOwnerPerms` and needs `PERM_COPY` in
+/// `object_permissions.rs`. A blank
 /// part would therefore refuse the copy and witness the refusal, which is the
 /// case at the foot of this file, and not the row.
 fn copy_group(from_item: Uuid) -> crate::ObjectGroup {

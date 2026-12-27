@@ -1162,9 +1162,9 @@ impl Scene {
     /// inventory) needs no copy, and 751's read stands on its own exactly as the
     /// pin's does. The copy's destination stays the packet's own zero: 1198–1202
     /// asks for the Object folder and the take worker overrides a take-copy's
-    /// destination with the Objects folder itself
-    /// (`crates/ferroan-scene/src/take.rs` 228–233), so the nil here is not a
-    /// folder the region resolves.
+    /// destination with `FolderSpec::Objects`
+    /// (`crates/ferroan-scene/src/take.rs`), so the nil here is not a folder
+    /// the region resolves.
     ///
     /// What the frame cannot reproduce is a refusal. The pin's copy has no
     /// failure its caller can test — 1202 indexes `[0]` of what `CopyToInventory`

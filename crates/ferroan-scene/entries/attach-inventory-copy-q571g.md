@@ -37,7 +37,7 @@ Two divergences are recorded and not closed. The pin's copy is **ungated**:
 nothing, and `CopyToInventory` itself bundles by owner and copies
 (`InventoryAccessModule.cs` 442–482). Ferroan routes the same copy through
 `DeRezObjects` and its `can_take`, whose `TakeCopy` arm needs `PERM_COPY` in the
-group's effective owner masks (`src/object_permissions.rs` 262 over 367–369), so a
+group's effective owner masks (`src/object_permissions.rs`), so a
 group whose owner masks lack copy is refused here with a take-copy alert and
 copied there. And the frame cannot reproduce a refusal: the pin's 1202 indexes
 `[0]` of what the copy returned and has no failure its caller can test, while a
