@@ -27701,7 +27701,9 @@ impl Scene {
         // Ferroan's frame thread consults neither, so the pair comes off the
         // owner's presence — the source `llDialog`'s owner block reads — and
         // an owner the region holds no name for sends nothing, the pin's false
-        // branch with its 1 s at 1787 still due.
+        // branch with its 1 s at 1787 still due. `docs/decisions/`'s
+        // D-Q368-the-text-box-owner-name-comes-off-the-presence registers that
+        // divergence and why neither source is reachable from this thread.
         let owner_id = part.owner_id;
         let Some(owner_name) = self
             .presences
