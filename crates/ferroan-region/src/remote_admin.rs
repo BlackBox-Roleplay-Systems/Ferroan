@@ -1573,16 +1573,19 @@ impl RemoteAdmin {
             // back whatever door it reaches. [`Refusal`] is not in this reply:
             // 334–335 answer the same three members either way.
             let cancelled = crate::region_lifecycle::cancel(kind);
-            // Q726: the viewer's restart ladder is a separate object from the
-            // schedule above, but the pin's `AbortRestart` (`RestartModule.cs`
-            // 285–298) stops the one `m_CountdownTimer` whatever armed it, so an
-            // operator cancel stands a viewer-scheduled countdown down too. 333's
-            // text is the notification 291–292 sends to every root client inside
-            // that same timer guard, so it is carried here and not left to the
-            // module; a cancel that finds no ladder armed stops nothing and
-            // tells nobody, as the pin's abort of a timer that is not standing
-            // is.
-            crate::estate_restart::abort(crate::estate_restart::ABORT_MESSAGE);
+            // Q726: the pin's `AbortRestart` (`RestartModule.cs` 285–298) stops
+            // the one `m_CountdownTimer` (46) whatever armed it — 333's call
+            // reaches the same module 386 scheduled through and
+            // `EstateManagementModule.cs` 783 arms for the viewer — so an
+            // operator cancel stands a viewer-scheduled countdown down too, and
+            // 333's text is the notification 291–292 sends to every root client
+            // inside that same timer guard. Ferroan holds that timer as two
+            // objects, the ladder above and the one-shot cancelled here, so the
+            // guard reads both: the ladder answers for its own half and
+            // `cancelled` carries this one. A cancel that found neither standing
+            // stops nothing and tells nobody, as the pin's abort of a timer that
+            // is not standing is.
+            crate::estate_restart::abort(crate::estate_restart::ABORT_MESSAGE, cancelled);
             tracing::info!(
                 target: "ferroan::remote-admin",
                 cancelled,
@@ -8155,6 +8158,109 @@ mod p575c_rules {
         assert!(
             quiet.is_empty(),
             "a cancel with no timer standing told a root: {quiet:?}"
+        );
+
+        forget();
+        stopped(worker).await;
+    }
+
+    /// 331–333's cancel over a countdown the *admin* armed, which is the case
+    /// this row's independent review found silent. The pin's one `m_CountdownTimer`
+    /// (46) is armed by both doors — `RemoteAdminPlugin.cs` 386 asks the same
+    /// `IRestartModule` `EstateManagementModule.cs` 783 asks for the viewer — so
+    /// 287's guard finds a timer standing after an admin schedule and 291–292
+    /// sends 333's text to every root through `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189–195). Ferroan's admin half is
+    /// [`crate::region_lifecycle`]'s one-shot and not a rung of this crate's
+    /// ladder, so the guard reads both halves and the flag the cancel arm
+    /// carries is the one this round exercises, the ladder standing idle.
+    ///
+    /// Both the schedule and the cancel go through the real listener and the
+    /// witness is the packet on the seated root's own feed: the reply carries
+    /// 334–335's three members whether or not anything was notified, so a cancel
+    /// that told nobody would leave every assertion read off it green. The
+    /// socket half of the same text is
+    /// `an_operator_cancel_of_a_standing_countdown_reaches_every_root` in this
+    /// crate's binary rounds, and the ladder's own half the round above.
+    #[tokio::test]
+    async fn the_cancel_of_an_admin_scheduled_restart_tells_every_root() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(Arc::clone(&frame))));
+        // The ladder worker `startup.rs` installs for the life of the region:
+        // the cancel's abort is a command into its queue, and with no worker
+        // standing the command is dropped and the round would read a silence
+        // that is the queue's and not the guard's. The ladder itself stays
+        // idle, which is what makes the admin half the guard's whole weight.
+        crate::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // 386's schedule through the admin door, and the slot's own readout as
+        // the witness that a countdown stands for the cancel below to find.
+        let scheduled = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "120")),
+            ),
+        )
+        .await;
+        assert!(
+            scheduled.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{scheduled}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::Restart),
+            "the admin schedule armed no countdown, so the cancel below proves \
+             nothing: {scheduled}"
+        );
+
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+        assert_eq!(pending(), None, "the cancel left the restart standing");
+
+        let alerts = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        let texts: Vec<String> = alerts
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![crate::estate_restart::ABORT_MESSAGE.to_owned()],
+            "333's text did not reach the seated root, so the cancel of an \
+             admin-scheduled restart notified nobody: {answer}"
+        );
+
+        // 287's guard on the second cancel: neither half stands, so neither
+        // tells, as the round above reads on a viewer countdown.
+        let again = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            again.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{again}"
+        );
+        let quiet = waited_for(&feed, Duration::from_secs(2), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        assert!(
+            quiet.is_empty(),
+            "a second cancel with no timer standing told a root: {quiet:?}"
         );
 
         forget();

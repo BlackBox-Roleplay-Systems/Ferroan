@@ -5415,11 +5415,16 @@ mod tests {
     /// timer, so the same call covers a viewer schedule and an admin schedule.
     ///
     /// The call is the one `crates/ferroan-region/src/remote_admin.rs`'s cancel
-    /// arm makes, and this row reads its notification off two real viewer
-    /// sockets: the text behind the "/" the feed builder prepends and the
-    /// terminator `StringToBytes256` appends, the pin's own newline inside it,
-    /// and the receiving viewer's own id. The countdown's arming is witnessed by
-    /// the notice the rung posted first, so 287's guard has a timer to find.
+    /// arm makes, with the admin half's flag `false`: this row arms the countdown
+    /// through the viewer's own door, so the ladder is the half standing. The
+    /// admin half's cancel is read off a seated root's feed in that module's
+    /// round `the_cancel_of_an_admin_scheduled_restart_tells_every_root`.
+    ///
+    /// This row reads its notification off two real viewer sockets: the text
+    /// behind the "/" the feed builder prepends and the terminator
+    /// `StringToBytes256` appends, the pin's own newline inside it, and the
+    /// receiving viewer's own id. The countdown's arming is witnessed by the
+    /// notice the rung posted first, so 287's guard has a timer to find.
     ///
     /// The other half of 287's guard — a cancel with nothing standing tells
     /// nobody — is read on a feed instead, in that module's own round
@@ -5471,7 +5476,7 @@ mod tests {
         let notice = recv_alert_message(&owner_socket).await;
         assert_restart_notice(&notice, "Q726 Restart Region", 120);
 
-        ferroan_region::estate_restart::abort(ferroan_region::estate_restart::ABORT_MESSAGE);
+        ferroan_region::estate_restart::abort(ferroan_region::estate_restart::ABORT_MESSAGE, false);
 
         let expected = b"/Region restart has been aborted\n\0".to_vec();
         for (expect, socket) in [(owner, &owner_socket), (other, &other_socket)] {

@@ -32,7 +32,11 @@
 //     352–380)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (`HandleEstateRestartSimRequest` 758–785, the `AllowRegionRestartFromClient`
-//     gate 760–764, the `-1` delay and its `m_delayCount > 3` cap 769–777)
+//     gate 760–764, the `-1` delay and its `m_delayCount > 3` cap 769–777, and
+//     the 783 schedule that arms the same module the admin door's does)
+//   Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs
+//     (`XmlRpcRestartMethod`'s cancel 331–337, whose 333 hands `AbortRestart`
+//     the text 291–292 notifies with, and its 386 schedule)
 //   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
 //     (`SendNotificationToUsersInRegion` 189–195, the delay's notification)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`RestartNow` 1498–1515,
@@ -132,9 +136,21 @@ enum Command {
     Schedule(i32),
     /// `DelayRestart(3600)` (260), the `-1` command.
     Delay,
-    /// `AbortRestart(message)` (285), the remote-admin cancel, carrying the
-    /// text 291–292 notifies with.
-    Abort(String),
+    /// `AbortRestart(message)` (285), the remote-admin cancel, carrying the text
+    /// 291–292 notifies with and whether the pin's one countdown timer had its
+    /// other Ferroan half standing.
+    ///
+    /// The pin holds one `m_CountdownTimer` (46) for both doors that arm it — the
+    /// admin's `ScheduleRestart` (`RemoteAdminPlugin.cs` 386) and the viewer's
+    /// (`EstateManagementModule.cs` 783) — so `AbortRestart`'s 287 guard reads
+    /// one object and one object alone. Ferroan splits that timer in two, and the
+    /// flag is the half the caller owns: `region_lifecycle`'s one-shot, stopped
+    /// the moment before this command was queued. Either half standing is the
+    /// pin's timer standing, so either means 291–292 notifies.
+    Abort {
+        message: String,
+        other_standing: bool,
+    },
 }
 
 /// What the worker does for one [`Ladder`] step, after any notification.
@@ -359,11 +375,18 @@ impl Ladder {
     /// `"Region restart has been aborted\n"` — tells every root client, while a
     /// cancel that finds no timer standing, and the console's abort with no text
     /// (312–318), tell nobody.
-    fn abort(&mut self, message: &str) -> Outcome {
+    ///
+    /// `other_standing` is the guard's other half. The pin's one
+    /// `m_CountdownTimer` (46) is two objects here — this ladder's `armed` and
+    /// [`crate::region_lifecycle`]'s one-shot — and 287 reads whichever stands,
+    /// so the caller carries the half it stopped and the notification goes when
+    /// either did. A second cancel finds both down and is silent, as 287's guard
+    /// makes it.
+    fn abort(&mut self, message: &str, other_standing: bool) -> Outcome {
         // 291–292: the notification, inside the timer block and behind the
         // `message != String.Empty` test. The pin has one countdown timer, so
         // this covers a viewer schedule and an admin schedule alike.
-        let notify = if self.armed && !message.is_empty() {
+        let notify = if (self.armed || other_standing) && !message.is_empty() {
             Some(message.to_owned())
         } else {
             None
@@ -533,8 +556,17 @@ pub fn delay() {
 /// `AbortRestart(message)`, the remote-admin cancel's stand-down of a running
 /// countdown, carrying the text 291–292 notifies with and the caller's own
 /// empty-means-silent gate. [`ABORT_MESSAGE`] is the operator's text.
-pub fn abort(message: &str) {
-    send(Command::Abort(message.to_owned()));
+///
+/// `other_standing` is whether the cancel also stopped the pin's countdown
+/// timer's other Ferroan half — `region_lifecycle`'s one-shot, which is what an
+/// admin-scheduled restart stands in. The pin's 287 guard reads one timer for
+/// both doors, so a cancel notifies when either half was standing; see
+/// [`Command::Abort`].
+pub fn abort(message: &str, other_standing: bool) {
+    send(Command::Abort {
+        message: message.to_owned(),
+        other_standing,
+    });
 }
 
 /// What woke the worker: a command, or the deadline a [`Step`] armed.
@@ -586,7 +618,10 @@ async fn run(mut receiver: mpsc::Receiver<Command>, frame: Option<Arc<TerrainFra
                 }
                 outcome
             }
-            Wake::Command(Some(Command::Abort(message))) => ladder.abort(&message),
+            Wake::Command(Some(Command::Abort {
+                message,
+                other_standing,
+            })) => ladder.abort(&message, other_standing),
         };
         deadline = apply(&outcome, &frame, deadline).await;
     }
@@ -908,7 +943,7 @@ mod tests {
         let mut ladder = Ladder::new();
         ladder.schedule(120);
         assert!(ladder.armed);
-        let outcome = ladder.abort(ABORT_MESSAGE);
+        let outcome = ladder.abort(ABORT_MESSAGE, false);
         assert_eq!(
             outcome.notify.as_deref(),
             Some(ABORT_MESSAGE),
@@ -926,13 +961,52 @@ mod tests {
     #[test]
     fn abort_with_nothing_standing_or_no_message_tells_nobody() {
         let mut idle = Ladder::new();
-        assert_eq!(idle.abort(ABORT_MESSAGE).notify, None);
+        assert_eq!(idle.abort(ABORT_MESSAGE, false).notify, None);
 
         let mut standing = Ladder::new();
         standing.schedule(120);
-        let silent = standing.abort("");
+        let silent = standing.abort("", false);
         assert_eq!(silent.notify, None, "291's `message != String.Empty`");
         assert!(!standing.armed, "287–290 still stopped the timer");
+    }
+
+    /// The admin half of 287's guard. The pin's one `m_CountdownTimer` (46) is
+    /// armed by the admin door too — `RemoteAdminPlugin.cs` 386 asks the same
+    /// module the viewer's `EstateManagementModule.cs` 783 asks — so a cancel of
+    /// an admin-scheduled restart finds a timer standing and 291–292 notifies,
+    /// with this ladder idle and the flag carrying the guard's whole weight. A
+    /// second cancel finds both halves down and is silent, which is 287's guard
+    /// on a timer that is no longer standing.
+    ///
+    /// The flag alone cannot be the whole witness: it is carried by the caller
+    /// and read here, so a worker that dropped it on the way would leave this
+    /// row green. The round that reads it off a seated root through the real
+    /// listener is `the_cancel_of_an_admin_scheduled_restart_tells_every_root` in
+    /// `remote_admin.rs`.
+    #[test]
+    fn an_admin_halves_cancel_tells_every_root_once_and_a_second_tells_nobody() {
+        let mut idle = Ladder::new();
+        assert_eq!(
+            idle.abort(ABORT_MESSAGE, true).notify.as_deref(),
+            Some(ABORT_MESSAGE),
+            "an admin-scheduled restart's cancel notified nobody: 287's guard \
+             reads the pin's one timer, and the admin armed it"
+        );
+        assert_eq!(
+            idle.abort(ABORT_MESSAGE, false).notify,
+            None,
+            "a second cancel found no timer standing and told a root"
+        );
+
+        // Both halves standing, as a viewer schedule beside an admin one leaves
+        // them: 291–292 sends one notification, not one per half.
+        let mut both = Ladder::new();
+        both.schedule(120);
+        assert_eq!(
+            both.abort(ABORT_MESSAGE, true).notify.as_deref(),
+            Some(ABORT_MESSAGE)
+        );
+        assert!(!both.armed, "287–290 stopped this ladder's half too");
     }
 
     /// `DoOneNotice`'s dedup (188–197): a delay whose seconds duplicate a rung
