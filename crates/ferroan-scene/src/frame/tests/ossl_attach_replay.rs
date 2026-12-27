@@ -1,0 +1,1497 @@
+//! Q512's replay of `fixtures/script-oracle/ossl-attach.txt` against Ferroan.
+//!
+//! The recording is what the pin's gate and its `AttachmentsModule` did to the
+//! seven `os*` attachment calls this row binds, and this file drives the same
+//! twenty-six sections through Ferroan's own doors and compares what each run
+//! left behind.
+//!
+//! The rig is a raw [`Scene`] rather than a [`TerrainFrame`] for one reason: the
+//! recording's `worn` line is the wearer's attachment count, [`Scene::attachments_count`]
+//! is the only reader of it, and a frame thread's scene is not reachable from
+//! outside the thread. Everything else the rig needs — the gate one section's
+//! own `[OSSL]` keys build, a viewer seat per agent, the attachments module —
+//! is installed the way `ossl_health_replay`'s and Q571d's rigs install it.
+//!
+//! The script runs on a real [`ScriptThread`] under a bridge that answers its
+//! scene calls from this thread, because the two lines that tell a threat-gate
+//! refusal apart from a run that reached its end are the script's own: the kill
+//! shout on `DEBUG_CHANNEL` and the run state it stopped on. A call driven
+//! straight through `Request::ScriptScene` produces neither, and sixteen of the
+//! twenty-six sections are nothing but a refusal.
+//!
+//! The recording's asset key is not read out of it. The set pins each section's
+//! script item and asset ids from the section's own position (`OsslAttach.cs`'s
+//! `OsslId`), so this file computes the same two from the index and compares the
+//! whole kill shout — the one place the asset key is visible, and the reason the
+//! ids are pinned at all.
+//!
+//! Three of the twenty-six are not driven, and [`OA_UNDRIVEN`] names each with
+//! its reason. Two of them, `allow-drop-ground` and `allow-drop-at`, are not
+//! driven because of a divergence and not because of the rig: their script wears
+//! its own object with `osForceAttachToAvatar`, and that wear reaches the pin's
+//! `CopyToInventory(TakeCopy, …)` and leaves `FromItemID` set, while Ferroan's
+//! wear writes no from-item on this path — the Q571c gap named above. The pin's
+//! own temp guard at `AttachmentsModule.cs` 844-846 reads that nil and refuses
+//! the drop, so on Ferroan the object stays worn where the pin rezzes it on the
+//! ground. A test that drove those two would be red against Ferroan's gap, and
+//! `AGENTS.md` section 7 asks for the gap to be named rather than worked around.
+//!
+//! The third, `allow-detach-present`, is not driven because of D6 rather than
+//! any gap: it ends with the pin's module taking the group and its scripts out
+//! of the scene (`group gone`, `script gone`). Ferroan's rez and take jobs run on
+//! the region's workers and answer `Pending`, and a take job carries no reply
+//! channel, so at the end of the run the group is still in the scene and there is
+//! nothing for the removal to be compared against. Driving it would mean
+//! inventing a synchronous take door no other row has.
+//!
+//! The four count sections are driven, and they drove red at first for a defect
+//! in this row's own binding and not in the recording or the rig.
+//! `osGetNumberOfAttachments` filled its list argument at list slot one, so the
+//! block it handed the engine declared two lists where the binding's own
+//! `args=kl` marker declares one, and the generated arm refused that block on
+//! its count check before any bridge was consulted: the region start answered an
+//! engine error, no `llSay` landed and the script never ran. The slot is zero,
+//! as both siblings that read a key and a list — `GetObjectDetails` and
+//! `GetVisualParams` — fill it, and the pin's answer for all four is recorded in
+//! full: a strided pair per entry, the point named twice answered twice, and a
+//! float or an unparseable text each carrying its own pair.
+//!
+//! The group's own inventory item is a deliberate divergence and not a guess.
+//! `osForceAttachToAvatar` and the plain drop wear with `addToInventory: true`
+//! and a nil from-item, which reaches the pin's `CopyToInventory(TakeCopy, …)`
+//! and leaves `FromItemID` and `LastAttachPoint` set to values the copy path
+//! invents. Ferroan does not write either field on this path; Q571c owns the
+//! gap. The recording keeps `last` and `fromitem` because they are what the pin
+//! did, and this replay does not compare them.
+
+use super::*;
+use ferroan_scripting::{RegionNote, SceneBridge, StartRouting};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// The revision the recording was taken at.
+const OA_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// How long one section's drive waits for its script to settle or die.
+const OA_WAIT: Duration = Duration::from_secs(20);
+
+/// The region clock the drive starts at, in milliseconds.
+const OA_BASE_MS: u64 = 5_000;
+
+/// The slack a recorded position may differ by. The pin writes its positions as
+/// decimal text, and a drop's landing is a computed value rather than a literal,
+/// so an exact `f32` equality would be comparing the text's own rounding.
+const OA_POS_TOL: f32 = 1.0e-3;
+
+/// The slack a recorded rotation may differ by. Every rotation the set writes is
+/// a binary fraction, so this is far tighter than any real disagreement.
+const OA_ROT_TOL: f32 = 1.0e-6;
+
+/// The twenty-six sections, in the order `OsslAttach.cs` yields them.
+const OA_SECTIONS: [&str; 26] = [
+    "shipped-force-attach-absent",
+    "shipped-force-attach-worn",
+    "shipped-force-detach-absent",
+    "shipped-force-detach-worn",
+    "shipped-force-drop-absent",
+    "shipped-force-drop-worn",
+    "shipped-force-drop-at-absent",
+    "shipped-force-drop-at-worn",
+    "shipped-drop-absent",
+    "shipped-drop-worn",
+    "shipped-drop-at-absent",
+    "shipped-drop-at-worn",
+    "shipped-count-absent",
+    "shipped-count-worn",
+    "stance-estate-token",
+    "stance-disabled",
+    "allow-attach",
+    "allow-drop-ground",
+    "allow-drop-at",
+    "allow-drop-noperm",
+    "allow-drop-temp",
+    "allow-drop-absent",
+    "allow-detach-absent",
+    "allow-detach-present",
+    "allow-count",
+    "allow-count-worn",
+];
+
+/// How many of those the set yields before the first allowed section: the
+/// fourteen shipped-stance refusals and the two other stances the shipped ini
+/// produces. The two batteries split on it, so a section the set reorders lands
+/// on the side its own stance puts it.
+const OA_GATE_SECTIONS: usize = 16;
+
+/// The recording's keys, the ones this replay compares against what Ferroan's
+/// own run left behind.
+const OA_COMPARED: [&str; 23] = [
+    "pin",
+    "point",
+    "drop-at",
+    "atype",
+    "itype",
+    "perm",
+    "wearer",
+    "other",
+    "missing",
+    "section",
+    "engine",
+    "ossl",
+    "script",
+    "part",
+    "grant",
+    "pre-wear",
+    "said",
+    "worn",
+    "group att",
+    "group avatar",
+    "group pos",
+    "group rot",
+    "state",
+];
+
+/// The recording's keys this replay does not compare, each with its reason.
+const OA_SKIPPED: [(&str, &str); 7] = [
+    (
+        "group last",
+        "the pin's copy path invents `LastAttachPoint` on an `addToInventory` wear with a nil from-item; Ferroan does not write it and Q571c owns that gap",
+    ),
+    (
+        "group fromitem",
+        "the same copy path invents `FromItemID` with a random id, so the recording keeps it by role and Ferroan writes no counterpart",
+    ),
+    (
+        "group gone",
+        "only the one section the pin's module emptied the scene of, which D6's asynchronous take job makes undrivable — see the header",
+    ),
+    (
+        "script gone",
+        "the same section: Ferroan's script is taken out by a worker job that has already answered `Pending` when the run ends",
+    ),
+    (
+        "status",
+        "the pin's run status carries `Found`, `Enabled`, `GeneralEnable`, `LocalDisable` and `queued`, none of which Ferroan's scheduler keeps; its one shared field, the `terminated=` reason, is compared inside the `said` kill shout",
+    ),
+    (
+        "on-run-queue",
+        "Ferroan's scheduler holds no run queue for the session to be on or off",
+    ),
+    (
+        "queue",
+        "the pin's harness tap counts a queue Ferroan does not hold",
+    ),
+];
+
+/// The sections this replay does not drive, each with its reason. The header
+/// carries the long form; this is the list the two drive tests read, so a
+/// section cannot quietly stop being driven.
+const OA_UNDRIVEN: [(&str, &str); 3] = [
+    (
+        "allow-drop-ground",
+        "the script's own attach leaves no from-item on this path, so the pin's temp guard refuses the drop and the object stays worn — the Q571c gap",
+    ),
+    (
+        "allow-drop-at",
+        "the same wear and the same refusal, on the positioned drop",
+    ),
+    (
+        "allow-detach-present",
+        "the pin's module takes the group out of the scene and D6's take job answers Pending with no reply channel",
+    ),
+];
+
+/// Why one section is not driven, or `None` where this replay drives it.
+fn oa_undriven(name: &str) -> Option<&'static str> {
+    OA_UNDRIVEN
+        .iter()
+        .find(|(undriven, _)| *undriven == name)
+        .map(|(_, reason)| *reason)
+}
+
+// ── The recording ────────────────────────────────────────────────────────────
+
+/// The group's own facts, as the pin's `SceneObjectGroup` answered them. The two
+/// keys this replay does not compare are checked where the line is read and not
+/// stored, so a skip here is a decision and not an unread field.
+#[derive(Default)]
+struct OaGroup {
+    att: i32,
+    avatar: Uuid,
+    pos: [f32; 3],
+    rot: [f32; 4],
+}
+
+/// One recorded section.
+#[derive(Default)]
+struct OaSection {
+    name: String,
+    engine: String,
+    /// The section's `[OSSL]` keys as `Name Value`, in the order the rig set
+    /// them. Empty is the shipped stance, which the recording writes as
+    /// `ossl (shipped)`.
+    ossl: Vec<String>,
+    script: String,
+    part: Uuid,
+    owner: Uuid,
+    part_at: [f32; 3],
+    prim_name: String,
+    granter: Uuid,
+    mask: i32,
+    pre_wear: String,
+    says: Vec<(i32, Vec<u8>)>,
+    worn: usize,
+    group: Option<OaGroup>,
+    state: Option<String>,
+}
+
+/// The parsed recording: the head's fixed facts and the sections in `Record`'s
+/// order.
+#[derive(Default)]
+struct OaRecording {
+    pin: String,
+    chest: i32,
+    lhand: i32,
+    last_valid: i32,
+    bad: i32,
+    drop_at: String,
+    drop_rot: String,
+    atype: i32,
+    itype: i32,
+    perm_attach: i32,
+    wearer: Uuid,
+    wearer_at: [f32; 3],
+    other: Uuid,
+    other_at: [f32; 3],
+    missing: Uuid,
+    sections: Vec<OaSection>,
+}
+
+impl OaRecording {
+    /// One section by name.
+    fn section(&self, name: &str) -> &OaSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("ossl-attach.txt holds no {name} section"))
+    }
+}
+
+/// Record a key once, so the coverage assertion can ask whether this replay saw
+/// every key the recording carries.
+fn oa_note(seen: &mut Vec<&'static str>, key: &'static str) {
+    if !seen.contains(&key) {
+        seen.push(key);
+    }
+}
+
+fn oa_parse_uuid(text: &str, what: &str) -> Uuid {
+    try_parse_uuid(text)
+        .unwrap_or_else(|| panic!("the recording's {what} key {text:?} does not parse"))
+}
+
+fn oa_parse_float(text: &str, what: &str) -> f32 {
+    text.parse()
+        .unwrap_or_else(|error| panic!("the recording's {what} {text:?} is not a float: {error}"))
+}
+
+fn oa_parse_int(text: &str, what: &str) -> i32 {
+    let value = text.parse::<i64>().unwrap_or_else(|error| {
+        panic!("the recording's {what} {text:?} is not an integer: {error}")
+    });
+    i32::try_from(value).unwrap_or_else(|error| {
+        panic!("the recording's {what} {value} does not fit an integer: {error}")
+    })
+}
+
+fn oa_parse_count(text: &str, what: &str) -> usize {
+    usize::try_from(oa_parse_int(text, what))
+        .unwrap_or_else(|error| panic!("the recording's {what} is negative: {error}"))
+}
+
+fn oa_parse_word(text: &str, what: &str) -> u32 {
+    u32::from_str_radix(text, 16).unwrap_or_else(|error| {
+        panic!("the recording's {what} word {text:?} is not a float: {error}")
+    })
+}
+
+fn oa_hex_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    assert!(
+        bytes.len().is_multiple_of(2),
+        "the recording carries a hex field with a half byte in it"
+    );
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let pair = std::str::from_utf8(pair)
+            .unwrap_or_else(|error| panic!("the recording's hex is not ASCII: {error}"));
+        out.push(
+            u8::from_str_radix(pair, 16)
+                .unwrap_or_else(|error| panic!("the recording's hex is not a byte: {error}")),
+        );
+    }
+    out
+}
+
+fn oa_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Read the recording whole, tie its digest and its head, and return the parsed
+/// sections together with every key it carries.
+fn oa_recording() -> (OaRecording, Vec<&'static str>) {
+    let text = include_str!("../../../../../fixtures/script-oracle/ossl-attach.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/ossl-attach.sha256");
+    assert_eq!(
+        oa_sha256(text.as_bytes()),
+        digest.trim(),
+        "ossl-attach.txt does not match the digest beside it"
+    );
+
+    let mut recording = OaRecording::default();
+    let mut seen = Vec::new();
+    let mut current: Option<OaSection> = None;
+
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let fields: Vec<&str> = rest.split(' ').filter(|field| !field.is_empty()).collect();
+
+        // A new section closes the one before it, so the recording's own order
+        // is the order this replay drives them in.
+        if kind == "section" {
+            // The head's fixed facts come before the first section name, so the
+            // section they landed in is empty and is dropped rather than pushed.
+            if let Some(done) = current.take()
+                && !done.name.is_empty()
+            {
+                recording.sections.push(done);
+            }
+            current = Some(OaSection {
+                name: rest.to_owned(),
+                ..OaSection::default()
+            });
+            oa_note(&mut seen, "section");
+            continue;
+        }
+
+        let section = current.get_or_insert_with(OaSection::default);
+        match kind {
+            "pin" => {
+                recording.pin = rest.to_owned();
+                oa_note(&mut seen, "pin");
+            }
+            "point" => {
+                let (name, value) = match fields.split_first() {
+                    Some((name, rest)) => (*name, rest.first().copied().unwrap_or("")),
+                    None => panic!("the recording's point line {line:?} names no point"),
+                };
+                let value = oa_parse_int(value, "point");
+                match name {
+                    "chest" => recording.chest = value,
+                    "lhand" => recording.lhand = value,
+                    "last-valid" => recording.last_valid = value,
+                    "bad" => recording.bad = value,
+                    other => panic!("the recording's head carries an unknown point {other:?}"),
+                }
+                oa_note(&mut seen, "point");
+            }
+            "drop-at" => {
+                let (pos, rot) = rest.split_once("> <").unwrap_or_else(|| {
+                    panic!("the recording's drop-at line {line:?} is not two bracketed vectors")
+                });
+                recording.drop_at = format!("{pos}>");
+                recording.drop_rot = format!("<{rot}");
+                oa_note(&mut seen, "drop-at");
+            }
+            "atype" => {
+                recording.atype = oa_parse_int(fields.last().copied().unwrap_or(""), "atype");
+                oa_note(&mut seen, "atype");
+            }
+            "itype" => {
+                recording.itype = oa_parse_int(fields.last().copied().unwrap_or(""), "itype");
+                oa_note(&mut seen, "itype");
+            }
+            "perm" => {
+                recording.perm_attach = oa_parse_int(fields.last().copied().unwrap_or(""), "perm");
+                oa_note(&mut seen, "perm");
+            }
+            "wearer" => {
+                recording.wearer = oa_parse_uuid(fields[0], "wearer");
+                recording.wearer_at = [
+                    oa_parse_float(fields[2], "wearer x"),
+                    oa_parse_float(fields[3], "wearer y"),
+                    oa_parse_float(fields[4], "wearer z"),
+                ];
+                oa_note(&mut seen, "wearer");
+            }
+            "other" => {
+                recording.other = oa_parse_uuid(fields[0], "other");
+                recording.other_at = [
+                    oa_parse_float(fields[2], "other x"),
+                    oa_parse_float(fields[3], "other y"),
+                    oa_parse_float(fields[4], "other z"),
+                ];
+                oa_note(&mut seen, "other");
+            }
+            "missing" => {
+                recording.missing = oa_parse_uuid(fields[0], "missing");
+                oa_note(&mut seen, "missing");
+            }
+            "engine" => {
+                section.engine = rest.to_owned();
+                oa_note(&mut seen, "engine");
+            }
+            "ossl" => {
+                if rest != "(shipped)" {
+                    section.ossl.push(rest.to_owned());
+                }
+                oa_note(&mut seen, "ossl");
+            }
+            "script" => {
+                // `script gone` is the section the module emptied the scene of,
+                // not a hash, and it is one of the two keys this replay does not
+                // compare.
+                if rest == "gone" {
+                    oa_note(&mut seen, "script gone");
+                } else {
+                    section.script = rest.to_owned();
+                    oa_note(&mut seen, "script");
+                }
+            }
+            "part" => {
+                section.part = oa_parse_uuid(fields[0], "part");
+                section.owner = oa_parse_uuid(fields[2], "part owner");
+                section.part_at = [
+                    oa_parse_float(fields[4], "part x"),
+                    oa_parse_float(fields[5], "part y"),
+                    oa_parse_float(fields[6], "part z"),
+                ];
+                section.prim_name = fields[8].to_owned();
+                oa_note(&mut seen, "part");
+            }
+            "grant" => {
+                section.granter = oa_parse_uuid(fields[0], "grant");
+                section.mask = oa_parse_int(fields[1], "grant mask");
+                oa_note(&mut seen, "grant");
+            }
+            "pre-wear" => {
+                section.pre_wear = rest.to_owned();
+                oa_note(&mut seen, "pre-wear");
+            }
+            "said" => {
+                section.says.push((
+                    oa_parse_int(fields[0], "said channel"),
+                    oa_hex_decode(fields[1]),
+                ));
+                oa_note(&mut seen, "said");
+            }
+            "worn" => {
+                section.worn = oa_parse_count(rest, "worn");
+                oa_note(&mut seen, "worn");
+            }
+            "group" => {
+                if rest == "gone" {
+                    oa_note(&mut seen, "group gone");
+                } else {
+                    section.group = Some(OaGroup {
+                        att: oa_parse_int(fields[1], "group att"),
+                        avatar: oa_parse_uuid(fields[3], "group avatar"),
+                        pos: [
+                            oa_parse_float(fields[5], "group pos x"),
+                            oa_parse_float(fields[6], "group pos y"),
+                            oa_parse_float(fields[7], "group pos z"),
+                        ],
+                        rot: [
+                            f32::from_bits(oa_parse_word(fields[9], "group rot x")),
+                            f32::from_bits(oa_parse_word(fields[10], "group rot y")),
+                            f32::from_bits(oa_parse_word(fields[11], "group rot z")),
+                            f32::from_bits(oa_parse_word(fields[12], "group rot w")),
+                        ],
+                    });
+                    // `last` and `fromitem` are read here and not stored: the
+                    // pin's copy path invents both on an `addToInventory` wear
+                    // with a nil from-item, Ferroan writes neither, and Q571c
+                    // owns that gap. The role vocabulary is checked so a
+                    // recording that grew a third role reddens rather than being
+                    // quietly skipped.
+                    assert!(
+                        matches!(fields[16], "zero" | "set"),
+                        "the recording's fromitem role {:?} is neither zero nor set",
+                        fields[16]
+                    );
+                    let last = oa_parse_int(fields[14], "group last");
+                    assert!(
+                        (0..=recording.bad).contains(&last),
+                        "the recording's group last point {last} is outside its own range"
+                    );
+                    oa_note(&mut seen, "group att");
+                    oa_note(&mut seen, "group avatar");
+                    oa_note(&mut seen, "group pos");
+                    oa_note(&mut seen, "group rot");
+                    oa_note(&mut seen, "group last");
+                    oa_note(&mut seen, "group fromitem");
+                }
+            }
+            "state" => {
+                section.state = Some(rest.to_owned());
+                oa_note(&mut seen, "state");
+            }
+            "status" => {
+                // Read and not stored: Ferroan's scheduler keeps none of the five
+                // fields the pin's status carries, and the one it shares — the
+                // `terminated=` reason — is compared inside the `said` shout.
+                assert!(
+                    rest.contains("RunState=") && rest.contains("queued="),
+                    "the recording's status line {line:?} is malformed"
+                );
+                oa_note(&mut seen, "status");
+            }
+            "on-run-queue" => {
+                assert!(
+                    rest == "true" || rest == "false",
+                    "the recording's on-run-queue line {line:?} is neither true nor false"
+                );
+                oa_note(&mut seen, "on-run-queue");
+            }
+            "queue" => {
+                assert!(
+                    oa_parse_int(rest, "queue") >= 0,
+                    "the recording's queue length is negative"
+                );
+                oa_note(&mut seen, "queue");
+            }
+            other => panic!("the recording carries an unknown line {other:?}"),
+        }
+    }
+    if let Some(done) = current
+        && !done.name.is_empty()
+    {
+        recording.sections.push(done);
+    }
+
+    (recording, seen)
+}
+
+/// The LSL source one section runs. The `.lsl` files are the set's own inputs,
+/// so the source is an input here and the recording's `script` line is the tie
+/// between the two — never a value this file feeds back to Ferroan.
+fn oa_lsl(name: &str) -> &'static str {
+    match name {
+        "shipped-force-attach-absent" | "shipped-force-attach-worn" | "stance-estate-token" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-force-attach.lsl")
+        }
+        "shipped-force-detach-absent" | "shipped-force-detach-worn" | "stance-disabled" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-force-detach.lsl")
+        }
+        "shipped-force-drop-absent" | "shipped-force-drop-worn" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-force-drop.lsl")
+        }
+        "shipped-force-drop-at-absent" | "shipped-force-drop-at-worn" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-force-drop-at.lsl")
+        }
+        "shipped-drop-absent" | "shipped-drop-worn" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop.lsl")
+        }
+        "shipped-drop-at-absent" | "shipped-drop-at-worn" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-at.lsl")
+        }
+        "shipped-count-absent" | "shipped-count-worn" | "allow-count" | "allow-count-worn" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-count.lsl")
+        }
+        "allow-attach" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-allow.lsl")
+        }
+        "allow-drop-ground" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-ground.lsl")
+        }
+        "allow-drop-at" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-at-allowed.lsl")
+        }
+        "allow-drop-noperm" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-noperm.lsl")
+        }
+        "allow-drop-temp" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-temp.lsl")
+        }
+        "allow-drop-absent" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-drop-absent.lsl")
+        }
+        "allow-detach-absent" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-detach-absent.lsl")
+        }
+        "allow-detach-present" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-attach-detach-present.lsl")
+        }
+        other => panic!("this replay does not know the source of the {other} section"),
+    }
+}
+
+/// The script item one section's script was rezzed under, as the set pins it.
+fn oa_script_item(index: usize) -> u128 {
+    assert!(index < 64, "the set's id block holds sixty-four sections");
+    0x5120_0100 + index as u128
+}
+
+/// The script's asset key, which is the only value the recording hides and the
+/// only one the kill shout spells.
+fn oa_script_asset(index: usize) -> u128 {
+    assert!(index < 64, "the set's id block holds sixty-four sections");
+    0x5120_0200 + index as u128
+}
+
+// ── The rig ──────────────────────────────────────────────────────────────────
+
+/// The scene bridge a raw scene's script thread runs under. A frame installs
+/// `FrameBridge`, which routes every call to the frame thread; a raw scene has
+/// no frame and the seven handlers are `Scene` methods, so this hands the call
+/// to the thread that owns the scene and waits for the answer.
+struct OaBridge {
+    calls: mpsc::Sender<(SceneCall, mpsc::Sender<SceneAnswer>)>,
+}
+
+impl SceneBridge for OaBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        let (reply, answered) = mpsc::channel();
+        self.calls
+            .send((call, reply))
+            .unwrap_or_else(|error| panic!("the replay's scene side is gone: {error}"));
+        answered
+            .recv()
+            .unwrap_or_else(|error| panic!("the replay's scene side dropped the call: {error}"))
+    }
+}
+
+/// The says one drive handed over, shared between the drive and the comparing
+/// thread as the sibling replays' sink logs are.
+type OaSays = Arc<Mutex<Vec<(i32, Vec<u8>)>>>;
+
+/// The kill a drive ended on, if it ended on one.
+type OaKilled = Arc<Mutex<Option<String>>>;
+
+/// The region ini one section's `ossl` lines build, so the gate Ferroan runs is
+/// the gate the pin ran and the two cannot drift. An empty list is the shipped
+/// stance, which is what a config with no `[OSSL]` key reads.
+fn oa_ini(ossl: &[String]) -> String {
+    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    if ossl.is_empty() {
+        return out;
+    }
+    out.push_str("[OSSL]\n");
+    for line in ossl {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// One open-circuit viewer on the section's scene, through the frame's own
+/// `Request::Attach`. The seat is what makes a scene send reach a feed instead
+/// of dropping the packet, and the wear's appearance write needs the same door.
+fn oa_seat_viewer(scene: &mut Scene, agent: Uuid) {
+    let feed = Arc::new(ViewerFeed::new(AvatarBoard::default()));
+    let link = ViewerLink {
+        feed,
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of("Attach"),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    let (tx, rx) = oneshot::channel();
+    assert!(
+        answer(
+            Request::Attach {
+                agent,
+                link,
+                reply: tx
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the section's scene stopped on the viewer attach"
+    );
+    rx.blocking_recv()
+        .expect("the viewer attach did not answer");
+}
+
+/// The attachments module on, installed through the frame's own door.
+fn oa_install_module(scene: &mut Scene) {
+    let (reply, done) = pending();
+    assert!(
+        answer(
+            Request::AttachmentsConfig {
+                config: crate::attachments::AttachmentsModuleConfig {
+                    enabled: true,
+                    wear_replaces_all: true,
+                },
+                inventory_access: true,
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the section's scene stopped on the attachments install"
+    );
+    assert!(
+        done.blocking_wait().unwrap(),
+        "the attachments module did not install"
+    );
+}
+
+/// The scene one section runs on: the pin's part with its script aboard, the
+/// gate the section's own `[OSSL]` keys build, both seated agents and the
+/// attachments module.
+fn oa_scene(recording: &OaRecording, section: &OaSection, item: Uuid, asset: Uuid) -> Scene {
+    let mut part = crate::xml::blank_part();
+    part.uuid = section.part;
+    part.owner_id = section.owner;
+    part.name = section.prim_name.clone();
+    part.group_position = section.part_at;
+    part.shape.scale = [1.0, 1.0, 1.0];
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = item;
+    row.asset_id = asset;
+    row.inv_type = recording.itype;
+    row.asset_type = recording.atype;
+    row.running = true;
+    row.perms_granter = section.granter;
+    row.perms_mask = section.mask;
+    part.items.push(row);
+    let group = ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![part],
+    };
+
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::settings(true, true, 5000.0, 32.0),
+    );
+    let config = Config::parse(&oa_ini(&section.ossl)).unwrap_or_else(|error| {
+        panic!(
+            "the {} section's config does not parse: {error}",
+            section.name
+        )
+    });
+    scene.ossl = Arc::new(OsslGate::new(&config).unwrap_or_else(|error| {
+        panic!("the {} section's gate does not read: {error}", section.name)
+    }));
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
+        recording.wearer,
+        0,
+    )));
+
+    let (save_tx, _save_rx) = appearance_channel();
+    scene.save_tx = Some(save_tx);
+    let (delete_tx, _delete_rx) = item_delete_channel();
+    scene.delete_tx = Some(delete_tx);
+
+    for (agent, at) in [
+        (recording.wearer, recording.wearer_at),
+        (recording.other, recording.other_at),
+    ] {
+        scene
+            .presences
+            .insert(agent, Avatar::new(agent, pose_at(at), false));
+        oa_seat_viewer(&mut scene, agent);
+    }
+    oa_install_module(&mut scene);
+    scene
+}
+
+/// Wear the section's object the way the rig wears it: silently, at Chest, and
+/// with the wear's own inventory item and asset ids standing in for the copy
+/// path's. Those two ids are not compared — the recording keeps `fromitem` by
+/// role and this replay does not read it back.
+fn oa_wear(
+    scene: &mut Scene,
+    recording: &OaRecording,
+    section: &OaSection,
+    root: u32,
+    index: usize,
+) {
+    let point = u8::try_from(recording.chest)
+        .unwrap_or_else(|error| panic!("the recording's Chest point is out of range: {error}"));
+    scene
+        .add_attachment(recording.wearer, root, point)
+        .unwrap_or_else(|| panic!("the {} section's pre-wear did not seat", section.name));
+    let avatar = scene
+        .presences
+        .get_mut(&recording.wearer)
+        .expect("the wearer's presence");
+    assert!(
+        avatar.appearance_attachments.set_attachment(
+            point as i32,
+            Uuid::from_u128(0x5120_0300 + index as u128),
+            Uuid::from_u128(0x5120_0400 + index as u128),
+        ),
+        "the {} section's pre-wear wrote no appearance attachment",
+        section.name
+    );
+}
+
+/// What one section's drive handed over.
+struct OaRun {
+    says: Vec<(i32, Vec<u8>)>,
+    kill: Option<String>,
+    /// Whether the region start answered `Ok`. A refusal answers `Err`, which is
+    /// the pin's `state Killed` read from the other side.
+    started: bool,
+    queued_state_entry: bool,
+    /// Whether the session reads `Waiting` at the end of the drive. A stopped
+    /// script's session is closed out before the kill is handed over, so this is
+    /// false for a refusal and true for a run that reached its end.
+    settled: bool,
+}
+
+/// The run one section's script makes.
+///
+/// The script runs on the thread's own region start while a driver pump stands
+/// in for the pin's harness pump and this thread answers the scene calls the
+/// script makes. That is the pin's shape and the sibling replay's: pump until
+/// the session reads `Waiting` or the script is killed, then hold a fixed
+/// window.
+///
+/// The start is **submitted**, not waited on. `ScriptThread::region_start` ends
+/// in a `recv` that cannot fire while the script is inside the bridge above,
+/// because the bridge blocks on a reply from this very thread; every section
+/// whose script reaches the scene would hang with all three threads asleep. The
+/// answer is read at the end of the run instead.
+#[allow(clippy::too_many_arguments)]
+fn oa_run(
+    scene: &mut Scene,
+    thread: &Arc<ScriptThread>,
+    source: &str,
+    item: Uuid,
+    asset: Uuid,
+    part: Uuid,
+    what: &str,
+    says: &OaSays,
+    killed: &OaKilled,
+) -> OaRun {
+    let (tx, calls) = mpsc::channel();
+    thread
+        .set_scene_bridge(Arc::new(OaBridge { calls: tx }) as Arc<dyn SceneBridge>)
+        .expect("the scene bridge installed");
+    // The gate goes on the thread as well as on the scene and before the first
+    // start, because that is where production puts it: the scene's copy answers
+    // the handler's per-function level and the thread's copy is what the
+    // generated gate arm reads, so without it the two halves of the check would
+    // not be one gate.
+    thread
+        .set_ossl_gate(Arc::clone(&scene.ossl))
+        .expect("the section's gate went on the thread");
+    scene.script_clock.thread = Some(Arc::clone(thread));
+
+    let log = Arc::clone(says);
+    let kill = Arc::clone(killed);
+    let sink: RegionSink = Box::new(move |note: RegionNote| match note {
+        RegionNote::Says(says) => {
+            let mut log = log.lock().unwrap_or_else(|error| error.into_inner());
+            for say in says {
+                log.push((say.channel, say.message));
+            }
+        }
+        RegionNote::Ran(_) => {}
+        RegionNote::Fault(text) => {
+            let mut kill = kill.lock().unwrap_or_else(|error| error.into_inner());
+            *kill = Some(format!("fault: {text}"));
+        }
+        RegionNote::Killed { message } => {
+            let mut kill = kill.lock().unwrap_or_else(|error| error.into_inner());
+            *kill = Some(message);
+        }
+    });
+
+    let routing = StartRouting {
+        object: part,
+        flags: 0,
+        layout: shipped_layout(),
+    };
+    let (start_tx, start_rx) = mpsc::channel();
+    let answered = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&answered);
+    thread
+        .region_start_async(
+            item,
+            asset,
+            source.as_bytes(),
+            REGION_START_ARRIVAL.change,
+            // The four the synchronous form passes for them: a region start posts
+            // no `on_rez` and carries no start parameter.
+            false,
+            0,
+            true,
+            sink,
+            routing,
+            None,
+            None,
+            None,
+            Box::new(move |result| {
+                flag.store(true, Ordering::Release);
+                let _ = start_tx.send(result);
+            }),
+        )
+        .expect("the section's start was submitted");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(AtomicU64::new(OA_BASE_MS));
+    let driver = {
+        let thread = Arc::clone(thread);
+        let stop = Arc::clone(&stop);
+        let clock = Arc::clone(&clock);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + OA_WAIT;
+            while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+                let now = clock.fetch_add(25, Ordering::Relaxed);
+                let _ = thread.set_region_clock(Some(now));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })
+    };
+
+    let deadline = Instant::now() + OA_WAIT;
+    loop {
+        match calls.recv_timeout(Duration::from_millis(5)) {
+            Ok((call, reply)) => {
+                let answer = scene.scene_call(&call, None, None);
+                let _ = reply.send(answer);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A session can read `Waiting` before the script has been driven
+                // once, and with the start submitted rather than waited on that is
+                // a state this loop can reach; the pin's pump cannot, because its
+                // pump is already running when it first reads the state. Trusting
+                // an unstarted session would end the drive before the script's
+                // first call and hand the section an empty log.
+                let quiet = answered.load(Ordering::Acquire) && oa_settled(thread, item);
+                if quiet || killed.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                    match calls.recv_timeout(Duration::from_millis(250)) {
+                        Ok((call, reply)) => {
+                            let answer = scene.scene_call(&call, None, None);
+                            let _ = reply.send(answer);
+                        }
+                        Err(_) => break,
+                    }
+                } else if Instant::now() >= deadline {
+                    // The start's own answer is in the message because it is the
+                    // fact that tells a section whose script never ran apart from
+                    // one whose script ran and did not settle, and the two want
+                    // different readings.
+                    let answer = match start_rx.try_recv() {
+                        Ok(Ok(_)) => "ok".to_owned(),
+                        Ok(Err(error)) => format!("{error:?}"),
+                        Err(_) => "not answered".to_owned(),
+                    };
+                    panic!(
+                        "the {what} script never settled: run state {:?}, no kill, the start answered {answer}",
+                        oa_runstate(thread, item)
+                    );
+                }
+            }
+        }
+    }
+
+    stop.store(true, Ordering::Release);
+    let _ = driver.join();
+    let now = clock.fetch_add(25, Ordering::Relaxed) + 1_000;
+    let report = thread
+        .set_region_clock(Some(now))
+        .expect("the settling drive ran");
+    assert!(
+        !report.capped,
+        "the {what} drive hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+
+    let start = start_rx
+        .recv_timeout(OA_WAIT)
+        .unwrap_or_else(|error| panic!("the {what} start never answered: {error}"));
+    let (started, queued_state_entry) = match start {
+        Ok(start) => (true, start.queued_state_entry),
+        Err(_) => (false, false),
+    };
+    OaRun {
+        says: oa_says(says),
+        kill: oa_kill(killed),
+        started,
+        queued_state_entry,
+        settled: oa_settled(thread, item),
+    }
+}
+
+/// The run state the section's session reads, as the pin spells it, or `None`
+/// where the thread holds no session.
+fn oa_runstate(thread: &ScriptThread, item: Uuid) -> Option<String> {
+    thread
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the section's session could not be read: {error}"))
+        .map(|state| state.runstate.name().to_owned())
+}
+
+/// Whether the session has reached the state the pin's settle waits for. A
+/// refusal is not a state: the pin closes a stopped session out of the thread's
+/// map before it hands the kill over, so a stopped script reads `None` here and
+/// the caller's own kill cell is what says it stopped.
+fn oa_settled(thread: &ScriptThread, item: Uuid) -> bool {
+    matches!(oa_runstate(thread, item).as_deref(), Some("Waiting"))
+}
+
+fn oa_says(log: &OaSays) -> Vec<(i32, Vec<u8>)> {
+    log.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+fn oa_kill(killed: &OaKilled) -> Option<String> {
+    killed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+// ── The comparison ───────────────────────────────────────────────────────────
+
+/// Compare two recorded positions, within the text's own rounding.
+fn oa_compare_pos(what: &str, section: &str, got: [f32; 3], want: [f32; 3]) {
+    for (axis, (got, want)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (got - want).abs() <= OA_POS_TOL,
+            "the {section} section's {what} axis {axis} is {got} and the pin recorded {want}"
+        );
+    }
+}
+
+/// Compare two recorded rotations, within a slack far tighter than any real
+/// disagreement and loose enough to survive a last-bit difference.
+fn oa_compare_rot(what: &str, section: &str, got: [f32; 4], want: [f32; 4]) {
+    for (component, (got, want)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (got - want).abs() <= OA_ROT_TOL,
+            "the {section} section's {what} component {component} is {got} and the pin recorded {want}"
+        );
+    }
+}
+
+/// Compare one section's run against what the pin recorded of it.
+fn oa_compare(recording: &OaRecording, section: &OaSection, scene: &Scene, root: u32, run: &OaRun) {
+    let name = &section.name;
+
+    // The says, in emission order, channel and message byte for byte. This is
+    // the whole of what tells the sixteen gate refusals apart from one another
+    // and from a run that reached its end: the shout names the call, the threat
+    // level and the reason, so an implementation that refused a different call,
+    // refused silently, or refused one level late would not match.
+    assert_eq!(
+        run.says.len(),
+        section.says.len(),
+        "the {name} section said {} and the pin recorded {}",
+        run.says.len(),
+        section.says.len()
+    );
+    for (index, (got, want)) in run.says.iter().zip(&section.says).enumerate() {
+        assert_eq!(
+            got.0, want.0,
+            "the {name} section's say {index} went to channel {} and the pin recorded {}",
+            want.0, got.0
+        );
+        assert_eq!(
+            got.1.len(),
+            want.1.len(),
+            "the {name} section's say {index} is a different length from the pin's"
+        );
+        assert!(
+            got.1 == want.1,
+            "the {name} section's say {index} reads {:?} and the pin recorded {:?}",
+            String::from_utf8_lossy(&got.1),
+            String::from_utf8_lossy(&want.1)
+        );
+    }
+
+    // The wearer's attachment count, the one line that witnesses the object
+    // leaving or staying on.
+    let worn = scene.attachments_count(recording.wearer);
+    assert_eq!(
+        worn, section.worn,
+        "the {name} section left {worn} worn and the pin recorded {}",
+        section.worn
+    );
+
+    // The group's own facts. A section the pin emptied the scene of is not
+    // driven, so a group here is always a group there.
+    let want = section
+        .group
+        .as_ref()
+        .unwrap_or_else(|| panic!("the {name} section records no group and this replay drove it"));
+    let view = scene.objects.view(root).unwrap_or_else(|| {
+        panic!("the {name} section's group is gone from Ferroan's scene and the pin kept it")
+    });
+    let att = scene.objects.attachment_point(root);
+    assert_eq!(
+        att as i32, want.att,
+        "the {name} section left the group attached at point {att} and the pin recorded {}",
+        want.att
+    );
+    if want.att == 0 {
+        assert!(
+            want.avatar.is_nil(),
+            "the {} section's group is unattached and the pin recorded it on {} ",
+            name,
+            want.avatar
+        );
+        assert_eq!(
+            scene.wearer_of(root),
+            None,
+            "the {name} section left the group on a wearer and the pin recorded nobody"
+        );
+        oa_compare_pos("group pos", name, view.part.group_position, want.pos);
+        oa_compare_rot("group rot", name, view.part.rotation, want.rot);
+    } else {
+        assert_eq!(
+            want.avatar, recording.wearer,
+            "the {} section's worn group is recorded on an agent other than the wearer",
+            name
+        );
+        assert_eq!(
+            scene.wearer_of(root),
+            Some(recording.wearer),
+            "the {name} section's group is worn by someone else and the pin recorded the wearer"
+        );
+        // A worn group's absolute position is the wearer's, which the pin's own
+        // getter answers and a Ferroan part does not carry, so `group pos` and
+        // `group rot` are compared only where the group ended on the ground.
+        // Q571c owns the inventory side of the same wear.
+    }
+
+    // The run state: `Killed` is the gate's refusal and `Waiting` is the script
+    // reaching its last say and holding.
+    match section.state.as_deref() {
+        Some("Killed") => {
+            assert!(
+                !run.started,
+                "the {name} section's run started and the pin killed it"
+            );
+            assert!(
+                run.kill.is_some(),
+                "the {name} section was killed by the pin and Ferroan's run carried no kill"
+            );
+            assert!(
+                !run.settled,
+                "the {name} section's session survived its kill"
+            );
+        }
+        Some("Waiting") => {
+            assert!(
+                run.started,
+                "the {name} section's run was refused and the pin ran it"
+            );
+            assert!(
+                run.queued_state_entry,
+                "the {name} section's run queued no state_entry"
+            );
+            assert!(
+                run.kill.is_none(),
+                "the {name} section ran to its end and Ferroan killed it: {:?}",
+                run.kill
+            );
+            assert!(
+                run.settled,
+                "the {name} section's session does not read Waiting at the end of the drive"
+            );
+        }
+        other => {
+            panic!("the {name} section's recorded state {other:?} is neither Killed nor Waiting")
+        }
+    }
+}
+
+/// Drive one section end to end and compare it.
+fn oa_run_section(recording: &OaRecording, section: &OaSection, index: usize) {
+    let source = oa_lsl(&section.name);
+    assert_eq!(
+        oa_sha256(source.as_bytes()),
+        section.script,
+        "the {} section's recorded script is not the fixture's",
+        section.name
+    );
+
+    let item = Uuid::from_u128(oa_script_item(index));
+    let asset = Uuid::from_u128(oa_script_asset(index));
+    let mut scene = oa_scene(recording, section, item, asset);
+    let root = scene
+        .objects
+        .root_of_uuid(section.part)
+        .unwrap_or_else(|| panic!("the {} section's part is not in the scene", section.name));
+    if section.pre_wear != "none" {
+        oa_wear(&mut scene, recording, section, root, index);
+    }
+
+    let says: OaSays = Arc::new(Mutex::new(Vec::new()));
+    let killed: OaKilled = Arc::new(Mutex::new(None));
+    let thread = Arc::new(ScriptThread::start().expect("the script thread started"));
+    let run = oa_run(
+        &mut scene,
+        &thread,
+        source,
+        item,
+        asset,
+        section.part,
+        &section.name,
+        &says,
+        &killed,
+    );
+    oa_compare(recording, section, &scene, root, &run);
+}
+
+// ── The tests ────────────────────────────────────────────────────────────────
+
+/// The recording's own structure: the digest, the pin, the four points, the two
+/// type ids, the drop-at literals against the sources that say them, every
+/// section's script against its `.lsl`, the section order and the two-way
+/// coverage of the compared and skipped keys. This test runs no script, so it
+/// reddens on a set that moved without one that takes minutes to reach.
+#[test]
+fn ossl_attach_recording_ties_to_the_pin() {
+    let (recording, seen) = oa_recording();
+    assert_eq!(
+        recording.pin, OA_PIN,
+        "the recording was not taken at the pin"
+    );
+
+    assert_eq!(recording.chest, 1, "the recording's Chest is not point one");
+    assert_eq!(
+        u8::try_from(recording.lhand).expect("the recording's LeftHand fits a point"),
+        crate::attachments::LEFT_HAND_POINT,
+        "the recording's LeftHand disagrees with Ferroan's"
+    );
+    assert_eq!(
+        u8::try_from(recording.last_valid).expect("the recording's LastValid fits a point"),
+        crate::attachments::LAST_VALID_POINT,
+        "the recording's LastValid disagrees with Ferroan's"
+    );
+    assert_eq!(
+        recording.bad,
+        recording.last_valid + 1,
+        "the recording's bad point is not one past LastValid"
+    );
+    assert_eq!(
+        recording.atype,
+        crate::notecard::ASSET_TYPE_LSL_TEXT,
+        "the recording's script asset type disagrees with Ferroan's"
+    );
+    assert_eq!(
+        recording.itype,
+        crate::region_start::INV_TYPE_LSL,
+        "the recording's script inventory type disagrees with Ferroan's"
+    );
+    assert_eq!(
+        recording.perm_attach,
+        super::scene_permissions::PERM_ATTACH,
+        "the recording's attach permission disagrees with Ferroan's"
+    );
+    assert_ne!(
+        recording.missing, recording.wearer,
+        "the count's not-here key is the wearer"
+    );
+    assert_ne!(
+        recording.missing, recording.other,
+        "the count's not-here key is the second agent"
+    );
+
+    assert_eq!(
+        recording.sections.len(),
+        OA_SECTIONS.len(),
+        "the recording holds a different number of sections from the set"
+    );
+    for (index, name) in OA_SECTIONS.iter().enumerate() {
+        let section = &recording.sections[index];
+        assert_eq!(
+            &section.name, name,
+            "the recording's section {index} is out of order"
+        );
+        assert!(
+            !section.engine.is_empty(),
+            "the {name} section names no engine"
+        );
+        assert!(
+            !section.script.is_empty(),
+            "the {name} section names no script"
+        );
+        assert!(
+            matches!(section.pre_wear.as_str(), "none" | "temp" | "inventory"),
+            "the {name} section's pre-wear {:?} is not a role this replay knows",
+            section.pre_wear
+        );
+        assert!(
+            section.granter.is_nil() || section.granter == recording.wearer,
+            "the {name} section grants to an agent the rig never seated"
+        );
+
+        // Every script names the three agents the head declares and the set's
+        // own sources carry them, so the head and the sources cannot drift
+        // apart without this reddening.
+        let source = oa_lsl(name);
+        assert_eq!(
+            oa_sha256(source.as_bytes()),
+            section.script,
+            "the {name} section's recorded script is not the fixture's"
+        );
+        for agent in [recording.wearer, recording.other, recording.missing] {
+            assert!(
+                source.contains(&agent.to_string()),
+                "the {name} section's script does not name the agent the head declares"
+            );
+        }
+        // The drop-at literals are the script's own, so the head's line and the
+        // sources it came from are the same text. The sources that carry them are
+        // the ones whose call takes a position, and only those: the plain drop
+        // scripts name no position, and a section named for a drop that is absent
+        // still wears the plain source.
+        if source.contains("AttachmentAt(") {
+            assert!(
+                source.contains(&recording.drop_at) && source.contains(&recording.drop_rot),
+                "the {name} section's source does not say the drop-at the head records"
+            );
+        }
+    }
+
+    // The head records a drop-at only because some source asks for one; if no
+    // source did, the head's line would be a fact nothing reads.
+    assert!(
+        recording
+            .sections
+            .iter()
+            .any(|section| oa_lsl(&section.name).contains("AttachmentAt(")),
+        "the head records a drop-at no section's source asks for"
+    );
+
+    // The two-way coverage the sibling replays use: a key the recording carries
+    // and this replay neither compares nor skips reddens, and a key it lists and
+    // the recording no longer carries reddens too.
+    for key in &seen {
+        assert!(
+            OA_COMPARED.contains(key) || OA_SKIPPED.iter().any(|(skipped, _)| skipped == key),
+            "the recording carries {key:?} and this replay neither compares nor skips it"
+        );
+    }
+    for key in OA_COMPARED {
+        assert!(
+            seen.contains(&key),
+            "this replay compares {key:?} and the recording no longer carries it"
+        );
+    }
+    for (key, _) in &OA_SKIPPED {
+        assert!(
+            seen.contains(key),
+            "this replay skips {key:?} and the recording no longer carries it"
+        );
+    }
+    for (name, _) in &OA_UNDRIVEN {
+        assert!(
+            OA_SECTIONS.contains(name),
+            "this replay does not drive {name:?} and the set no longer yields it"
+        );
+    }
+    assert_eq!(
+        OA_SECTIONS.len() - OA_UNDRIVEN.len(),
+        23,
+        "this replay drives twenty-three sections and the set now yields a different number"
+    );
+}
+
+/// The text a panicked section left, so the reader of a red battery sees every
+/// section's verdict and not only the first one's.
+fn oa_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "the section failed with no message".to_owned()
+    }
+}
+
+/// Drive one section and keep its failure instead of raising it.
+///
+/// A battery over twenty-six sections owes the reader a verdict per section. The
+/// first panic would owe one and hide the other twenty-five, and a section that
+/// is red for a reason this row owns would look like twenty-five that are red
+/// for reasons it does not.
+fn oa_drive(recording: &OaRecording, section: &OaSection, index: usize, failed: &mut Vec<String>) {
+    let driven = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        oa_run_section(recording, section, index);
+    }));
+    if let Err(payload) = driven {
+        failed.push(format!("{}: {}", section.name, oa_panic_text(&*payload)));
+    }
+}
+
+/// The sixteen sections that run the shipped stance and the two other stances
+/// the shipped ini produces. Every one of them is a gate refusal: the script
+/// stops at its first `os*` call, the shout names the call, the threat level and
+/// the reason, and the object is left exactly as the rig wore it.
+#[test]
+fn ossl_attach_shipped_stance_refuses_every_call() {
+    let (recording, _seen) = oa_recording();
+    let mut failed = Vec::new();
+    for (index, entry) in OA_SECTIONS.iter().enumerate().take(OA_GATE_SECTIONS) {
+        let name = *entry;
+        let section = recording.section(name);
+        assert!(
+            section.ossl.is_empty() || name.starts_with("stance-"),
+            "the {name} section is neither the shipped stance nor one of the two stances"
+        );
+        assert!(
+            oa_undriven(name).is_none(),
+            "the {name} section is a gate refusal and this replay does not drive it: {}",
+            oa_undriven(name).unwrap_or("")
+        );
+        oa_drive(&recording, section, index, &mut failed);
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of the shipped-stance sections did not match the pin:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// The ten allowed sections: the ones that tell the seven calls apart from one
+/// another and from a refusal. `allow-detach-present` is not driven and the
+/// header names why.
+#[test]
+fn ossl_attach_allowed_sections_run() {
+    let (recording, _seen) = oa_recording();
+    let mut failed = Vec::new();
+    for (index, entry) in OA_SECTIONS.iter().enumerate().skip(OA_GATE_SECTIONS) {
+        let name = *entry;
+        if oa_undriven(name).is_some() {
+            continue;
+        }
+        oa_drive(&recording, recording.section(name), index, &mut failed);
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of the allowed sections did not match the pin:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}

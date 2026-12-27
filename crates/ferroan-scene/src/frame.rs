@@ -37037,6 +37037,10 @@ mod tests {
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
+    // Q512's attachment row: the seven `os*` attachment calls driven through the
+    // `ossl-attach` recording, on a raw scene because the worn count the
+    // recording keeps has no reader on a frame thread.
+    mod ossl_attach_replay;
     // Q532's health row's own tests: the six `os*` health and damage calls'
     // refusals and bounds. The name is the row's and not the fixture's, which
     // the replay module beside it carries, as `health_damage` and
