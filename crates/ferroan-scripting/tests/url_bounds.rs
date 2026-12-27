@@ -882,6 +882,18 @@ fn an_inbound_post_reaches_the_handler_with_its_three_arguments() {
         start.ran_state_entry,
         "the handler ran, and it is where the post lands"
     );
+    // The start drive runs up to `REGION_START_SLICES` slices and so delivers
+    // what `state_entry` posted before it hands the rest back to the run
+    // queue: a start that left the grant behind is not finished, and the
+    // inbound post would then be the head of a drive that took it before the
+    // engine's URL queue. Finished says the grant is already delivered, which
+    // is what makes the four says below the order the session posted them in
+    // and not the order two drives happened to pick.
+    assert!(
+        start.finished,
+        "the start drive left the grant undelivered, so the inbound post was \
+         queued behind an event the engine still held"
+    );
 
     thread
         .post_http_request(
@@ -1097,8 +1109,9 @@ fn an_inbound_request_keeps_its_place_against_a_later_listen() {
          arrived"
     );
     // The clock has not moved, so nothing ran: a session that delivered would
-    // have left a line or a fault on the sink first.
-    while let Ok(note) = notes.try_recv() {
+    // have left a line or a fault on the sink first. One read is enough - the
+    // first note is the one that says so.
+    if let Ok(note) = notes.try_recv() {
         panic!("the sleeping session produced a note before its sleep expired: {note:?}");
     }
 

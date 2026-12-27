@@ -36,9 +36,13 @@ impl TerrainFrame {
     /// `llReleaseURL` reach the region's module (`UrlModule.cs` 223-456).
     ///
     /// A frame the region never installs one on passes no bridge, and the
-    /// session answers the pin's missing-URL-module returns — the two denials
-    /// `UrlModule.cs` 227-231 and 286-351 carry, and the free count of a module
-    /// that was never opened.
+    /// session then answers the pin's missing-module returns — `UUID.Zero` from
+    /// `llRequestURL` and `llRequestSecureURL` and 0 from `llGetFreeURLs`
+    /// (`LSLSystemAPI.cs` 15396, 15405, 15420), and an `llReleaseURL` that
+    /// removes nothing, the null-conditional at 15414. Those are not the
+    /// module's denials — `UrlModule.cs` 227-231 and 286-351 are what an
+    /// installed module answers, and one the `[Network]` gate left off is
+    /// installed and denies every grant with them.
     pub fn set_url_source(
         &self,
         source: Arc<dyn UrlHostSource>,
