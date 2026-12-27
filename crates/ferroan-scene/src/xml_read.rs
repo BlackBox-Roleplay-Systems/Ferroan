@@ -60,6 +60,7 @@ use crate::payloads::{
     dyn_attrs_from_llsd, parse_animations, parse_keyframe, parse_linkset, parse_materials,
     parse_media, read_inertia, read_vehicle,
 };
+use crate::shape_floats::ShapeFloats;
 
 const PERM_ALL: u32 = 0x8_e000;
 const PERM_EXPORT: u32 = 0x1_0000;
@@ -988,6 +989,7 @@ fn blank_shape() -> ObjectShape {
         last_attach_point: 0,
         texture: DEFAULT_BOX_TEXTURE.to_vec(),
         extra_params: vec![0],
+        shape_floats: ShapeFloats::default(),
         media_entries: None,
         materials: None,
     }
