@@ -217,7 +217,7 @@ fn oa_undriven(name: &str) -> Option<&'static str> {
 /// The group's own facts, as the pin's `SceneObjectGroup` answered them. The two
 /// keys this replay does not compare are checked where the line is read and not
 /// stored, so a skip here is a decision and not an unread field.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct OaGroup {
     att: i32,
     avatar: Uuid,
@@ -225,8 +225,10 @@ struct OaGroup {
     rot: [f32; 4],
 }
 
-/// One recorded section.
-#[derive(Default)]
+/// One recorded section. `Clone` is the local drives below', which build one
+/// from a recorded section's geometry and change its grant, its wear and its
+/// mask.
+#[derive(Default, Clone)]
 struct OaSection {
     name: String,
     engine: String,
@@ -761,7 +763,20 @@ fn oa_install_module(scene: &mut Scene) {
 /// The scene one section runs on: the pin's part with its script aboard, the
 /// gate the section's own `[OSSL]` keys build, both seated agents and the
 /// attachments module.
-fn oa_scene(recording: &OaRecording, section: &OaSection, item: Uuid, asset: Uuid) -> Scene {
+///
+/// `from_item` is the group's inventory item, which the pin's inventory wear
+/// writes at `AttachmentsModule.cs` 725-726 and 1205 and Ferroan's attach path
+/// does not. Every recorded section passes the nil, which is what its own
+/// script's `osForceAttachToAvatar` leaves and what makes the ground door's
+/// 845 refusal the reason two of them are undriven; the local drives below pass
+/// the item the rig's wear seated, so the door runs its landing.
+fn oa_scene(
+    recording: &OaRecording,
+    section: &OaSection,
+    item: Uuid,
+    asset: Uuid,
+    from_item: Uuid,
+) -> Scene {
     let mut part = crate::xml::blank_part();
     part.uuid = section.part;
     part.owner_id = section.owner;
@@ -778,7 +793,7 @@ fn oa_scene(recording: &OaRecording, section: &OaSection, item: Uuid, asset: Uui
     row.perms_mask = section.mask;
     part.items.push(row);
     let group = ObjectGroup {
-        from_item_id: Uuid::nil(),
+        from_item_id: from_item,
         rez_parameter: None,
         parts: vec![part],
     };
@@ -1238,7 +1253,7 @@ fn oa_run_section(recording: &OaRecording, section: &OaSection, index: usize) {
 
     let item = Uuid::from_u128(oa_script_item(index));
     let asset = Uuid::from_u128(oa_script_asset(index));
-    let mut scene = oa_scene(recording, section, item, asset);
+    let mut scene = oa_scene(recording, section, item, asset, Uuid::nil());
     let root = scene
         .objects
         .root_of_uuid(section.part)
@@ -1496,5 +1511,417 @@ fn ossl_attach_allowed_sections_run() {
         "{} of the allowed sections did not match the pin:\n{}",
         failed.len(),
         failed.join("\n")
+    );
+}
+
+// ── The landings and the inventory door ──────────────────────────────────────
+//
+// The twenty-three driven sections above stop short of every door. Two of the
+// three undriven ones — `allow-drop-ground` and `allow-drop-at` — stop at the
+// ground door's zero-`FromItemID` refusal at `AttachmentsModule.cs` 845, because
+// the wear both record is the script's own `osForceAttachToAvatar` and Ferroan's
+// attach path writes no from-item, the Q571c divergence; `allow-detach-present`
+// stops at D6's take job; and no section at all grants `osForceDropAttachmentAt`,
+// so its two shipped sections reach that handler only as far as its gate. A
+// swapped position and rotation, a wrong argument slot, or a door handed the
+// wrong subject would therefore have matched all of them.
+//
+// These five drives close that. Each wears the group through the rig with the
+// from-item the ground door accepts — the item the rig's own wear seats, which
+// is the state the pin's inventory wear writes at 725-726 and 1205 — and runs a
+// script written here rather than read from a fixture, so the grant is one no
+// recorded section carries and the call is reached through the same LSL, binding
+// and scene dispatch the recorded sections reach it through.
+//
+// The expected values are the pin's. The two positioned drops land where the
+// recording's `allow-drop-at` section lands, at the same two literals its head
+// carries, and the force detach ends `group gone` where that section ends it.
+// The plain ground drop's expectation is the pin's own 818-824 arithmetic on the
+// rig's wearer, whom `pose_at` seats at identity rotation, so the offset is the
+// wearer's +X unrotated; the test below reads the recording's own landing to
+// prove that offset is the 2.5 m the pin's arithmetic carries.
+
+/// The id this file's local drives take, past the twenty-six recorded sections
+/// and inside the uuid family the set pins for this row.
+const OA_LOCAL_INDEX: usize = 30;
+
+/// The from-item one local wear seats: the same id [`oa_wear`] writes into the
+/// appearance attachment, so the door's 858 detach finds the entry it lifts.
+fn oa_local_from_item(index: usize) -> Uuid {
+    Uuid::from_u128(0x5120_0300 + index as u128)
+}
+
+/// The `[OSSL]` key that lets one call through the gate, in the shape the
+/// recording's own `allow-*` sections carry (`OsslAttach.cs` 205).
+fn oa_allow(function: &str) -> String {
+    format!("Allow_{function} = true")
+}
+
+/// One of the head's `drop-at` literals, parsed into its components. The
+/// recording stores them as the LSL vector text itself, so a local script asks
+/// for the same numbers and the assertion expects the landing the pin recorded
+/// for them.
+fn oa_drop_words(text: &str, length: usize) -> Vec<f32> {
+    let words: Vec<f32> = text
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .split(',')
+        .map(|word| {
+            word.trim().parse().unwrap_or_else(|error| {
+                panic!("the recording's drop-at literal {text:?} does not parse: {error}")
+            })
+        })
+        .collect();
+    assert_eq!(
+        words.len(),
+        length,
+        "the recording's drop-at literal {text:?} is not a vector of {length}"
+    );
+    words
+}
+
+fn oa_drop_pos(text: &str) -> [f32; 3] {
+    let words = oa_drop_words(text, 3);
+    [words[0], words[1], words[2]]
+}
+
+fn oa_drop_rot(text: &str) -> [f32; 4] {
+    let words = oa_drop_words(text, 4);
+    [words[0], words[1], words[2], words[3]]
+}
+
+/// One local script: a comment naming it as not a fixture's, then `body`.
+fn oa_local_script(comment: &str, body: &str) -> String {
+    format!(
+        "// Q512 (P4.G14.2): a local drive beside the recording, not a fixture — \
+         {comment}\ndefault\n{{\n    state_entry()\n    {{\n{body}\n    }}\n}}\n"
+    )
+}
+
+/// What one local drive handed over.
+struct OaLocal {
+    scene: Scene,
+    root: u32,
+    run: OaRun,
+    /// The inventory-save jobs the drive posted, read by the one case that asks
+    /// whether a wear wrote nothing to the wearer's inventory. The channel is
+    /// wired where the region installs it and no test here runs a worker, so a
+    /// job that arrives is a job the door posted and nothing else.
+    saves: tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>,
+}
+
+/// One local drive: a section built from the recording's own geometry with a
+/// grant, a permission mask and a wear of the caller's, a from-item the ground
+/// door accepts, and a script the caller writes.
+#[allow(clippy::too_many_arguments)]
+fn oa_local_drive(
+    recording: &OaRecording,
+    name: &str,
+    index: usize,
+    grant: &str,
+    mask: i32,
+    from_item: Uuid,
+    source: &str,
+) -> OaLocal {
+    let mut section = recording.section("allow-drop-at").clone();
+    section.name = name.to_string();
+    section.ossl = vec![oa_allow(grant)];
+    section.mask = mask;
+    section.pre_wear = "inventory".to_string();
+    let item = Uuid::from_u128(oa_script_item(index));
+    let asset = Uuid::from_u128(oa_script_asset(index));
+    let mut scene = oa_scene(recording, &section, item, asset, from_item);
+    let (save_tx, saves) = attachment_save_channel();
+    scene.attachment_save_tx = Some(save_tx);
+    let root = scene
+        .objects
+        .root_of_uuid(section.part)
+        .unwrap_or_else(|| panic!("the {name} drive's part is not in the scene"));
+    oa_wear(&mut scene, recording, &section, root, index);
+
+    let says: OaSays = Arc::new(Mutex::new(Vec::new()));
+    let killed: OaKilled = Arc::new(Mutex::new(None));
+    let thread = Arc::new(ScriptThread::start().expect("the script thread started"));
+    let run = oa_run(
+        &mut scene,
+        &thread,
+        source,
+        item,
+        asset,
+        section.part,
+        name,
+        &says,
+        &killed,
+    );
+    OaLocal {
+        scene,
+        root,
+        run,
+        saves,
+    }
+}
+
+/// The drive ran, its grant held and the script reached its last say, which is
+/// what tells a call that ran apart from a gate refusal and from a handler that
+/// killed the script.
+fn oa_local_said(local: &OaLocal, name: &str) {
+    assert!(
+        local.run.started,
+        "the {name} drive's run was refused and its grant did not hold"
+    );
+    assert!(
+        local.run.kill.is_none(),
+        "the {name} drive was killed and its grant did not hold: {:?}",
+        local.run.kill
+    );
+    assert_eq!(
+        local.run.says.len(),
+        1,
+        "the {name} drive said {} times and its script says once",
+        local.run.says.len()
+    );
+    assert_eq!(
+        local.run.says[0].0, 0,
+        "the {name} drive said on channel {} and not on the public one",
+        local.run.says[0].0
+    );
+    assert_eq!(
+        local.run.says[0].1,
+        b"done".to_vec(),
+        "the {name} drive said {:?}",
+        String::from_utf8_lossy(&local.run.says[0].1)
+    );
+}
+
+/// The landed group: off the wearer, unattached, on nobody, at the place and
+/// orientation the script asked for, and with its inventory item cleared, which
+/// is the pin's 866.
+fn oa_local_landed(
+    recording: &OaRecording,
+    local: &OaLocal,
+    name: &str,
+    pos: [f32; 3],
+    rot: [f32; 4],
+) {
+    oa_local_said(local, name);
+    assert_eq!(
+        local.scene.attachments_count(recording.wearer),
+        0,
+        "the {name} drive left the object worn and the pin's door lands it"
+    );
+    assert_eq!(
+        local.scene.objects.attachment_point(local.root) as i32,
+        0,
+        "the {name} drive left the group attached and the pin's door lifts the mark"
+    );
+    assert_eq!(
+        local.scene.wearer_of(local.root),
+        None,
+        "the {name} drive left the group on a wearer and the pin lifted it"
+    );
+    let view = local
+        .scene
+        .objects
+        .view(local.root)
+        .unwrap_or_else(|| panic!("the {name} drive's group is gone and the pin landed it"));
+    oa_compare_pos("group pos", name, view.part.group_position, pos);
+    oa_compare_rot("group rot", name, view.part.rotation, rot);
+    assert!(
+        local.scene.objects.group_meta(local.root).0.is_nil(),
+        "the {name} drive left the group's inventory item set and the pin zeroes it at 866"
+    );
+}
+
+/// `osForceDropAttachmentAt` (13037-13044) over a wear whose from-item the
+/// ground door accepts. No recorded section grants this call — the shipped ini
+/// refuses it and no `allow-*` section names it — so this is the only drive of
+/// its argument read, vector slot 0 and rotation slot 0, and of its door. It
+/// lands where the recording's `allow-drop-at` lands at the same two literals,
+/// and the mask is zero, which is the whole difference from `osDropAttachmentAt`
+/// and the reason the object lands without a permission.
+#[test]
+fn ossl_attach_force_drop_at_lands_at_the_recording_s_place() {
+    let (recording, _seen) = oa_recording();
+    let pos = oa_drop_pos(&recording.drop_at);
+    let rot = oa_drop_rot(&recording.drop_rot);
+    let body = format!(
+        "        osForceDropAttachmentAt({}, {});\n        llSay(0, \"done\");",
+        recording.drop_at, recording.drop_rot
+    );
+    let local = oa_local_drive(
+        &recording,
+        "force-drop-at",
+        OA_LOCAL_INDEX,
+        "osForceDropAttachmentAt",
+        0,
+        oa_local_from_item(OA_LOCAL_INDEX),
+        &oa_local_script("osForceDropAttachmentAt", &body),
+    );
+    oa_local_landed(&recording, &local, "force-drop-at", pos, rot);
+}
+
+/// `osDropAttachmentAt` (13380-13388) at the recording's own two literals under
+/// the grant `allow-drop-at` carries and the permission that section's row holds,
+/// which is the same drive the recording's section makes and the one this replay
+/// lists as undriven: the landing below is the recording's, read out of the
+/// section it belongs to rather than written here.
+#[test]
+fn ossl_attach_drop_at_lands_where_the_recording_landed() {
+    let (recording, _seen) = oa_recording();
+    let pos = oa_drop_pos(&recording.drop_at);
+    let rot = oa_drop_rot(&recording.drop_rot);
+    let want = recording
+        .section("allow-drop-at")
+        .group
+        .as_ref()
+        .unwrap_or_else(|| panic!("allow-drop-at records no group"));
+    let body = format!(
+        "        osDropAttachmentAt({}, {});\n        llSay(0, \"done\");",
+        recording.drop_at, recording.drop_rot
+    );
+    let local = oa_local_drive(
+        &recording,
+        "drop-at",
+        OA_LOCAL_INDEX + 1,
+        "osDropAttachmentAt",
+        recording.perm_attach,
+        oa_local_from_item(OA_LOCAL_INDEX + 1),
+        &oa_local_script("osDropAttachmentAt", &body),
+    );
+    oa_local_landed(&recording, &local, "drop-at", pos, rot);
+    // The landing this drive makes is the one the pin recorded of the section it
+    // stands in for, so the two cannot drift apart unnoticed.
+    oa_compare_pos("group pos", "drop-at", want.pos, pos);
+    oa_compare_rot("group rot", "drop-at", want.rot, rot);
+}
+
+/// The rotation half of the positioned door, which the identity literal above
+/// cannot witness: the pin runs `UpdateGroupRotationR` only when the rotation is
+/// not `Quaternion.Identity` (875), so an identity drop writes no orientation at
+/// all and a handler that dropped the script's rotation would match it. This one
+/// asks for a quarter turn about +Z and expects the group to carry it.
+#[test]
+fn ossl_attach_drop_at_writes_a_rotation_that_is_not_identity() {
+    let (recording, _seen) = oa_recording();
+    let pos = oa_drop_pos(&recording.drop_at);
+    let rot = [0.0_f32, 0.0, 0.707_106_8, 0.707_106_8];
+    let body = format!(
+        "        osDropAttachmentAt({}, <0, 0, 0.7071068, 0.7071068>);\n        llSay(0, \"done\");",
+        recording.drop_at
+    );
+    let local = oa_local_drive(
+        &recording,
+        "drop-at-turn",
+        OA_LOCAL_INDEX + 2,
+        "osDropAttachmentAt",
+        recording.perm_attach,
+        oa_local_from_item(OA_LOCAL_INDEX + 2),
+        &oa_local_script("osDropAttachmentAt over a quarter turn", &body),
+    );
+    oa_local_landed(&recording, &local, "drop-at-turn", pos, rot);
+}
+
+/// `osForceDropAttachment` (13027-13034), the no-position ground door, which
+/// computes the wearer-relative offset itself from the pin's 2.5 m along the
+/// wearer's +X (818-824). The rig's wearer is seated at identity rotation, so
+/// the offset is the wearer's +X and the landing is exact; the assertion below
+/// reads the recording's own landing first, to prove that offset is the 2.5 m
+/// the pin's arithmetic carries and not a number this side chose.
+#[test]
+fn ossl_attach_force_drop_lands_the_pin_s_two_and_a_half_metres_out() {
+    let (recording, _seen) = oa_recording();
+    let recorded = recording
+        .section("allow-drop-ground")
+        .group
+        .as_ref()
+        .unwrap_or_else(|| panic!("allow-drop-ground records no group"));
+    let mut offset = [0.0_f32; 3];
+    for axis in 0..3 {
+        offset[axis] = recorded.pos[axis] - recording.wearer_at[axis];
+    }
+    let magnitude: f32 = offset.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    assert!(
+        (magnitude - 2.5).abs() <= 1.0e-3,
+        "the recording's allow-drop-ground lands {} from its wearer and the pin's 818-824 offset is 2.5",
+        magnitude
+    );
+    let want = [
+        recording.wearer_at[0] + 2.5,
+        recording.wearer_at[1],
+        recording.wearer_at[2],
+    ];
+    let local = oa_local_drive(
+        &recording,
+        "force-drop-ground",
+        OA_LOCAL_INDEX + 3,
+        "osForceDropAttachment",
+        0,
+        oa_local_from_item(OA_LOCAL_INDEX + 3),
+        &oa_local_script(
+            "osForceDropAttachment",
+            "        osForceDropAttachment();\n        llSay(0, \"done\");",
+        ),
+    );
+    // The orientation is the recording's own, because neither side writes one:
+    // the 818 form hands the door `Quaternion.Identity` and the door runs
+    // 875's `UpdateGroupRotationR` only when the rotation is not identity, so
+    // both leave the group carrying the rig's. The recording's four words are
+    // `00000000 00000000 00000000 3f800000`, which is (0, 0, 0, 1) in the
+    // (x, y, z, w) order both sides read an LSL rotation vector in.
+    oa_local_landed(&recording, &local, "force-drop-ground", want, recorded.rot);
+}
+
+/// `osForceDetachFromAvatar` (13016-13025) over a wear with no from-item, which
+/// is the state the pin's temp wear leaves and the one `allow-detach-present`
+/// records. The inventory door's 930-932 branch takes the group out of the scene
+/// synchronously and writes nothing to the wearer's inventory, which is the leg
+/// no driven section reaches: the recorded section stops at D6's take job, and
+/// the grant this drive carries is the one that section's rig set.
+///
+/// The run is not compared. The pin's script dies with the group and says only
+/// `after 1`, where Ferroan's detach stops no script (`scene_detach.rs`'s own
+/// note on the pin's 900 `ResumeScripts`), so this side reaches its last say.
+#[test]
+fn ossl_attach_force_detach_takes_a_wear_with_no_item_out_of_the_scene() {
+    let (recording, _seen) = oa_recording();
+    let mut local = oa_local_drive(
+        &recording,
+        "detach-present",
+        OA_LOCAL_INDEX + 4,
+        "osForceDetachFromAvatar",
+        0,
+        Uuid::nil(),
+        &oa_local_script(
+            "osForceDetachFromAvatar",
+            "        osForceDetachFromAvatar();\n        llSay(0, \"done\");",
+        ),
+    );
+    assert!(
+        local.run.started,
+        "the detach-present drive's run was refused and its grant did not hold"
+    );
+    assert_eq!(
+        local.scene.attachments_count(recording.wearer),
+        0,
+        "the detach-present drive left the object worn and the pin's inventory door takes it out"
+    );
+    assert!(
+        local.scene.objects.view(local.root).is_none(),
+        "the detach-present drive left the group in the scene and allow-detach-present records `group gone`"
+    );
+    // 930-931's observable half: a wear with no inventory item writes no job to
+    // the wearer's inventory, which is what separates this leg from the save
+    // branch Q478's `attach_gates.rs` drives over a wear that has one. It does
+    // not separate the door's two branches from each other and cannot: the
+    // snapshot gate in `update_detached_object` takes nothing for a nil from-item,
+    // so both branches lift the wearer, kill the group and remove it and post
+    // nothing. A mutation that never takes the 930-932 branch is therefore an
+    // equivalent and not an unwitnessed one, and measured green; the mutation
+    // that reddens this test hands the wearer to the ground door instead, whose
+    // 845 refusal leaves such a wear on.
+    assert!(
+        local.saves.try_recv().is_err(),
+        "the detach-present drive posted an inventory save and the pin's 930-932 temp branch writes none"
     );
 }
