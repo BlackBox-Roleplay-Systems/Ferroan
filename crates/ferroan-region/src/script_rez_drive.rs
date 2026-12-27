@@ -57,9 +57,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use ferroan_scene::{EngineLayout, RegionScriptItem, TerrainFrame};
 use ferroan_scene::inventory_rez::RezAsset;
 use ferroan_scene::script_rez::{RezJob, ScriptRezAnswer};
+use ferroan_scene::{EngineLayout, RegionScriptItem, TerrainFrame};
 use tokio::sync::{mpsc::Receiver, oneshot, oneshot::Sender};
 
 use crate::region_scripts::StartChat;
@@ -84,9 +84,7 @@ pub fn spawn(
     scripts_disabled: bool,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        run(frame, inbox, assets, engines, scripts_disabled, chat).await
-    })
+    tokio::spawn(async move { run(frame, inbox, assets, engines, scripts_disabled, chat).await })
 }
 
 async fn run(
@@ -379,7 +377,10 @@ mod tests {
         // The row's asset becomes the id this test names.
         let keyed = typed.replace(
             "<AssetID><UUID>00000000-0000-0000-0000-000000000000</UUID></AssetID>",
-            &format!("<AssetID><UUID>{}</UUID></AssetID>", Uuid::from_u128(SCRIPT_ASSET)),
+            &format!(
+                "<AssetID><UUID>{}</UUID></AssetID>",
+                Uuid::from_u128(SCRIPT_ASSET)
+            ),
         );
         assert_ne!(
             keyed, typed,
@@ -405,38 +406,40 @@ mod tests {
         let served = {
             let asked = Arc::clone(&asked);
             let document = Arc::clone(&document);
-            axum::routing::get(move |axum::extract::Path(path): axum::extract::Path<String>| {
-                let asked = Arc::clone(&asked);
-                let document = Arc::clone(&document);
-                async move {
-                    let Ok(id) = Uuid::parse_str(&path) else {
-                        return (axum::http::StatusCode::NOT_FOUND, Vec::new());
-                    };
-                    asked
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push(id);
-                    if id != Uuid::from_u128(ASSET) {
-                        return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+            axum::routing::get(
+                move |axum::extract::Path(path): axum::extract::Path<String>| {
+                    let asked = Arc::clone(&asked);
+                    let document = Arc::clone(&document);
+                    async move {
+                        let Ok(id) = Uuid::parse_str(&path) else {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        };
+                        asked
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(id);
+                        if id != Uuid::from_u128(ASSET) {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        }
+                        let asset = ferroan_services::Asset {
+                            id,
+                            name: "box".to_owned(),
+                            description: String::new(),
+                            type_code: ASSET_TYPE_OBJECT as i8,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::from_u128(OWNER).to_string(),
+                            flags: 0,
+                            data: (*document).clone(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            ferroan_services::encode_asset(&asset),
+                        )
                     }
-                    let asset = ferroan_services::Asset {
-                        id,
-                        name: "box".to_owned(),
-                        description: String::new(),
-                        type_code: ASSET_TYPE_OBJECT as i8,
-                        local: false,
-                        temporary: false,
-                        creator_id: Uuid::from_u128(OWNER).to_string(),
-                        flags: 0,
-                        data: (*document).clone(),
-                        upload_attempts: 0,
-                    };
-                    (
-                        axum::http::StatusCode::OK,
-                        ferroan_services::encode_asset(&asset),
-                    )
-                }
-            })
+                },
+            )
         };
         let app = axum::Router::new().route("/assets/{id}", served);
         tokio::spawn(async move {
