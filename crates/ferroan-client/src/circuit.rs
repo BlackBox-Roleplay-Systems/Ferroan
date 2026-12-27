@@ -109,32 +109,32 @@ use ferroan_protocol::msgs::{
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, ImprovedInstantMessage, KickUser,
-    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand,
-    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
-    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
-    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
-    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
-    group_profile_reply, group_titles_reply, logout_reply, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
+    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
-use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str};
+use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str, field_to_string};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -155,6 +155,13 @@ use uuid::Uuid;
 // frame.
 #[path = "circuit_groups.rs"]
 mod circuit_groups;
+
+// Q860's profiles bridge (row P5.107): the four generic-message methods
+// `UserProfileModule` registers, the spawns that take them off this loop and the
+// four reply packets their answers become. New methods of this row land there and
+// not in this file, by the same rule the comment above gives for Q758's.
+#[path = "circuit_profiles.rs"]
+mod circuit_profiles;
 
 const RESEND_AFTER: Duration = Duration::from_millis(1000);
 const RESEND_INTERVAL: Duration = Duration::from_millis(100);
@@ -240,6 +247,20 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
 /// are Q745's and stay as they are, so this is its own bound under its own id.
 const MAX_GROUP_REQUESTS: usize = 8;
+/// The profile request bridges one circuit may have in flight (Q860): the
+/// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
+/// and `pickinforequest`. C# registers all four as generic-message handlers
+/// (`UserProfileModule.cs` 433, 439, 440 and 445) and `HandleGenericMessage`
+/// (`LLClientView.cs` 8983-9014) invokes them **inline on the client's own
+/// packet thread**, so a handler's JSON-RPC call blocks that thread for up to the
+/// ten seconds `JsonRpcRequestManager.cs` 90 allows and nothing bounds how many a
+/// viewer may have in flight — the pin has one thread per client and the call is
+/// synchronous. Ferroan answers each off the circuit loop instead, the way Q758's
+/// group bridges do, and caps the in-flight bridges at 8 per circuit: every one
+/// holds one HTTP call with a ten-second timeout and a one-mebibyte reply bound.
+/// The bound and its readout are `client.profile-requests`
+/// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md)).
+const MAX_PROFILE_REQUESTS: usize = 8;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
 /// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
@@ -917,6 +938,21 @@ pub enum SceneCall {
     /// group for packet 387; a frame without the groups module answers
     /// [`SceneReply::Missing`] and the circuit sends nothing.
     AgentDataUpdateRequest,
+    /// `GenericMessage` (261), the method name the packet's `MethodData.Method`
+    /// carries read through [`ferroan_protocol::field_to_string`] and then
+    /// `ToLower().Trim()` as `LLClientView.HandleGenericMessage`
+    /// (`LLClientView.cs` 8990) reads it, and the packet's `ParamList`
+    /// parameters in packet order, each read the same way (8997-9001).
+    ///
+    /// The region's dispatch is the handler table the pin's client builds, and
+    /// Q860's four entries are the profile methods; a method the table does not
+    /// hold posts nothing, as a dictionary lookup that misses does. The parameter
+    /// count needs no bound of its own here: `ParamList` is a `Variable` block
+    /// list inside a datagram `MAX_DATAGRAM` bounds, each parameter is a
+    /// `Variable 1` field the packet's own length byte bounds to 255 bytes, and
+    /// the pin's `foreach` (8997) allocates a list of the same length from the
+    /// same packet.
+    GenericMessage { method: String, args: Vec<String> },
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -1488,6 +1524,30 @@ pub struct SceneGroupUpdate {
     pub memberships: Vec<SceneGroupMembership>,
 }
 
+/// One pick record as `UserProfileModule.PickInfoRequest` (`UserProfileModule.cs`
+/// 1122-1124 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) hands
+/// `LLClientView.SendPickInfoReply` (4520-4544): the thirteen arguments in the
+/// order the pin passes them. `global_pos` is the parsed `Vector3d` of the
+/// record's `GlobalPos` text, which [`crate::global_pos::parse_global_pos`] reads
+/// with the pinned grammar and which the handler refuses the request on when it
+/// does not parse (1068-1069), so it never reaches here unparsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenePickInfo {
+    pub pick_id: Uuid,
+    pub creator_id: Uuid,
+    pub top_pick: bool,
+    pub parcel_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub snapshot_id: Uuid,
+    pub user: String,
+    pub original_name: String,
+    pub sim_name: String,
+    pub global_pos: [f64; 3],
+    pub sort_order: i32,
+    pub enabled: bool,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -1516,6 +1576,47 @@ pub enum SceneReply {
     /// send broken data" case (11903-11904) reached from the region, and sends
     /// nothing.
     GroupProfile(SceneGroupProfile),
+    /// `UserProfileModule.ClassifiedsRequest` (`UserProfileModule.cs` 500-607)
+    /// answered: the avatar the request asked about and its classifieds in the
+    /// dictionary's own insertion order, which is the order the (42) blocks go
+    /// out in (`LLClientView.cs` 4411-4435 walks `classifieds` with `foreach`).
+    /// An unparseable or zero argument answers [`SceneReply::Missing`] and sends
+    /// nothing (507-508); every failure past that — the module's own
+    /// `m_MrOpenSimID` and NPC tests, a blank service URI, a call that answered
+    /// `false`, a `result` that is not an array — answers an **empty** list, which
+    /// is the pin's `SendAvatarClassifiedReply(targetID, classifieds)` on the
+    /// dictionary it built and never filled.
+    Classifieds {
+        target: Uuid,
+        classifieds: Vec<(Uuid, String)>,
+    },
+    /// `UserProfileModule.PicksRequest` (876-956) answered, on the same shape as
+    /// [`SceneReply::Classifieds`] and with the same three ways to reach it. The
+    /// rows are in the dictionary's insertion order and **not** sorted: the sort,
+    /// the twenty-pick cut and the per-pick name width are
+    /// `LLClientView.SendAvatarPicksReply`'s own (4374-4409), which is the client
+    /// stack's and not the module's, so the circuit does them.
+    Picks {
+        target: Uuid,
+        picks: Vec<(Uuid, String)>,
+    },
+    /// `UserProfileModule.NotesRequest` (1399-1426) answered: the avatar the
+    /// request asked about and its notes. `None` is the pin's null `Notes`, which
+    /// `Utils.StringToBytes(null, 1022)` writes as no bytes at all, and every
+    /// failure past an unparseable argument — a blank service URI and a call that
+    /// answered `false` — carries the `None` the model was built with, so the
+    /// (176) still goes out with an empty notes field.
+    Notes {
+        target: Uuid,
+        notes: Option<String>,
+    },
+    /// `UserProfileModule.PickInfoRequest` (1021-1125) answered. An unparseable
+    /// argument, a blank service URI and a position that does not parse all
+    /// answer [`SceneReply::Missing`] and send nothing; only a call that
+    /// answered `false` differs from the three list methods, and it raises an
+    /// alert rather than a reply (1061), which this answer cannot carry —
+    /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
+    PickInfo(ScenePickInfo),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -1612,6 +1713,43 @@ enum GroupRequest {
         group: Uuid,
         profile: SceneGroupProfile,
     },
+}
+
+/// One circuit's profile request bridges (Q860): the four (261) generic-message
+/// methods `UserProfileModule` registers, on the same slot-and-task shape as
+/// [`GroupRequests`] and counting against [`MAX_PROFILE_REQUESTS`] rather than
+/// [`MAX_GROUP_REQUESTS`]. The two are never added together, because the pin runs
+/// them on two different threads: a group handler on the client's
+/// `m_asyncPacketProcess` job queue (`LLClientView.cs` 8534 and 8680-8683) and a
+/// generic-message handler inline on the packet thread (8983-9014).
+#[derive(Clone)]
+struct ProfileRequests {
+    tx: mpsc::Sender<ProfileRequest>,
+    inflight: Arc<AtomicUsize>,
+}
+
+/// One finished profile request's answer, on the channel the serve loop reads.
+/// The target rides [`ProfileRequest::Classifieds`], [`ProfileRequest::Picks`]
+/// and [`ProfileRequest::Notes`] because the reply packet's `TargetID` is the
+/// avatar the request asked about and not the one that asked, so the serve loop
+/// needs no per-request state beside this; a pick's thirteen fields all ride the
+/// record.
+#[derive(Clone, Debug)]
+enum ProfileRequest {
+    /// `avatarclassifiedsrequest`: the asked-about avatar and its classifieds.
+    Classifieds {
+        target: Uuid,
+        classifieds: Vec<(Uuid, String)>,
+    },
+    /// `avatarnotesrequest`: the asked-about avatar and its notes.
+    Notes { target: Uuid, notes: Option<String> },
+    /// `avatarpicksrequest`: the asked-about avatar and its picks, unsorted.
+    Picks {
+        target: Uuid,
+        picks: Vec<(Uuid, String)>,
+    },
+    /// `pickinforequest`: one pick record, position already parsed.
+    PickInfo(ScenePickInfo),
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -1979,6 +2117,12 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
+    /// The circuit's profile request bridges (Q860): the channel a finished
+    /// answer returns on and the in-flight count against
+    /// [`MAX_PROFILE_REQUESTS`]. Created with the login scene in the serve loop,
+    /// beside [`Self::group_requests`], and absent in the unit tests that do not
+    /// drive them.
+    profile_requests: Option<ProfileRequests>,
     /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
     /// (11878-11879), the pair behind the 351's ten-second rule. The pin
     /// initialises both when the client view is built — the id to `UUID.Zero`
@@ -2144,6 +2288,7 @@ impl State {
             caps: None,
             group: None,
             group_requests: None,
+            profile_requests: None,
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
@@ -5084,6 +5229,37 @@ impl State {
             // either. The block list is bounded before the bridge is spawned.
             if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
                 self.request_group_names(expect, &request)?;
+            }
+        } else if packet.id == GenericMessage::ID {
+            // `HandleGenericMessage` (LLClientView.cs 8983-9014): the method name
+            // off `MethodData.Method`, `ToLower().Trim()` (8990), looked up in the
+            // client's handler table (8992), and the packet's `ParamList` blocks
+            // converted with `Util.FieldToString` into the `List<string>` the
+            // handler is handed (8997-9001). The table is the region's: Q860's
+            // four entries are `UserProfileModule`'s (`UserProfileModule.cs` 433,
+            // 439, 440 and 445) and a method the table does not hold posts
+            // nothing, as a dictionary lookup that misses does.
+            //
+            // The packet's ids already matched this circuit: `valid_packet_ids`
+            // ran first, as the pin's `NeedValidateIDs` check
+            // (LLUDPServer.cs 1327-1331) runs it before the handler, and 261
+            // carries both ids in its `AgentData` block.
+            //
+            // The lower-case runs here and not on the region side because the pin
+            // runs it in the client stack before the lookup. `ToLower` is
+            // culture-sensitive; the four keys are ASCII and none of them carries
+            // an `I`, so the one culture where the two differ — a special-I
+            // locale, where .NET maps `I` to a dotless `ı` — cannot reach a key
+            // this table holds. [docs/found/Q860.md](../../../docs/found/Q860.md)
+            // records it.
+            if let Ok(request) = packet.decode::<GenericMessage>() {
+                let method = field_to_string(&request.method_data.method);
+                let args: Vec<String> = request
+                    .param_list
+                    .iter()
+                    .map(|block| field_to_string(&block.parameter))
+                    .collect();
+                self.request_profile(expect, method.to_lowercase().trim().to_owned(), args)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -8631,6 +8807,20 @@ async fn serve_socket_reporting(
         });
         group_request_rx = Some(rx);
     }
+    // Q860's four profile requests bridge the same way, on a third channel and a
+    // third in-flight count: the pin runs a generic-message handler inline on the
+    // packet thread (`LLClientView.cs` 8983-9014) and a group handler on the
+    // client's job queue (8534, 8680-8683), so the two bounds count different
+    // work and are never added together.
+    let mut profile_request_rx = None;
+    if state.login_scene.is_some() {
+        let (tx, rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
+        state.profile_requests = Some(ProfileRequests {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        profile_request_rx = Some(rx);
+    }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
             state.names = Some(names);
@@ -8835,6 +9025,32 @@ async fn serve_socket_reporting(
                         }
                     }
                     None => group_request_rx = None,
+                }
+                continue;
+            }
+            profile_request_answer = async {
+                match profile_request_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if profile_request_rx.is_some() => {
+                match profile_request_answer {
+                    Some(ProfileRequest::Classifieds {
+                        target,
+                        classifieds,
+                    }) => {
+                        state.send_classifieds_reply(&expect, target, classifieds)?;
+                    }
+                    Some(ProfileRequest::Notes { target, notes }) => {
+                        state.send_notes_reply(&expect, target, notes)?;
+                    }
+                    Some(ProfileRequest::Picks { target, picks }) => {
+                        state.send_picks_reply(&expect, target, picks)?;
+                    }
+                    Some(ProfileRequest::PickInfo(info)) => {
+                        state.send_pick_info_reply(&expect, info)?;
+                    }
+                    None => profile_request_rx = None,
                 }
                 continue;
             }
@@ -9708,6 +9924,10 @@ mod tests {
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                // Q860's (261) generic messages are answered by the profiles
+                // module, not by a scene, so this pose stub answers them the way
+                // the region's bridge answers with the connector unregistered.
+                SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),

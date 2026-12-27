@@ -1,0 +1,1312 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The circuit's profiles bridge (Q860, row P5.107): the four generic-message
+//! methods `UserProfileModule` registers — `avatarclassifiedsrequest`,
+//! `avatarnotesrequest`, `avatarpicksrequest` and `pickinforequest` — each one
+//! spawned off the circuit's own loop and answered on a bounded channel the serve
+//! loop reads, and the four reply packets those answers turn into: the (42)
+//! classifieds, the (176) notes, the (178) picks and the (184) pick record.
+//!
+//! C# does **not** register these four the way it registers the group requests.
+//! `UserProfileModule.OnNewClient` (`UserProfileModule.cs` 433, 439, 440 and 445
+//! at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) calls
+//! `AddGenericPacketHandler`, which stores the handler in the client's
+//! `m_genericPacketHandlers` dictionary (380, 765-769), and
+//! `LLClientView.HandleGenericMessage` (8983-9014) then invokes it **inline on
+//! the client's own packet thread** inside a `try` whose `catch` logs and
+//! continues. So a handler's JSON-RPC call — up to the ten seconds
+//! `JsonRpcRequestManager.cs` 90 allows — blocks that client's packet handling
+//! outright, and nothing bounds how many a viewer may have in flight, because the
+//! pin has one thread per client and the call is synchronous. Ferroan answers each
+//! off the circuit loop instead, the way Q758's group bridges do, and caps the
+//! in-flight bridges at [`MAX_PROFILE_REQUESTS`]; the bound, its readout and the
+//! reason this count is never added to the groups' two are in
+//! [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+//!
+//! What the pin runs in the client stack and not in the module stays here, so the
+//! two halves keep the pin's split: the method name's `ToLower().Trim()` and the
+//! parameters' `Util.FieldToString` run in the decode arm of `circuit.rs`, where
+//! the packet is read, and the (178)'s sort, its twenty-pick cut and its
+//! per-pick name width run in [`State::send_picks_reply`] below, where
+//! `SendAvatarPicksReply` (4374-4409) runs them. Everything the module itself
+//! decides — the cache, the service call and the rows the call answers — is the
+//! region's, in `crates/ferroan-region/src/profile_bridge.rs`.
+//!
+//! Every item is `pub(super)`, which is the visibility a private member of
+//! `circuit` had before the move, by the rule the comment at the top of
+//! `circuit_groups.rs` gives. The text widths are the pin's own and are not
+//! bounds: the two fields written through the one-argument
+//! `Utils.StringToBytes` are cut to the width the template gives and reported
+//! under `client.profile-text-bytes`
+//! ([docs/limits/client.profile-text-bytes.md](../../../../docs/limits/client.profile-text-bytes.md)),
+//! and the other six go through the two-argument overload at the width the pin
+//! passes, where the cut is the pin's and reports nothing.
+
+use super::*;
+
+use ferroan_protocol::msgs::{
+    AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, PickInfoReply,
+    avatar_classified_reply, avatar_picks_reply, pick_info_reply,
+};
+
+/// `LLUDPServer.MTU` (`LLUDPServer.cs` 238), the number
+/// `SendAvatarPicksReply` divides by when it works out how wide each pick name
+/// may be (4390).
+const MTU: usize = 1400;
+/// `Constants.MaxProfilePicks` (`Constants.cs` 41), the (178)'s block count
+/// (4389).
+const MAX_PROFILE_PICKS: usize = 20;
+/// The width the two-argument `Utils.StringToBytes` is called with for the notes
+/// (`LLClientView.cs` 4368) and the pick description (4533).
+const NOTES_TEXT_MAX: usize = 1022;
+/// The width it is called with for the pick's `Name`, `User` and `OriginalName`
+/// (4532, 4535 and 4536).
+const PICK_TEXT_MAX: usize = 128;
+/// The per-pick name width is capped at 128 whatever `npicks` is (4391-4392), so
+/// eight or more picks all take the same width.
+const PICK_NAME_CAP: usize = 128;
+/// The one-argument `Utils.StringToBytes(str)` has no width of its own — TB298
+/// read both overloads out of libopenmetaverse `OpenMetaverse.Types/
+/// UtilsConversions.cs` (1976-1987 and 1990-2001) and TB354 captured the shape at
+/// a second call site — so Ferroan cuts the field to the width the template gives
+/// it, a `Variable 1` one-byte length and its NUL, and reports the cut under
+/// `client.profile-text-bytes`. The two fields that reach it are the (42) `Name`
+/// (4430) and the (184) `SimName` (4537). `string_to_bytes` in
+/// `crates/ferroan-scene/src/region_info.rs` and `sim_name_field` in
+/// `crates/ferroan-scene/src/parcels/info.rs` are the same cut in
+/// the other crates, each under its own id; this one carries the client's
+/// own, because the packet is built here.
+const PROFILE_TEXT_MAX: usize = 255;
+
+/// The per-pick name width `SendAvatarPicksReply` derives (4390-4392):
+/// `(MTU - 128) / npicks - 1`, capped at 128. `npicks` is never zero here — the
+/// pin's `if (picks.Count > 0)` guards the whole branch (4384) and `npicks` is
+/// that count cut to [`MAX_PROFILE_PICKS`] (4389) — so the division cannot divide
+/// by zero.
+fn pick_name_width(npicks: usize) -> usize {
+    ((MTU - 128) / npicks - 1).min(PICK_NAME_CAP)
+}
+
+/// The (42) `Name` (4430) and the (184) `SimName` (4537): the one-argument
+/// `Utils.StringToBytes(str)`, which has no cap, cut to the field's own width and
+/// reported.
+///
+/// A field that holds no U+0000 and no more than 254 bytes of UTF-8 encodes
+/// exactly as the pin does; a longer one loses its tail on a character boundary,
+/// and a NUL ends the text where the pin's `CleanString` would end it.
+fn profile_text(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let room = PROFILE_TEXT_MAX - 1;
+    let mut out = Vec::new();
+    let mut cut = false;
+    let mut stopped_at_nul = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            stopped_at_nul = true;
+            break;
+        }
+        let mut buf = [0_u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut || stopped_at_nul {
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::CLIENT_PROFILE_TEXT_BYTES,
+            kind: ferroan_diag::Kind::Hard,
+            configured: PROFILE_TEXT_MAX as u64,
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: ferroan_diag::Action::Truncate,
+            route: "profiles",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    out.push(0);
+    out
+}
+
+impl State {
+    /// One profile request bridge (Q860), the shape `request_group` in
+    /// `circuit_groups.rs` has for the four (261) methods: a spawned task that
+    /// never touches this circuit's loop, the in-flight count against
+    /// [`MAX_PROFILE_REQUESTS`], and the finished answer back on the bounded
+    /// channel the serve loop reads.
+    ///
+    /// The pin runs these handlers inline on the packet thread
+    /// (`LLClientView.cs` 8983-9014), so the spawn is a divergence and the cap is
+    /// its cost; both are recorded in
+    /// [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+    /// The same-agent check every one of the four needs has already run: 261
+    /// carries both ids in its `AgentData` block and `valid_packet_ids` is
+    /// generated for it (`GenericMessage::ID_CHECK`), so a packet whose ids do not
+    /// match this circuit never reaches here, as the pin's `NeedValidateIDs` check
+    /// (`LLUDPServer.cs` 1327-1331) never lets it reach `HandleGenericMessage`.
+    ///
+    /// [`answer_profile`] turns the region's reply into the packets the serve loop
+    /// queues; a [`SceneReply::Missing`] — a region with no `[UserProfiles]
+    /// ProfileServiceURL`, an unparseable argument, or a pick whose position does
+    /// not parse — maps to no answer at all and sends nothing, which is what each
+    /// of those paths does at the pin.
+    pub(super) fn request_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        method: String,
+        args: Vec<String>,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let Some(profiles) = self.profile_requests.clone() else {
+            return Ok(());
+        };
+        let waiting = profiles.inflight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_PROFILE_REQUESTS {
+            profiles.inflight.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                Kind::Hard,
+                MAX_PROFILE_REQUESTS as u64,
+                waiting as u64 + 1,
+                "profiles",
+            );
+            return Ok(());
+        }
+        let agent = expect.agent_id;
+        tokio::spawn(async move {
+            // A closed circuit is not answered for; its serve loop has gone.
+            if !profiles.tx.is_closed()
+                && let Some(request) = answer_profile(
+                    scene(agent, SceneCall::GenericMessage { method, args })
+                        .reply()
+                        .await,
+                )
+            {
+                match profiles.tx.try_send(request) {
+                    Ok(()) => {}
+                    // The serve loop has stopped draining the channel; the answer
+                    // has nowhere to go and the viewer gets no packet, as a failed
+                    // call does at the pin.
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                            Kind::Hard,
+                            MAX_PROFILE_REQUESTS as u64,
+                            MAX_PROFILE_REQUESTS as u64 + 1,
+                            "profiles",
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+            profiles.inflight.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
+
+    /// `LLClientView.SendAvatarClassifiedReply` (4411-4435): one (42) carrying
+    /// the viewer's own `AgentID` (4418), the avatar the request asked about as
+    /// `TargetID` (4419) and one `Data` block per classified in the dictionary's
+    /// own insertion order (4425-4432), each name through the one-argument
+    /// `Utils.StringToBytes` and so cut to the field's width and reported.
+    ///
+    /// The dictionary overload is the one the module calls (512, 544, 565, 572 and 606);
+    /// the `UUID[]`/`string[]` overload beside it (4289-4312) belongs to the
+    /// classifieds management path and is not one of these four. An empty list
+    /// still answers a packet, with no `Data` block, which is what every failure
+    /// past an unparseable argument sends.
+    pub(super) fn send_classifieds_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        target: Uuid,
+        classifieds: Vec<(Uuid, String)>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = AvatarClassifiedReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.target_id = target;
+        for (id, name) in classifieds {
+            reply.data.push(avatar_classified_reply::Data {
+                classified_id: id,
+                name: profile_text(&name),
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendAvatarNotesReply` (4360-4372): one (176) carrying the
+    /// viewer's own `AgentID` (4364), the asked-about avatar as `TargetID` and its
+    /// notes through `Utils.StringToBytes(text, 1022)` (4368). A null note is no
+    /// bytes at all, which is what every failure past an unparseable argument
+    /// sends.
+    pub(super) fn send_notes_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        target: Uuid,
+        notes: Option<String>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = AvatarNotesReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.data.target_id = target;
+        if let Some(text) = notes {
+            reply.data.notes = string_to_bytes(&text, NOTES_TEXT_MAX);
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendAvatarPicksReply` (4374-4409), and with it the three
+    /// things the pin does in the client stack rather than in the module: the
+    /// sort on the name (4387), the cut to [`MAX_PROFILE_PICKS`] (4389) and the
+    /// per-pick name width [`pick_name_width`] (4390-4392). An empty list still
+    /// answers a packet, with no `Data` block, which is the pin's `else`
+    /// (4405-4406) and what every failure past an unparseable argument sends.
+    ///
+    /// Divergence, recorded rather than left to the reader: the pin's sort is
+    /// `List.Sort((a, b) => string.Compare(a.Value, b.Value))`, which is an
+    /// **unstable** introsort under the host's **current culture**, so two names
+    /// the culture calls equal may come out in either order and the whole order
+    /// depends on the host. Ferroan sorts stably on each name's UTF-8 bytes, ties
+    /// in the dictionary's insertion order, and is deterministic; the two agree
+    /// on every pair of names the invariant culture compares ordinally, which
+    /// `the_picks_leave_in_the_pins_order` below measures. `docs/found/Q860.md`
+    /// records the difference.
+    pub(super) fn send_picks_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        target: Uuid,
+        picks: Vec<(Uuid, String)>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = AvatarPicksReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.target_id = target;
+        if !picks.is_empty() {
+            let mut sorted = picks;
+            sorted.sort_by(|left, right| left.1.as_bytes().cmp(right.1.as_bytes()));
+            let npicks = sorted.len().min(MAX_PROFILE_PICKS);
+            let width = pick_name_width(npicks);
+            for (id, name) in sorted.iter().take(npicks) {
+                reply.data.push(avatar_picks_reply::Data {
+                    pick_id: *id,
+                    pick_name: string_to_bytes(name, width),
+                });
+            }
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendPickInfoReply` (4520-4544): one (184) carrying the
+    /// viewer's own `AgentID` (4524) and the thirteen arguments in the order the
+    /// pin passes them (4526-4541). Five of them are text and cut at three widths
+    /// — `Name`, `User` and `OriginalName` at 128, `Desc` at 1022, all through
+    /// the two-argument overload — and `SimName` through the one-argument one, so
+    /// it is cut to the field's width and reported.
+    ///
+    /// `PosGlobal` is the parsed `Vector3d` the region handed over: the handler
+    /// refuses the request when the record's `GlobalPos` text does not parse
+    /// (`UserProfileModule.cs` 1068-1069), so a reply that reaches here always
+    /// carries one.
+    pub(super) fn send_pick_info_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        info: ScenePickInfo,
+    ) -> Result<(), CircuitError> {
+        let mut reply = PickInfoReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.data = pick_info_reply::Data {
+            pick_id: info.pick_id,
+            creator_id: info.creator_id,
+            top_pick: info.top_pick,
+            parcel_id: info.parcel_id,
+            name: string_to_bytes(&info.name, PICK_TEXT_MAX),
+            desc: string_to_bytes(&info.description, NOTES_TEXT_MAX),
+            snapshot_id: info.snapshot_id,
+            user: string_to_bytes(&info.user, PICK_TEXT_MAX),
+            original_name: string_to_bytes(&info.original_name, PICK_TEXT_MAX),
+            sim_name: profile_text(&info.sim_name),
+            pos_global: glam::DVec3::from(info.global_pos),
+            sort_order: info.sort_order,
+            enabled: info.enabled,
+        };
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+/// The one mapping the four methods share, and the only place a [`SceneReply`] is
+/// read: the region decides which of the four it answered and the circuit turns
+/// that answer into the packet the serve loop queues. Anything else —
+/// [`SceneReply::Missing`], a refusal, or a reply another row added — maps to no
+/// answer and sends nothing.
+fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
+    match result {
+        Ok(SceneReply::Classifieds {
+            target,
+            classifieds,
+        }) => Some(ProfileRequest::Classifieds {
+            target,
+            classifieds,
+        }),
+        Ok(SceneReply::Notes { target, notes }) => Some(ProfileRequest::Notes { target, notes }),
+        Ok(SceneReply::Picks { target, picks }) => Some(ProfileRequest::Picks { target, picks }),
+        Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::circuit::CircuitServer;
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, LogoutRequest,
+        PickInfoReply, RegionHandshake, UseCircuitCode, generic_message,
+    };
+    use ferroan_protocol::{MsgId, build_packet, parse_packet};
+    use tokio::net::UdpSocket;
+
+    fn state(agent: Uuid) -> super::super::State {
+        let mut state = super::super::State::new(
+            crate::HandshakeConfig::for_region(Uuid::nil()),
+            crate::ArrivalConfig::default(),
+        );
+        state.viewer_agent = agent;
+        state
+    }
+
+    fn expect(agent: Uuid) -> CircuitExpect {
+        CircuitExpect {
+            agent_id: agent,
+            session_id: Uuid::from_u128(0x51),
+            circuit_code: 1,
+            region_id: Uuid::nil(),
+        }
+    }
+
+    /// The one packet a builder queued, decoded as `T`. `encode_payload` writes
+    /// the packet id and the body and no header, so the id comes off the front and
+    /// the body off the back, exactly as the reliability layer reads it.
+    fn queued<T: Msg>(state: &super::super::State) -> T {
+        assert_eq!(state.pending_task.len(), 1, "more than one packet went out");
+        let (id, len) = MsgId::decode(&state.pending_task[0].bytes).unwrap();
+        assert_eq!(id, T::ID, "the packet is not the one this builder sends");
+        T::decode(&state.pending_task[0].bytes[len..]).unwrap()
+    }
+
+    /// [`ferroan_diag`]'s counter for one limit id and action, read the way
+    /// `circuit.rs`'s own bound probes read theirs.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The two bound probes below read process-global counters, and `cargo test`
+    /// runs one binary's tests on parallel threads, so a sibling's refusal landing
+    /// between two reads would redden either. The two hold this for their whole
+    /// bodies, the way `DEREZ_SERIAL` in `circuit.rs` and `BOUNDS_SERIAL` in
+    /// `crates/ferroan-services/src/groups/tests.rs` do.
+    static BOUNDS_SERIAL: Mutex<()> = Mutex::new(());
+
+    fn lock_bounds() -> std::sync::MutexGuard<'static, ()> {
+        BOUNDS_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The (42) carries the viewer's own `AgentID` (4418), the asked-about avatar
+    /// as `TargetID` (4419) and one block per classified in the dictionary's order
+    /// (4425-4432).
+    #[test]
+    fn the_classifieds_reply_carries_the_viewer_the_target_and_every_row() {
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let mut state = state(agent);
+        state
+            .send_classifieds_reply(
+                &expect(agent),
+                target,
+                vec![(east, "East Ad".to_owned()), (west, String::new())],
+            )
+            .unwrap();
+        let packet = queued::<AvatarClassifiedReply>(&state);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.agent_data.target_id, target);
+        assert_eq!(packet.data.len(), 2);
+        assert_eq!(packet.data[0].classified_id, east);
+        assert_eq!(field_str(&packet.data[0].name), "East Ad");
+        assert_eq!(packet.data[1].classified_id, west);
+        assert_eq!(packet.data[1].name, Vec::<u8>::new());
+    }
+
+    /// The (176) carries the viewer's own `AgentID` (4364), the target and the
+    /// notes through `Utils.StringToBytes(text, 1022)` (4368). A null note is no
+    /// bytes, which is the shape every failure past an unparseable argument
+    /// answers.
+    #[test]
+    fn the_notes_reply_carries_the_notes_and_answers_an_empty_pair() {
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let mut filled = state(agent);
+        filled
+            .send_notes_reply(&expect(agent), target, Some("a note".to_owned()))
+            .unwrap();
+        let packet = queued::<AvatarNotesReply>(&filled);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.data.target_id, target);
+        assert_eq!(field_str(&packet.data.notes), "a note");
+
+        let mut bare = state(agent);
+        bare.send_notes_reply(&expect(agent), target, None).unwrap();
+        let packet = queued::<AvatarNotesReply>(&bare);
+        assert_eq!(packet.data.notes, Vec::<u8>::new());
+    }
+
+    /// The (178)'s sort on the pick name (4387) and the per-pick name width
+    /// (4390-4392). Nine names go in unsorted; nine leave, because nine is under
+    /// [`MAX_PROFILE_PICKS`], in name order a to i, each cut to
+    /// `(1400 - 128) / 9 - 1 = 140`, which the cap at 4392 takes down to 128.
+    #[test]
+    fn the_picks_leave_in_the_pins_order() {
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let letters = ["i", "h", "g", "f", "e", "d", "c", "b", "a"];
+        let picks: Vec<(Uuid, String)> = letters
+            .iter()
+            .enumerate()
+            .map(|(n, letter)| (Uuid::from_u128(0x10 + n as u128), (*letter).to_owned()))
+            .collect();
+        assert_eq!(
+            pick_name_width(9),
+            128,
+            "nine picks take the width the cap sets"
+        );
+        assert_eq!(
+            pick_name_width(20),
+            62,
+            "twenty picks take the derived width"
+        );
+        let mut state = state(agent);
+        state
+            .send_picks_reply(&expect(agent), target, picks.clone())
+            .unwrap();
+        let packet = queued::<AvatarPicksReply>(&state);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.agent_data.target_id, target);
+        assert_eq!(packet.data.len(), picks.len(), "none is cut under the cap");
+        let names: Vec<String> = packet
+            .data
+            .iter()
+            .map(|row| field_str(&row.pick_name))
+            .collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+        let ids: Vec<Uuid> = packet.data.iter().map(|row| row.pick_id).collect();
+        let mut kept: Vec<Uuid> = picks.iter().map(|(id, _)| *id).collect();
+        kept.sort();
+        let mut ids = ids;
+        ids.sort();
+        assert_eq!(ids, kept, "each name leaves with the id it came in with");
+    }
+
+    /// The cut at 4389: `Constants.MaxProfilePicks` names leave and no more, so a
+    /// dictionary of twenty-one answers with the twenty the sort puts first and
+    /// the twenty-first is gone. The name width follows the cut, not the count.
+    #[test]
+    fn more_picks_than_the_cap_lets_only_the_cap_leave() {
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let picks: Vec<(Uuid, String)> = (0..21_u16)
+            .rev()
+            .map(|n| (Uuid::from_u128(0x40 + u128::from(n)), format!("{n:02}")))
+            .collect();
+        let mut state = state(agent);
+        state
+            .send_picks_reply(&expect(agent), target, picks)
+            .unwrap();
+        let packet = queued::<AvatarPicksReply>(&state);
+        assert_eq!(
+            packet.data.len(),
+            MAX_PROFILE_PICKS,
+            "twenty-one in, the cap's worth out"
+        );
+        let names: Vec<String> = packet
+            .data
+            .iter()
+            .map(|row| field_str(&row.pick_name))
+            .collect();
+        assert_eq!(names.first().map(String::as_str), Some("00"));
+        assert_eq!(names.last().map(String::as_str), Some("19"));
+        assert!(
+            names.iter().all(|name| name != "20"),
+            "the twenty-first name does not leave"
+        );
+    }
+
+    /// A tie keeps the dictionary's insertion order, which is the order the
+    /// region's rows arrived in. The pin's `List.Sort` is unstable and may order
+    /// them either way; Ferroan is deterministic, and `docs/found/Q860.md` records
+    /// the difference.
+    #[test]
+    fn two_picks_of_one_name_keep_the_order_they_came_in() {
+        let agent = Uuid::from_u128(0x01);
+        let first = Uuid::from_u128(0x21);
+        let second = Uuid::from_u128(0x22);
+        let mut state = state(agent);
+        state
+            .send_picks_reply(
+                &expect(agent),
+                Uuid::from_u128(0x02),
+                vec![(first, "same".to_owned()), (second, "same".to_owned())],
+            )
+            .unwrap();
+        let packet = queued::<AvatarPicksReply>(&state);
+        assert_eq!(packet.data.len(), 2);
+        assert_eq!(packet.data[0].pick_id, first);
+        assert_eq!(packet.data[1].pick_id, second);
+    }
+
+    /// An empty list still answers a packet, with no `Data` block, which is the
+    /// pin's `else` (4405-4406).
+    #[test]
+    fn an_empty_picks_list_still_answers_a_packet() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        state
+            .send_picks_reply(&expect(agent), Uuid::from_u128(0x02), Vec::new())
+            .unwrap();
+        let packet = queued::<AvatarPicksReply>(&state);
+        assert!(packet.data.is_empty());
+    }
+
+    /// The (184)'s thirteen arguments in the order the pin passes them
+    /// (4526-4541), with the five text fields at their three widths.
+    #[test]
+    fn the_pick_info_reply_carries_every_argument_at_its_own_width() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        state
+            .send_pick_info_reply(
+                &expect(agent),
+                ScenePickInfo {
+                    pick_id: Uuid::from_u128(0x31),
+                    creator_id: Uuid::from_u128(0x32),
+                    top_pick: true,
+                    parcel_id: Uuid::from_u128(0x33),
+                    name: "a pick".to_owned(),
+                    description: "a description".to_owned(),
+                    snapshot_id: Uuid::from_u128(0x34),
+                    user: "Chat Bot".to_owned(),
+                    original_name: "Chat.System".to_owned(),
+                    sim_name: "Test Region".to_owned(),
+                    global_pos: [256.5, 128.0, 23.25],
+                    sort_order: 7,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        let packet = queued::<PickInfoReply>(&state);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.data.pick_id, Uuid::from_u128(0x31));
+        assert_eq!(packet.data.creator_id, Uuid::from_u128(0x32));
+        assert!(packet.data.top_pick);
+        assert_eq!(packet.data.parcel_id, Uuid::from_u128(0x33));
+        assert_eq!(field_str(&packet.data.name), "a pick");
+        assert_eq!(field_str(&packet.data.desc), "a description");
+        assert_eq!(packet.data.snapshot_id, Uuid::from_u128(0x34));
+        assert_eq!(field_str(&packet.data.user), "Chat Bot");
+        assert_eq!(field_str(&packet.data.original_name), "Chat.System");
+        assert_eq!(field_str(&packet.data.sim_name), "Test Region");
+        assert_eq!(packet.data.pos_global.to_array(), [256.5, 128.0, 23.25]);
+        assert_eq!(packet.data.sort_order, 7);
+        assert!(packet.data.enabled);
+    }
+
+    /// The two one-argument fields are cut to the width the template gives and
+    /// reported; a field the pin writes whole reports nothing, because the cut is
+    /// the pin's.
+    #[test]
+    fn a_one_argument_field_is_cut_to_the_template_and_reported() {
+        let _serial = lock_bounds();
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+        let long = "a".repeat(300);
+        let cut = profile_text(&long);
+        assert_eq!(cut.len(), PROFILE_TEXT_MAX, "254 text bytes and the NUL");
+        assert_eq!(cut.last(), Some(&0));
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+            before + 1,
+            "the cut reports once"
+        );
+
+        // A NUL ends the text where `CleanString` would, and still reports.
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+        assert_eq!(profile_text("ab\0ignored"), b"ab\0");
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+            before + 1
+        );
+
+        // Within the width and free of U+0000: exactly the pin's bytes.
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+        assert_eq!(profile_text(""), Vec::<u8>::new());
+        assert_eq!(profile_text("short"), b"short\0");
+        let wide = "é".repeat(127);
+        assert_eq!(
+            profile_text(&wide).len(),
+            PROFILE_TEXT_MAX,
+            "cut on a character boundary"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+            before,
+            "a field the pin writes whole reports nothing"
+        );
+    }
+
+    /// A ninth unfinished bridge is refused and reported, and the eight that
+    /// reached the cap keep their counts. The scene's future never resolves, so
+    /// each spawn holds its slot for the whole probe.
+    #[tokio::test]
+    async fn a_ninth_profile_request_is_refused_and_reported() {
+        let _serial = lock_bounds();
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        let (tx, _rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
+        state.profile_requests = Some(ProfileRequests {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        state.login_scene = Some(Arc::new(|_agent, _call| {
+            SceneAnswer::wait(std::future::pending::<SceneResult>())
+        }));
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop");
+        for _ in 0..MAX_PROFILE_REQUESTS {
+            state
+                .request_profile(&expect(agent), "avatarpicksrequest".to_owned(), Vec::new())
+                .unwrap();
+        }
+        let inflight = state.profile_requests.as_ref().unwrap().inflight.clone();
+        let start = Instant::now();
+        while inflight.load(Ordering::Acquire) < MAX_PROFILE_REQUESTS {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the bridges never took their counts"
+            );
+            tokio::task::yield_now().await;
+        }
+        state
+            .request_profile(&expect(agent), "avatarnotesrequest".to_owned(), Vec::new())
+            .unwrap();
+        assert_eq!(
+            inflight.load(Ordering::Acquire),
+            MAX_PROFILE_REQUESTS,
+            "the refusal puts its own count back"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop"),
+            before + 1,
+            "the ninth request reports once"
+        );
+    }
+
+    /// A circuit the region has not armed has no channel and no scene, so the
+    /// request is dropped before any count is taken — the pin's
+    /// `m_genericPacketHandlers.Count == 0` return (8985-8986).
+    #[test]
+    fn an_unarmed_circuit_sends_nothing() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        state
+            .request_profile(&expect(agent), "avatarpicksrequest".to_owned(), Vec::new())
+            .unwrap();
+        assert!(state.pending_task.is_empty());
+        assert!(state.profile_requests.is_none());
+    }
+
+    fn use_circuit(agent: Uuid, session: Uuid, code: u32) -> UseCircuitCode {
+        let mut message = UseCircuitCode::default();
+        message.circuit_code.code = code;
+        message.circuit_code.id = agent;
+        message.circuit_code.session_id = session;
+        message
+    }
+
+    async fn send<M: Msg>(sock: &UdpSocket, to: SocketAddr, seq: u32, message: &M, reliable: bool) {
+        let mut bytes = Vec::new();
+        build_packet(message, seq, reliable, false, &[], &mut bytes);
+        sock.send_to(&bytes, to).await.unwrap();
+    }
+
+    async fn recv(
+        sock: &UdpSocket,
+        buf: &mut [u8],
+        budget: Duration,
+    ) -> Option<ferroan_protocol::IncomingPacket> {
+        let Ok(Ok((len, _))) = tokio::time::timeout(budget, sock.recv_from(buf)).await else {
+            return None;
+        };
+        parse_packet(&buf[..len]).ok()
+    }
+
+    /// Every packet of one id the socket delivers inside `budget`, decoded, with
+    /// the resends removed.
+    ///
+    /// The circuit resends every unacked reliable packet once its hundred
+    /// milliseconds have passed (`RESEND_INTERVAL`, `circuit.rs` 167 and
+    /// `State::maintain`) and this viewer never acks, so one packet can arrive
+    /// several times inside one window. A resend carries the sequence the first
+    /// delivery carried, so a sequence already in `seen` is the same packet and
+    /// not a second one. `seen` is shared by every leg of the test, which is what
+    /// lets a resend that lands inside a later window be removed there rather than
+    /// counted as that leg's answer.
+    async fn collect<M: Msg>(
+        sock: &UdpSocket,
+        buf: &mut [u8],
+        budget: Duration,
+        seen: &mut Vec<u32>,
+    ) -> Vec<M> {
+        let mut found = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < budget {
+            let Some(packet) = recv(sock, buf, Duration::from_millis(100)).await else {
+                continue;
+            };
+            if packet.id != M::ID || seen.contains(&packet.sequence) {
+                continue;
+            }
+            seen.push(packet.sequence);
+            found.push(packet.decode::<M>().unwrap());
+        }
+        found
+    }
+
+    /// One (261) with a method name and the parameters the viewer would send,
+    /// each field NUL-terminated the way the viewer writes it.
+    fn generic(agent: Uuid, session: Uuid, method: &str, params: &[&str]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.session_id = session;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for param in params {
+            let mut field = param.as_bytes().to_vec();
+            field.push(0);
+            message
+                .param_list
+                .push(generic_message::ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The whole door, from the packet to the answer: a (261) on a live circuit
+    /// leaves as the reply packet the region's answer names, for each of the four
+    /// methods, and the method arrives with the case and the surrounding space
+    /// `HandleGenericMessage` (8990) strips before its lookup. A method the
+    /// table does not hold leaves nothing, as a dictionary miss does (8992).
+    #[tokio::test]
+    async fn a_generic_message_leaves_as_the_reply_its_method_asks_for() {
+        let server = CircuitServer::bind().await.unwrap();
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let pick = Uuid::from_u128(0x03);
+        let classified = Uuid::from_u128(0x04);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GenericMessage { method, .. } => match method.as_str() {
+                    "avatarclassifiedsrequest" => Ok(SceneReply::Classifieds {
+                        target,
+                        classifieds: vec![(classified, "East Ad".to_owned())],
+                    }),
+                    "avatarnotesrequest" => Ok(SceneReply::Notes {
+                        target,
+                        notes: Some("a note".to_owned()),
+                    }),
+                    "avatarpicksrequest" => Ok(SceneReply::Picks {
+                        target,
+                        picks: vec![(pick, "A Pick".to_owned())],
+                    }),
+                    "pickinforequest" => Ok(SceneReply::PickInfo(ScenePickInfo {
+                        pick_id: pick,
+                        creator_id: target,
+                        top_pick: false,
+                        parcel_id: Uuid::nil(),
+                        name: "A Pick".to_owned(),
+                        description: String::new(),
+                        snapshot_id: Uuid::nil(),
+                        user: "Chat Bot".to_owned(),
+                        original_name: String::new(),
+                        sim_name: "Test Region".to_owned(),
+                        global_pos: [1.5, 2.5, 3.5],
+                        sort_order: 0,
+                        enabled: true,
+                    })),
+                    _ => Ok(SceneReply::Missing),
+                },
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = expect(agent);
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(agent, expect.session_id, expect.circuit_code),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        let mut seen = false;
+        // Every reliable sequence this viewer has been delivered, so `collect` can
+        // drop a resend. Shared by all five legs below.
+        let mut sequences: Vec<u32> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) && !seen {
+            seen = recv(&sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == RegionHandshake::ID);
+        }
+        assert!(seen, "the handshake never arrived");
+
+        // A method the table does not hold answers nothing, as a dictionary miss
+        // does (8992). This runs before any reply has been sent, because the
+        // circuit resends an unacked reliable packet and the viewer here never
+        // acks: once a (178) has gone out it can come back inside a later window,
+        // and "no packet of this id arrived" would then witness the resend rather
+        // than the miss.
+        let mut request = generic(agent, expect.session_id, "autopilot", &[]);
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let unexpected = collect::<AvatarPicksReply>(
+            &sock,
+            &mut buf,
+            Duration::from_millis(600),
+            &mut sequences,
+        )
+        .await;
+        assert!(
+            unexpected.is_empty(),
+            "a method the table does not hold answers nothing (8992): {unexpected:?}"
+        );
+
+        // The method arrives with the case and the surrounding space; the
+        // lower-cased, trimmed name is what reaches the scene, so the (178) below
+        // proves the decode arm's transformation and not only its routing.
+        let mut request = generic(
+            agent,
+            expect.session_id,
+            "  AvatarPicksRequest ",
+            &[&pick.to_string()],
+        );
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 3, &request, true).await;
+        let replies =
+            collect::<AvatarPicksReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences)
+                .await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].agent_data.agent_id, agent);
+        assert_eq!(replies[0].agent_data.target_id, target);
+        assert_eq!(replies[0].data.len(), 1);
+        assert_eq!(replies[0].data[0].pick_id, pick);
+        assert_eq!(field_str(&replies[0].data[0].pick_name), "A Pick");
+
+        let mut request = generic(agent, expect.session_id, "avatarnotesrequest", &[]);
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 4, &request, true).await;
+        let replies =
+            collect::<AvatarNotesReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences)
+                .await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].data.target_id, target);
+        assert_eq!(field_str(&replies[0].data.notes), "a note");
+
+        let mut request = generic(agent, expect.session_id, "avatarclassifiedsrequest", &[]);
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 5, &request, true).await;
+        let replies = collect::<AvatarClassifiedReply>(
+            &sock,
+            &mut buf,
+            Duration::from_secs(1),
+            &mut sequences,
+        )
+        .await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].agent_data.target_id, target);
+        assert_eq!(replies[0].data.len(), 1);
+        assert_eq!(replies[0].data[0].classified_id, classified);
+        assert_eq!(field_str(&replies[0].data[0].name), "East Ad");
+
+        let mut request = generic(agent, expect.session_id, "pickinforequest", &[]);
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 6, &request, true).await;
+        let replies =
+            collect::<PickInfoReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences).await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].data.pick_id, pick);
+        assert_eq!(replies[0].data.pos_global.to_array(), [1.5, 2.5, 3.5]);
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 7, &logout, true).await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// The recorded datagram re-encodes byte for byte through Ferroan's framer.
+    /// `40` is [`ferroan_protocol::PacketFlags::RELIABLE`] and the four bytes
+    /// behind it the sequence, zero in all five recordings; no acks were appended
+    /// to any of them, so the extra length byte is zero too.
+    fn assert_reencoded<M: Msg>(raw: &[u8], message: &M, what: &str) {
+        assert_eq!(raw[0], 0x40, "{what} is not a reliable datagram");
+        let mut framed = Vec::new();
+        build_packet(message, 0, true, false, &[], &mut framed);
+        assert_eq!(framed, raw, "{what} re-encodes byte for byte");
+    }
+
+    /// The five recordings under [fixtures/oracle/packet](../../../fixtures/oracle/packet),
+    /// decoded through Ferroan's own typed structs and tied to the handler that
+    /// answers them.
+    ///
+    /// `crates/ferroan-protocol/tests/oracle_fixtures.rs` already re-encodes
+    /// every packet fixture byte for byte, which witnesses the framing and the
+    /// field widths but not the positions Q860's handlers read. This reads those
+    /// positions off the committed bytes instead of off Ferroan's own encoder, so
+    /// a field the pin's writer puts somewhere else reddens here rather than on a
+    /// grid, and the (261) leg is the same two fields the decode arm in
+    /// `circuit.rs` (5255-5262) reads: `MethodData.Method` and each
+    /// `ParamList.Parameter`.
+    ///
+    /// Every text field holds `11 22 33` under a length of three and **no NUL**,
+    /// because the template pass recorded the layout the pin's reader takes and
+    /// not a sender's output — all four senders write through `Utils.StringToBytes`,
+    /// which appends one. The sender's own bytes are
+    /// [`the_one_argument_cut_matches_the_recorded_overload_row_by_row`] below,
+    /// and the (261) is driven end to end by
+    /// [`a_generic_message_leaves_as_the_reply_its_method_asks_for`].
+    #[test]
+    fn the_five_recordings_carry_the_fields_the_four_handlers_read() {
+        let deterministic = Uuid::from_bytes([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ]);
+        let text = vec![0x11, 0x22, 0x33];
+
+        // The (42), `SendAvatarClassifiedReply` (LLClientView.cs 4411-4435): the
+        // viewer's own id at 10 (4418), the avatar asked about at 26 (4419), one
+        // block count byte at 42 and inside it the row's id and its `Variable 1`
+        // name at 59 (4430).
+        let raw: &[u8] =
+            include_bytes!("../../../fixtures/oracle/packet/AvatarClassifiedReply.bin");
+        assert_eq!(raw.len(), 63);
+        let parsed = parse_packet(raw).expect("the (42) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(42));
+        let reply: AvatarClassifiedReply = parsed
+            .decode()
+            .expect("the (42) recording decodes as an AvatarClassifiedReply");
+        assert_eq!(reply.agent_data.agent_id, deterministic);
+        assert_eq!(reply.agent_data.target_id, deterministic);
+        assert_eq!(reply.data.len(), 1, "the block count byte at 42");
+        assert_eq!(reply.data[0].classified_id, deterministic);
+        assert_eq!(&raw[59..60], &[0x03], "the name's one-byte length");
+        assert_eq!(reply.data[0].name, text);
+        assert_reencoded(raw, &reply, "the (42)");
+
+        // The (176), `SendAvatarNotesReply` (4360-4372): the viewer's id at 10
+        // (4364), the asked-about avatar at 26 (4367) and the notes behind a
+        // `Variable 2` length at 42 — `03 00`, little-endian — which is the width
+        // `Utils.StringToBytes(text, 1022)` (4368) writes into.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/AvatarNotesReply.bin");
+        assert_eq!(raw.len(), 47);
+        let parsed = parse_packet(raw).expect("the (176) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(176));
+        let reply: AvatarNotesReply = parsed
+            .decode()
+            .expect("the (176) recording decodes as an AvatarNotesReply");
+        assert_eq!(reply.agent_data.agent_id, deterministic);
+        assert_eq!(reply.data.target_id, deterministic);
+        assert_eq!(
+            &raw[42..44],
+            &[0x03, 0x00],
+            "the notes' little-endian length"
+        );
+        assert_eq!(reply.data.notes, text);
+        assert_reencoded(raw, &reply, "the (176)");
+
+        // The (178), `SendAvatarPicksReply` (4374-4409): the same shape as the
+        // (42) with the row's id at 43 and its name behind a `Variable 1` length
+        // at 59, the width `pick_name_width` derives (4390-4392).
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/AvatarPicksReply.bin");
+        assert_eq!(raw.len(), 63);
+        let parsed = parse_packet(raw).expect("the (178) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(178));
+        let reply: AvatarPicksReply = parsed
+            .decode()
+            .expect("the (178) recording decodes as an AvatarPicksReply");
+        assert_eq!(reply.agent_data.agent_id, deterministic);
+        assert_eq!(reply.agent_data.target_id, deterministic);
+        assert_eq!(reply.data.len(), 1, "the block count byte at 42");
+        assert_eq!(reply.data[0].pick_id, deterministic);
+        assert_eq!(reply.data[0].pick_name, text);
+        assert_reencoded(raw, &reply, "the (178)");
+
+        // The (184), `SendPickInfoReply` (4520-4544): the viewer's id at 10
+        // (4524) and the thirteen arguments in the order the pin passes them
+        // (4526-4541). `top_pick` is the one byte at 58, `Desc` the one `Variable
+        // 2` of the packet at 79, `SimName` the last of the five text fields at
+        // 108, `PosGlobal` three little-endian `f64`s at 112, `SortOrder` four
+        // little-endian bytes at 136 and `Enabled` the last byte at 140.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/PickInfoReply.bin");
+        assert_eq!(raw.len(), 141);
+        let parsed = parse_packet(raw).expect("the (184) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(184));
+        let reply: PickInfoReply = parsed
+            .decode()
+            .expect("the (184) recording decodes as a PickInfoReply");
+        let data = &reply.data;
+        assert_eq!(reply.agent_data.agent_id, deterministic);
+        assert_eq!(data.pick_id, deterministic, "4528");
+        assert_eq!(data.creator_id, deterministic, "4529");
+        assert!(data.top_pick, "4530, the byte at 58 is one");
+        assert_eq!(data.parcel_id, deterministic, "4531");
+        assert_eq!(&raw[75..76], &[0x03], "the name's one-byte length, 4532");
+        assert_eq!(data.name, text, "4532");
+        assert_eq!(
+            &raw[79..81],
+            &[0x03, 0x00],
+            "the description's length, 4533"
+        );
+        assert_eq!(data.desc, text, "4533");
+        assert_eq!(data.snapshot_id, deterministic, "4534");
+        assert_eq!(data.user, text, "4535, the parcel's name");
+        assert_eq!(data.original_name, text, "4536");
+        assert_eq!(&raw[108..109], &[0x03], "the sim name's length, 4537");
+        assert_eq!(data.sim_name, text, "4537");
+        assert_eq!(data.pos_global.to_array(), [1.0, 2.0, 3.0], "4538");
+        assert_eq!(
+            data.sort_order, 0x0102_0304,
+            "4539, the bytes at 136 read little-endian"
+        );
+        assert!(data.enabled, "4540, the byte at 140 is one");
+        assert_reencoded(raw, &reply, "the (184)");
+
+        // The (261), the packet the four requests arrive in: three ids at 10,
+        // 26 and 42, the method behind a `Variable 1` length at 58, the invoice at
+        // 62, one block count byte at 78 and the one parameter behind a `Variable
+        // 1` length at 79.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/GenericMessage.bin");
+        assert_eq!(raw.len(), 83);
+        let parsed = parse_packet(raw).expect("the (261) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(261));
+        let message: GenericMessage = parsed
+            .decode()
+            .expect("the (261) recording decodes as a GenericMessage");
+        assert_eq!(message.agent_data.agent_id, deterministic);
+        assert_eq!(message.agent_data.session_id, deterministic);
+        assert_eq!(message.agent_data.transaction_id, deterministic);
+        assert_eq!(&raw[58..59], &[0x03], "the method's one-byte length");
+        assert_eq!(message.method_data.method, text);
+        assert_eq!(message.method_data.invoice, deterministic);
+        assert_eq!(message.param_list.len(), 1, "the block count byte at 78");
+        assert_eq!(&raw[79..80], &[0x03], "the parameter's one-byte length");
+        assert_eq!(message.param_list[0].parameter, text);
+        assert_reencoded(raw, &message, "the (261)");
+    }
+
+    /// One row of
+    /// [fixtures/region-write/cases/stringtobytes.txt](../../../fixtures/region-write/cases/stringtobytes.txt),
+    /// written by `tools/region-write-oracle` from the OpenMetaverse assembly the
+    /// pin references: the **one-argument** `Utils.StringToBytes`, uncapped, over
+    /// the empty field, the trailing and embedded NULs, a UTF-8 pair and the three
+    /// widths around the 255 the template gives a `Variable 1` field.
+    ///
+    /// The row carries no input field to guard on the way
+    /// `fixtures/alert-bytes/str2bytes.txt` does, so the guard is that the row's
+    /// own `len=` is the length of the bytes behind it and that those bytes begin
+    /// with the input the caller feeds, stopped at its first NUL — what the
+    /// assembly copies. Two rows of three x's runs differ only in their length, so
+    /// the length check is what tells `wide` from `two-fifty-four` from
+    /// `two-fifty-five`.
+    fn stringtobytes_case(name: &str, input: &str) -> Vec<u8> {
+        let recording = include_str!("../../../fixtures/region-write/cases/stringtobytes.txt");
+        assert!(
+            recording.contains("# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a\n"),
+            "the recording is not the pin's"
+        );
+        let row = recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("stringtobytes "))
+            .find(|row| row.starts_with(&format!("{name} -> ")))
+            .unwrap_or_else(|| panic!("the recording carries no stringtobytes {name} row"))
+            .to_owned();
+        let (_, fields) = row.split_once(" -> ").expect("a row without the separator");
+        let (length, body) = fields
+            .split_once(' ')
+            .expect("a row without a length field");
+        assert!(
+            length.starts_with("len="),
+            "{name}'s row has no length field: {fields}"
+        );
+        let recorded: u64 = length[4..]
+            .parse()
+            .unwrap_or_else(|error| panic!("{name}'s row length: {error}"));
+        let out = if let Some(hex) = body.strip_prefix("hex=") {
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| {
+                    u8::from_str_radix(&hex[i..i + 2], 16)
+                        .unwrap_or_else(|error| panic!("{name}'s row hex: {error}"))
+                })
+                .collect::<Vec<u8>>()
+        } else if let Some(text) = body.strip_prefix("text=") {
+            // The empty row: the oracle writes the field's text rather than its
+            // hex, and an empty field has no text and no bytes.
+            assert!(
+                text.is_empty(),
+                "{name}'s row holds text, not an empty field: {text}"
+            );
+            Vec::new()
+        } else {
+            panic!("{name}'s row has neither hex nor text: {body}");
+        };
+        assert_eq!(
+            out.len() as u64,
+            recorded,
+            "the {name} row's length is not the bytes behind it"
+        );
+        let stopped = input.split('\0').next().unwrap_or_default();
+        assert!(
+            out.starts_with(stopped.as_bytes()),
+            "the {name} row does not begin with the test's input"
+        );
+        out
+    }
+
+    /// [`profile_text`] against that recording, row by row: the four rows the pin
+    /// writes whole and the three where it does not.
+    ///
+    /// The one-argument overload has no cap of its own — `wide` is 301 bytes, 300
+    /// x's and the terminator — and it copies the whole text without stopping at
+    /// an embedded NUL, leaving the allocation's zero initialiser behind it. Ferroan
+    /// cuts the field to the width the template gives it and stops at the NUL,
+    /// because a `Variable 1` field cannot hold 301 bytes and because a packet is
+    /// built here rather than in a fixed allocation; `client.profile-text-bytes`
+    /// ([docs/limits/client.profile-text-bytes.md](../../../../docs/limits/client.profile-text-bytes.md))
+    /// carries a readout for both, and
+    /// [`a_one_argument_field_is_cut_to_the_template_and_reported`] holds the same
+    /// two rules off the recording. What the recording adds is the agreement where
+    /// there is none to argue about: an empty field, a short ASCII name, a UTF-8
+    /// pair, 254 x's and — exactly, though it reports — `ab` plus a trailing NUL.
+    #[test]
+    fn the_one_argument_cut_matches_the_recorded_overload_row_by_row() {
+        let _serial = lock_bounds();
+
+        // The pin writes these whole and Ferroan's cut agrees byte for byte, so
+        // nothing reports.
+        for (row, input) in [
+            ("empty", ""),
+            ("ascii", "Estate Name"),
+            ("utf8", "éü"),
+            ("two-fifty-four", &"x".repeat(254)),
+        ] {
+            let recorded = stringtobytes_case(row, input);
+            let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+            assert_eq!(
+                profile_text(input),
+                recorded,
+                "{row}: the cut is not the pinned overload's"
+            );
+            assert_eq!(
+                limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+                before,
+                "{row} is a field the pin writes whole, so it reports nothing"
+            );
+        }
+
+        // A trailing NUL is the one row where the stop and the recording agree on
+        // every byte and the bound still reports: the pin's copy ends at the NUL
+        // because nothing follows it, Ferroan's does because it stopped there.
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+        assert_eq!(
+            profile_text("ab\0"),
+            stringtobytes_case("trailing-nul", "ab\0")
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+            before + 1,
+            "the NUL stop reports once"
+        );
+
+        // An embedded NUL is where the two differ in length: the pin answers six
+        // bytes and keeps `cd`'s place as the allocation's zeros, Ferroan answers
+        // the three its text holds. Both report, and the divergence is recorded in
+        // `profile_text`'s own doc and in `docs/found/Q860.md`.
+        let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+        assert_eq!(profile_text("ab\0cd"), b"ab\0");
+        assert_eq!(stringtobytes_case("embedded-nul", "ab\0cd").len(), 6);
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+            before + 1
+        );
+
+        // The two rows past the template's width. 255 x's is one byte over what a
+        // `Variable 1` field and its terminator can hold, so the pin's 256 does not
+        // fit the packet and Ferroan keeps 254 and the terminator; 300 is the same
+        // cut. Each reports once.
+        for (row, count) in [("two-fifty-five", 255_usize), ("wide", 300)] {
+            let input = "x".repeat(count);
+            let before = limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate");
+            let cut = profile_text(&input);
+            assert_eq!(cut.len(), PROFILE_TEXT_MAX, "{row}");
+            assert_eq!(cut.last(), Some(&0), "{row}");
+            assert!(
+                stringtobytes_case(row, &input).len() > cut.len(),
+                "{row}: the pinned overload is the longer of the two"
+            );
+            assert_eq!(
+                limit_hits(ferroan_diag::CLIENT_PROFILE_TEXT_BYTES, "truncate"),
+                before + 1,
+                "{row} reports once"
+            );
+        }
+    }
+}

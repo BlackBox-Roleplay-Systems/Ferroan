@@ -600,6 +600,15 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q860's (261) generic messages take the same routing: the login-scene
+        // closure answers them from the profiles bridge, which is where the pin's
+        // `UserProfileModule` does it too, and the frame holds no profile record
+        // of its own. Reaching this arm means the module registered nothing — no
+        // `[UserProfiles] ProfileServiceURL`, or one that is empty — and the
+        // answer is the pin's shape for that: no packet, no error, and the
+        // viewer's request simply goes unanswered
+        // (`LLClientView.cs` 8985-8986).
+        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
