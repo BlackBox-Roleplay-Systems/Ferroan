@@ -1735,6 +1735,132 @@ fn a_gone_host_answers_the_pins_null_host() {
     );
 }
 
+/// The groups the frame would save right now, drained the way the region's own
+/// backup writer drains it: everything due, forced, over the flat terrain's
+/// clock. The camera replay's `part_camera_backup` is the same figure over a
+/// frame built with different settings, and this is the second reader of it.
+fn pp_backup(frame: &TerrainFrame) -> crate::persist::PreparedBackup {
+    frame.objects.collect_backup(
+        i64::MAX,
+        &crate::persist::BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        },
+        true,
+        true,
+        &mut || 0,
+    )
+}
+
+/// The review's persistence witness: a clean box that takes `PRIM_TYPE` case 7's
+/// sculpt miss, which stores the curve and marks no group. The review asks for
+/// the two outcomes a clean, already-backed-up box tells apart — the live curve
+/// preserved, the group left out of the store — and no said line carries either.
+/// The pin's helper returns at 8942 without speaking, so the walk answers the
+/// void and the recording's own read-back is a getter (`WTypeSculptNil`'s
+/// `GP([9])`) the miss leaves alone; whether the group reaches the store is a
+/// fact about `ProcessBackup`'s gate, which no script can read. The frame is
+/// built with nothing to save, so the first backup answers empty and a second
+/// one can only answer with a group this write put there.
+#[test]
+fn a_quiet_curve_write_leaves_a_clean_box_out_of_the_next_backup() {
+    let uuid = Uuid::from_u128(PP_BOX_UUID);
+    let frame = pp_frame(vec![pp_part(
+        uuid,
+        "PPPrim",
+        PP_AT,
+        PP_IDENTITY,
+        [0.0; 3],
+        PP_DEFAULT_BOX_SCALE,
+        1,
+        None,
+    )]);
+    // The frame as built must hold nothing to save, or the assertion after the
+    // write would be measuring the admission rather than the row.
+    assert!(
+        pp_backup(&frame).batch.save.is_empty(),
+        "the frame admits a group dirty before any write ran, so this test cannot tell the quiet curve's silence from an admission's"
+    );
+    // `WTypeSculptNil`'s second rule: case 7 on a name no inventory row carries,
+    // so `resolve_texture_arg` answers the miss the helper's `return` follows.
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(uuid),
+            item: None,
+            args: SceneArgs {
+                lists: vec![vec![
+                    ListValue::Int(crate::prim_params::PRIM_TYPE),
+                    ListValue::Int(7),
+                    ListValue::Text(b"PPNoSuchTexture".to_vec()),
+                    ListValue::Int(1),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the sculpt miss does not answer the pin's void, which the helper's silent 8942 return leaves the walk to"
+    );
+    // The first outcome: 8481's assignment survived the `return`, so the box
+    // keeps a tube's curve over its old profile.
+    assert_eq!(
+        pp_state(&frame, uuid).pathcurve.as_deref(),
+        Some("Curve1"),
+        "the sculpt miss left the box's path curve alone, but 8481 assigned Curve1 before the helper's 8942 return"
+    );
+    // The second outcome, and the one the edit's own flag decides: `UpdateShape`
+    // is the only writer of `HasGroupChanged` (5239), so a root this write did
+    // not stamp stays out of the dirty set and the next backup takes nothing.
+    assert!(
+        pp_backup(&frame).batch.save.is_empty(),
+        "the quiet curve write collected a group into a save of its own; the pin's case-7 miss runs no `UpdateShape`, so `ProcessBackup`'s `HasGroupChanged` gate (SceneObjectGroup.cs 3291) leaves the box out"
+    );
+    // The control, which is what tells the two outcomes apart from a write that
+    // stored nothing at all: an edit that dirty the group the way a description
+    // change would, and the backup then carries that edit beside the curve the
+    // quiet write left. The stored part takes the byte either way.
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .expect("the box is live");
+    assert!(
+        frame
+            .objects
+            .set_text(local, None, Some("PPQuietCurve".to_owned())),
+        "the dirtying edit was refused"
+    );
+    let saved = pp_backup(&frame);
+    let part = saved
+        .batch
+        .save
+        .iter()
+        .flat_map(|group| group.parts.iter())
+        .find(|part| part.uuid == uuid)
+        .unwrap_or_else(|| {
+            panic!(
+                "the backup carries no part for the box; it saved {} groups",
+                saved.batch.save.len()
+            )
+        });
+    assert_eq!(
+        part.shape.path_curve,
+        crate::prim_appearance::PATH_CURVE1,
+        "the backup lost the curve the quiet write stored, so the byte reached neither the live shape nor the store"
+    );
+    assert_eq!(
+        part.description, "PPQuietCurve",
+        "the backup does not carry the edit that dirty the group, so it is not of the part as it stands"
+    );
+}
+
 /// The bound tests' linkset: a 20-prim group, the root and 19 children, all
 /// over the flat terrain at the replay's own position. The group exists to
 /// give the walks a selection wide enough to charge; no case reads a value

@@ -30470,6 +30470,10 @@ impl Scene {
                         &crate::AppearanceEdit::PathCurve {
                             local_id,
                             path_curve: curve,
+                            // The case runs 8132's `sog.HasGroupChanged = true`
+                            // for every write that got past its guards, so this
+                            // curve marks the group like the entry beside it.
+                            marks_group: true,
                         },
                     );
                 }
@@ -30844,7 +30848,16 @@ impl Scene {
                 // curve over its old profile and `getScriptPrimType` (8770)
                 // answers 5 for a box that was 0. The write is the curve alone:
                 // no `UpdateShape`, so no rez stamp, no `Changed.SHAPE`, no
-                // `HasGroupChanged` and no offer. The set's
+                // `HasGroupChanged` and no offer. `marks_group: false` is that
+                // last one, and it is the difference between the two persistence
+                // outcomes: `UpdateShape` is the only writer of the flag (5239),
+                // so a box that was clean and already backed up stays clean here
+                // and the next `collect_backup` takes nothing, where a stamped
+                // root would go into the dirty set and be saved with a curve no
+                // viewer was offered. The stored part and its cached update
+                // block still take the byte, which is what 8481 left on the live
+                // shape (`PrimitiveBaseShape.cs` 518-522 assigns the backing
+                // field and nothing else). The set's
                 // `type_sculpt_nil_after_box` case is that witness, read back
                 // through `PRIM_TYPE`.
                 let Some(texture) = texture else {
@@ -30853,6 +30866,7 @@ impl Scene {
                         &crate::AppearanceEdit::PathCurve {
                             local_id,
                             path_curve: crate::prim_appearance::PATH_CURVE1,
+                            marks_group: false,
                         },
                     );
                     return;

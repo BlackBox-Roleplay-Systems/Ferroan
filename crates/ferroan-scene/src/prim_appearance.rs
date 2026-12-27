@@ -194,6 +194,17 @@ pub enum AppearanceEdit {
     PathCurve {
         local_id: u32,
         path_curve: u8,
+        /// Whether the write marks the group, which is where the two sites
+        /// part. The flexible branch's 8127 assignment sits inside a branch
+        /// whose 8132 sets `sog.HasGroupChanged = true`, so its curve marks the
+        /// group like every other stored write here. `PRIM_TYPE` case 7's 8481
+        /// is not: the helper it calls returns at 8942 before its
+        /// `UpdateShape` (8961), and `UpdateShape` is the only thing that sets
+        /// the flag (5239), so that curve leaves the group unmarked and the
+        /// root out of the dirty set and out of the backup the next
+        /// `collect_backup` would take. `PrimitiveBaseShape.cs` 518-522 is the
+        /// write itself — the backing byte and nothing else.
+        marks_group: bool,
     },
     Extra {
         local_id: u32,
@@ -215,6 +226,22 @@ pub enum AppearanceEdit {
         local_id: u32,
         material: u8,
     },
+}
+
+impl AppearanceEdit {
+    /// Whether the pin's write sets `HasGroupChanged` on the group root.
+    ///
+    /// Every edit here reaches a part setter that does — `UpdateShape` (5239),
+    /// `UpdateSlice`'s caller's own schedule, the texture, extra-parameters,
+    /// click and material setters — except `PRIM_TYPE` case 7's curve on the
+    /// sculpt helper's 8942 `return`, which reaches no setter at all. That is
+    /// the one `false`, and `StoredScene::apply_appearance` is the one reader.
+    pub(crate) fn marks_group(&self) -> bool {
+        match self {
+            Self::PathCurve { marks_group, .. } => *marks_group,
+            _ => true,
+        }
+    }
 }
 
 /// What applying one edit did to the stored part.
@@ -2223,6 +2250,7 @@ mod tests {
             &AppearanceEdit::PathCurve {
                 local_id: 2,
                 path_curve: PATH_FLEXIBLE,
+                marks_group: true,
             },
         );
         assert!(curve.stored, "the curve stored");
@@ -2230,8 +2258,50 @@ mod tests {
             part.shape.path_curve, PATH_FLEXIBLE,
             "the pin writes the byte at 8127, not a scratch it drops"
         );
-        assert!(!curve.child_shape, "8124-8128 marks the group nothing");
+        assert!(
+            !curve.child_shape,
+            "neither curve site stamps the root's rez clock (5237)"
+        );
         assert!(!curve.full, "8124-8128 schedules nothing of its own");
         assert_eq!(curve.changed, 0, "8124-8128 fires no changed event");
+
+        // The two curve sites differ only in whether the pin marks the group:
+        // 8132's `HasGroupChanged` for the flexible branch, and nothing at all
+        // for 8481's curve on the sculpt helper's 8942 `return`, whose
+        // `UpdateShape` never runs. Both store the byte, so a port that folded
+        // the two into one stamp would save a curve no viewer was offered.
+        let quiet = AppearanceEdit::PathCurve {
+            local_id: 2,
+            path_curve: PATH_CURVE1,
+            marks_group: false,
+        };
+        let mut part = bare_part();
+        part.shape.path_curve = PATH_STRAIGHT;
+        assert!(apply_edit(&mut part, &quiet).stored, "8481's curve stores");
+        assert_eq!(
+            part.shape.path_curve, PATH_CURVE1,
+            "8481's curve is the live shape's, not a scratch"
+        );
+        assert!(
+            !quiet.marks_group(),
+            "8942's return sets no HasGroupChanged"
+        );
+        assert!(
+            AppearanceEdit::PathCurve {
+                local_id: 2,
+                path_curve: PATH_CURVE1,
+                marks_group: true,
+            }
+            .marks_group(),
+            "8132 sets HasGroupChanged"
+        );
+        // Every other edit marks the group, so the guard reads only the curve.
+        assert!(
+            AppearanceEdit::Click {
+                local_id: 2,
+                action: 0,
+            }
+            .marks_group()
+        );
     }
 }
