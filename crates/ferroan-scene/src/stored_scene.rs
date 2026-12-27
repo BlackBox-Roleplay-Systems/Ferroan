@@ -1270,6 +1270,40 @@ struct RuntimeObjects {
     /// session stamp, so its delinked solo falls back to the start like a
     /// restored group (docs/found/Q71.md).
     rezzed: HashMap<u32, i64>,
+    /// `SceneObjectPart.Expires` in `DateTime` ticks (Q849): the deadline
+    /// `Scene.CleanTempObjects` compares against `DateTime.UtcNow` before it
+    /// deletes a temporary group (`Scene.cs` 6012, 6024 at Pin10), and the one
+    /// `SceneObjectPart.ResetExpire` writes a minute ahead of the moment the
+    /// `TemporaryOnRez` bit turned on (`SceneObjectPart.cs` 2153-2156, the
+    /// `new TimeSpan(600000000)` that `persist.rs`'s `TICKS_PER_MINUTE` carries
+    /// the same figure as). Keyed by the part that carries the deadline, the
+    /// way the pin's `m_expires` is a field of every part: `UpdatePrimFlags`
+    /// stamps a whole linkset (`SceneObjectGroup.cs` 5443-5455) while the sweep
+    /// reads only its root's, so a child's entry is the pin's own dead data kept
+    /// for the one thing it decides — a delinked part carries its deadline across
+    /// the split untouched, as the pin's reused part object does, and the frame's
+    /// sweep reads the new root's.
+    ///
+    /// Written where the bit turns on and nowhere else: [`Self::insert_runtime`]
+    /// and [`Self::commit_link`]/[`Self::commit_solo`] for a part that arrives
+    /// with it, [`Self::apply_flag_edit`] on a 0→1 transition of a part's bit
+    /// (`frame/scene_attachments.rs`'s crossing restore sets the bit before it
+    /// commits, so it arrives here), and an edit that leaves the bit on does not
+    /// extend it, as `AddFlag`'s clear-bit guard does (2158-2170). Retired with
+    /// its owner at [`Self::remove_group`] and at the sweep, which drops an entry
+    /// whose bit has come off — the pin's `RemFlag` leaves the stale value behind
+    /// (3207-3210) and its sweep's flag gate is what makes that harmless.
+    ///
+    /// The table is the sweep's whole candidate set, so its cost per pass is the
+    /// parts of the region's temporary groups and not the region's object count.
+    /// A part carrying the bit with no entry is not swept: the pin's `m_expires`
+    /// has no initialiser (`SceneObjectPart.cs` 562), so such a part reads
+    /// `DateTime.MinValue` and its first sweep deletes it. Ferroan reaches that
+    /// state only through a stored row or an archive it did not write, since a
+    /// temporary group is never stored (`persist.rs`'s backup guard, the pin's
+    /// `SimulationDataService.StoreObject` 73-79) and the OAR writer drops one
+    /// (`oar/save_bodies.rs`, the pin's `ArchiveWriteRequest.cs` 238).
+    temp_expiry: HashMap<u32, i64>,
     /// An admitted part after a move, rotation or scale. The startup snapshot stays.
     posed: HashMap<u32, PosedPart>,
     /// Roots `HasGroupChanged` has marked since the last queued backup.
@@ -5389,7 +5423,19 @@ impl StoredScene {
         // no-arg one, and the autoreturn age reads it (`persist.rs`), so a
         // part admitted this session ages from its admission. The wall clock,
         // as the shape-edit stamp above the map reads it (Q387).
-        runtime.rezzed.insert(local_id, viewer_cache::utc_ticks());
+        let rezzed_at = viewer_cache::utc_ticks();
+        runtime.rezzed.insert(local_id, rezzed_at);
+        if temporary {
+            // `SceneObjectPart.AddFlag` (2158-2170) writes `ResetExpire` (2153-2156)
+            // when the bit was clear, and the read side does the same to a part
+            // that arrives with it — `FromXml` re-stamps a temporary part at
+            // 2585-2592 — so a temporary part this session inserts arrives with a
+            // fresh minute and not with the deadline of whatever it came from
+            // (Q849).
+            runtime
+                .temp_expiry
+                .insert(local_id, rezzed_at + crate::persist::TICKS_PER_MINUTE);
+        }
         runtime.parts.insert(
             local_id,
             RuntimePrim {
@@ -5482,6 +5528,22 @@ impl StoredScene {
                 runtime.rezzed.remove(id);
                 runtime.link_meta.remove(id);
             }
+            // `SceneObjectGroup.UpdatePartFlags` runs `UpdatePrimFlags` over
+            // every part of the group (`SceneObjectGroup.cs` 5443-5455), and
+            // each part's `AddFlag` stamps its own `Expires` while the bit was
+            // clear (`SceneObjectPart.cs` 2158-2170). The deadline is a field of
+            // the part, so an absorbed part keeps the one it arrived with and a
+            // later delink hands it on untouched — which is why this entry,
+            // unlike `rezzed` above, is not retired for an absorbed member, and
+            // why the stamp is an `entry` and not an `insert`: a part that
+            // already holds a deadline keeps it, as `AddFlag`'s clear-bit guard
+            // leaves the pin's `m_expires` (Q849).
+            if member.part.flags & TEMPORARY_ON_REZ != 0 {
+                runtime
+                    .temp_expiry
+                    .entry(*id)
+                    .or_insert_with(|| viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE);
+            }
             // The selection carries over: the runtime prim's when the part
             // already had one, the admitted set's otherwise (Q71).
             let selected = match runtime.parts.get(id) {
@@ -5557,6 +5619,20 @@ impl StoredScene {
         runtime.dirty.remove(&id);
         runtime.windows.remove(&id);
         runtime.rezzed.remove(&id);
+        // `Expires` is a field of the part, so a delink hands it on untouched:
+        // `DelinkFromGroup` reuses the part object and copies `Rezzed` onto it at
+        // `SceneObjectGroup.cs` 4632 and nothing else of the kind, and a part
+        // that arrives here as a solo with the bit set takes a fresh minute the
+        // way the pin's `FromXml` re-stamp does (`SceneObjectPart.cs` 2585-2592).
+        // The entry is therefore neither retired nor overwritten — the `entry`
+        // keeps the deadline a delinked part carried and stamps the one a new
+        // temporary part needs (Q849).
+        if member.part.flags & TEMPORARY_ON_REZ != 0 {
+            runtime
+                .temp_expiry
+                .entry(id)
+                .or_insert_with(|| viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE);
+        }
         runtime.link_meta.insert(id, meta);
         // The selection carries over (Q71).
         let selected = match runtime.parts.get(&id) {
@@ -7408,6 +7484,7 @@ impl StoredScene {
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
         self.track_actor_edits(&before, &parts);
         self.note_temporary_storage(&parts, edit);
+        self.note_temporary_expiry(&before, &parts);
         if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
             return effect;
         }
@@ -9714,6 +9791,70 @@ impl StoredScene {
         self.runtime().rezzed.insert(root, ticks);
     }
 
+    /// `SceneObjectPart.Expires` for the part `local_id`, in ticks (Q849).
+    /// `None` is a part with no deadline: a permanent one, or a temporary one
+    /// Ferroan did not stamp.
+    pub(crate) fn temp_expiry_ticks(&self, local_id: u32) -> Option<i64> {
+        self.runtime().temp_expiry.get(&local_id).copied()
+    }
+
+    /// The parts holding a pending temporary deadline that are roots of their
+    /// own group (Q849). A linkset member leaves at its root, so this is the
+    /// sweep's whole candidate set and not the region's object count; the sort
+    /// keeps a pass's deletions in local-id order, the way the pin's entity
+    /// order is at least stable within one snapshot.
+    pub(crate) fn temp_expiry_roots(&self) -> Vec<u32> {
+        let runtime = self.runtime();
+        let mut roots: Vec<u32> = runtime
+            .temp_expiry
+            .keys()
+            .copied()
+            .filter(|id| !runtime.link_of.get(id).is_some_and(|root| *root != *id))
+            .collect();
+        roots.sort_unstable();
+        roots
+    }
+
+    /// Writes `SceneObjectPart.Expires` for a part whose `TemporaryOnRez` bit
+    /// turned on: `ResetExpire` (`SceneObjectPart.cs` 2153-2156), the minute
+    /// `persist.rs`'s `TICKS_PER_MINUTE` carries added to the wall clock the
+    /// rest of this table reads (Q387, Q849).
+    ///
+    /// The write is unconditional and the guard belongs to the caller: `AddFlag`
+    /// tests the bit itself (2158-2170) and [`Self::note_temporary_expiry`]
+    /// reproduces that test before calling, so a second call for a bit that is
+    /// already on never reaches here. What matters is that this is an `insert`
+    /// and not an `entry`: a part whose bit came **off** and on again keeps no
+    /// entry the sweep dropped, but one that came off and on inside a single
+    /// pass still holds the stale deadline `RemFlag` left (3207-3210), and the
+    /// pin's `AddFlag` re-stamps it. The two commit sites above are the other
+    /// shape, `entry` and not `insert`, because a delink has no clear-bit test
+    /// to run — it inherits the part object and with it the deadline.
+    pub(crate) fn stamp_temp_expiry(&self, local_id: u32) {
+        let mut runtime = self.runtime();
+        runtime
+            .temp_expiry
+            .insert(local_id, viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE);
+    }
+
+    /// Drops a part's deadline. The sweep calls this for a part whose bit has
+    /// come off — the pin's `RemFlag` (3207-3210) leaves the stale value and its
+    /// flag gate is what makes that harmless, and an entry outliving its bit
+    /// would keep a part off the sweep's candidate list for nothing — and the
+    /// retirement paths call it with their owners.
+    pub(crate) fn retire_temp_expiry(&self, local_id: u32) {
+        self.runtime().temp_expiry.remove(&local_id);
+    }
+
+    /// Writes the deadline the production writers would have written at a tick
+    /// the test picks, so the sweep tests (Q849) age a temporary box across its
+    /// minute inside one run instead of waiting out the sixty seconds the pin's
+    /// `ResetExpire` adds. The seam `set_rezzed_for_test` is for `Rezzed`.
+    #[cfg(test)]
+    pub(crate) fn set_temp_expiry_for_test(&self, local_id: u32, ticks: i64) {
+        self.runtime().temp_expiry.insert(local_id, ticks);
+    }
+
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
     /// A runtime linkset root or a rezzed prim leaves the runtime set instead;
@@ -9758,6 +9899,7 @@ impl StoredScene {
                     runtime.dirty.remove(id);
                     runtime.windows.remove(id);
                     runtime.rezzed.remove(id);
+                    runtime.temp_expiry.remove(id);
                     runtime.link_meta.remove(id);
                     runtime.from_item_zeroed.remove(id);
                     runtime.text.remove(id);
@@ -9804,6 +9946,7 @@ impl StoredScene {
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
+            runtime.temp_expiry.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
             runtime.anims.remove(&root_local_id);
             runtime.collision_parts.remove(&root_local_id);
@@ -9874,6 +10017,14 @@ impl StoredScene {
             // part, and this one does not drop any, so nothing else rides here.
             runtime.damage.remove(&id);
             runtime.collision_parts.remove(&id);
+            // Q849: the deadline retires here on the same argument the damage
+            // overlay above is retired on. This path drops no runtime part, so a
+            // group that arrived from the store and was marked temporary in this
+            // session holds an entry with no runtime row behind it, and the local
+            // ids come from one region-wide allocator: an entry left here would
+            // answer for the next part to take the id and sweep it a minute after
+            // it arrived.
+            runtime.temp_expiry.remove(&id);
         }
         runtime.collision_groups.remove(&root_local_id);
         runtime.dirty.remove(&root_local_id);
@@ -11375,6 +11526,42 @@ impl StoredScene {
         }
     }
 
+    /// `SceneObjectPart.AddFlag`'s deadline stamp for a flag edit (Q849): the
+    /// pin's `UpdatePrimFlags` (`SceneObjectPart.cs` 4930-4965) runs
+    /// `AddFlag(PrimFlags.TemporaryOnRez)` while `SetTemporary` stands and
+    /// `RemFlag` when it does not, `AddFlag` writes `ResetExpire` only while the
+    /// bit is clear (2158-2170), and `RemFlag` leaves the stale value behind
+    /// (3207-3210). So the minute starts on the 0→1 transition of the bit and on
+    /// nothing else: a repeated edit that finds it set does not extend it, and a
+    /// clear-and-set starts a fresh one — the shape the crossing path relies on
+    /// (`Scene.cs` 3266 adding it and 3295 removing it again).
+    ///
+    /// Every part of the linkset is read and stamped, not the root alone, because
+    /// that is what the pin does: `SceneObjectGroup.UpdatePartFlags` fans
+    /// `UpdatePrimFlags` out to every part (`SceneObjectGroup.cs` 5443-5455) and
+    /// each part's `AddFlag` stamps its own `m_expires`. The sweep then reads the
+    /// root's and only the root's (`Scene.cs` 6022-6025), so the child entries
+    /// decide nothing until a delink turns one into a root — and then they carry
+    /// the deadline the pin's reused part object carries (`SceneObjectGroup.cs`
+    /// 4632), which is the figure [`Self::commit_solo`] leaves alone. Stamping
+    /// the root only would give a delinked child a fresh minute instead of the
+    /// one its linkset was given.
+    ///
+    /// A 1→0 transition writes nothing, as `RemFlag` does. The sweep drops the
+    /// entry then, and until it does the stale deadline decides nothing: its flag
+    /// gate is the pin's own.
+    fn note_temporary_expiry(&self, before: &[ObjectPart], parts: &[ObjectPart]) {
+        for (previous, part) in before.iter().zip(parts) {
+            if previous.local_id != part.local_id {
+                continue;
+            }
+            let was = previous.flags & TEMPORARY_ON_REZ != 0;
+            if !was && part.flags & TEMPORARY_ON_REZ != 0 {
+                self.stamp_temp_expiry(part.local_id);
+            }
+        }
+    }
+
     /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary,
     /// or that a Delete without trash removed (`Scene.Inventory.cs` 3027–3030,
     /// whose `RemoveObject` this queues for the backup batch).
@@ -12660,6 +12847,127 @@ mod flag_tests {
         });
         assert!(scene.viewer_cachable(root_id, later));
         assert_ne!(scene.view(root_id).expect("root").part.flags & 0x400, 0);
+    }
+
+    /// `SceneObjectPart.AddFlag`'s deadline stamp (Q849): a `TemporaryOnRez` edit
+    /// writes `ResetExpire` — `new TimeSpan(600000000)`, a minute ahead of the
+    /// wall clock (`SceneObjectPart.cs` 2153-2156, the figure
+    /// `persist.rs`'s `TICKS_PER_MINUTE` carries) — on **every** part of the
+    /// linkset, because `SceneObjectGroup.UpdatePartFlags` fans `UpdatePrimFlags`
+    /// out to all of them (`SceneObjectGroup.cs` 5443-5455) and each part's
+    /// `AddFlag` stamps its own `m_expires` while the bit was clear
+    /// (`SceneObjectPart.cs` 2158-2170). The child's entry decides nothing while
+    /// the part is a child — `Scene.CleanTempObjects` reads the root's only
+    /// (`Scene.cs` 6022-6025) — and it is kept for the delink, which hands the
+    /// part object and its deadline on untouched (`SceneObjectGroup.cs` 4632).
+    ///
+    /// A second edit that finds the bit already on extends nothing:
+    /// `UpdatePrimFlags` returns before `AddFlag` when nothing changed
+    /// (4930-4965), and the transition test here reproduces `AddFlag`'s clear-bit
+    /// guard. A sweep that drops the bit and a viewer that re-asserts it — the
+    /// physics-refusal re-assert at 8514's shape — must not buy a minute.
+    #[test]
+    fn a_temporary_flag_edit_stamps_a_minute_on_every_part() {
+        let (scene, root_id, child_id) = owned_linkset();
+        assert_eq!(scene.temp_expiry_ticks(root_id), None);
+        assert_eq!(scene.temp_expiry_ticks(child_id), None);
+
+        let before = crate::viewer_cache::utc_ticks();
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert!(effect.stored);
+        let after = crate::viewer_cache::utc_ticks();
+        for id in [root_id, child_id] {
+            let expires = scene.temp_expiry_ticks(id).expect("the stamp");
+            assert!(
+                expires >= before + crate::persist::TICKS_PER_MINUTE
+                    && expires <= after + crate::persist::TICKS_PER_MINUTE,
+                "part {id} holds a minute from the clock the edit ran on: {expires}"
+            );
+        }
+
+        let first = scene.temp_expiry_ticks(root_id).expect("the stamp");
+        let child_first = scene.temp_expiry_ticks(child_id).expect("the stamp");
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(
+            scene.temp_expiry_ticks(root_id),
+            Some(first),
+            "an edit that finds the bit on does not extend the deadline"
+        );
+        assert_eq!(
+            scene.temp_expiry_ticks(child_id),
+            Some(child_first),
+            "nor does one for a member the fan-out already stamped"
+        );
+        // The two figures are a few ticks apart and not equal: `ResetExpire`
+        // reads `DateTime.UtcNow` on every part it stamps
+        // (`SceneObjectPart.cs` 2153-2156), so the pin's own linkset carries a
+        // spread of a microsecond or two and not one deadline.
+        assert!(
+            (first - child_first).abs() < 10_000_000,
+            "the two stamps are a minute apart from one clock read each, not a minute apart from each other: {first} and {child_first}"
+        );
+    }
+
+    /// A bit that comes **off** and on again starts a fresh minute, even with no
+    /// sweep between the two. `RemFlag` writes nothing but the mask
+    /// (`SceneObjectPart.cs` 3207-3210), so the stale deadline survives the clear
+    /// and would delete the group on the first pass had the flag gate not
+    /// refused it; on the way back in `AddFlag` sees a clear bit and re-stamps
+    /// (2158-2170). The crossing path is what relies on the pair — `Scene.cs`
+    /// 3266 adds the bit for a group it is about to attach and 3295 removes it
+    /// again when the attach is refused — and so is a viewer clearing and
+    /// re-setting the bit through `prim_flags.rs::update_prim_flags`.
+    #[test]
+    fn a_temporary_bit_cleared_and_set_again_starts_a_fresh_minute() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        let edit = |temporary: bool| PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary,
+            phantom: false,
+            extra: None,
+        };
+        scene.apply_flag_edit(&edit(true));
+        let first = scene.temp_expiry_ticks(root_id).expect("the stamp");
+
+        // The deadline moved into the past, the way a minute running out would,
+        // so a stale figure is one the sweep would act on.
+        let stale = first - 2 * crate::persist::TICKS_PER_MINUTE;
+        scene.set_temp_expiry_for_test(root_id, stale);
+
+        scene.apply_flag_edit(&edit(false));
+        assert_eq!(
+            scene.view(root_id).expect("root").part.flags & super::TEMPORARY_ON_REZ,
+            0,
+            "the bit is off"
+        );
+        assert_eq!(
+            scene.temp_expiry_ticks(root_id),
+            Some(stale),
+            "RemFlag writes nothing, so the stale deadline stays until the sweep drops it"
+        );
+
+        let before = crate::viewer_cache::utc_ticks();
+        scene.apply_flag_edit(&edit(true));
+        let after = crate::viewer_cache::utc_ticks();
+        let fresh = scene.temp_expiry_ticks(root_id).expect("the stamp");
+        assert!(
+            fresh >= before + crate::persist::TICKS_PER_MINUTE
+                && fresh <= after + crate::persist::TICKS_PER_MINUTE,
+            "the bit came back on a fresh minute and not on the stale expired figure: {fresh}"
+        );
     }
 
     /// `GetActiveObjectsCount` counts each part a physical root gives an

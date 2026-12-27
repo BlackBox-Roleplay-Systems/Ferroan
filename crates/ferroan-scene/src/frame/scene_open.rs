@@ -514,6 +514,12 @@ impl TerrainFrame {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
+            // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10):
+            // the temporary sweep's period. The pin reads
+            // `[Startup] UpdateTempCleaningEveryNSeconds` here and counts frames
+            // with it; Ferroan keeps the default until a row owns the key, so
+            // this is the constant and not a read (Q849).
+            update_temp_cleaning_every_n_frames: DEFAULT_UPDATE_TEMP_CLEANING_FRAMES,
             terrain_tx,
             _terrain_hold: None,
             terrain_upload: None,

@@ -793,6 +793,13 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q849's (P2.8k) temporary-object sweep: `Scene.CleanTempObjects` and the sitter
+// figure it reads. New methods of this row land there and not in this file, which
+// is busy; the declaration, the period constant below, the field's two test
+// `Scene` literals and the one call in `frame/run.rs`'s tick are the whole of its
+// edit here, as Q464's and Q466's rows did. The deadline itself is
+// `stored_scene.rs`'s, written by the four paths that turn the bit on.
+mod scene_temp_objects;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -1586,6 +1593,17 @@ pub const DEFAULT_UPDATE_TERRAIN_FRAMES: u64 = 1000;
 /// interval carries (`persist.rs` `MAX_BACKUP_FRAMES`): zero would make the
 /// frame test divide by it.
 pub const MAX_TERRAIN_FRAMES: u64 = 1_000_000;
+/// `Scene.m_update_temp_cleaning`, the temporary-object sweep's period:
+/// `CleanTempObjects()` runs on `Frame % m_update_temp_cleaning == 0`
+/// (`Scene.cs` 1856 at Pin10). The field starts at 180 (`Scene.cs` 391) and
+/// `[Startup] UpdateTempCleaningEveryNSeconds` replaces it (`Scene.cs` 1159) — a
+/// key whose name says seconds and whose value counts frames, the misnomer
+/// [docs/found/Q849.md](../../../docs/found/Q849.md) records with the period's
+/// real figure. Ferroan does not read the key yet, so the period stays the pin's
+/// default and a count of *this* heartbeat's frames: 180 of them, not 180 of the
+/// pin's `FrameTime = 0.0908f` (`Scene.cs` 864), which is what makes the pin's
+/// minute actually run 60 to 76 s.
+pub const DEFAULT_UPDATE_TEMP_CLEANING_FRAMES: u64 = 180;
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken (`region.terrain-saves`). One job is one heightmap
 /// bound for one of the region store's two terrain rows. The pin stores
@@ -38189,6 +38207,7 @@ mod tests {
     mod telehub_replay;
     mod teleports;
     mod teleports_replay;
+    mod temp_objects;
     mod terrain_download;
     mod terrain_upload;
     mod text_replay;
@@ -38446,6 +38465,7 @@ mod tests {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
+            update_temp_cleaning_every_n_frames: DEFAULT_UPDATE_TEMP_CLEANING_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
             terrain_upload: None,
@@ -63483,6 +63503,7 @@ mod tests {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
+            update_temp_cleaning_every_n_frames: DEFAULT_UPDATE_TEMP_CLEANING_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
             terrain_upload: None,
