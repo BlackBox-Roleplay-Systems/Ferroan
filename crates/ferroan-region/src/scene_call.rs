@@ -826,6 +826,10 @@ pub(super) fn appearances_of(edits: Vec<AppearanceUpdate>) -> Vec<ferroan_scene:
                 kind,
                 in_use,
                 data,
+                // A viewer's update carries no values of its own: the stored
+                // part reads them back out of the payload, which is what
+                // `ReadInUpdateExtraParam` does.
+                floats: None,
             },
             AppearanceUpdate::Click { local_id, action } => {
                 ferroan_scene::AppearanceEdit::Click { local_id, action }

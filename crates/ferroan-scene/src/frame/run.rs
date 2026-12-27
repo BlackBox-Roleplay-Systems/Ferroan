@@ -22,6 +22,7 @@ use super::physics_sit::submit_sit_rays;
 use super::scene_state::FrameBridge;
 use super::script_ends::drain_script_ends;
 use super::*;
+use crate::stored_scene::PhysicsDirty;
 use ferroan_diag::SCRIPT_HTTP_RESPONSE_POST;
 use ferroan_scripting::{HttpResponsePost, POST_HTTP_BODY_BYTES, POST_KEY_BYTES};
 
@@ -48,7 +49,17 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// buoyancy keeps the bodies and gives them the new value in place
 /// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
 /// reaching a later edit leaves it. Any other changed root loses the bodies
-/// it had and gets the ones its parts make now.
+/// it had and gets the ones its parts make now, and a root that qualifies gets
+/// the stored force pair pushed into the new bodies where the pin's hand-off
+/// would: `SceneObjectPart.AddToPhysics` 5136–5148 re-pushes `pa.Force` and
+/// `pa.Torque` on a new root actor only under its two guards, the route's
+/// `applyDynamics` and the part not being a vehicle, the pair surviving the
+/// recreate on the part (`SceneObjectPart.cs` 404-405) and not on the body. The
+/// first guard is read off the mark's reason and not off the record alone: a
+/// root the worker held a body for qualifies, and so does a root the ground
+/// detach marked, whose `ApplyPhysics` passes `isPhysical` for `applyDynamics`
+/// (2360) although the wear removed its actor; a root placed after any other
+/// route took its body away does not (Q464).
 ///
 /// The placement's own answer corrects the record (Q199a): `physics_placed`
 /// keeps only the parts the worker holds after a sync that placed fewer than
@@ -64,12 +75,22 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// the bodies an earlier sync placed under those locals
 /// (docs/found/Q199a.md carries the choice).
 pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
-    let roots = if all {
-        scene.objects.physics_roots()
+    // Every live root on the startup sync, and the marks the frame's own doors
+    // raised since the last call otherwise. Each carries the reason it was
+    // raised ([`PhysicsDirty`]), which is the pin's `applyDynamics` and the
+    // second half of the re-push test below: a mark with no previous body to
+    // read is the ground detach's, and that one route does give the pair.
+    let marks = if all {
+        scene
+            .objects
+            .physics_roots()
+            .into_iter()
+            .map(|root| (root, PhysicsDirty::Flags))
+            .collect::<Vec<_>>()
     } else {
         scene.objects.take_physics_dirty()
     };
-    if roots.is_empty() {
+    if marks.is_empty() {
         return;
     }
     let mut remove = Vec::new();
@@ -83,8 +104,26 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     // keep were vouched for by an earlier sync and the worker still holds
     // them under the same locals.
     let mut placed_roots: Vec<u32> = Vec::new();
-    for root in roots {
+    // Of those, the roots the re-push below reads the stored pair for (Q464).
+    // Two qualify, and the pin's two `AddToPhysics` callers are why the test is
+    // not one: a root the worker already held a body for, and a root the ground
+    // detach marked, whose `so.ApplyPhysics()` (`AttachmentsModule.cs` 882)
+    // passes `isPhysical` for `applyDynamics` (`SceneObjectPart.cs` 2360) and so
+    // gives the pair at 5143–5146 even though `AttachToAgent` removed the actor
+    // at 1138–1142 left this root with none. A root whose body an earlier sync
+    // took away through any other route is the `pa == null` arm of
+    // `UpdatePrimFlags`, which passes `applyDynamics` false (4990–4992) and so
+    // gives nothing.
+    let mut repush_roots: Vec<u32> = Vec::new();
+    for (root, reason) in marks {
         let prims = scene.objects.physics_prims(root);
+        // Read before the record goes: whether the worker held this root's own
+        // body is the pin's `PhysActor` at the hand-off, and the record is the
+        // frame's answer to that question (`holds_actor`'s note).
+        let held_body = scene
+            .physics_placed
+            .get(&root)
+            .is_some_and(|old| old.iter().any(|prim| prim.local == root));
         if let Some(old) = scene.physics_placed.remove(&root) {
             if old == prims {
                 scene.physics_placed.insert(root, old);
@@ -139,6 +178,12 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
             placed_roots.push(root);
+            // The pin's `applyDynamics`, read off the mark the door raised: the
+            // record's own body is the first half of the test and the route the
+            // second half is.
+            if held_body || reason == PhysicsDirty::ApplyPhysics {
+                repush_roots.push(root);
+            }
         }
         place.extend(prims);
     }
@@ -180,6 +225,12 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     }
     let wanted = place.len();
     let place_locals: Vec<u32> = place.iter().map(|prim| prim.local).collect();
+    // Whether the worker answered the placement, which is what the re-push
+    // below waits for: a body the sync placed starts with the worker's own
+    // zero vector, and the stored pair has to be pushed into it. An `Err`
+    // leaves it false — a sync the stopped worker did not answer vouches for
+    // no bodies, and the claims the error arm retracts go with them.
+    let mut placed_ok = false;
     match physics.sync_scene_prims(remove, place) {
         Ok(placed) if placed < wanted => {
             log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene");
@@ -188,8 +239,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             // and the record above claims them all. Correct it to the
             // worker's own answer for the batch (Q199a).
             reconcile_placed(physics, scene, &placed_roots, &place_locals);
+            placed_ok = true;
         }
-        Ok(_) => {}
+        Ok(_) => {
+            placed_ok = true;
+        }
         Err(error) => {
             log::error!("ferroan-scene: physics prims: {error}");
             // Only an answer that means the worker is gone takes the batch's
@@ -210,6 +264,78 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 for root in &placed_roots {
                     scene.physics_placed.remove(root);
                 }
+            }
+        }
+    }
+    if placed_ok {
+        // The re-push of the stored pair into the bodies just placed (Q464):
+        // `SceneObjectPart.AddToPhysics` 5136–5148 assigns `pa.Force = Force;`
+        // and `pa.Torque = Torque;` on a new root actor, and the vectors
+        // survive a body recreate because they live on the part (404–405) and
+        // not on the body. The pin makes that assignment inside two guards and
+        // the loop makes both of them.
+        //
+        // The first guard is the hand-off's own `applyDynamics`, which is *not*
+        // the part's physics flag and not the record on its own. The pin has two
+        // `AddToPhysics` callers and they disagree about a root with no actor
+        // before. `ApplyPhysics` passes `isPhysical` for it (2360), so that route
+        // gives the pair to a physical root whether or not the wear left it an
+        // actor, and the ground detach is exactly that route
+        // (`AttachmentsModule.cs` 882), running after `AttachToAgent` removed the
+        // actor at 1138–1142: the pair comes off the part again onto the body the
+        // detach places. `UpdatePrimFlags`' missing-actor arm passes `false`
+        // (4990–4992), so a root whose body an earlier sync took away through any
+        // other route is placed again with nothing pushed into it and its new body
+        // starts at the worker's zero vector while `llGetForce` goes on answering
+        // the part. The mark carries which of the two ran ([`PhysicsDirty`]) and
+        // `repush_roots` above reads it beside the record. The physics bit below
+        // is the hand-off's `isPhysical`, which both callers pass the part's
+        // physics flag to (2350, 4992) and so is one test either way.
+        //
+        // The second is the vehicle test at 5143: a root whose
+        // `m_vehicleParams` exists with a type other than `TYPE_NONE` keeps its
+        // own forces, and the pin's step returns while the vehicle is active
+        // (`JoltPrim.cs` 1916–1919). Ferroan's worker holds no vehicle
+        // controller for that body, so a pair pushed here would be the only
+        // thing moving it.
+        //
+        // The roots the keep, re-cook and buoyancy branches above left out are
+        // not re-pushed: those branches keep the worker's entry and its
+        // `ScriptState` together — `remove_prim` takes the state with the
+        // entry, and these branches remove nothing.
+        for root in &repush_roots {
+            let Some(prims) = scene.physics_placed.get(root) else {
+                continue;
+            };
+            let Some(root_prim) = prims.iter().find(|prim| prim.local == *root) else {
+                continue;
+            };
+            // `ApplyPhysics`'s `applyDynamics` is `isPhysical` (2360), so a root
+            // placed without dynamics is not given the pair either.
+            if !root_prim.physical {
+                continue;
+            }
+            if scene.objects.root_is_vehicle(*root) {
+                continue;
+            }
+            let force = scene.objects.root_script_force(*root);
+            let torque = scene.objects.root_script_torque(*root);
+            if force == [0.0; 3] && torque == [0.0; 3] {
+                // No overlay entry is nothing stored to re-push, and a new
+                // body's zero vector is that pair already.
+                continue;
+            }
+            // `local` false, as the pin's property route is. `pa.Force = Force`
+            // reaches `JoltPrim.Force`'s setter, which stores the region-axes
+            // vector and clears `_forceLocal` (`JoltPrim.cs` 1898, 1848), and
+            // the step then applies it in region axes (1930–1933). A local pair
+            // therefore stops turning with the body across a recreate on both
+            // servers: the overlay holds no flag to carry across it.
+            if let Err(error) = physics.set_scene_prim_script_force(*root, force, false) {
+                log::error!("ferroan-scene: the stored force did not reach the new body: {error}");
+            }
+            if let Err(error) = physics.set_scene_prim_script_torque(*root, torque, false) {
+                log::error!("ferroan-scene: the stored torque did not reach the new body: {error}");
             }
         }
     }
