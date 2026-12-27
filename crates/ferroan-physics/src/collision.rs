@@ -196,6 +196,10 @@ pub struct FrameInput {
 pub struct Delivery {
     pub prim: u32,
     pub colliders: Vec<(u32, KeptContact)>,
+    /// True when this delivery is for an avatar, false for a prim. The scene
+    /// routes avatar deliveries to `PhysicsCollisionUpdate` and prim deliveries
+    /// to `PhysicsCollision`. Q842b2 (P4.20d2b).
+    pub avatar: bool,
 }
 
 #[derive(Default)]
@@ -424,7 +428,7 @@ impl ActorSets {
             if avatar {
                 current_planes.push((prim, collision_plane(set.colliders.values().copied())));
             }
-            current_sends.push(delivery(prim, &set));
+            current_sends.push(delivery(prim, &set, avatar));
         }
         current_sends.sort_by_key(|send| send.prim);
         let ended = self.end_frame(overflow, capacity);
@@ -444,6 +448,7 @@ impl ActorSets {
                 end_sends.push(Delivery {
                     prim,
                     colliders: Vec::new(),
+                    avatar,
                 });
             }
         }
@@ -476,7 +481,7 @@ impl ActorSets {
         let current = self
             .current
             .iter()
-            .map(|(prim, set)| delivery(*prim, set))
+            .map(|(prim, set)| delivery(*prim, set, false))
             .collect();
         FrameOutput {
             sends,
@@ -850,7 +855,7 @@ fn add_point(colliders: &mut BTreeMap<u32, KeptContact>, id: u32, contact: KeptC
     colliders.insert(id, contact);
 }
 
-fn delivery(prim: u32, set: &EventSet) -> Delivery {
+fn delivery(prim: u32, set: &EventSet, avatar: bool) -> Delivery {
     Delivery {
         prim,
         colliders: set
@@ -858,6 +863,7 @@ fn delivery(prim: u32, set: &EventSet) -> Delivery {
             .iter()
             .map(|(id, contact)| (*id, *contact))
             .collect(),
+        avatar,
     }
 }
 
