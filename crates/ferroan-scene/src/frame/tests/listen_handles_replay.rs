@@ -702,7 +702,7 @@ fn the_listen_calls_answer_through_the_frame() {
 /// The pin's `llListen` key rule at `LSLSystemAPI.cs` 5327-5328: `UUID
 /// filterKey = UUID.Zero; UUID.TryParse(id, out filterKey);` — a key text the
 /// parse refuses leaves the zero key, and the zero key is the wildcard
-/// (`listens.rs` 879-880's `entry.key.is_nil()`), so the registration hears
+/// (`listens.rs` 951-952's `entry.key.is_nil()`), so the registration hears
 /// every speaker. The engine renders `NULL_KEY` as the all-zeros text, which
 /// parses into that zero key, and both the empty text an LSL script can pass
 /// and a text no parse accepts answer `None` from `uuid_try_parse`, which this
