@@ -60,8 +60,8 @@ const ABSENT: Uuid = Uuid::from_u128(0x847_0002);
 /// The prim's owner, which the pin sends as `fromAgentID` (1688).
 const OWNER: u128 = 0x847_0003;
 /// The stored prim the script runs on. Its UUID is the pin's `imSessionID`
-/// (1691) and reaches the packet's `id`, which is why it is not nil: the XOR
-/// branch at `LLClientView.cs` 1200-1204 is unreachable from a script caller.
+/// (1692) and reaches the packet's `id`, which is why it is not nil: the XOR
+/// branch at `LLClientView.cs` 1196-1200 is unreachable from a script caller.
 const PRIM: u128 = 0x847_0010;
 /// The prim's one running LSL item, the script's own.
 const ITEM: u128 = 0x847_0011;

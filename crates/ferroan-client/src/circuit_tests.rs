@@ -15269,8 +15269,8 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
 /// whole datagram. So what is pinned here is the mapping and not the encoder:
 /// the agent block's session id is `UUID.Zero` whatever the session id is (1183,
 /// under the pin's own `// sessionID zero?? TO check`), `MessageBlock.ID` is the
-/// session id the body set (1200-1204, `// this is odd`), the estate block is
-/// the four zero bytes 1245-1249 writes under its `// EstateBlock does not seem
+/// session id the body set (1196-1200, `// this is odd`), the estate block is
+/// the four zero bytes 1248-1251 writes under its `// EstateBlock does not seem
 /// in use TODO`, and the name and the message leave through the same
 /// `Util.osUTF8Getbytes` cut the give's offer packet uses, NUL terminator
 /// included and under their own one-byte and two-byte lengths.
@@ -15284,7 +15284,7 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
 /// value 1183 dictates and the only window the redaction changed inside the
 /// packet's own choices. The other four replaced ids are copied back unchanged,
 /// and the message id needs no undo because the session id this test feeds is
-/// the capture's own, so 1200-1204's `else` arm — the arm `llInstantMessage`
+/// the capture's own, so 1199-1200's `else` arm — the arm `llInstantMessage`
 /// always takes, 1692 setting `imSessionID = m_host.UUID.Guid` — writes it back.
 #[test]
 fn the_captured_csharp_instant_message_is_the_packet_the_door_builds() {

@@ -72,10 +72,10 @@
 //! inbound only — `processXMLRPCGridInstantMessage` raises
 //! `TriggerUnhandledInstantMessage` when no root presence holds the id, under
 //! its own comment that on a group IM the session id and the recipient are the
-//! group id (400-410) — and that is the `grid_instant_message` route, not this
-//! one. `Scene.Permissions.CanInstantMessage`, which `LLClientView.cs` 1170
+//! group id (412-421) — and that is the `grid_instant_message` route, not this
+//! one. `Scene.Permissions.CanInstantMessage`, which `LLClientView.cs` 1172
 //! gates on, refuses nothing at the pin either: its one subscriber is
-//! `PermissionsModule.cs` 1520, `return true; // we still did not define this`.
+//! `PermissionsModule.cs` 1520-1522, `return true; // we still did not define this`.
 //!
 //! # Threading
 //!
