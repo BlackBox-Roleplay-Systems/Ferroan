@@ -11117,21 +11117,22 @@ async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
         )
         .await
         .unwrap();
-    let posted = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert!(
-        posted
-            .iter()
-            .any(|call| matches!(call, SceneCall::EstateAccessDelta(_))),
-        "the access packet posted the access call"
-    );
-    assert!(
-        !posted
-            .iter()
-            .any(|call| matches!(call, SceneCall::EstateExperienceDelta(_))),
-        "the access packet posted nothing on this case's arm"
-    );
-    let before = posted.len();
-    drop(posted);
+    let before = {
+        let posted = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateAccessDelta(_))),
+            "the access packet posted the access call"
+        );
+        assert!(
+            !posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateExperienceDelta(_))),
+            "the access packet posted nothing on this case's arm"
+        );
+        posted.len()
+    };
     // Fewer than three blocks post nothing: the pin throws
     // `IndexOutOfRangeException` and the job queue drops it.
     message.method_data.method = b"estateexperiencedelta".to_vec();

@@ -806,7 +806,7 @@ impl StaffGate {
         // flag to consult. `target` is the **experience** here and not a user
         // (`EstateManagementModule.cs` 1364), the id every branch adds or
         // removes.
-        let fan_out = (bits & FAN_OUT_BITS != 0).then(|| EstateFanOut {
+        let fan_out = (bits & FAN_OUT_BITS != 0).then_some(EstateFanOut {
             agent,
             target: experience,
             is_admin,
