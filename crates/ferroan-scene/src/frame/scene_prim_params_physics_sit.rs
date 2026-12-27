@@ -255,8 +255,14 @@ impl Scene {
     /// name an active target at ZERO_VECTOR and ZERO_ROTATION, and the read
     /// answers it back rather than deriving it off.
     ///
-    /// `NormalizedRot` (2028-2032) is `super::pin_normalize`: a zero or non-finite
-    /// length reads as no rotation. The three assignments are
+    /// `NormalizedRot` (2028-2032) is [`super::normalized_rot`] and **not** the
+    /// sibling `pin_normalize`, which transcribes the pin's other function — the
+    /// OpenMetaverse `Quaternion.Normalize` the `RotationOffset` setter runs —
+    /// and refuses on the **squared** length: a rotation whose length is between
+    /// `1e-6` and `1e-3` is a unit quaternion under the pin's rule and the
+    /// identity under that one, and `PrimSetSitTarget` 4063 calls
+    /// `NormalizedRot`. A zero or non-finite length reads as no rotation in
+    /// both. The three assignments are
     /// `SetSitTarget`'s (211-216), which mark nothing, under the helper's
     /// `HasGroupChanged = true; ScheduleFullUpdate()` at 4066-4067 — the edit's
     /// one CRC step and stamp.
@@ -290,7 +296,7 @@ impl Scene {
                         SIT_TARGET_OFFSET_LIMIT,
                     ),
                 ],
-                super::pin_normalize(*rot),
+                super::normalized_rot(*rot),
             )
         } else {
             ([0.0; 3], [0.0, 0.0, 0.0, 1.0])

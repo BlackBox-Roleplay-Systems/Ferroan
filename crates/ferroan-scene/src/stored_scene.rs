@@ -2356,8 +2356,9 @@ pub(crate) enum ScriptFieldEdit {
     ///
     /// `PRIM_SIT_TARGET` (Q504) writes the same three fields through this one
     /// arm, over the same `SetSitTarget` (211-216) and the clamp and
-    /// `NormalizedRot` its body runs first, and a `false` state arrives with
-    /// the zero offset and the identity rotation the same body substitutes.
+    /// `NormalizedRot` (2028-2032) `PrimSetSitTarget` runs first (4061-4063),
+    /// and a `false` state arrives with the zero offset and the identity
+    /// rotation its else branch substitutes (4064-4065).
     /// The state is one boolean where the pin keeps a `bool?`: `SetSitTarget`
     /// always assigns it explicitly, so the read (`IsSitTargetSet`, 159-172)
     /// never reaches its derive-from-offset branch on this path, and the derive

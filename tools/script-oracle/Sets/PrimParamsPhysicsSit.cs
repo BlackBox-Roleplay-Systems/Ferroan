@@ -163,11 +163,16 @@ internal static partial class Program
         ("w-43-pay", "WI(43, 3)"),
         ("w-43-drag", "WI(43, 4)"),
         // The sit target: set, cleared, set explicitly active at a zero offset
-        // with a zero-length rotation, and clamped.
+        // with a zero-length rotation, clamped, and given a rotation whose
+        // length sits between `NormalizedRot`'s 1e-6 and the 1e-3 the sibling
+        // `Quaternion.Normalize` path refuses on — the two answer that length
+        // differently, and `PrimSetSitTarget` 4063 calls `NormalizedRot`
+        // (docs/found/Q504.md carries the pair).
         ("st-set", "ST(1, <0.5, 0.0, 0.25>, PPSSitRotLiteral)"),
         ("st-clear", "ST(0, <0.5, 0.0, 0.25>, PPSSitRotLiteral)"),
         ("st-zero-active", "ST(1, <0.0, 0.0, 0.0>, <0.0, 0.0, 0.0, 0.0>)"),
         ("st-clamp", "ST(1, PPSSitFarLiteral, <0.0, 0.0, 0.0, 1.0>)"),
+        ("st-short-rot", "ST(1, <0.5, 0.0, 0.25>, <0.0001, 0.0, 0.0, 0.0>)"),
         // The damage: the clamp's three regions, and an integer amount, which
         // the pin's PrimFloat takes as a float.
         ("dm-set", "DM(25.0, 0)"),
