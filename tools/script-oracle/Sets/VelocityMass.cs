@@ -16,11 +16,11 @@
 //   and both writes return at `pa == null || !pa.IsPhysical`
 //   (`SceneObjectPart.cs` 2254-2257 and 2279-2282) without storing anything.
 //   `llGetEnergy` answers its hardcoded `1.0f` (`LSLSystemAPI.cs` 17493) all
-//   the same. This is the one section that runs the two writes, and it runs
-//   them where the pin refuses them, so the recording carries the refusal and
-//   not a landing: a Ferroan frame holds no actor for a part its region does
-//   not place (`StoredScene::holds_actor`), and the landing is proved beside
-//   the recording by the Jolt test, which is the only place a real body exists.
+//   the same. This section runs the two writes as well, and runs them where the
+//   pin refuses them, so what it records is the refusal and not a landing: a
+//   Ferroan frame holds no actor for a part its region does not place
+//   (`StoredScene::holds_actor`). `body` below records the landing on a
+//   stand-in, and the Jolt test is the only place a real body exists.
 //
 // - body: the row's stand-in-actor state, the technique `MassScopeTests.cs`
 //   and `PhysicsStatusAndReadoutTests.cs` use because the harness runs no live
