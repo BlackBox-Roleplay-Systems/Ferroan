@@ -151,6 +151,24 @@ pub struct PresenceClient {
     endpoint: String,
 }
 
+/// One row of a `getagents` reply, as `PresenceServicesConnector.GetAgents`
+/// (`PresenceServicesConnector.cs` 302-363 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) builds it from each map value the
+/// service answered.
+///
+/// `user_id` is the reply's text and is **not** checked here: the pin's
+/// connector hands back a row whose `UserID` is absent as `null` and its
+/// caller's `new UUID(pi.UserID)` (`PresenceModule.cs` 131) is what throws, so
+/// the refusal belongs to the caller and not to the read. `region_id` is the
+/// reply's `UUID.TryParse`, which leaves the zero uuid when the field is absent
+/// or does not parse (`IPresenceService.cs` 41-47). Nothing on this row's path
+/// reads `region_id`; it is here because the pin's struct carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceRow {
+    pub user_id: String,
+    pub region_id: Uuid,
+}
+
 impl PresenceClient {
     pub fn new(base_uri: &str) -> Self {
         Self {
@@ -244,6 +262,106 @@ impl PresenceClient {
         let mut fields = presence_fields("report", session_id);
         fields.insert("RegionID".into(), Field::Str(region_id.to_string()));
         service_result(&service_form(&self.endpoint, &fields).await?)
+    }
+
+    /// `PresenceServicesConnector.GetAgents` (`PresenceServicesConnector.cs`
+    /// 302-363 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): one POST of
+    /// `METHOD=getagents` with every requested id as a `uuid[]` term —
+    /// `ServerUtils.BuildQueryString` (`ServerUtils.cs` 355-376) writes a
+    /// `List<string>` that way, key order and all — and no `SessionID`, which the
+    /// pin's `sendData` does not carry either.
+    ///
+    /// The terms are the caller's text and not a uuid re-spelled. The connector
+    /// puts `userIDs` into `sendData["uuids"]` untouched (310) and never parses
+    /// one, so `PresenceModule`'s caller's own text is what reaches the service —
+    /// including a parameter that is not a uuid, which the caller then throws on
+    /// (`PresenceModule.cs` 137) after the call has gone out.
+    ///
+    /// The answer keeps the connector's two shapes, because they are not the same
+    /// thing to the viewer. `None` is `return null` (322-326): a reply that
+    /// arrived and was empty. The caller's first `foreach` (129) throws on that,
+    /// `HandleGenericMessage`'s catch (`LLClientView.cs` 9008-9012) swallows it
+    /// and nothing goes out.
+    ///
+    /// `Some(vec![])` is every *other* failure, and it is not nothing: the first
+    /// loop adds no row, the second (135-140) puts **every requested parameter**
+    /// in `offline`, and `SendAgentOffline` (3464-3478) goes out naming them all
+    /// — provided every one of them reads as a uuid, since the first that does
+    /// not throws out of the handler and sends nothing at all. A
+    /// transport error and a non-2xx status both throw out of `MakeRequest`, whose
+    /// own catch logs and rethrows (`WebUtil.cs` 1288-1292) into the connector's
+    /// catch (328-331), and that leaves `reply` at `string.Empty`, which
+    /// `ParseXmlResponse` answers with an empty dictionary — it returns `[]` on an
+    /// empty body, on a body that will not parse and on one past its character
+    /// cap, and never null (`ServerUtils.cs` 509-526). A `result` of `null` or
+    /// `Failure` returns `new PresenceInfo[0]` (339-343). A value that is not a
+    /// map is skipped with a debug line (349-356). So the empty body is the one
+    /// failure of the four that answers null, and the only one that sends nothing.
+    ///
+    /// The rows are the reply's map values in document order (347-357), which is
+    /// the order the pin's `foreach` over `replyData.Values` reads them.
+    ///
+    /// The row count needs no bound of its own: the reply body is already held
+    /// to `MAX_SERVICE_REPLY`, one MiB, and a readout goes out with it. That body
+    /// fixes the arithmetic. The shortest row that yields a uuid is an element of
+    /// any name holding nothing but a `UserID` of thirty-six characters, sixty
+    /// bytes, so under 17,500 of them fit one reply and each becomes one `Uuid`.
+    /// A row that is a map and holds no `UserID` is a handful of bytes and yields
+    /// the empty text above, which the caller refuses; a reply of nothing but
+    /// those holds some fifteen times as many rows and a few megabytes of
+    /// `PresenceRow`, which is the worst amplification here and is linear. The
+    /// packets those uuids turn into are held to `MAX_DATAGRAM` by the circuit's
+    /// own outbox, which refuses one past it with `udp.datagram`. Neither figure
+    /// is a cap: the pin has no row cap either, and one here would silently drop
+    /// notifications rather than report them.
+    pub async fn get_agents(&self, users: &[String]) -> Option<Vec<PresenceRow>> {
+        let mut fields = service_fields("getagents");
+        fields.insert("uuids".into(), Field::List(users.to_vec()));
+        let text = match service_form_text(&self.endpoint, &fields).await {
+            Ok(text) => text,
+            Err(error) => {
+                // 328-331 catches it and 333-362 answers the empty array. The
+                // query string is three constants and uuid text, so what failed
+                // is the read and not the encoding.
+                tracing::warn!("ferroan-region: presence getagents call failed: {error}");
+                return Some(Vec::new());
+            }
+        };
+        if text.is_empty() {
+            // 322-326: the reply arrived and held nothing.
+            return None;
+        }
+        // A body that will not parse is `ParseXmlResponse`'s empty dictionary
+        // (`ServerUtils.cs` 509-526), so the refused parse is the empty array
+        // and not a failure. Ferroan's own parser answers an empty map for a
+        // malformed document and a `Limit` for one past its depth.
+        let Ok(reply) = ferroan_http::parse_xml_response(&text) else {
+            tracing::warn!("ferroan-region: presence getagents reply did not parse");
+            return Some(Vec::new());
+        };
+        if let Some(Field::Str(result)) = reply.get("result")
+            && (result == "null" || result == "Failure")
+        {
+            return Some(Vec::new());
+        }
+        let mut rows = Vec::new();
+        for value in reply.values() {
+            let Field::Map(info) = value else { continue };
+            // `PresenceInfo`'s constructor (`IPresenceService.cs` 41-47): a key
+            // that is absent leaves the field at its default, so a row with no
+            // `UserID` reads as the empty string here and as `null` there, and
+            // both fail the caller's uuid conversion.
+            let user_id = match info.get("UserID") {
+                Some(Field::Str(text)) => text.clone(),
+                _ => String::new(),
+            };
+            let region_id = match info.get("RegionID") {
+                Some(Field::Str(text)) => Uuid::parse_str(text).unwrap_or(Uuid::nil()),
+                _ => Uuid::nil(),
+            };
+            rows.push(PresenceRow { user_id, region_id });
+        }
+        Some(rows)
     }
 }
 
@@ -461,6 +579,24 @@ async fn service_form_within(
         endpoint,
         fields,
         ferroan_http::FormOptions::checked(timeout, MAX_SERVICE_REPLY),
+    )
+    .await?)
+}
+
+/// [`service_form`] without the parse: the reply text, on the same deadline and
+/// the same reply bound. A connector that reads the body's length before parsing
+/// it needs the split — `PresenceServicesConnector.GetAgents` checks it at
+/// 322-326, where an empty body is its `null` and never reaches
+/// `ParseXmlResponse`, and `GroupsServiceRemoteConnector` does the same at
+/// 720-721.
+pub(crate) async fn service_form_text(
+    endpoint: &str,
+    fields: &FieldMap,
+) -> Result<String, GridError> {
+    Ok(ferroan_http::post_form_text(
+        endpoint,
+        fields,
+        ferroan_http::FormOptions::checked(std::time::Duration::from_secs(30), MAX_SERVICE_REPLY),
     )
     .await?)
 }

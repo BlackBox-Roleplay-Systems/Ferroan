@@ -19,6 +19,7 @@
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::presence_bridge::presence_notifications;
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
@@ -158,6 +159,17 @@ pub(super) async fn dispatch_circuits(
     let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
     let walk_inventory =
         ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q862: the presence connector the `requestonlinenotification` method
+    // answers from. Built here and not inside the terrain block below because
+    // the login-scene closure is `move`, and because `config` moves into the
+    // dispatch context further down. The pin loads `PresenceModule` only when a
+    // region's module configuration names it (`PluginRegistration.cs` 60), and
+    // its `PresenceService` is then an interface the scene may not have;
+    // Ferroan builds its connector from the required
+    // `[PresenceService] PresenceServerURI`, so there is nothing to gate on and
+    // a connector that cannot answer refuses the post instead.
+    // `docs/found/Q862.md` records the difference.
+    let presence = PresenceClient::new(&config.presence_server_uri);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
@@ -253,6 +265,15 @@ pub(super) async fn dispatch_circuits(
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
+            }
+            // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
+            // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
+            // registers. The method table is the client's own at the pin and the
+            // circuit holds the one name this row answers; the answer is the
+            // presence connector's, because the frame holds no presence record of
+            // its own.
+            if let SceneCall::RequestOnlineNotification(args) = call {
+                return presence_notifications(presence.clone(), args);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
