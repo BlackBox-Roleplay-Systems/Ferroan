@@ -103,9 +103,15 @@ const LOCAL_TP_LOOK_VELOCITY: u32 = 1 << 2;
 const LOCAL_TP_FLYING_ON: u32 = 1 << 3;
 /// `(flags & 16)`, 1959: `Flying = false`.
 const LOCAL_TP_FLYING_OFF: u32 = 1 << 4;
-/// `(flags & 0x1e)`, 1955: the send gate. Bits 1 to 4 are the momentum leg,
-/// the two look legs and the two flying legs, so any of them opens the gate and
-/// the whole word is the gate.
+/// `(flags & 0x1e)`, 1955: the send gate. Bits 1 to 4 are the two look legs and
+/// the two flying legs, so any of them opens the gate and the whole word is the
+/// gate. Bit 0 is **not** one of them and the mask leaves it out on purpose:
+/// the momentum leg is applied under `LOCAL_TP_MOMENTUM` alone, outside this
+/// test, so a word carrying bit 0 alone moves the presence and sends nothing.
+/// That is the pin's own shape - 1993-1997 sits after the gate's `else` at
+/// 1990-1991 - and it is what the recording's `no-packet` section and
+/// `a_non_finite_velocity_is_refused_and_counted` both rely on. A comment here
+/// naming the momentum leg as a gate bit would say the opposite of all three.
 const LOCAL_TP_SEND_GATE: u32 = 0x1e;
 /// 1916, 1922, 1929 and 1935's inset: an axis at or past an edge is put
 /// `0.1f` inside it, a tenth of a metre and not the land rule's half.
