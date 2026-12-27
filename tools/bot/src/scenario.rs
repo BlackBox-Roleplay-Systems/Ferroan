@@ -2490,7 +2490,10 @@ fn logout_requests(path: &Path, name: &str) -> Result<usize, String> {
 /// travels with the one piece that is uniquely identified, and the caller both
 /// fails the confirmation and cleans up with it. A circuit that errored on its
 /// drive ends the wait the same way a timeout does, for the same reason: the
-/// error is the verdict and the id is still the region's prim.
+/// error is the verdict and the id is still the region's prim. The error exit
+/// runs only after the wait has read both circuits' inboxes into the
+/// accumulator, so a prim the failed drive queued before it broke is counted
+/// in the state this decision reads like any other.
 #[derive(Debug)]
 pub(crate) struct ObjectWait {
     /// What went wrong, in the words the run reports.
@@ -2574,6 +2577,30 @@ impl WaitMatches {
     }
 }
 
+/// Read everything one circuit has received into the match state.
+///
+/// Run after every drive, errored or not: a drive that fails can still have
+/// queued the updates it received before the datagram that broke it, and those
+/// are prims the region made whose local id is the only handle the caller has
+/// on them.
+fn drain_inbox<F>(
+    session: &mut Session,
+    pred: &mut F,
+    distinct: &mut WaitMatches,
+    matched: &mut Option<SeenObject>,
+) where
+    F: FnMut(SeenObject) -> bool,
+{
+    while let Some(packet) = session.poll_inbox() {
+        for object in world::objects_in(&packet) {
+            if pred(object) {
+                distinct.note(object.full_id);
+                *matched = Some(object);
+            }
+        }
+    }
+}
+
 async fn wait_object<F>(
     owner: &mut Session,
     other: &mut Session,
@@ -2593,33 +2620,35 @@ where
     // number of them.
     let mut distinct = WaitMatches::default();
     while std::time::Instant::now() < deadline {
-        // Each circuit is driven and then read before the next one is driven. A
-        // drive that errors ends the wait on the match in hand, and the region
-        // made the prim whichever circuit raised it: reading the owner's inbox
-        // only after the watcher had been driven would hand the failure back with
-        // the id still sitting in it, which is the piece the caller cannot then
-        // delete.
-        owner.drive(STEP).await.map_err(|error| {
-            ObjectWait::ended(error.to_string(), &distinct, from_owner, from_other)
-        })?;
-        while let Some(packet) = owner.poll_inbox() {
-            for object in world::objects_in(&packet) {
-                if pred(object) {
-                    distinct.note(object.full_id);
-                    from_owner = Some(object);
-                }
-            }
+        // Each circuit is driven and then read before the next one is driven,
+        // and a drive that errors is kept rather than returned on the spot:
+        // the same drive can queue the updates it received into its inbox and
+        // then fail on a later datagram. Both inboxes are therefore read into
+        // the match state first, and the failure is only then handed back,
+        // with the partial the complete state yields. Returning inside the
+        // error exit would leave a prim the failing circuit queued before it
+        // broke sitting unread in its inbox - a piece the caller cannot then
+        // delete, or a second match the one-match test cannot see.
+        let owner_drive = owner.drive(STEP).await;
+        drain_inbox(owner, &mut pred, &mut distinct, &mut from_owner);
+        if let Err(error) = owner_drive {
+            drain_inbox(other, &mut pred, &mut distinct, &mut from_other);
+            return Err(ObjectWait::ended(
+                error.to_string(),
+                &distinct,
+                from_owner,
+                from_other,
+            ));
         }
-        other.drive(STEP).await.map_err(|error| {
-            ObjectWait::ended(error.to_string(), &distinct, from_owner, from_other)
-        })?;
-        while let Some(packet) = other.poll_inbox() {
-            for object in world::objects_in(&packet) {
-                if pred(object) {
-                    distinct.note(object.full_id);
-                    from_other = Some(object);
-                }
-            }
+        let other_drive = other.drive(STEP).await;
+        drain_inbox(other, &mut pred, &mut distinct, &mut from_other);
+        if let Err(error) = other_drive {
+            return Err(ObjectWait::ended(
+                error.to_string(),
+                &distinct,
+                from_owner,
+                from_other,
+            ));
         }
         if let (Some(left), Some(right)) = (from_owner, from_other)
             && left.full_id == right.full_id
@@ -3525,6 +3554,43 @@ mod tests {
         send_full_update(sim, peer, 9000 + index, 500 + index).await;
     }
 
+    /// Fill one circuit's armed capture to one below its bound, then leave a
+    /// matching update and one refused datagram undrained on the wire, so that
+    /// circuit's next receive queues the matching update into its inbox and
+    /// then fails on the datagram after it: the packet sequence in which one
+    /// drive both queues and errors, which is the sequence the review's probe
+    /// forced.
+    ///
+    /// The flood itself is [`flood_past_the_capture`]'s one packet short, so
+    /// the matching update's record is the capture's last and the refused
+    /// datagram after it is the one that finds the capture full. Both are left
+    /// undrained because the error is raised on a receive and an empty queue
+    /// would only run the wait out, and the chunks drain between sends for the
+    /// same reason the sibling flood's do: sent whole, the kernel drops
+    /// datagrams once the receive queue is full.
+    async fn flood_one_below_and_queue_a_match(
+        sim: &tokio::net::UdpSocket,
+        peer: SocketAddr,
+        watcher: &mut Session,
+    ) {
+        let bound = crate::session::OBSERVER_HISTORY as u32;
+        let mut index = 0u32;
+        while index < bound - 1 {
+            let end = (index + 32).min(bound - 1);
+            while index < end {
+                send_full_update(sim, peer, 9000 + index, 500 + index).await;
+                index += 1;
+            }
+            watcher.drive(STEP).await.unwrap();
+        }
+        // The matching prim, then the datagram that overflows the capture. The
+        // sequences continue the flood's, so both are newer than everything the
+        // circuit has seen: the prim is dispatched into the inbox on the first
+        // receive and the next receive is the error.
+        send_full_update(sim, peer, 728, 500 + index).await;
+        send_full_update(sim, peer, 9000 + index, 501 + index).await;
+    }
+
     /// Drive the wait far enough that a fifteen-second run cannot pass for it.
     async fn drive_to_the_error(owner: &mut Session, watcher: &mut Session) -> ObjectWait {
         tokio::time::timeout(
@@ -3594,6 +3660,67 @@ mod tests {
         assert_eq!(
             failure.partial, None,
             "two distinct prims are no single id, on an error exit as on a timeout"
+        );
+    }
+
+    /// A prim the failing circuit queued before its error travels with the
+    /// error, exactly as a prim the wait had already matched does.
+    ///
+    /// The review's first probe: the watcher's drive received the matching
+    /// update into its inbox and then failed on the datagram after it, in the
+    /// same call, and the error exit built the cleanup result before reading
+    /// that circuit's inbox - so 728 sat unread in it and the wait came back
+    /// with no id at all, leaving the prim standing in the region after a run
+    /// that had been required to delete it. The owner sees nothing here, so
+    /// the queued prim is the only evidence there is.
+    #[tokio::test]
+    async fn a_circuit_error_keeps_the_prim_queued_on_the_failing_circuit() {
+        let (mut owner, _owner_sim) = loopback_session().await;
+        let (mut watcher, watcher_sim) = loopback_session().await;
+        watcher.capture_prim_arrival(PrimTrace::Arrival(8000.0));
+        let watcher_addr = watcher.local_addr().unwrap();
+        flood_one_below_and_queue_a_match(&watcher_sim, watcher_addr, &mut watcher).await;
+        let failure = drive_to_the_error(&mut owner, &mut watcher).await;
+        assert!(
+            failure.message.contains("prim arrival capture is full"),
+            "the wait has to end on the circuit error and not on a timeout, which \
+             keeps no id and would answer this test without the fix: {}",
+            failure.message
+        );
+        assert_eq!(
+            failure.partial.map(|found| found.local_id),
+            Some(728),
+            "the prim the failing circuit queued before the error travels beside it"
+        );
+    }
+
+    /// The same exit still drops a guess when the queued prim is the second
+    /// distinct one.
+    ///
+    /// The review's second probe: the owner matched 727 and the failing
+    /// circuit queued 728 before its error, and an exit that reads neither
+    /// inbox came back with 727 as the unique match - the owner a deletion
+    /// target despite two distinct prims, the second never mentioned. With
+    /// both inboxes read into the match state the wait sees two distinct prims
+    /// and drops the guess, as the timeout exit does.
+    #[tokio::test]
+    async fn a_circuit_error_drops_the_guess_when_the_queued_prim_is_the_second() {
+        let (mut owner, owner_sim) = loopback_session().await;
+        let (mut watcher, watcher_sim) = loopback_session().await;
+        watcher.capture_prim_arrival(PrimTrace::Arrival(8000.0));
+        let watcher_addr = watcher.local_addr().unwrap();
+        flood_one_below_and_queue_a_match(&watcher_sim, watcher_addr, &mut watcher).await;
+        send_full_update(&owner_sim, owner.local_addr().unwrap(), 727, 11).await;
+        let failure = drive_to_the_error(&mut owner, &mut watcher).await;
+        assert!(
+            failure.message.contains("prim arrival capture is full"),
+            "the wait has to end on the circuit error: {}",
+            failure.message
+        );
+        assert_eq!(
+            failure.partial, None,
+            "two distinct prims are no single id, even when the second was queued \
+             on the circuit that failed"
         );
     }
 }
