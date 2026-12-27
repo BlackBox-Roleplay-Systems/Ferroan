@@ -168,6 +168,7 @@ pub(super) async fn serve(
         mut item_delete,
         mut attachment_save,
         mut terrain_save,
+        mut terrain_decode,
         mut notecard_store,
         mut cross_drive,
         mut rez_drive,
@@ -312,6 +313,7 @@ pub(super) async fn serve(
         &mut item_delete,
         &mut attachment_save,
         &mut terrain_save,
+        &mut terrain_decode,
         &mut notecard_store,
         &mut cross_drive,
         &mut rez_drive,
@@ -368,6 +370,7 @@ pub(super) async fn serve(
         &mut item_delete,
         &mut attachment_save,
         &mut terrain_save,
+        &mut terrain_decode,
         &mut notecard_store,
         &mut cross_drive,
         &mut rez_drive,
@@ -1176,6 +1179,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1249,6 +1253,7 @@ async fn stage_workers(
     let mut item_delete = None;
     let mut attachment_save = None;
     let mut terrain_save = None;
+    let mut terrain_decode = None;
     let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
@@ -1521,6 +1526,18 @@ async fn stage_workers(
             (None, _) => {
                 tracing::warn!("ferroan-region: the terrain save queue was already taken");
             }
+        }
+        // The terrain decode worker (Q738). The frame hands one assembled
+        // upload file over when its last packet arrives and this worker decodes
+        // it off the frame thread, which runs every viewer's frame (D6). Unlike
+        // the store worker above it has no dependency that can be missing — it
+        // reads no store and posts no HTTP — so the receiver is taken whenever
+        // it is there and the queue is never closed by a region that starts.
+        if let Some(inbox) = frame.terrain_decode_inbox() {
+            terrain_decode = Some(ferroan_region::terrain_decode::spawn(
+                inbox,
+                Arc::clone(frame),
+            ));
         }
         // The notecard asset store worker (Q537). The frame queues one asset
         // per admitted `osMakeNotecard`; a region without an asset service URI
@@ -1951,6 +1968,7 @@ async fn stage_workers(
         item_delete,
         attachment_save,
         terrain_save,
+        terrain_decode,
         notecard_store,
         cross_drive,
         rez_drive,
@@ -2600,6 +2618,7 @@ async fn stage_register(
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
+    terrain_decode: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2701,6 +2720,14 @@ async fn stage_register(
         // terrain save — the tick is the only writer — so a region that
         // stops between ticks loses the change there too.
         if let Some(task) = terrain_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The terrain decode worker goes with it (Q738): a decode in flight is
+        // abandoned the same way, and the file's ground is never merged, which
+        // is what the pin's own process death at 1750 does to an upload — the
+        // old ground stays and the viewer is not answered.
+        if let Some(task) = terrain_decode.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3080,6 +3107,7 @@ async fn stage_shutdown(
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
+    terrain_decode: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3163,6 +3191,15 @@ async fn stage_shutdown(
         worker.stop().await;
     }
     if let Some(task) = terrain_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The terrain decode worker goes with it (Q738), and a file it had not
+    // answered yet is dropped the same way: the frame never hears, the old
+    // ground stays, and the viewer's "Loading...." alert (1742) is the last
+    // thing they were told — which is what the pin's own process death does
+    // mid-load.
+    if let Some(task) = terrain_decode.as_mut() {
         task.abort();
         let _ = task.await;
     }
