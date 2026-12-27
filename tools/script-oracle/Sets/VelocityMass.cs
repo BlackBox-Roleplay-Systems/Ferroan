@@ -73,7 +73,7 @@
 // and no culture enters. `llGetObjectMass` is asked four ways in the read
 // script: the root's own key, the child's key (a key no part carries outside
 // the linkset and weight sections, so the pin's `World?.GetScenePresence(key)
-// == null` arm, `LSLSystemAPI.cs` 2396), a key `UUID.TryParse` refuses, and the
+// == null` arm, `LSLSystemAPI.cs` 2395), a key `UUID.TryParse` refuses, and the
 // zero key, which parses and names nothing. The wearer branches — `llGetVel`'s
 // and `llGetMass`'s `GetScenePresence(group.AttachedAvatar)` reads and
 // `llGetObjectMass`'s presence arm — are Q465a's, with the avatar's mass, and
@@ -121,7 +121,7 @@ internal static partial class Program
     /// The zero key: `UUID.TryParse` accepts it and no scene object carries it.
     private const string VelocityMassNilKey = "00000000-0000-0000-0000-000000000000";
 
-    /// The two stand-in masses `MassScopeTests.cs` 31 gives, and their sum: the
+    /// The two stand-in masses `MassScopeTests.cs` 29 gives, and their sum: the
     /// root's, the child's, and what the linked pair answers together.
     private const float VelocityMassRootMass = 1.25f;
     private const float VelocityMassChildMass = 2.5f;
@@ -217,7 +217,7 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// <c>MassScopeTests.cs</c> 36-40's <c>Weighted</c> under another name: a
+    /// <c>MassScopeTests.cs</c> 32-37's <c>Weighted</c> under another name: a
     /// <see cref="NullPhysicsActor"/> that overrides <c>Mass</c> and nothing
     /// else, so <c>IsPhysical</c> stays false and the part's <c>GetMass</c> —
     /// which tests the actor for null and not for the physical bit

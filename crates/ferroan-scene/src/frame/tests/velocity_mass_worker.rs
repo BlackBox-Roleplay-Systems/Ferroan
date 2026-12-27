@@ -98,8 +98,9 @@ const VELOCITY_MASS_CHILD_UUID: u128 = 0x4651;
 /// no lookup can answer for the wrong one.
 const VELOCITY_MASS_OWNER: u128 = 0x465f;
 
-/// A key no part of any rig carries: the pin's absent-presence arm
-/// (`LSLSystemAPI.cs` 2398) and, for `llGetObjectMass`, the zero.
+/// A key no part of any rig carries: `llGetObjectMass`'s absent-presence arm,
+/// which is `sp == null` answering the zero (`LSLSystemAPI.cs` 2395) and not the
+/// two presence arms behind it at 2397-2398.
 const VELOCITY_MASS_ABSENT_KEY: &str = "00000000-0000-0000-0000-000000009999";
 
 /// 180 degrees about z, XYZW as this crate orders quaternions: the turn that
