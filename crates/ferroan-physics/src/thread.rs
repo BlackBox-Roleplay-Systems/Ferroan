@@ -1782,24 +1782,39 @@ impl Physics {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
     }
 
-    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
-    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
-    /// step and adds its vertical part to gravity while walking or in the air
-    /// (4130-4135), carrying its velocity as a push's is. A non-finite
-    /// acceleration is counted and refused, as the pin's non-finite guard counts
-    /// it; the stored acceleration stays.
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 494-500) over
+    /// `SetCharacterConstantForce` (`JoltPhysicsBackend.cs` 4442-4448 at Pin10,
+    /// 4453-4459 at Pin9): the force an attachment's
+    /// `llSetForce` left on its wearer, in newtons, and the flag saying whether
+    /// the script gave it in the avatar's own axes. `StepCharacter` reads the
+    /// derived acceleration each step and adds its vertical part to gravity
+    /// while walking or in the air (4130-4135 at Pin9, 4119-4124 at Pin10),
+    /// carrying its velocity as a push's is. A non-finite force is counted and
+    /// refused as the pin's non-finite guard counts it (496 at the actor on
+    /// Pin10, 4455 at the backend on Pin9); the stored pair stays.
     ///
-    /// Ferroan has no caller yet: the pin's caller is
-    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
-    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
-    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
-    /// that caller.
+    /// The seam carries the pair and not the acceleration, which is what the pin
+    /// carries: the actor keeps `_constantForce` and `_constantForceLocal`
+    /// (487-488), turns a local one by the cached facing and divides by the mass
+    /// on every push (502-508), and re-pushes when the facing changes (335-336).
+    /// Q464 (P4.G8.1) gave it that shape; Q174 (P3.26) left it taking an
+    /// already-turned acceleration with nowhere to keep the flag, which is the
+    /// divergence [docs/found/Q464.md](../../../../docs/found/Q464.md) records.
+    ///
+    /// Ferroan has no caller yet, and the reason is not the script layer: the
+    /// pin reaches this from `World.GetScenePresence(ParentGroup.AttachedAvatar)`
+    /// (`LSLSystemAPI.cs` 2272), and Ferroan's group side carries no
+    /// `AttachedAvatar` (Q571a), so a worn item's force has no wearer to hand it
+    /// to. `llSetForce`'s attachment arm answers the pin's null-presence path
+    /// until that routing exists; the seam and the pair it keeps are what is
+    /// ready for it.
     pub fn set_scene_character_constant_force(
         &self,
         handle: u32,
-        acceleration: [f32; 3],
+        force: [f32; 3],
+        local: bool,
     ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, force, local))
     }
 
     /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
@@ -2455,6 +2470,56 @@ impl Physics {
     /// same part.
     pub fn scene_prim_mass(&self, local: u32) -> Result<Option<f32>, NativeError> {
         self.with_scene(move |scene| Ok(scene.prim_mass(local)))
+    }
+
+    /// `JoltPrim.SetScriptForce` (`JoltPrim.cs` 1873-1888, Pin10) — the
+    /// constant force `llSetForce` leaves on a physical prim, and the public
+    /// route to it: Q127 (P3.46) left [`RegionScene::set_script_force`]
+    /// `pub(crate)`, so Q464 (P4.G8.1) wrote the route and is its first
+    /// caller. The vector is in region axes as of the call: the pin's
+    /// `llSetForce` turns a local one by the calling prim's
+    /// `GetWorldRotation()` before it hands it over
+    /// (`LSLSystemAPI.cs` 2277-2278), and `force_local` only says the script
+    /// gave it in the prim's own axes, so the actor keeps a second copy turned
+    /// into the prim's frame and turns it with the body on every step. A
+    /// welded child hands the call to its root, both vectors survive a body
+    /// recreate, and the forced-set membership follows the pair no longer both
+    /// being zero.
+    ///
+    /// The answer is whether the part took it: `false` for a vector that is
+    /// not a number, which the actor's own guard counts as
+    /// `physics.prim-finite` on route `physics.script` and leaves the last
+    /// stored pair alone, and for a local the scene does not hold. A refusal
+    /// here is not an error — the pin's setter answers nothing and keeps
+    /// going — so it rides `Ok` and the counter, as [`Self::add_scene_prim_force`]
+    /// rides its own refusals.
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`]: a stopped or refusing worker.
+    pub fn set_scene_prim_script_force(
+        &self,
+        local: u32,
+        force: [f32; 3],
+        force_local: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_script_force(local, force, force_local)))
+    }
+
+    /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1856-1871, Pin10), as
+    /// [`Self::set_scene_prim_script_force`] is for the force: the constant
+    /// torque `llSetTorque` leaves on a physical prim, the same non-finite
+    /// count and refusal, the same welded-child forward and the same
+    /// forced-set membership over the pair.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_script_force`].
+    pub fn set_scene_prim_script_torque(
+        &self,
+        local: u32,
+        torque: [f32; 3],
+        torque_local: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_script_torque(local, torque, torque_local)))
     }
 
     /// `JoltPrim.AddForce` for one placed part (`JoltPrim.cs` 2185–2197,

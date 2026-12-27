@@ -212,7 +212,9 @@ use super::{
     QUERY_STATIC, QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat,
     native_vec, open_query_filter, quarter_turn_x, system_lock, zero_vec,
 };
-use crate::character::{HoverRequest, MarkerDesc, at_least, hover_height_at, lesser};
+use crate::character::{
+    ConstantForce, HoverRequest, MarkerDesc, at_least, hover_height_at, lesser,
+};
 use oxijolt_sys::*;
 use std::os::raw::c_void;
 use std::sync::Once;
@@ -1313,9 +1315,35 @@ pub(crate) struct CharacterEntry {
     /// (4301, 4446) write it.
     pub(crate) hover_rise: f32,
     /// `rec.ForceAcceleration` (5574): an attachment's `llSetForce` acceleration
-    /// on the wearer, in region axes. `SetCharacterConstantForce` (4453) writes it
-    /// through `set_character_constant_force`; `StepCharacter` reads it (4130).
+    /// on the wearer, in region axes. `PushConstantForce` (`JoltCharacter.cs`
+    /// 502-508 at Pin10, 491-497 at Pin9) derives it from this entry's
+    /// `constant_force` and its `mass`, and `SetCharacterConstantForce` (4442 at
+    /// Pin10, 4453 at Pin9) is what writes it; `StepCharacter` reads it (4130).
+    /// It is a derived field, which is why the pair below exists: a change of
+    /// facing re-derives it, and so does a new call.
     pub(crate) force_acceleration: [f32; 3],
+    /// `JoltCharacter._constantForce` and `_constantForceLocal`
+    /// (`JoltCharacter.cs` 487-488 at Pin10, 476-477 at Pin9): the force an
+    /// attachment's `llSetForce` left on the wearer, and whether the script gave
+    /// it in the avatar's own axes. The pin keeps the pair and not the
+    /// acceleration it derived from it, so a change of facing turns it again
+    /// (the `Orientation` setter, 335-336 at both pins) and a new call replaces
+    /// it while a zero force ends it (`PushConstantForce`, 502-508 at Pin10,
+    /// 491-497 at Pin9). Q464 (P4.G8.1) is the caller that hands it over. The
+    /// actor is the wearer's, not the worn group's: a group with no physics
+    /// actor is what makes `llSetForce` from a worn item a call on the presence
+    /// (`LSLSystemAPI.cs` 2270-2274), and the presence forwards the pair to its
+    /// own actor (`ScenePresence.cs` 6317-6327).
+    pub(crate) constant_force: ConstantForce,
+    /// `JoltCharacter._orientation` (`JoltCharacter.cs` 47, seeded from the
+    /// descriptor at 159 and written by the `Orientation` setter 328-338, the
+    /// same at both pins): the avatar's facing as of the create or the last
+    /// transform this entry took. A vertical capsule is radially symmetric, so
+    /// the pin caches the facing rather than pushing a transform on every turn
+    /// (324-327) — and a local constant force turns with it (335-336), which is
+    /// why this entry keeps it rather than reading the controller's own rotation
+    /// back.
+    pub(crate) orientation: [f32; 4],
     /// `rec.ForceCarry` (5575): the velocity the constant force has given that the
     /// controller does not keep itself. `FinishForceCarry` (4503) and the step's
     /// own zeroing (4145, 4175) write it; `StepCharacter` (4131, 4223) and
@@ -1724,6 +1752,17 @@ impl RegionScene {
                 hover_carry: 0.0,
                 hover_rise: 0.0,
                 force_acceleration: [0.0; 3],
+                constant_force: ConstantForce::default(),
+                // `JoltCharacter` starts its own `_orientation` at the identity
+                // (47) and hands that to the descriptor (159), then the
+                // presence writes its body rotation as the actor is added to
+                // the physical scene (`ScenePresence.cs` 5553). Ferroan's
+                // descriptor is built from the pose the avatar was created
+                // with, so seeding from it lands the cache where the pin's
+                // 5553 write lands it, and the window between the two is one
+                // Ferroan never opens: a constant force can only be set by a
+                // script that is already running on an avatar in the region.
+                orientation: desc.orientation,
                 force_carry: [0.0; 3],
                 stand_half: desc.half_height + desc.radius,
                 capsule_half_height: desc.half_height,
@@ -1884,6 +1923,11 @@ impl RegionScene {
     /// `SetClear` (4335-4343). The setter writes no velocity: a position set
     /// carries the velocity the character had, and the un-bury that clears it
     /// is [`Self::re_ground_character`].
+    ///
+    /// The call also stands for the pin's `Orientation` setter
+    /// (`JoltCharacter.cs` 328-338): it caches the facing this entry keeps and
+    /// re-pushes a local constant force with it, which is the only reason the
+    /// entry carries one rather than reading the controller's rotation back.
     pub(crate) fn set_character_transform(
         &mut self,
         handle: u32,
@@ -1893,7 +1937,32 @@ impl RegionScene {
         if !position.iter().all(|v| v.is_finite()) || !usable_orientation(orientation) {
             return Err(NativeError::Bounds);
         }
-        let entry = self.entry_mut(handle)?;
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)
+            .ok_or(NativeError::Body)?;
+        // `JoltCharacter.Orientation`'s setter (328-338) caches the facing and
+        // re-pushes a local constant force with it, and the comment above it
+        // (324-327) is why the pin does not simply read the controller's
+        // rotation back: a vertical capsule is radially symmetric, so pushing a
+        // transform on every turn would re-seat the position and fight the
+        // drain. This seam carries the position and the facing in one call, so
+        // it is the one place Ferroan learns a facing, and it stands for both
+        // of the pin's setters: `Position` (281-293) forwards the transform
+        // with the orientation the actor holds, and `Orientation` turns a local
+        // force. The cadence differs and is recorded in docs/found/Q464.md:
+        // the pin's presence writes `PhysicsActor.Orientation` on every update
+        // (`ScenePresence.cs` 974, 5553), while Ferroan's frame posts a
+        // transform only for a pose whose position moved
+        // (`crates/ferroan-scene/src/frame/character.rs`).
+        self.characters[index].orientation = orientation;
+        if self.characters[index].constant_force.local
+            && self.characters[index].constant_force.force != [0.0; 3]
+        {
+            self.push_constant_force(index);
+        }
+        let entry = &mut self.characters[index];
         let ch = entry.character;
         let _guard = system_lock();
         // SAFETY:
@@ -3262,36 +3331,90 @@ impl RegionScene {
         Ok(())
     }
 
-    /// `SetCharacterConstantForce` (`JoltPhysicsBackend.cs` 4453-4459): an
-    /// attachment's `llSetForce` acceleration on the wearer, in region axes
-    /// (`JoltCharacter.cs` 483-497 stores it and forwards `force / mass`). The
-    /// pin checks the acceleration finite and counts a refused one
-    /// (`CountRejectedNonFinite` 4455); this port refuses it with `Bounds` and
-    /// leaves the record, moving the counter as the character setters' refusals
-    /// do, and `a_refused_attachment_force_leaves_the_record_and_counts` is the
-    /// only witness: the pin's actor layer refuses a non-finite force and tau
-    /// earlier still, so no recording reaches either arm. A handle the scene does
-    /// not hold answers `Ok`, as the pin's `TryGet` miss does. The acceleration
-    /// is the whole request:
-    /// [`Self::step_character`] reads `force_acceleration` each step, and the
-    /// velocity it has given is [`Self::finish_force_carry`]'s.
+    /// `PushConstantForce` (`JoltCharacter.cs` 502-508 at Pin10, 491-497 at
+    /// Pin9): turn what [`Self::constant_force`] holds by the entry's facing
+    /// when the script asked for the avatar's own axes, divide by the mass and
+    /// hand the result to the backend. The guard is the pin's own — no live
+    /// controller or no positive mass (504-505, 493-494 at Pin9) — and a refused
+    /// push leaves [`Self::force_acceleration`] as it was, because the pair the
+    /// pin stores is the actor's state and not the derived acceleration:
+    /// `SetConstantForce` (494-500, 483-489 at Pin9) writes the pair before it
+    /// pushes, so a force set while the avatar has no mass stays and a later
+    /// facing or mass change carries it. Q464 (P4.G8.1) is the caller that hands
+    /// the pair over.
+    fn push_constant_force(&mut self, index: usize) {
+        let (force, local, orientation, mass) = {
+            let entry = &self.characters[index];
+            (
+                entry.constant_force.force,
+                entry.constant_force.local,
+                entry.orientation,
+                entry.mass,
+            )
+        };
+        let valid = !self.characters[index].character.is_null();
+        let mut held = self.characters[index].constant_force;
+        // `ConstantForce::set` is the pin's own two halves in one law: it
+        // stores the pair, then turns a local one by the facing and divides by
+        // the mass, and answers `None` on either of the guards above. The store
+        // lands on the copy, so this is a re-push and not a set: the entry's
+        // own pair is what the next push reads.
+        let Some(acceleration) = held.set(force, local, orientation, mass, valid) else {
+            return;
+        };
+        self.characters[index].force_acceleration = acceleration;
+    }
+
+    /// `SetConstantForce` (`JoltCharacter.cs` 494-500 at Pin10, 483-489 at
+    /// Pin9) over `SetCharacterConstantForce` (`JoltPhysicsBackend.cs`
+    /// 4442-4448 at Pin10, 4453-4459 at Pin9): an attachment's `llSetForce`, the
+    /// force in newtons and the flag saying whether the script gave it in the
+    /// avatar's own axes. The actor keeps the pair (487-488 at Pin10) and the
+    /// backend keeps the acceleration it derived (502-508), so
+    /// [`Self::step_character`] reading `force_acceleration` each step is the
+    /// pin's own order and the velocity it has given is
+    /// [`Self::finish_force_carry`]'s. A zero force ends it, as the pin's doc
+    /// says (490-493 at Pin10, 479-482 at Pin9) and as
+    /// `a_new_call_replaces_it_and_a_zero_ends_it` below witnesses.
+    ///
+    /// The pin checks the force finite and counts a refused one
+    /// (`CountRejectedNonFinite`, called at 4444 by the backend arm at Pin10 and
+    /// at 4455 at Pin9); this port refuses it with `Bounds` and leaves the pair,
+    /// moving the counter as the character setters' refusals do, and
+    /// `a_refused_attachment_force_leaves_the_record_and_counts` is the only
+    /// witness: the actor layer refuses a non-finite force and tau earlier
+    /// still (496 at Pin10, 485 at Pin9), so no recording reaches either arm. A
+    /// handle the scene does not hold answers `Ok`, as the pin's `TryGet` miss
+    /// does.
     pub(crate) fn set_character_constant_force(
         &mut self,
         handle: u32,
-        acceleration: [f32; 3],
+        force: [f32; 3],
+        local: bool,
     ) -> Result<(), NativeError> {
-        if !acceleration.iter().all(|v| v.is_finite()) {
+        if !force.iter().all(|v| v.is_finite()) {
             self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
             return Err(NativeError::Bounds);
         }
-        let Some(entry) = self
+        let Some(index) = self
             .characters
-            .iter_mut()
-            .find(|entry| entry.handle == handle)
+            .iter()
+            .position(|entry| entry.handle == handle)
         else {
             return Ok(());
         };
-        entry.force_acceleration = acceleration;
+        let (orientation, mass) = (
+            self.characters[index].orientation,
+            self.characters[index].mass,
+        );
+        let valid = !self.characters[index].character.is_null();
+        if let Some(acceleration) =
+            self.characters[index]
+                .constant_force
+                .set(force, local, orientation, mass, valid)
+        {
+            self.characters[index].force_acceleration = acceleration;
+        }
         Ok(())
     }
 
@@ -5567,6 +5690,12 @@ mod tests {
                     hover_carry: 0.0,
                     hover_rise: 0.0,
                     force_acceleration: [0.0; 3],
+                    // Never read here, as the two fields above are never read:
+                    // `apply_pushes` is the record's four fields and
+                    // arithmetic. The defaults are the pin's own field
+                    // initialisers (47, 487-488).
+                    constant_force: ConstantForce::default(),
+                    orientation: [0.0, 0.0, 0.0, 1.0],
                     force_carry: [0.0; 3],
                     stand_half: 0.0,
                     capsule_half_height: 0.0,
@@ -5890,6 +6019,11 @@ mod tests {
             hover_carry: 0.0,
             hover_rise: 0.0,
             force_acceleration: [0.0; 3],
+            // Never read here, as this record is nothing but its carry and
+            // `relax_arrival_carry` reads and writes `Carry` alone. The
+            // defaults are the pin's own field initialisers (47, 487-488).
+            constant_force: ConstantForce::default(),
+            orientation: [0.0, 0.0, 0.0, 1.0],
             force_carry: [0.0; 3],
             stand_half: 0.0,
             capsule_half_height: 0.0,

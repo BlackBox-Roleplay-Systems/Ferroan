@@ -1311,6 +1311,11 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one `--physics` witness reads as evidence (Q842c): the harness's
+/// process capture and, for a C# region, each region Serilog file its window
+/// measured, counted together because the witness concatenates them. Each read
+/// is bounded before it allocates and the refusal names this id.
+pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.
