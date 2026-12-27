@@ -86,9 +86,9 @@
 //! `VIEWERKEEPALIVE` (57), 58 seconds, before its 502. A region that queued the
 //! login's rows answers the first poll at once and the boundary is that batch's
 //! id; one that queued nothing — the Ferroan region queues the rows on the
-//! (368) alone, `circuit.rs` 8642 being the only production caller of
-//! `send_group_memberships` — leaves the poll parked and the boundary is the
-//! quiet period.
+//! (368) alone, its `GroupRequest::Activate` arm (`circuit.rs` 8686) being the
+//! only production caller of `send_group_memberships` — leaves the poll parked
+//! and the boundary is the quiet period.
 //!
 //! **The drain has to prove something before the post may go out.** A poll the
 //! region refused at the transport and a poll it held and answered with nothing
