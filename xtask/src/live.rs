@@ -3636,7 +3636,10 @@ mod tests {
     /// a reword in either tree reddens a test here rather than the next live
     /// run. The region's tree carries the other half:
     /// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`
-    /// requires the emitted line to equal the constant named here.
+    /// opens a frame through each door and requires the emitted bytes to carry
+    /// the region's own constant - the one this test pins to the literal - so
+    /// it stays green across a reword and catches a line that stops being
+    /// emitted or is emitted on the wrong door.
     #[test]
     fn ferroan_jolt_selection_matches_the_region() {
         const REGION: &str = include_str!("../../crates/ferroan-scene/src/frame/character.rs");
@@ -3758,8 +3761,8 @@ mod tests {
 
     /// Q842c's first-pass fix: the near-miss log is `ferroan-physics`' own
     /// warning for that value, and the emitter's constant is private to its
-    /// crate, so the copy
-    /// is tied to its source the way [`FERROAN_JOLT_SELECTION`] is tied by
+    /// crate, so the copy is tied to its source the way
+    /// [`FERROAN_JOLT_SELECTION`] is tied by
     /// `ferroan_jolt_selection_matches_the_region`. A reword of the emitter
     /// reddens this rather than leaving the illustration stale.
     #[test]

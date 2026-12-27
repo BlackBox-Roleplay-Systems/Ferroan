@@ -3227,10 +3227,13 @@ async fn the_door_hands_open_scene_the_ini_it_was_given() {
 /// nothing either, because [`PoseOwner::resolve`] is the only reader of the key
 /// and the line is derived from its answer rather than from a second reading.
 ///
-/// The bytes the harness holds are a literal in `xtask/src/live.rs`. The tie
-/// between the two trees is `ferroan_jolt_selection_matches_the_region` there,
-/// which reads this constant out of `frame/character.rs` at compile time, so a
-/// reword reddens a test in each tree instead of the next live run.
+/// The bytes the harness holds are a literal in `xtask/src/live.rs`, and the
+/// tie between the two trees is `ferroan_jolt_selection_matches_the_region`
+/// there, which reads this constant out of `frame/character.rs` at compile
+/// time, so a reword of either copy reddens that test instead of the next live
+/// run. This one imports the constant and requires the emitted bytes to carry
+/// it, so a reword keeps it green; what it catches is a line that stops being
+/// emitted at all, or one emitted on a door that is not the region's.
 #[tokio::test]
 async fn the_jolt_line_is_what_the_harness_reads() {
     use std::io::Write;
