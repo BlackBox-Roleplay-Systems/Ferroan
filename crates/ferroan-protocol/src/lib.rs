@@ -693,8 +693,8 @@ pub fn field_to_string(b: &[u8]) -> String {
 /// Thirty-five characters with the dashes in the dashed places refuse, so step 2
 /// needs the length as well.
 ///
-/// [`Uuid::parse_str`] refuses the space-padded, over-long and extra-dash forms
-/// the constructor accepts, and accepts the urn and brace forms it refuses, so
+/// [`Uuid::parse_str`] refuses the space-padded and tail-carrying forms the
+/// constructor accepts, and accepts the urn and brace forms it refuses, so
 /// neither is a port of this. The byte order is not in question: the recorded
 /// `AgentBlock` of a dashed row is `00 00 00 00 00 00 40 00 80 00 00 00 00 00
 /// 08 61`, which is [`Uuid::as_bytes`] order and `UUID.GetBytes()` order.

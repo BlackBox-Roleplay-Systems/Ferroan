@@ -109,9 +109,9 @@ pub(super) fn presence_notifications(presence: PresenceClient, args: Vec<String>
 /// exception is caught and logged at `LLClientView.cs` 9008-9012, and no packet
 /// goes out — not a partial answer, which is the shape a viewer can mistake for
 /// a complete one. The rule is [`ferroan_protocol::uuid_from_text`], measured on
-/// the assembly rather than guessed: `Uuid::parse_str` refuses the space-padded,
-/// over-long and extra-dash forms the constructor reads and accepts the urn and
-/// brace forms it throws on, so the two disagree on texts a viewer can send and
+/// the assembly rather than guessed: `Uuid::parse_str` refuses the space-padded
+/// and tail-carrying forms the constructor reads and accepts the urn and brace
+/// forms it throws on, so the two disagree on texts a viewer can send and
 /// `fixtures/presence-module/observations.json`'s `uuid-ctor` and `uuid-ladder`
 /// cases carry the rows that tell them apart.
 ///

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use ferroan_protocol::uuid_from_text;
 use serde_json::Value;
+use uuid::Uuid;
 
 fn recording() -> Value {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/presence-module");
@@ -39,11 +40,13 @@ fn rows(document: &Value, case: &str) -> Vec<Value> {
         .clone()
 }
 
-/// The constructor's accept set, row by row. A wrong implementation goes red
-/// here rather than in a packet: `Uuid::parse_str` refuses the space-padded,
-/// over-long and extra-dash forms these rows accept and accepts the urn and
-/// brace forms they refuse, and a rule that trims every whitespace character
-/// accepts the CR, LF, vertical-tab, form-feed and U+00A0 rows they refuse.
+/// The constructor's accept set, row by row, and the disagreement with
+/// `Uuid::parse_str` the documents rest on, in both directions over the same
+/// thirty rows. A wrong implementation goes red here rather than in a packet:
+/// `parse_str` refuses the space-padded and tail-carrying forms these rows
+/// accept and accepts the urn and brace forms they refuse, and a rule that
+/// trims every whitespace character accepts the CR, LF, vertical-tab,
+/// form-feed and U+00A0 rows they refuse.
 #[test]
 fn the_uuid_constructor_accepts_exactly_the_recorded_texts() {
     let document = recording();
@@ -74,6 +77,40 @@ fn the_uuid_constructor_accepts_exactly_the_recorded_texts() {
             "text {text:?} is read differently from the assembly"
         );
     }
+    // The disagreement in both directions, over the same thirty rows. `parse_str`
+    // reads thirty-two or thirty-six characters and nothing else, so it refuses
+    // what the constructor forgives and accepts what the constructor throws on.
+    // Dashes outside the four dashed places are not among the forms it forgives:
+    // both readings refuse `0000-0000-0000-4000-8000-000000000861`, which is
+    // what rules out stripping the dashes and reading what is left.
+    let mut only_constructor = Vec::new();
+    let mut only_parse_str = Vec::new();
+    for row in &rows {
+        let text = row["text"].as_str().unwrap();
+        match (
+            uuid_from_text(text).is_some(),
+            Uuid::parse_str(text).is_ok(),
+        ) {
+            (true, false) => only_constructor.push(text),
+            (false, true) => only_parse_str.push(text),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        only_parse_str,
+        [
+            "{00000000-0000-4000-8000-000000000861}",
+            "urn:uuid:00000000-0000-4000-8000-000000000861",
+        ],
+        "the two forms the constructor throws on and `parse_str` reads, in the \
+         order the recording lists them"
+    );
+    assert_eq!(
+        only_constructor.len(),
+        12,
+        "the forms the constructor reads and `parse_str` refuses, each carrying \
+         a space in front, a tail past the digits it reads, or both"
+    );
 }
 
 /// The bare-hex and dashed readings ignore their tails, so a text longer than
