@@ -36,8 +36,9 @@ cannot take a refusal that answers silently; `allows_permission_change`, whose
 predicate `CanEditObjectPerms` (1362–1388) never reaches `GetObjectPermissions`
 and so carries neither the attachment refusal nor the friends' grant; and
 `object_media_write`, whose part outlives the check and which resolves its own
-target for the same reason. A thirteenth read is not a gate and is not served
-here: the return path builds `parcels::returning::ReturnContext`
+target for the same reason. The attach pre-check above is the thirteenth read of
+the facts and not one of the twelve gates; a fourteenth read is neither a gate
+nor served here: the return path builds `parcels::returning::ReturnContext`
 (`src/frame.rs` 38027–38041) rather than an `ActionPermissions`, and the pin's
 `CanReturnObjects` asks `client.GetGroupPowers(ldata.GroupID)` (1743) — the
 client-cache source `DeleteRights.groups` already is — so that path reads the
