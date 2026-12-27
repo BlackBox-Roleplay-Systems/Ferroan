@@ -119,14 +119,14 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE,
-    SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_LINKSET_DATA_POST, SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS,
-    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
-    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
-    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST,
+    SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST,
+    SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
+    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
+    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -140,8 +140,8 @@ use crate::events::{
     HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent, ObjectPost,
     ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
     POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
-    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
+    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef,
+    Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -5588,16 +5588,16 @@ impl ScriptThread {
     /// in `ferroan_executor.h` 92-93, which the shim refuses a longer event at —
     /// and a longer one is refused before the copy. The pin bounds nothing on
     /// the listen path; these two are Ferroan's bounds on outside input and the
-    /// only two numbers the engine's own head can carry. They report under
-    /// different ids because they are not the same number: the name is the
-    /// pin's 255-byte chat name field (`script.chat-name`), and the message is
-    /// the delivered-text bound the match admits to, `LISTEN_TEXT_BYTES`, so a
-    /// line past it is past the bound `script.listen-text-bytes` already reports
-    /// and one id holds both halves of it. The message cap is not
-    /// `CapChatBytes`'s 1,024: that cuts an outbound `llSay`
-    /// (`LSLSystemAPI.cs` 1541, 1563, 1570 at Pin10) and not what a script
-    /// hears, and a post at it drops the 3,072-byte region say `llRegionSay`'s
-    /// `CapCharacters` leaves legal while the pin delivers it.
+    /// only two numbers the engine's own head can carry. They are one number
+    /// and one id, because the store admits a delivered speaker name and a
+    /// message to that same bound, `LISTEN_TEXT_BYTES`, before it posts: a post
+    /// under it refuses at the engine a name or a line the match already
+    /// admitted, which the frame logs and drops
+    /// (`crates/ferroan-scene/src/frame/scene_listen.rs`), and one id holds
+    /// both halves (`script.listen-text-bytes`). Neither is the chat name
+    /// field's 255 or `CapChatBytes`'s 1,024, which cut the viewer's name
+    /// field and an outbound `llSay` (`LSLSystemAPI.cs` 1541, 1563, 1570 at
+    /// Pin10) and not what a script hears, and drop what the pin delivers.
     pub fn post_listen(
         &self,
         item: Uuid,
@@ -5607,11 +5607,11 @@ impl ScriptThread {
         message: &[u8],
     ) -> Result<(), ScheduleError> {
         let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
-        if name_len > count(POST_NAME_BYTES) {
+        if name_len > count(POST_LISTEN_NAME_BYTES) {
             refuse(
-                SCRIPT_CHAT_NAME,
+                SCRIPT_LISTEN_TEXT_BYTES,
                 Kind::Hard,
-                count(POST_NAME_BYTES),
+                count(POST_LISTEN_NAME_BYTES),
                 name_len,
                 "listen-post",
             );
@@ -12571,16 +12571,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// The listen-post caps refuse before the copy: the name is the chat name
-    /// cap the limits table records (`script.chat-name`) and the message is the
-    /// delivered-text bound (`script.listen-text-bytes`, tied to
-    /// [`POST_MESSAGE_BYTES`] in `events.rs`), both reported on the
-    /// `listen-post` route, and an over-long one is refused before the command
-    /// is queued. The engine boundary refuses the same caps.
+    /// The listen-post caps refuse before the copy, and both are the
+    /// delivered-text bound the limits table records
+    /// (`script.listen-text-bytes`, tied to [`POST_LISTEN_NAME_BYTES`] and
+    /// [`POST_MESSAGE_BYTES`] in `events.rs`), reported on the `listen-post`
+    /// route, and an over-long one is refused before the command is queued. The
+    /// engine boundary refuses the same caps.
     #[test]
     fn an_oversize_listen_post_is_refused_before_it_is_queued() {
         let mut thread = ScriptThread::start().unwrap();
-        let long_name = vec![b'a'; POST_NAME_BYTES + 1];
+        let long_name = vec![b'a'; POST_LISTEN_NAME_BYTES + 1];
         let error = thread
             .post_listen(item(240), 7, &long_name, [0x74; 16], b"hi")
             .unwrap_err();

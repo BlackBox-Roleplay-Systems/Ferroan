@@ -79,6 +79,14 @@
 //! the whole region. The file's own `Inside` and `Edge` speakers are the avatars
 //! and their own distance pair is the discriminator, as the second run reads it.
 //!
+//! The module's eighth run is the speaker name the post carries and no recording
+//! places: a part named past the viewer's 255-byte name field, whose line the pin
+//! still delivers whole, because `PostListenEvent` bounds no name
+//! (`PhloxListenManager.cs` 765 at Pin10). The name is the run's own; the speaker,
+//! its key, its position and the channel are the file's own `Other` speaker's and
+//! its own region say, so the line the run hears is the fourth run's line with
+//! only the name changed.
+//!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
 //! range outside it at 557, a prim not hearing its own words at 537-538 — and
@@ -190,6 +198,13 @@ const LISTENS_FIT_FILL: i32 = 1022;
 /// units it reads: the four a line of 1024 ends with.
 const LISTENS_TAIL_FROM: i32 = 1020;
 const LISTENS_TAIL_TO: i32 = 1023;
+/// How many bytes the long-named speaker's part name holds. It sits between the
+/// two bounds a name meets: past the viewer's 255-byte name field —
+/// `osUTF8Getbytes`' destination with its terminator (`Util.cs` 2993 at Pin10),
+/// the number `script.chat-name` reports — and well under the 3,072-byte
+/// delivered-text bound the store admits a name to and the post carries, so the
+/// line is cut on the wire and delivered whole to a listen.
+const LISTENS_LONG_NAME_BYTES: usize = 300;
 
 /// The families the file may open a line with. A line outside this set fails
 /// instead of passing unseen.
@@ -1610,6 +1625,146 @@ fn a_packet_type_byte_reaches_the_listen_the_pin_gives_it() {
         "the listener did not hear the two lines the pin's chain posts for these \
          type bytes, and heard the debug byte from the speaker the say range puts \
          outside it, out of the {} notes the run made",
+        notes.len()
+    );
+}
+
+/// A speaker whose stored part name is past the viewer's name field, and the
+/// listener that hears it whole: the name half of the post's bound, and the half
+/// of the same line the client's deleted case used to assert beside the packet's.
+///
+/// The pin bounds no name on the listen path. `HostSimChat` passes `m_host.Name`
+/// to `Scene.SimChat` uncapped (`LSLSystemAPI.cs` 670-683 at Pin10) and
+/// `PostListenEvent` copies it into the event as `name ?? string.Empty`
+/// (`PhloxListenManager.cs` 751-789, the argument at 765), so a part named past
+/// 255 bytes is delivered to every listen on the channel while the viewer's
+/// packet field for the same line is cut to 254 by `osUTF8Getbytes`
+/// (`Util.cs` 2993). That cut is Q364's and is witnessed at the sink; what this
+/// run adds is the other half of the same line.
+///
+/// The post used to refuse it. The store bounds a delivered speaker name and a
+/// message together, once and before the copies, at
+/// `ferroan_scripting::LISTEN_TEXT_BYTES` (`crates/ferroan-scripting/src/listens.rs`),
+/// so the match admitted the line — and `POST_NAME_BYTES`'s 255 then refused the
+/// name at the post under `script.chat-name`, the frame logged the refusal and
+/// the listener heard nothing where the pin delivers. `POST_LISTEN_NAME_BYTES` is
+/// now that same delivered-text bound, tied to it at compile time in `events.rs`,
+/// the engine head carries it as `FERROAN_EXECUTOR_POST_NAME_BYTES` and refuses a
+/// longer name at the shim, and a refusal reports `script.listen-text-bytes` on
+/// the `listen-post` route. So a name the match admits is not then dropped at the
+/// engine, and the two numbers are one number rather than two that disagree.
+///
+/// The name is this run's own and not either recording's: no part in
+/// `listens.txt` or `region-say-owner-say.txt` is named past 255 bytes. The
+/// speaker is the file's own `Other` prim at its own key and position with that
+/// name in place of its recorded one, so the line is the file's own region say on
+/// the file's own channel and the name is the only thing the run invents.
+#[test]
+fn a_speaker_name_past_the_viewer_field_reaches_the_listen_whole() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let speaking = listens_speaker(&recording, "Other");
+
+    // A channel the file's own `listen` rows name and 0 is not, for the reason
+    // the region-say run gives: `llRegionSay` refuses 0 as a `ShoutError` before
+    // it builds any line, and the frame answers that refusal with a shout and no
+    // chat.
+    let channel = recording
+        .heard
+        .iter()
+        .map(|row| row.channel)
+        .find(|heard| *heard != 0)
+        .expect(
+            "every channel the file's listen rows name is 0, and the run needs one that is not",
+        );
+
+    // The file's own speaker, at its own key and position, under a name that
+    // sits between the two bounds. Asserted on the numbers so a bound moving
+    // onto either side of it reddens here and not only at the delivery below.
+    let long_named = ListensPrim {
+        name: "N".repeat(LISTENS_LONG_NAME_BYTES),
+        key: speaking.key,
+        at: speaking.at,
+    };
+    assert_eq!(
+        long_named.name.len(),
+        LISTENS_LONG_NAME_BYTES,
+        "the name the run stages is not the number of bytes it claims"
+    );
+    assert!(
+        long_named.name.len() > ferroan_scripting::POST_NAME_BYTES,
+        "the staged name is inside the viewer's name field and witnesses nothing: \
+         {} against {}",
+        long_named.name.len(),
+        ferroan_scripting::POST_NAME_BYTES
+    );
+    assert!(
+        long_named.name.len() <= ferroan_scripting::LISTEN_TEXT_BYTES,
+        "the staged name is past the store's delivered-text bound, which refuses it \
+         before the match and witnesses nothing of the post: {} against {}",
+        long_named.name.len(),
+        ferroan_scripting::LISTEN_TEXT_BYTES
+    );
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![
+            listens_scripted_group(listener, Some(LISTENS_LISTENER_SCRIPT)),
+            listens_scripted_group(&long_named, Some(LISTENS_SPEAKING_SCRIPT)),
+        ],
+    );
+
+    // The listener registers on that channel alone and reports what it hears, as
+    // the other runs' scripts do. Its start is answered before the speaker's
+    // opens, so the registration is in the store when the line is spoken.
+    let rx = listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llListen({channel}, "", NULL_KEY, "");
+    }}
+    listen(integer channel, string name, key id, string message)
+    {{
+        llSay(0, (string)channel + "|" + name + "|" + (string)id + "|" + message);
+    }}
+}}
+"#
+        ),
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
+
+    listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llRegionSay({channel}, "the region spoke");
+    }}
+}}
+"#
+        ),
+        long_named.key,
+        LISTENS_SPEAKING_SCRIPT,
+    );
+
+    let notes = listens_notes(&rx);
+    assert_eq!(
+        listens_reports(&notes),
+        vec![ListensHeard {
+            channel,
+            name: long_named.name.clone(),
+            key: speaking.key.to_string(),
+            message: "the region spoke".to_owned(),
+        }],
+        "the long-named speaker's region say did not reach the listen whole, which \
+         is the post refusing a name the match admitted, out of the {} notes the \
+         run made",
         notes.len()
     );
 }

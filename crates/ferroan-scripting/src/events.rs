@@ -263,7 +263,7 @@ impl EventQueue {
 pub struct ListenPost {
     /// The chat channel the line arrived on.
     pub channel: i32,
-    /// The speaker's name, at most [`POST_NAME_BYTES`] bytes.
+    /// The speaker's name, at most [`POST_LISTEN_NAME_BYTES`] bytes.
     pub name: Vec<u8>,
     /// The speaker's key, 16 bytes.
     pub key: [u8; 16],
@@ -271,22 +271,42 @@ pub struct ListenPost {
     pub message: Vec<u8>,
 }
 
-/// The cap on a posted listen event's name bytes. This is Ferroan's own bound
-/// on outside input, not a port: the pin bounds nothing on the listen path.
-/// `PhloxListenManager.DeliverChat` takes the speaker's name as a string
-/// (`PhloxListenManager.cs` 485) and `PostListenEvent` puts it in the event as
-/// `name ?? string.Empty` (751-769, the argument at 765), and that file carries
-/// no byte cap of any kind. The number is the pin's chat name field, which is
-/// the viewer's wire form of a name and not this event's argument:
-/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes it with
-/// `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends one
-/// byte of that on the terminator (`Util.cs` 2993, in the overload declared at
-/// 2991), so the field's own content is 254. Reusing 255 keeps one bound under
-/// the one id that reports both this route and that field (`script.chat-name`,
-/// the wire field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
-/// whose own `name_field` already cuts to `max_with_nul - 1`); a name the pin's
-/// listen path would pass whole is refused past 255 bytes here.
+/// The pin's chat name number, as an outside-input bound on the posted detect
+/// record's name and no longer on a listen's. This is Ferroan's own bound and
+/// not a port: the pin bounds nothing on either path.
+/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes a sender name
+/// with `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends
+/// one byte of that on the terminator (`Util.cs` 2993, in the overload declared
+/// at 2991), so the field's own content is 254. That is the viewer's wire form
+/// of a name — the field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
+/// whose own `name_field` cuts to `max_with_nul - 1` and reports under
+/// `script.chat-name` — and a listen event's name argument is not it: the match
+/// admits a speaker name up to [`LISTEN_TEXT_BYTES`] before it posts, so a post
+/// capped here would refuse a name the match admitted, which is why
+/// [`POST_LISTEN_NAME_BYTES`] carries the delivered-text bound and this number
+/// stays with the detect record, whose agent and prim names are the same texts
+/// the wire field carries.
 pub const POST_NAME_BYTES: usize = 255;
+
+/// The cap on a posted listen event's name bytes. As with the message below,
+/// this is Ferroan's own bound and not the pin's: `PhloxListenManager.DeliverChat`
+/// takes the speaker's name as a string (`PhloxListenManager.cs` 485) and
+/// `PostListenEvent` puts it in the event as `name ?? string.Empty`
+/// (751-769, the argument at 765), and that file carries no byte cap of any
+/// kind.
+///
+/// The number is the delivered-text bound and not the pin's chat name field.
+/// The store bounds a delivered speaker name and message together, once and
+/// before the copies, at [`LISTEN_TEXT_BYTES`] and reported under
+/// `script.listen-text-bytes` (`listens.rs`), so a cap under it refuses at the
+/// post a name the match already admitted — the shape the message's cap had and
+/// the same reason: the frame logs the refusal and drops the event
+/// (`crates/ferroan-scene/src/frame/scene_listen.rs`), so the pin passes a
+/// 300-byte part name whole to every listen on the channel and a narrower post
+/// would hear nothing. The engine head carries this number across the boundary
+/// as `FERROAN_EXECUTOR_POST_NAME_BYTES` (`ferroan_executor.h` 92), which pushes
+/// the head's bytes with `lua_pushlstring` and so wants no wider buffer.
+pub const POST_LISTEN_NAME_BYTES: usize = LISTEN_TEXT_BYTES;
 
 /// The cap on a posted listen event's message bytes. As with the name, this is
 /// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
@@ -311,11 +331,13 @@ pub const POST_NAME_BYTES: usize = 255;
 /// (`ferroan_executor.h` 93), which refuses a longer head at the shim.
 pub const POST_MESSAGE_BYTES: usize = LISTEN_TEXT_BYTES;
 
-// One number by definition, and asserted so that an edit replacing the alias
-// with a figure of its own fails the build here rather than at a listen in a
-// running region: `LISTEN_TEXT_BYTES` is the bound the match admits to and
-// `POST_MESSAGE_BYTES` the bound the post carries, and a post under the first
-// drops a line the pin delivers.
+// One number by definition, for both fields the posted event carries text in,
+// and asserted so that an edit replacing either alias with a figure of its own
+// fails the build here rather than at a listen in a running region:
+// `LISTEN_TEXT_BYTES` is the bound the match admits a speaker name and a message
+// to, `POST_LISTEN_NAME_BYTES` and `POST_MESSAGE_BYTES` the bounds the post
+// carries, and a post under the first drops a name or a line the pin delivers.
+const _: () = assert!(POST_LISTEN_NAME_BYTES == LISTEN_TEXT_BYTES);
 const _: () = assert!(POST_MESSAGE_BYTES == LISTEN_TEXT_BYTES);
 
 /// The five values one posted `remote_data` event carries beside the script
@@ -601,8 +623,9 @@ pub const POST_DETECT_RECORDS: usize = 64;
 /// every path that fills them (`ConvertDetectParams` stores `Key.ToString()`,
 /// `Owner.ToString()` and `Group.ToString()`, `PhloxEngine.cs` 2486-2490) —
 /// and the name at [`POST_NAME_BYTES`], the pin's chat name field the agent
-/// name and the prim name already ride under. A longer field refuses the
-/// whole post before the copy, under `script.object-post-detect`.
+/// name and the prim name ride on the wire and which no listen post carries.
+/// A longer field refuses the whole post before the copy, under
+/// `script.object-post-detect`.
 pub const POST_DETECT_KEY_BYTES: usize = POST_KEY_BYTES;
 pub const POST_DETECT_NAME_BYTES: usize = POST_NAME_BYTES;
 

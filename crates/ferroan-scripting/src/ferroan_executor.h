@@ -83,13 +83,13 @@ extern "C" {
 
 /* Caps on a posted listen event's name and message bytes. The pin's listen
  * path bounds neither — PhloxListenManager's PostListenEvent passes both as
- * strings — so these are Ferroan's own bounds on outside input. The name takes
- * the pin's chat number, SendChatMessage's 255-byte field (script.chat-name);
- * the message takes the delivered-text bound 3,072, the widest legal line a
- * wired source can speak (script.listen-text-bytes), and no buffer follows it:
- * the head's bytes go in with lua_pushlstring. Keep equal to POST_NAME_BYTES
+ * strings and copies neither — so these are Ferroan's own bounds on outside
+ * input, and both take the delivered-text bound 3,072 that the store admits a
+ * speaker name and a message to (script.listen-text-bytes), so a line the
+ * match admits is not then refused at the post. No buffer follows either: the
+ * head's bytes go in with lua_pushlstring. Keep equal to POST_LISTEN_NAME_BYTES
  * and POST_MESSAGE_BYTES in src/events.rs. */
-#define FERROAN_EXECUTOR_POST_NAME_BYTES 255
+#define FERROAN_EXECUTOR_POST_NAME_BYTES 3072
 #define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 3072
 
 /* Caps on a posted remote_data event's key and data bytes (Q443). Ferroan's
