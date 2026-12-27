@@ -534,7 +534,18 @@ impl Scene {
     /// invented observed value — the shape [`Self::queue_save`]'s closed channel
     /// takes for the row write and `region.take-jobs` records for the copy
     /// queue's.
-    fn post_item_delete(&self, agent: Uuid, item: Uuid) {
+    ///
+    /// One id is not posted here while its copy is still on the region's take
+    /// worker: [`Self::record_attachment_copy`] holds the entry and
+    /// [`Self::release_attachment_copy`] posts this delete when the worker
+    /// reports the insert back (Q571g, the pin's own order at
+    /// `InventoryAccessModule.cs` 631 then `AttachmentsModule.cs` 1205 then
+    /// 891 at Pin10 `7dbaf74dd6`).
+    fn post_item_delete(&mut self, agent: Uuid, item: Uuid) {
+        if self.attachment_copy_deletes.contains_key(&item) {
+            self.hold_item_delete(agent, item);
+            return;
+        }
         let Some(tx) = &self.delete_tx else {
             // No delete worker holds the receiver: the region has no inventory
             // service URI, the shape [`Self::queue_save`]'s closed channel
@@ -567,6 +578,78 @@ impl Scene {
                     "ferroan-scene: the item-delete queue is closed; the inventory delete of item {item} for {agent} was dropped without a delete worker"
                 );
             }
+        }
+    }
+
+    /// One admitted copy of a drawn attachment id, and the delete that waits on
+    /// it (Q571g).
+    ///
+    /// [`Self::enqueue_derez_copies`] draws the id and publishes it into the
+    /// group the moment it admits the copy job, and the insert itself rides the
+    /// region's take worker (D6 — the frame thread does not block on HTTP), so
+    /// the id is visible to a viewer before its inventory row exists. The pin
+    /// has that order the other way round: the synchronous copy inserts the
+    /// item (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) and only
+    /// then publishes the id (`AttachmentsModule.cs` 1205), so a later
+    /// `ObjectDrop` deleting that id at 891 always finds its own item. The two
+    /// queues here have independent consumers
+    /// (`crates/ferroan-region/src/startup.rs`), so without a hold a drop
+    /// inside that window could reach `InventoryService.DeleteItems` first and
+    /// leave the insert an extra inventory item beside the object on the
+    /// ground.
+    ///
+    /// The registry holds one entry per copy whose insert has not been reported
+    /// back, and the bound is [`crate::item_delete::ATTACHMENT_COPY_DELETES`],
+    /// because attach and drop traffic decides how many are in flight. An entry
+    /// past that bound is **not** recorded and its copy still rides: the delete
+    /// then takes [`Self::post_item_delete`]'s own path, the race this hold
+    /// closes is reported under `region.attachment-copy-deletes` with the agent
+    /// rather than silent, and refusing the take instead would lose the object
+    /// rather than order it — the trade
+    /// [docs/limits/region.attachment-copy-deletes.md](../../../../docs/limits/region.attachment-copy-deletes.md)
+    /// records.
+    pub(super) fn record_attachment_copy(&mut self, agent: Uuid, item: Uuid) {
+        let bound = crate::item_delete::ATTACHMENT_COPY_DELETES;
+        if self.attachment_copy_deletes.len() >= bound {
+            let who = agent.to_string();
+            hit(&Hit {
+                id: REGION_ATTACHMENT_COPY_DELETES,
+                kind: Kind::Hard,
+                configured: bound as u64,
+                observed: bound as u64 + 1,
+                action: Action::Drop,
+                route: "attachment-copy-deletes",
+                agent_id: Some(&who),
+            });
+            return;
+        }
+        self.attachment_copy_deletes.insert(item, None);
+    }
+
+    /// A delete asked for while a copy of its item has not been reported back:
+    /// the entry takes the agent whose delete waits, and
+    /// [`Self::release_attachment_copy`] posts it.
+    fn hold_item_delete(&mut self, agent: Uuid, item: Uuid) {
+        self.attachment_copy_deletes.insert(item, Some(agent));
+    }
+
+    /// The copy worker reported the insert of one drawn id: its
+    /// `Request::InventoryCreateUpdate` is posted at
+    /// `crates/ferroan-region/src/take_drive.rs` 321 behind the insert at 290,
+    /// so the delete this held is posted now, in that item's own order — the
+    /// pin's 631 → 1205 → 891.
+    ///
+    /// The reply that releases an entry is the copy's own. A buy names an item
+    /// the frame never drew, and an attachment save (Q571h) names a worn item,
+    /// which a held delete's item no longer is: the ground detach at
+    /// [`Self::detach_single_attachment_to_ground_at`] detaches the appearance
+    /// record and zeroes `FromItemID` before it asks for the delete, so neither
+    /// of the other two can release an entry that carries a waiting agent. An
+    /// entry with no agent waiting is simply removed.
+    pub(super) fn release_attachment_copy(&mut self, item: Uuid) {
+        match self.attachment_copy_deletes.remove(&item) {
+            Some(Some(agent)) => self.post_item_delete(agent, item),
+            _ => {}
         }
     }
 

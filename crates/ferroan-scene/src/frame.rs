@@ -78,14 +78,14 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
-    REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
-    REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_ATTACHMENT_COPY_DELETES, REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS,
+    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
+    REGION_ITEM_DELETE_JOBS, REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -12006,6 +12006,10 @@ fn answer(
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             scene.deliver_create_update(deleter, &item);
+            // The insert this reply reports is in the service now, so a delete
+            // held for that id while its copy was still riding the take worker
+            // is posted here rather than ahead of its own item (Q571g).
+            scene.release_attachment_copy(item.item_id);
         }
         Request::Invulnerable {
             agent,
@@ -37066,11 +37070,18 @@ impl Scene {
                 .collect(),
             copy_item,
         };
+        // The drawn id, read before the job takes it: an admitted copy of one
+        // holds a delete until the worker reports the insert back (Q571g).
+        let drawn = copy_item.map(|(_, item)| item);
         match self.take_tx.try_send(job) {
             Ok(()) => {
                 // The job is queued; its inbox frees the slot when the copy
-                // worker takes it, so the frame keeps nothing.
+                // worker takes it, so the frame keeps nothing but the hold a
+                // drawn attachment id needs.
                 slot.keep();
+                if let Some(item) = drawn {
+                    self.record_attachment_copy(agent, item);
+                }
                 for (_, prepare) in &kept {
                     self.objects.take_copy_commit(prepare);
                 }
@@ -38369,6 +38380,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             delete_tx: None,
+            attachment_copy_deletes: HashMap::new(),
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
@@ -63005,6 +63017,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             delete_tx: None,
+            attachment_copy_deletes: HashMap::new(),
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),

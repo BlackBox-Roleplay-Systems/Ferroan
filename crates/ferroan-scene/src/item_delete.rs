@@ -55,3 +55,36 @@ pub struct ItemDelete {
 /// reaches this one, so this round adds the third id and records the departure
 /// from the row's sentence in docs/found/Q571d.md for the manager.
 pub const ITEM_DELETE_JOBS: usize = 64;
+
+/// Attachment copies the frame has admitted and whose inventory insert the
+/// region's copy worker has not reported back yet, each with the item delete
+/// held for it (Q571g).
+///
+/// One entry is one `FromItemID` the frame drew for a worn attachment before its
+/// copy rode the take queue, holding the agent whose `ObjectDrop` delete waits
+/// for that insert, or none while no drop has arrived. The pin has no window to
+/// bound: `AddSceneObjectAsNewAttachmentInInv` copies synchronously and inserts
+/// the item (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) before it
+/// publishes the id at `AttachmentsModule.cs` 1205, so the drop's
+/// `InventoryService.DeleteItems` at 891 can never reach the service ahead of
+/// its own item's insert. Ferroan's copy rides the take worker (D6) and the two
+/// queues have independent consumers, so the frame holds the delete instead of
+/// posting it and the copy worker's own `UpdateCreateInventoryItem` reply
+/// releases it; that hold is what keeps the pin's per-item order across the
+/// hand-off, and the registry is what it costs.
+///
+/// This bound reports as `region.attachment-copy-deletes`
+/// (docs/limits/region.attachment-copy-deletes.md). Attach and drop traffic
+/// fills it — one entry per attachment whose copy has not landed, each leaving
+/// one inventory round trip after the copy — so its depth is decided from
+/// outside, and the figure is the delete queue's own: a held delete stands in
+/// for the slot on that queue it has not been posted to yet, so the two are
+/// bounded alike. An entry past the bound is not recorded, which leaves that
+/// item's delete on the queue's own path and the race this hold closes; the
+/// bound is reported with the agent whose copy was not held and the copy still
+/// rides, because refusing a take over this registry would lose the object
+/// rather than order it. Neither of the two arms that are not this bound loses
+/// anything and neither reports: a reply for an id no entry holds found no
+/// delete waiting on it, and a reply the stopped frame refuses takes the
+/// registry with the scene it belongs to.
+pub const ATTACHMENT_COPY_DELETES: usize = 64;

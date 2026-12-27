@@ -22,6 +22,15 @@
 //! The queue is the scene's own — `object_scene_with` holds the receiver in
 //! `_take_hold`, so a job that rides stays there for a case to read, and a case
 //! that drops the receiver closes the channel and refuses the send.
+//!
+//! The foot of the file is this row's second FIX, the same drawn id read from
+//! the other end: a `114` drop that asks for the item's deletion while its copy
+//! still rides. The pin's copy inserts before it publishes
+//! (`InventoryAccessModule.cs` 631 then `AttachmentsModule.cs` 1205 at Pin10
+//! `7dbaf74dd6`) and the drop deletes at 891, so the two never cross; Ferroan's
+//! copy rides the take worker and the two queues drain independently
+//! (`crates/ferroan-region/src/startup.rs`), so the frame holds that delete and
+//! the worker's own reply posts it.
 
 use super::attach::{attach_group, attach_post, attach_scene, root_of_uuid, wearer, worn_item};
 use super::*;
@@ -239,4 +248,243 @@ fn the_save_job_carries_the_presence_s_worn_row() {
         }],
         "1414's record travels on the job, in the model's own order"
     );
+}
+
+/// The scene with the delete queue's receiver beside the copy job's, so a case
+/// can read what the 114's detach posted. The queue is Q571d's and the drop
+/// path is Q571d's; this row needs it to witness that a delete asked for while
+/// its own item's copy still rides is held and not posted.
+fn copy_scene_with_delete(
+    from_item: Uuid,
+) -> (
+    Scene,
+    Arc<ViewerFeed>,
+    tokio::sync::mpsc::Receiver<AppearanceSave>,
+    tokio::sync::mpsc::Receiver<ItemDelete>,
+) {
+    let (mut scene, feed, save_rx) = copy_scene(from_item);
+    let (delete_tx, delete_rx) = item_delete_channel();
+    scene.delete_tx = Some(delete_tx);
+    (scene, feed, save_rx, delete_rx)
+}
+
+/// The copy worker's reply, which `crates/ferroan-region/src/take_drive.rs`
+/// posts at 321 behind the insert at 290. The hold reads one field of it, the
+/// item id; the rest is the shape the frame's `deliver_create_update` seats, in
+/// the form `the_create_update_reply_reaches_the_resolved_recipient` builds.
+fn copy_reply(item: Uuid) -> crate::CreateUpdateItem {
+    crate::CreateUpdateItem {
+        item_id: item,
+        asset_id: Uuid::nil(),
+        folder: Uuid::nil(),
+        creator_id: wearer(),
+        owner_id: wearer(),
+        group_id: Uuid::nil(),
+        group_owned: false,
+        base_mask: 0x8e00f,
+        owner_mask: 0x8e00f,
+        group_mask: 0,
+        everyone_mask: 0,
+        next_owner_mask: 0x80000,
+        asset_type: 6,
+        inv_type: 6,
+        flags: 0,
+        sale_type: 0,
+        sale_price: 0,
+        name: "Box".to_owned(),
+        description: String::new(),
+        creation_date: 1_700_000_000,
+    }
+}
+
+/// The reply driven through the frame's own dispatch and not through the method
+/// the handler reaches, because the wiring is half of this fix: the worker
+/// posts, the frame thread answers, and the delete the worker's insert unblocked
+/// is the one that goes out.
+fn answer_copy_insert(scene: &mut Scene, item: Uuid) {
+    assert!(answer(
+        Request::InventoryCreateUpdate {
+            deleter: wearer(),
+            item: copy_reply(item),
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+}
+
+/// A drop that arrives while the copy still rides does not reach the service
+/// ahead of its own item (Q571g's second FIX).
+///
+/// The pin's copy is synchronous and inserts the inventory item
+/// (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) before 1205 publishes
+/// the id, so 891's `DeleteItems` always finds its own row. Ferroan's copy rides
+/// the region's take worker (D6) and the two queues have independent consumers
+/// (`crates/ferroan-region/src/startup.rs`), so a delete posted inside that
+/// window could reach `InventoryService.DeleteItems` before `AddInventoryItem`
+/// and leave the later insert an extra inventory item beside the object on the
+/// ground.
+#[test]
+fn a_drop_while_the_copy_rides_is_held_until_the_insert_is_reported() {
+    let (mut scene, _feed, _save, mut delete_rx) = copy_scene_with_delete(Uuid::nil());
+    let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
+    attach_post(&mut scene, wearer(), root, 1);
+    let item = written_record(&scene).item;
+    assert_eq!(
+        scene.attachment_copy_deletes.get(&item),
+        Some(&None),
+        "the admitted copy is on the registry before its id can be dropped"
+    );
+
+    // 114, the way `detach.rs`'s drop case drives it.
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: root,
+        },
+        &mut scene,
+    );
+
+    assert!(
+        delete_rx.try_recv().is_err(),
+        "891 is not posted: the item does not exist at the service yet"
+    );
+    assert_eq!(
+        scene.attachment_copy_deletes.get(&item),
+        Some(&Some(wearer())),
+        "the delete waits on the agent whose viewer asked for it"
+    );
+    assert!(
+        !scene.objects.is_attachment(root),
+        "the detach itself completed: the object is on the ground"
+    );
+    assert!(
+        scene.presences[&wearer()]
+            .appearance_attachments
+            .get_attachments()
+            .is_empty(),
+        "1414's record left with the detach, as the pin's 858–861 does"
+    );
+
+    answer_copy_insert(&mut scene, item);
+
+    let job = delete_rx
+        .try_recv()
+        .expect("891 is posted once the insert is reported");
+    assert_eq!(job.agent, wearer());
+    assert_eq!(job.items, vec![item], "the one item the detach named");
+    assert!(
+        scene.attachment_copy_deletes.is_empty(),
+        "the entry leaves with the delete it held"
+    );
+}
+
+/// The other order: the insert is reported before the viewer drops, so 891 is
+/// posted at once and no entry is left to hold it. A frame that held every
+/// delete until some later reply would pass the case above and fail this one;
+/// the pin's own order — insert, then publish, then delete — is what makes the
+/// first case's wait the recovery of an ordering and not a delay of one.
+#[test]
+fn a_drop_after_the_insert_is_reported_posts_at_once() {
+    let (mut scene, _feed, _save, mut delete_rx) = copy_scene_with_delete(Uuid::nil());
+    let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
+    attach_post(&mut scene, wearer(), root, 1);
+    let item = written_record(&scene).item;
+
+    answer_copy_insert(&mut scene, item);
+    assert!(
+        scene.attachment_copy_deletes.is_empty(),
+        "the entry leaves with nothing held"
+    );
+
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: root,
+        },
+        &mut scene,
+    );
+    let job = delete_rx
+        .try_recv()
+        .expect("891 posts with no copy left riding");
+    assert_eq!(job.items, vec![item]);
+}
+
+/// The registry's own bound, and the per-item key beside it: with the registry
+/// full, a real wear's copy still rides, its delete is **not** held, and the
+/// copy past the bound reports under `region.attachment-copy-deletes` rather
+/// than going unmentioned. Refusing the take instead would lose the object
+/// rather than order it, which is the trade
+/// [docs/limits/region.attachment-copy-deletes.md](../../../../../docs/limits/region.attachment-copy-deletes.md)
+/// records and the one `region.item-delete-jobs` makes in the other direction.
+///
+/// The 64 entries are recorded through the door the admit path uses and not
+/// through 64 wears: one agent's wear list is capped at 38 by `region.attachments`,
+/// so reaching the bound through real wears needs two avatars seated and wearing
+/// at once, a fixture this row does not build. The wear and the drop below are
+/// real, and they run against a full registry, which is the part a viewer sees.
+#[test]
+fn a_full_registry_does_not_hold_the_next_copy_and_reports_it() {
+    let (mut scene, _feed, _save, mut delete_rx) = copy_scene_with_delete(Uuid::nil());
+    let bound = crate::item_delete::ATTACHMENT_COPY_DELETES;
+    for index in 0..bound {
+        scene.record_attachment_copy(
+            wearer(),
+            Uuid::from_u128(0x2222_0000_0000_4000_8000_0000_0000_0000 | index as u128),
+        );
+    }
+    assert_eq!(scene.attachment_copy_deletes.len(), bound);
+
+    let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
+    let before = attachment_copy_hits();
+    attach_post(&mut scene, wearer(), root, 1);
+    let item = written_record(&scene).item;
+    assert_eq!(
+        attachment_copy_hits(),
+        before + 1,
+        "the copy past the bound reports once through ferroan-diag"
+    );
+    assert!(
+        !scene.attachment_copy_deletes.contains_key(&item),
+        "and its entry is not recorded"
+    );
+    assert!(
+        scene
+            ._take_hold
+            .as_mut()
+            .is_some_and(|hold| hold.try_recv().is_ok()),
+        "its copy still rides: the object is ordered, not lost"
+    );
+
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: root,
+        },
+        &mut scene,
+    );
+    let job = delete_rx
+        .try_recv()
+        .expect("the delete takes the queue's own path with nothing held for it");
+    assert_eq!(job.items, vec![item]);
+}
+
+/// This limit's drop counter out of `ferroan_diag::metrics()`. The counter
+/// increments on every hit, including the ones the 60-second rate limit
+/// suppresses a line for, so it is the witness that does not depend on this test
+/// being the first to report the id in the process — the reading
+/// `detach.rs`'s `item_delete_drop_hits` takes for the queue beside it.
+fn attachment_copy_hits() -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(
+                "ferroan_limit_hits_total{limit=\"region.attachment-copy-deletes\",action=\"drop\"} ",
+            )
+            .and_then(|count| count.trim().parse().ok())
+        })
+        .unwrap_or(0)
 }

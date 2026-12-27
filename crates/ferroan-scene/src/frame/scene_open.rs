@@ -545,6 +545,7 @@ impl TerrainFrame {
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             delete_tx: Some(delete_tx),
+            attachment_copy_deletes: HashMap::new(),
             attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
             _cross_hold: None,

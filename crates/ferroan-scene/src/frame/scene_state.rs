@@ -1040,6 +1040,19 @@ pub(super) struct Scene {
     /// until the region installs it, so a bare scene logs the loss and drops
     /// the job, the shape [`Self::save_tx`]'s closed channel takes.
     pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
+    /// Attachment copies the frame has admitted and whose inventory insert the
+    /// region's copy worker has not reported back yet, keyed by the `FromItemID`
+    /// it drew for each. The value is the agent whose `ObjectDrop` delete is
+    /// held for that copy, or `None` while the copy waits and no drop has asked
+    /// for one (Q571g's second FIX): the pin's copy is synchronous and inserts
+    /// the item (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) before it
+    /// publishes the id (`AttachmentsModule.cs` 1205), so its drop at 891 can
+    /// never reach the service ahead of its own item, and this hold is what keeps
+    /// that per-item order across Ferroan's two independent queues. An entry
+    /// leaves when the copy worker's `UpdateCreateInventoryItem` reply lands.
+    /// Bounded by [`crate::item_delete::ATTACHMENT_COPY_DELETES`], reported as
+    /// `region.attachment-copy-deletes`.
+    pub(super) attachment_copy_deletes: HashMap<Uuid, Option<Uuid>>,
     /// Inventory saves of worn attachments bound for the region's save worker
     /// (Q571h): `AttachmentsModule.UpdateDetachedObject`'s `UpdateKnownItem`
     /// (1271 at Pin10 `7dbaf74dd6`), reached from the logout derez (546) and the

@@ -1048,6 +1048,22 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachment copies the frame has admitted and whose inventory insert the
+/// region's copy worker has not reported back yet, each with the item delete
+/// held for it (`region.attachment-copy-deletes`, Q571g). One entry is one
+/// `FromItemID` the frame drew for a worn attachment before its copy rode the
+/// take queue. The pin has no window to bound: its copy is synchronous and
+/// inserts the item (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`)
+/// before it publishes the id (`AttachmentsModule.cs` 1205), so the drop's
+/// `DeleteItems` (891) cannot reach the service ahead of its own insert.
+/// Ferroan's copy rides the take worker (D6) and the two queues have
+/// independent consumers, so the frame holds that delete and the copy worker's
+/// `UpdateCreateInventoryItem` reply releases it. Attach and drop traffic
+/// decides the depth, and an entry past the bound is not recorded: its item's
+/// delete then takes the queue's own path, the race the hold closes, and the
+/// bound is reported with the agent whose copy was not held while the copy
+/// still rides.
+pub const REGION_ATTACHMENT_COPY_DELETES: &str = "region.attachment-copy-deletes";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves
