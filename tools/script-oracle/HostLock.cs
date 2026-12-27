@@ -11,10 +11,14 @@
 // Q503) or pulled a bytecode folder out from under the other. The numbers are
 // in the recordings, so they stay; the runs take turns instead.
 //
-// Q853 moved linkinventory's folder into each recording process's own working
-// directory, so the second collision above no longer arises from it. Its lock is
-// left standing: the ports below are still the host's, and this item did not
-// re-measure what else the set shares with another run.
+// Q853 moved linkinventory's folder out of the host's temp directory and into a
+// folder of its own under each run's run root, inside the recording child's own
+// work folder — not into the child's working directory, which every child
+// deliberately shares because the pin loads its service assemblies by bare dll
+// name from there (`SceneHelpers.cs` 102 and 220). The second collision above
+// therefore no longer arises from it. Its lock is left standing: the ports below
+// are still the host's, and Q853 did not re-measure what else the set shares
+// with another run.
 //
 // One lock for the whole host, on one file every worktree and every user of the
 // host finds: /tmp/ferroan-script-oracle-host.lock on Linux and macOS,
