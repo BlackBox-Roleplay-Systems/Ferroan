@@ -842,6 +842,13 @@ impl Error for ThreadError {}
 pub type DamageLaneFactory =
     Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
 
+/// One restore's body, as the caller's queue hands it to the loop: the source
+/// the pin compiled, the payload the engine saved, the saved lifecycle the row
+/// was written with (Q799) and the wake's remainder that row saved beside it
+/// (Q799's review FIX). A name because `Command::Restore` carries a channel of
+/// the four and the loop reads them apart at one `recv`.
+type RestoreBody = (Vec<u8>, Vec<u8>, SavedLifecycle, Option<u64>);
+
 enum Command {
     Eval {
         chunk: Receiver<Vec<u8>>,
@@ -1012,7 +1019,7 @@ enum Command {
     Restore {
         item: Uuid,
         asset: Uuid,
-        body: Receiver<(Vec<u8>, Vec<u8>, SavedLifecycle, Option<u64>)>,
+        body: Receiver<RestoreBody>,
         sink: RegionSink,
         /// The routing a region's restart carries for the session (Q802):
         /// the part, the gate facts and the local id the session seats its
@@ -3390,10 +3397,8 @@ fn apply_enable_disable(
     // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
     // the kept figures (2066-2068), in the pin's order; nothing here reads the
     // registration, so the order is the pin's rather than Ferroan's need.
-    if was_on && !held.paused {
-        if let Some(bridge) = bridge {
-            bridge.release_controls(Some(item));
-        }
+    if was_on && !held.paused && let Some(bridge) = bridge {
+        bridge.release_controls(Some(item));
     }
 }
 
