@@ -65,6 +65,7 @@ use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
 use crate::email::EmailConfig;
+use crate::lsl_http::UrlConfig;
 use crate::smtp::{Secret, SmtpSettings, Tls};
 
 #[derive(Debug, thiserror::Error)]
@@ -490,6 +491,17 @@ pub struct RegionConfig {
     /// at 156-161 is the one part that cannot run here, so
     /// [`Self::resolve_email`] finishes the read at startup.
     pub email: EmailSettings,
+    /// `[Network]`'s URL listener settings (Q844a, P4.33a): the inbound LSL HTTP
+    /// module's configuration, which is what [`crate::lsl_http::UrlModule::new`]
+    /// takes. Unlike the module configs above, a value Nini refuses **does** stop
+    /// startup: `UrlModule.Initialise` has no `try`, so `GetInt` throwing at 133
+    /// or 166 leaves the region not started, exactly as `RegionConfigError`
+    /// stops it here. The DNS gate at 152-158 is the one part that cannot run
+    /// synchronously, so [`Self::resolve_url`] finishes the read at startup —
+    /// [`url_settings`] stops with [`UrlSettings::pending`] set, and
+    /// [`settle_url_host`] resolves that host and, when it resolves, enables the
+    /// module. The three error texts are the pin's own, in the pin's order.
+    pub url: UrlSettings,
     /// `[Attachments]`: the region's attachments module verdicts (Q571b).
     /// Unlike `[NPC]`, a missing section leaves the module **on** — the
     /// `Initialise` else branch (`AttachmentsModule.cs` 74) sets `Enabled =
@@ -782,6 +794,17 @@ impl RegionConfig {
             &ferroan_services::grid::SystemDns,
         )
         .await;
+    }
+
+    /// The DNS half of the URL gate ([`settle_url_host`]): resolve the host
+    /// [`url_settings`] left pending through the region's resolver, then enable
+    /// the module and read the total. Nothing here stops startup for a host that
+    /// does not resolve — the module stays off carrying the pin's third error
+    /// text, as the pin's `Initialise` does at 152-158. A total that is not a
+    /// signed 32-bit integer stops it, because the pin's `GetInt` throws with no
+    /// `catch` around it.
+    pub async fn resolve_url(&mut self) -> Result<(), RegionConfigError> {
+        settle_url_host(&mut self.url, &ferroan_services::grid::SystemDns).await
     }
 
     pub fn from_configs(server: &Config, regions: &Config) -> Result<Self, RegionConfigError> {
@@ -1118,6 +1141,10 @@ impl RegionConfig {
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             email: email_settings(server),
+            // The pin reads `http_listener_port` inside the section-present
+            // branch (UrlModule.cs 133) with a default of 9000, which is what
+            // `port` above resolved.
+            url: url_settings(server, http_port)?,
             attachments: attachments_config(server)?,
             inventory_access: server.get("Modules", "InventoryAccessModule")
                 == Some("BasicInventoryAccessModule"),
@@ -2361,6 +2388,191 @@ pub async fn settle_email_host(
     if email_smtp_reads(settings, &read) && email_size_read(settings, &read) {
         settings.enabled();
     }
+}
+
+/// `DefaultTotalUrls` (`UrlModule.cs` 102), the total 166-168 assign when
+/// `[LL-Functions]` is absent or the key is not there, and [`UrlConfig::total_urls`]'s
+/// field initial.
+const URL_DEFAULT_TOTAL: i32 = 15_000;
+
+/// The three texts `Initialise` writes to `m_ErrorStr` before it returns
+/// (`UrlModule.cs` 140, 147 and 155 at Pin10 `7dbaf74dd6`), each logged with the
+/// `[URL MODULE]:` prefix at 141, 148 and 156. The pin's own words, and what
+/// `RequestURL` hands the script as the denial's reason at 229 — the
+/// `url.txt` fixture's `network-missing` section reads the first one.
+const URL_NO_NETWORK: &str = "[Network] configuration missing, HTTP listener for LSL disabled";
+const URL_NO_HOST: &str =
+    "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled";
+const URL_UNRESOLVED: &str =
+    "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled";
+
+/// The URL listener's settings (Q844a, P4.33a): `UrlModule.Initialise`
+/// (`UrlModule.cs` 119-169 at Pin10 `7dbaf74dd6`) split across the DNS gate, in
+/// the shape [`EmailSettings`] takes for the email module — [`url_settings`]
+/// runs 121-150 and stops with [`Self::pending`] set, and [`settle_url_host`]
+/// resolves that host and, when it resolves, runs 160-168.
+///
+/// Unlike the email module, nothing here swallows a bad value. `Initialise` has
+/// no `try`, and the loader calls `Initialise` outside the `catch` around
+/// `CreateInstance` (`RegionModulesControllerPlugin.cs` 173-184), so Nini's
+/// `GetInt` throwing at 133 or 166 leaves the region not started — which is
+/// what [`RegionConfigError::Value`] does here.
+#[derive(Clone, Debug)]
+pub struct UrlSettings {
+    /// The module [`crate::lsl_http::UrlModule::new`] takes. `enabled` and
+    /// `error` are the pin's `m_enabled` (87) and `m_ErrorStr` (88), `host` its
+    /// `ExternalHostNameForLSL` property (97), `http_port` and `https_port` its
+    /// two port fields (89-90) and `shard`/`user_agent` its two strings (94-95).
+    /// A refused gate leaves every one of them at its field initial but
+    /// `error`.
+    pub config: UrlConfig,
+    /// `ExternalHostNameForLSL` as the pin's property holds it (129): `None` for
+    /// the property's own null, which is what an absent key leaves, and `Some`
+    /// for the stored text — the text, not the address the gate resolved, which
+    /// is what 241 puts in the URL the script is handed. A gate that refused
+    /// never reads it again.
+    pub host: Option<String>,
+    /// The host [`settle_url_host`] resolves, or `None` once it took it or the
+    /// section- and host-gates already refused.
+    pub pending: Option<String>,
+    /// `[LL-Functions] max_external_urls_per_simulator`'s stored text, held
+    /// because the pin reads it **after** the gate (163-168) and
+    /// [`RegionConfig::resolve_url`] is what runs the gate. A gate that refused
+    /// never reads it, and a region whose host does not resolve starts disabled
+    /// with a bad total in the file, exactly as the pin does. `None` is an absent
+    /// key or an absent section, which 168 answers with the field initial.
+    pub pending_read: Option<String>,
+}
+
+/// `[Network]`'s URL listener settings (Q844a), the synchronous half of
+/// `Initialise`.
+///
+/// `http_port` is the port `from_configs` already resolved for the region's own
+/// listener. The pin reads the same key with the same default at 133, from the
+/// same `[Network]` section, so one resolution serves both and the two agree
+/// even when the section is absent — the pin's field stays 0 there and nothing
+/// binds it, because `AddRegion` reaches `GetHttpServer` only when `m_enabled`
+/// (177), which a refused gate never sets.
+///
+/// `https_listener` (131-136) is deliberately not read. Ferroan refuses a TLS
+/// listener at startup, so `https_port` keeps its field initial 0,
+/// [`crate::lsl_http::UrlModule`] answers `request_secure_url` with a denial, and
+/// the `/lslhttps/` route answers the module's 400 — the pin's own
+/// `m_HttpsServer == null` case, where 286-292 refuses the secure URL without
+/// consulting the module's error text.
+pub fn url_settings(server: &Config, http_port: u16) -> Result<UrlSettings, RegionConfigError> {
+    let mut config = UrlConfig {
+        enabled: false,
+        error: String::new(),
+        host: String::new(),
+        http_port: u32::from(http_port),
+        https_port: 0,
+        total_urls: URL_DEFAULT_TOTAL,
+        shard: String::new(),
+        user_agent: String::new(),
+    };
+    // 121-143: no `[Network]` section sets the first error text and returns
+    // before any read. Nini's key names are case sensitive, so `Network` is not
+    // `network`.
+    if !server.section_names().any(|name| name == "Network") {
+        config.error = URL_NO_NETWORK.to_owned();
+        return Ok(UrlSettings {
+            config,
+            host: None,
+            pending: None,
+            pending_read: None,
+        });
+    }
+    // 126-127: both keys keep their field initial when absent, and the parser
+    // has already trimmed the stored text as Nini's does.
+    config.shard = server
+        .get("Network", "shard")
+        .unwrap_or("OpenSim")
+        .to_owned();
+    config.user_agent = server.get("Network", "user_agent").unwrap_or("").to_owned();
+    // 129 stores the text whether or not it is usable; 145 then refuses null,
+    // empty and whitespace-only, which the parser's trim has reduced to empty.
+    let configured = server.get("Network", "ExternalHostNameForLSL");
+    config.host = configured.map(str::to_owned).unwrap_or_default();
+    if configured.is_none_or(str::is_empty) {
+        config.error = URL_NO_HOST.to_owned();
+        return Ok(UrlSettings {
+            config,
+            host: configured.map(str::to_owned),
+            pending: None,
+            pending_read: None,
+        });
+    }
+    // 152-158: the gate. The pin resolves synchronously and assigns the third
+    // error text where `GetHostFromDNS` returns null; the resolution is not
+    // synchronous here, so the host crosses to [`settle_url_host`] and the
+    // module stays off until it answers. The total at 163-168 crosses with it,
+    // for the same reason: the pin does not read the key when the gate refused,
+    // and neither does this.
+    let host = configured.map(str::to_owned);
+    Ok(UrlSettings {
+        config,
+        host: host.clone(),
+        pending: host,
+        pending_read: server
+            .get("LL-Functions", "max_external_urls_per_simulator")
+            .map(str::to_owned),
+    })
+}
+
+/// The DNS half of the URL gate: resolve the host [`url_settings`] left pending
+/// through the region's resolver, then enable the module if it resolved and read
+/// the total 163-168 guards. A host that does not resolve stops nothing; a total
+/// that is not a signed 32-bit integer does, as the pin's `GetInt` throw does.
+///
+/// `SystemDns::lookup` already is `Util.GetHostFromDNS` (`Util.cs` 1774-1818):
+/// the literal-address arm at 1783-1789 answers the text itself, refusing
+/// `Any`/`IPv6Any` as null, and the name lookup favours an IPv4 answer as 1804-1814
+/// does. So `Some` is the pin's non-null address and the gate's verdict is the
+/// whole of `ia == null`.
+pub async fn settle_url_host(
+    settings: &mut UrlSettings,
+    resolver: &dyn ferroan_services::grid::DnsResolver,
+) -> Result<(), RegionConfigError> {
+    let Some(host) = settings.pending.take() else {
+        return Ok(());
+    };
+    let resolved =
+        match tokio::time::timeout(ferroan_services::grid::DNS_TIMEOUT, resolver.lookup(&host))
+            .await
+        {
+            Ok(Ok(Some(_))) => true,
+            Ok(Ok(None)) | Ok(Err(())) | Err(_) => false,
+        };
+    // 152-158: the third error text and the module off, which is also what it
+    // was already left at, and the return before the total's read.
+    if !resolved {
+        settings.config.error = URL_UNRESOLVED.to_owned();
+        return Ok(());
+    }
+    // 160-161: on, and the error text cleared.
+    settings.config.enabled = true;
+    settings.config.error = String::new();
+    // 163-168, after the gate as the pin reads it. An absent section or key
+    // leaves `URL_DEFAULT_TOTAL`, which is the field initial 102 sets; a stored
+    // text that is not a signed 32-bit integer throws out of `GetInt` with no
+    // `catch` around it, so it stops the region here. `UrlModule::new` refuses a
+    // total above `lsl_http::URL_CAP` on its own, so a large one is caught where
+    // the module is built rather than here.
+    match settings.pending_read.take() {
+        None => {}
+        Some(text) => match text.parse::<i32>() {
+            Ok(total) => settings.config.total_urls = total,
+            Err(_) => {
+                return Err(value(
+                    "LL-Functions",
+                    "max_external_urls_per_simulator",
+                    "expected a signed 32-bit integer",
+                ));
+            }
+        },
+    }
+    Ok(())
 }
 
 /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's

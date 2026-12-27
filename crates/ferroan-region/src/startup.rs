@@ -455,6 +455,18 @@ async fn stage_config(
     // runs before the terrain, as the pin's module loader initialises before
     // the region loads.
     config.resolve_email().await;
+    // Q844a: the second half of the URL module's `[Network]` read — the pin's
+    // `Initialise` resolves `ExternalHostNameForLSL` through
+    // `Util.GetHostFromDNS` (`UrlModule.cs` 152) and assigns `m_enabled` only
+    // where it answered (160), so the read cannot finish until the host
+    // resolves or fails. A failure logs and returns (153-158), leaving
+    // `m_enabled` at its false initial from 122; a total that is not a signed
+    // 32-bit integer throws out of `GetInt` at 166 with no `catch` around it,
+    // and the loader calls `Initialise` outside the catch that wraps only
+    // `CreateInstance` (`RegionModulesControllerPlugin.cs` 173-184), so the
+    // region does not start. Both halves run before the terrain, as the pin's
+    // module loader initialises before the region loads.
+    config.resolve_url().await?;
     let terrain = load_terrain(&config).await?;
     // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
     // commands register only past the gate (111–121 returns before the
