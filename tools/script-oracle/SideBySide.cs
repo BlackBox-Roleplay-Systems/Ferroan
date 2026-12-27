@@ -15,7 +15,10 @@
 // Children and not threads, because the sets share the pin's process-wide
 // statics — the culture and the time zone, `YEngineProcessState`'s gate over
 // YEngine's compiler statics, the assembly caches — and because a set that hangs
-// would then take the whole run with it. Each child has a folder of its own under
+// would then take the whole run with it. Every child the parent starts is stopped
+// on every path out of the run, including the path where starting a later child
+// failed, so none is left recording a set, writing staging files or holding the
+// host lock after the run has answered. Each child has a folder of its own under
 // the run root for what a set puts beside its recording; its working directory is
 // the assembly folder, because the pin loads its service assemblies by bare dll
 // name from there (`SceneHelpers.cs` 102 and 220), so the saved-state database
@@ -549,11 +552,19 @@ internal static class ParentRun
         int children = Math.Min(plan.Children, todo.Count);
         string runRoot = CreateRunRoot();
         result.RunRoot = runRoot;
+        // Declared out here and not inside the try, because `Start` adds a child
+        // to it the instant that child is running: a child `Start` already started
+        // is still reachable when `Start` throws at a later one, and the finally
+        // below stops it. Left to itself such a child would go on recording its
+        // set, writing staging files the verdict never reads and holding Q840's
+        // whole-host lock, after the run had already answered and this process
+        // was on its way out.
+        var started = new List<ChildProcess>(children);
         var phase = Stopwatch.StartNew();
         try
         {
             result.EntryOf = WorkQueue.Prepare(runRoot, todo);
-            var started = Start(plan, runRoot, children);
+            Start(plan, runRoot, children, started);
             Watch(plan, runRoot, started, todo.Count);
             phase.Stop();
             result.ExitCode = Gather(runRoot, todo, result, started, phase.Elapsed);
@@ -573,6 +584,17 @@ internal static class ParentRun
         }
         finally
         {
+            // Every child this run started is stopped on every path out of the
+            // try, and before the run folder is touched. `Stop` does nothing for
+            // a child `Watch` has already reaped, so the run that went all the
+            // way through pays nothing for it.
+            foreach (ChildProcess child in started)
+            {
+                if (child.Running)
+                    Console.Error.WriteLine(
+                        $"script oracle: child {child.Index} (pid {child.Pid}) was still running when the run stopped and is stopped");
+                child.Stop("the run stopped");
+            }
             if (result.ExitCode == 0) WorkQueue.RemoveTree(runRoot);
             else Console.WriteLine($"script oracle: the run folder {runRoot} is kept, because the run stopped");
         }
@@ -629,8 +651,13 @@ internal static class ParentRun
         return root;
     }
 
-    /// <summary>Starts the children, each the tool itself with `--child` and the run root.</summary>
-    private static List<ChildProcess> Start(RunPlan plan, string runRoot, int children)
+    /// <summary>
+    /// Starts the children, each the tool itself with `--child` and the run root,
+    /// and adds each one to <paramref name="started"/> the moment it is running.
+    /// The list is the caller's so that a child already started is still reachable
+    /// when this throws at a later one; the caller stops what is in it.
+    /// </summary>
+    private static void Start(RunPlan plan, string runRoot, int children, List<ChildProcess> started)
     {
         string executable = Environment.ProcessPath ?? "dotnet";
         string assembly = typeof(ParentRun).Assembly.Location;
@@ -647,7 +674,6 @@ internal static class ParentRun
         bool appHost = assembly.Length == 0
             || string.Equals(executable, Path.ChangeExtension(assembly, null), StringComparison.Ordinal)
             || string.Equals(executable, Path.ChangeExtension(assembly, ".exe"), StringComparison.Ordinal);
-        var started = new List<ChildProcess>(children);
         for (int index = 0; index < children; index++)
         {
             var arguments = new List<string>();
@@ -704,9 +730,11 @@ internal static class ParentRun
                 throw;
             }
             Console.WriteLine($"script oracle: child {index} started as pid {process.Id}, its own folder {work}");
+            // Added to the caller's list the moment it is running and before
+            // anything that can throw follows, so a later child's failure leaves
+            // this one stoppable by the caller's finally.
             started.Add(new ChildProcess { Process = process, Index = index, Pid = process.Id });
         }
-        return started;
     }
 
     /// <summary>
