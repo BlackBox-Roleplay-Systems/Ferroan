@@ -1978,8 +1978,10 @@ fn save_llsd(body: Llsd) -> CapAnswer {
 /// simple-handler branch it reaches these through (706-719). `HttpResponse`
 /// therefore sends `DefaultContentType` on the wire (`HttpResponse.cs` 10, read
 /// at 262) — `text/html;charset=UTF-8`, not the LLSD type the body is written in
-/// and not `text/plain`. The recording reads the handler's own header, which is
-/// null for all 25 cases; the header below is what a listener sees.
+/// and not `text/plain`. The recording reads the handler's own header, and the
+/// 37 saved-item offers it carries and the 27 uploads that follow one record that
+/// header as null, so the type below is witnessed by the literal the tests spell
+/// and not by the recording.
 fn save_plain(status: StatusCode) -> CapAnswer {
     CapAnswer {
         handled: true,
@@ -2432,6 +2434,17 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
 #[cfg(test)]
 static AGENT_UPLOAD_PROOF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The wire assertions in this module spell a reply's content type as a literal
+/// rather than naming `HTML_DEFAULT`, so the value compared against comes from
+/// the pin's `HttpResponse.DefaultContentType` (10, read at 262) and not from the
+/// constant the code under test sends. A constant compared against itself
+/// witnesses nothing, and the recording cannot fill the gap: it reads the
+/// handler's own header, which is null in every case it carries. The hazard is
+/// not hypothetical — `text/html; charset=UTF-8` with one space is a different
+/// arm's value, kept on purpose by the profiles JSON-RPC reply
+/// ([D-Q34f](../../../docs/decisions/D-Q34f-the-profiles-reply-keeps-the-recorded-content-type.md))
+/// and asserted there, and a constant that took the space would pass every
+/// assertion in this file.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2996,7 +3009,7 @@ mod tests {
             assert_eq!(response.status().as_u16(), 404, "{content_type}");
             assert_eq!(
                 response.headers().get("content-type").unwrap(),
-                HTML_DEFAULT,
+                "text/html;charset=UTF-8",
                 "{content_type}"
             );
             assert!(response.bytes().await.unwrap().is_empty(), "{content_type}");
@@ -6250,7 +6263,7 @@ mod tests {
             assert_eq!(status, 404, "{method} against an outstanding uploader");
             assert_eq!(
                 wire.as_deref(),
-                Some(HTML_DEFAULT),
+                Some("text/html;charset=UTF-8"),
                 "{method}: the handler's own 404, which is the type the pin leaves \
                  null and `HttpResponse` fills"
             );
@@ -6268,7 +6281,7 @@ mod tests {
         );
         assert_eq!(
             wire.as_deref(),
-            Some(HTML_DEFAULT),
+            Some("text/html;charset=UTF-8"),
             "and the completion carries the same type"
         );
         assert_eq!(from_xml(&bytes).unwrap().get("state").as_str(), "complete");
@@ -7517,7 +7530,7 @@ mod tests {
             };
             assert_eq!(
                 wire.as_deref(),
-                Some(HTML_DEFAULT),
+                Some("text/html;charset=UTF-8"),
                 "{name}: the offer's reply on the wire. The recording reads the \
                  handler's own header, which `SimpleOSDMapHandler.Handle` leaves \
                  null, and `HttpResponse` sends `DefaultContentType` in its place \
@@ -7595,7 +7608,7 @@ mod tests {
             };
             assert_eq!(
                 wire.as_deref(),
-                Some(HTML_DEFAULT),
+                Some("text/html;charset=UTF-8"),
                 "{name}: the upload's reply on the wire. `SimpleBinaryHandler.Handle` \
                  sets no type either, and the listener's no-handler branch answers \
                  the same default, so every reply on these two routes carries it"
