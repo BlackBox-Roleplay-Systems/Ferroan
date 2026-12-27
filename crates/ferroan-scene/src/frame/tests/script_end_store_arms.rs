@@ -26,15 +26,34 @@
 //! the comparison is between a recording and a run and not between two halves of
 //! one implementation.
 //!
-//! What the recording does not carry, and why nothing stands in for it. The
-//! retained copy — the save arm's outcome — is in no section of it. `save-at-stop`
-//! and `restore-continues` are `StateManager`'s save-and-restore route over a stop
-//! and a restore, not `DoUnload`'s save arm, and a recording of that arm needs a
-//! group leaving a region with a saved row behind it. Producing one is
-//! `cargo xtask script-oracle generate`, which rebuilds every set against a dotnet
-//! build of the pin; the second run below therefore drives the arm Ferroan does
-//! take, says what it is blocked on, and leaves the recording of it open rather
-//! than approximating it with a section that witnesses something else.
+//! The save arm's own section is recorded too, and the second run below reads it.
+//! `departing-group-save` is the pin's `DoUnload` save arm over an item left in a
+//! departing group: `ItemLeftItsPrim` answered false because the item was still in
+//! the prim's inventory (`item-in-its-prim-at-unload true`, the conjunct its last
+//! line reads at `PhloxExecutionScheduler.cs` 1294-1301 — the group's own deleted
+//! flag cannot be set from the oracle, `EntityBase.IsDeleted` being
+//! `protected internal` at `EntityBase.cs` 90), no row stood before the unload
+//! (`row-before-unload false`), the row was captured at the script's own
+//! interrupted state (`runstate-at-save Sleeping`, `said-at-save start,n=1`), the
+//! unload left one (`row-after-unload true`) and the region stop left it there
+//! (`row-survives-region-stop true`). `retained-copy-restores` is what the
+//! retention is for: the same item and asset rezzed by another engine did not run
+//! `state_entry` again and went on from the row.
+//!
+//! What the two runs compare on, and what they cannot. The conjunct compares
+//! directly — the recording's `item-in-its-prim-at-unload true` and Ferroan's
+//! `item_left_its_prim` answering false for a departing group are the same answer
+//! by two routes, the pin reading the inventory and Ferroan's store no longer
+//! holding the part. The row's fate compares halfway: the pin's arm *writes* a row
+//! where none stood, and Ferroan's save arm has no writer — P4.22 owns the
+//! between-events store a crossing reads, and object XML leaving Ferroan carries no
+//! script state (Q274) — so what the run compares is the half Ferroan does have,
+//! that the drain neither writes nor drops and that the entry left standing is the
+//! departing item's own payload and not another's, which is the precondition
+//! `LoadState`'s asset match reads (`StateManager.cs` 518-522). The recording is
+//! what turns that halfway red when the pin moves: a save arm that stopped leaving
+//! a row edits `row-after-unload`, one that stopped meaning a restore edits
+//! `start-reran`, and the run below reads both.
 //!
 //! The parse fails loudly on a line it does not know, the way
 //! `crates/ferroan-region/tests/key_value_replay.rs`'s does, so a recording that
@@ -57,12 +76,17 @@ use uuid::Uuid;
 const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 /// The run's ids, in the row's 0x841 block and past every id the region's
-/// end-to-end run, the frame's refused-post run, the releases run and the store's
-/// own tests already carry, so no two runs in the tree share one.
+/// end-to-end run, the frame's refused-post run (`0x841_0013` and its
+/// `0x841_0212..0214`, `0x841_0310`), the releases run and the store's own tests
+/// already carry, so no two runs in the tree share one.
 const PART: u128 = 0x841_0011;
 const ITEM: u128 = 0x841_020D;
 const DEPARTING_ITEM: u128 = 0x841_020E;
 const ASSET: u128 = 0x841_020F;
+/// A second item's row in the same store, so the save arm's run can read which
+/// entry the drain left and not merely that one stands.
+const OTHER_ITEM: u128 = 0x841_0210;
+const OTHER_ASSET: u128 = 0x841_0211;
 
 /// One section of the recording: its name and the facts under it, in the order
 /// the set wrote them.
@@ -149,8 +173,10 @@ fn lsl_row(item: u128) -> crate::InventoryItem {
 /// frame's drain can reach holding that row's saved entry. The store is installed
 /// the way the region installs it (`Request::SetScriptStore`, Q802) and the entry
 /// is the shape a stop's save writes: the item, the asset the session was held
-/// under, and the engine's bytes.
-fn one_script_scene(item: u128) -> (Scene, u32, Arc<ScriptStore>) {
+/// under, and the engine's bytes. The bytes are the run's own and not a literal
+/// inside the assertions, so a comparison that reads them back is comparing the
+/// entry the drain left and not a constant both sides happen to share.
+fn one_script_scene(item: u128, asset: u128, state: Vec<u8>) -> (Scene, u32, Arc<ScriptStore>) {
     let mut part = xml::blank_part();
     part.uuid = Uuid::from_u128(PART);
     part.items.push(lsl_row(item));
@@ -169,8 +195,8 @@ fn one_script_scene(item: u128) -> (Scene, u32, Arc<ScriptStore>) {
     let store = Arc::new(ScriptStore::new());
     store.save(vec![SavedScript {
         item: Uuid::from_u128(item),
-        asset: Uuid::from_u128(ASSET),
-        state: vec![1, 2, 3],
+        asset: Uuid::from_u128(asset),
+        state,
     }]);
     scene.script_clock.store = Some(Arc::clone(&store));
     (scene, local, store)
@@ -202,7 +228,7 @@ fn the_delete_arm_matches_the_pins_recording_of_a_removed_item() {
 
     // The same two steps the C# set takes, on Ferroan's side: the row stands, and
     // the item leaves a prim the scene keeps.
-    let (mut scene, part, store) = one_script_scene(ITEM);
+    let (mut scene, part, store) = one_script_scene(ITEM, ASSET, vec![1, 2, 3]);
     assert_eq!(store.len(), 1, "row-before-remove: the saved row stands");
 
     assert_eq!(
@@ -227,19 +253,75 @@ fn the_delete_arm_matches_the_pins_recording_of_a_removed_item() {
     );
 }
 
-/// The save arm: a group that leaves the scene takes its item with it and the row
-/// stands, because `ItemLeftItsPrim` answers false where the store no longer holds
-/// the part and the pin queues a save rather than a delete. This is the arm with
-/// no Ferroan outcome to reach — P4.22 (Q274) puts no script state in object XML
-/// leaving the region and the store is written only at a stop — so what the run
-/// witnesses is the other half of the predicate's truth table, and that a stale
-/// entry here is not a leak: the next start's walk prunes it, `keep` holding no
-/// item the departed group left behind. The pin's own save is recorded nowhere
-/// yet, and this run says so by not reading a fact off the recording.
+/// The save arm, against the recording's own section: a group that leaves the
+/// scene takes its item with it, the item is left in the prim's inventory, and the
+/// row stands. Ferroan reaches the same answer by the other route —
+/// `item_left_its_prim` answers false where the store no longer holds the part —
+/// and the run reads the recording's conjunct first, so a pin whose save arm
+/// stopped being the arm an item left in a departing group takes goes red here
+/// rather than in a comment.
+///
+/// The write is not compared, and the run says why rather than standing in for it:
+/// P4.22 (Q274) owns the between-events store a crossing reads, object XML leaving
+/// Ferroan carries no script state, and the store is written only at a stop, so
+/// Ferroan's save arm has nothing to write. What it does have is the row the drain
+/// must not take, and the run reads that back by payload and not by presence: two
+/// entries stand before the departure, the one that comes back is the departing
+/// item's own bytes, and the other is untouched. That is the precondition
+/// `LoadState`'s asset match reads (`StateManager.cs` 518-522), and it is the half
+/// of the pin's `row-after-unload true` a Ferroan run can witness until P4.22
+/// lands.
+///
+/// `retained-copy-restores` is read in the same run because it is the reason the
+/// arm exists: the pin's retained copy went on from the row instead of running
+/// `state_entry` again. Ferroan's counterpart of a retained copy *restoring* is the
+/// restart walk, whose keep set holds an item the region rezzes again and whose
+/// prune drops the entry of one it does not (`crates/ferroan-region/src/
+/// region_scripts.rs`), so the row a departure leaves is read only by a restart
+/// that brings the item back.
 #[test]
 fn the_save_arm_leaves_the_row_of_a_group_that_left() {
-    let (mut scene, part, store) = one_script_scene(DEPARTING_ITEM);
-    assert_eq!(store.len(), 1, "the row stands before the group leaves");
+    let (pin, sections) = recording();
+    assert_eq!(
+        pin, PIN10,
+        "the recording is the pin this tree is built against"
+    );
+    let departing = section(&sections, "departing-group-save");
+    assert_eq!(
+        departing.fact("item-in-its-prim-at-unload"),
+        "true",
+        "the recording no longer witnesses the save arm: its departing item left its \
+         prim, so the pin took the delete arm and this run's premise is gone"
+    );
+    assert_eq!(departing.fact("row-before-unload"), "false");
+    assert_eq!(
+        departing.fact("runstate-at-save"),
+        "Sleeping",
+        "the pin's row was no longer captured at the script's interrupted state"
+    );
+    assert_eq!(departing.fact("row-after-unload"), "true");
+    assert_eq!(departing.fact("row-survives-region-stop"), "true");
+    let retained = section(&sections, "retained-copy-restores");
+    assert_eq!(
+        retained.fact("start-reran"),
+        "false",
+        "the pin's retained copy now re-runs state_entry, so the departing group's \
+         row no longer restores and this arm has no purpose left"
+    );
+    assert_eq!(
+        retained.fact("runstate-after"),
+        "Waiting",
+        "the pin's retained copy ended inside its interrupted handler"
+    );
+
+    let departing_state = vec![7, 8, 9];
+    let (mut scene, part, store) = one_script_scene(DEPARTING_ITEM, ASSET, departing_state.clone());
+    store.save(vec![SavedScript {
+        item: Uuid::from_u128(OTHER_ITEM),
+        asset: Uuid::from_u128(OTHER_ASSET),
+        state: vec![1, 2, 3],
+    }]);
+    assert_eq!(store.len(), 2, "the rows stand before the group leaves");
 
     assert!(
         scene.objects.remove_group(part),
@@ -250,17 +332,31 @@ fn the_save_arm_leaves_the_row_of_a_group_that_left() {
             .objects
             .item_left_its_prim(part, Uuid::from_u128(DEPARTING_ITEM)),
         "a part the store no longer holds answers none, so the item did not leave \
-         a prim the scene keeps"
+         a prim the scene keeps, the pin's ItemLeftItsPrim"
     );
     drain_script_ends(&mut scene);
 
     assert_eq!(
         store.len(),
-        1,
-        "the save arm leaves the row where the pin's save would read it"
+        2,
+        "the save arm leaves the row where the pin's save would read it, and the \
+         drain writes none of its own: P4.22 owns that write"
     );
-    assert!(
-        store.take(Uuid::from_u128(DEPARTING_ITEM)).is_some(),
-        "and the entry is the one the group left, not another's"
+    let left = store
+        .take(Uuid::from_u128(DEPARTING_ITEM))
+        .expect("the drain took the departing item's row");
+    assert_eq!(
+        left.state, departing_state,
+        "the entry that came back is the departing item's own payload and not \
+         another's"
+    );
+    assert_eq!(left.asset, Uuid::from_u128(ASSET));
+    let other = store
+        .take(Uuid::from_u128(OTHER_ITEM))
+        .expect("the other item's row stands");
+    assert_eq!(
+        other.state,
+        vec![1, 2, 3],
+        "the drain touched a row no departure named"
     );
 }

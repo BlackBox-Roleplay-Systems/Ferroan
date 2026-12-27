@@ -44,7 +44,15 @@
 // payload whose item is gone is dropped, and one whose asset changed is dropped and
 // the script starts fresh.
 //
-// Four sections, one script, five engines. The item and asset ids are drawn per run
+// The keeping end is recorded too, because "keeps it" has two halves and only one of
+// them is a fact about deletion: the unload of an item that left with its group writes a
+// row that was not there before (`departing-group-save`), and the copy that comes back
+// with the same id finds it and goes on from where the departure left it
+// (`retained-copy-restores`). Without the first, a test that preloads a row and checks
+// it still stands cannot tell a fresh save from bytes left untouched; without the second,
+// "retained" says nothing about what the retention is for.
+//
+// Six sections, one script, seven engines. The item and asset ids are drawn per run
 // (`UUID.Random`) and recorded nowhere: every section writes its own row inside the
 // run and reads it back inside the same run, so a stale row of an earlier run of the
 // shared database file can neither be restored by mistake nor hide the mismatch the
@@ -98,8 +106,9 @@ internal static partial class Program
         + "    }\n"
         + "}\n";
 
-    /// <summary>P4.27c's recording: the stop's save, the restart's restore, and the
-    /// two ways a saved row gives way to a fresh start.</summary>
+    /// <summary>P4.27c's recording: the stop's save, the restart's restore, the two
+    /// ways a saved row gives way to a fresh start, and the two ways an item that left
+    /// keeps its row.</summary>
     private static string RunScriptStateAtStop(string revision)
     {
         var sb = new StringBuilder();
@@ -109,6 +118,7 @@ internal static partial class Program
         SaveAtStopAndRestore(sb);
         AssetChangedGivesWayToFresh(sb);
         RemovalDeletesTheRow(sb);
+        DepartingGroupSavesTheRow(sb);
         return sb.ToString();
     }
 
@@ -123,6 +133,8 @@ internal static partial class Program
         public UUID EditAssetNew { get; } = UUID.Random();
         public UUID RemoveItem { get; } = UUID.Random();
         public UUID RemoveAsset { get; } = UUID.Random();
+        public UUID DepartItem { get; } = UUID.Random();
+        public UUID DepartAsset { get; } = UUID.Random();
     }
 
     /// <summary>The stop-and-restore pair: the first engine is stopped the way the
@@ -307,5 +319,117 @@ internal static partial class Program
         Line(sb, "section removed-item");
         Line(sb, "row-before-remove\ttrue");
         Line(sb, "row-after-remove\tfalse");
+    }
+
+    /// <summary>The departing group and the retained copy: an item left where it is in a
+    /// group that is going, the unload's own save arm writing a row that was not there,
+    /// and a second engine rezzing the same item and asset to go on from it. This is the
+    /// pair `removed-item` is the other half of - the row an item that left its prim
+    /// keeps because "a derez, take or crossing may bring the item back with the same id"
+    /// (PhloxExecutionScheduler.cs 1275-1277 at Pin10 `7dbaf74dd6`) - and the reason the
+    /// keeping is worth recording at all is the second half: a retained row that no later
+    /// engine ever reads is a leak, not a save.</summary>
+    private static void DepartingGroupSavesTheRow(StringBuilder sb)
+    {
+        StateAtStopIds ids = new();
+
+        string saidAtSave;
+        string runStateAtSave;
+        string itemInPrimAtSave;
+        using (var h6 = new SchedulerHarness())
+        {
+            StateManager manager = (StateManager)h6.StateManagerOf();
+            Require(manager != null, "the state manager is not up on the departing engine");
+
+            h6.RezScript(StateAtStopScript, ids.DepartAsset, ids.DepartItem);
+            Require(
+                h6.PumpUntil(
+                    () => h6.RunStateOf(ids.DepartItem) == "Sleeping" && h6.Said.Contains("n=1"), Cap),
+                "the departing script never reached the second sleep: " + h6.Diagnose(ids.DepartItem));
+            Require(
+                h6.Said.Count == 2 && h6.Said[0] == "start" && h6.Said[1] == "n=1",
+                "the departing capture said [" + string.Join(",", h6.Said) + "], not [start, n=1]");
+            saidAtSave = string.Join(",", h6.Said);
+
+            // No row stands before the unload. These ids are this run's own and no
+            // section wrote them, so the row the save arm writes is a fresh one and not
+            // stale bytes the test left standing - the distinction the departing-group
+            // comparison needs and a preloaded row cannot make.
+            Require(
+                !manager.HasSavedState(ids.DepartItem, ids.DepartAsset),
+                "a row stood before the departing group's unload");
+
+            runStateAtSave = h6.RunStateOf(ids.DepartItem);
+            Require(
+                runStateAtSave == "Sleeping",
+                "the save was taken at " + runStateAtSave
+                    + ", not in the script's second sleep, so the row is saved elsewhere");
+
+            // The item is left in its prim's inventory, which is the conjunct
+            // `ItemLeftItsPrim`'s last line reads (1294-1301) and the pin's own words for
+            // a derez: "A derez or crossing leaves the item where it is, in a group that
+            // is being deleted." The flag the group carries cannot be set from here -
+            // `EntityBase.IsDeleted` is `protected internal` (EntityBase.cs 90) and the
+            // oracle reaches the engine's internals by name alone - so the recording
+            // witnesses the conjunct that answers rather than the flag, and says so.
+            itemInPrimAtSave = h6.Prim.Inventory.GetInventoryItem(ids.DepartItem) != null
+                ? "true"
+                : "false";
+            Require(
+                itemInPrimAtSave == "true",
+                "the departing item was not left in its prim's inventory, so the run "
+                    + "witnesses the delete arm and not the save arm");
+
+            // The unload in the order the core raises it, and the one thing `removed-item`
+            // does differently: the item is NOT taken out of the inventory first, so
+            // `ItemLeftItsPrim` answers false and `DoUnload` saves the row at 1277 rather
+            // than deleting it at 1276. The engine's own removal is reached by reflection
+            // the way the harness's `ResaveScript` reaches it (SchedulerHarness.cs 337-339).
+            MethodInfo remove = h6.Engine.GetType()
+                .GetMethod("OnRemoveScript", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Require(remove != null, "the engine has no OnRemoveScript");
+            remove.Invoke(h6.Engine, new object[] { h6.Prim.LocalId, ids.DepartItem });
+
+            Require(
+                h6.PumpUntil(() => manager.HasSavedState(ids.DepartItem, ids.DepartAsset), Cap),
+                "the departing group's unload left no saved row");
+
+            // The region stop is what commits the row, and the pump above cannot show it:
+            // `QueueUnloadSave` captures at the unload and queues the write
+            // (StateManager.cs 410-447), `HasSavedState` answers true for a save not yet
+            // written (471-489), and only `StopExcept`'s `while (!DrainWrites()) { }`
+            // (250-263) puts it in the database the next engine reads. The final save takes
+            // only dirty scripts and this one left the dirty set at the unload, so the stop
+            // writes no row of its own.
+            h6.StopRegionAsTheSimulatorDoes();
+            Require(
+                manager.HasSavedState(ids.DepartItem, ids.DepartAsset),
+                "the departing group's row did not survive the region stop");
+        }
+
+        // The retained copy: the same item and asset rezzed by another engine, which is
+        // what "may bring the item back with the same id" means. The conjunctive pump is
+        // the one the restored run above takes, for the reason its comment names.
+        using var h7 = new SchedulerHarness();
+        h7.RezScript(StateAtStopScript, ids.DepartAsset, ids.DepartItem);
+        Require(
+            h7.PumpUntil(
+                () => h7.Said.Contains("done") && h7.RunStateOf(ids.DepartItem) == "Waiting", Cap),
+            "the retained copy never finished: " + h7.Diagnose(ids.DepartItem));
+        Require(
+            !h7.Said.Contains("start"),
+            "the retained copy re-ran state_entry, so the departing group's row did not restore");
+
+        Line(sb, "section departing-group-save");
+        Line(sb, "item-in-its-prim-at-unload\t" + itemInPrimAtSave);
+        Line(sb, "row-before-unload\tfalse");
+        Line(sb, "runstate-at-save\t" + runStateAtSave);
+        Line(sb, "said-at-save\t" + saidAtSave);
+        Line(sb, "row-after-unload\ttrue");
+        Line(sb, "row-survives-region-stop\ttrue");
+        Line(sb, "section retained-copy-restores");
+        Line(sb, "said\t" + string.Join(",", h7.Said));
+        Line(sb, "start-reran\tfalse");
+        Line(sb, "runstate-after\t" + h7.RunStateOf(ids.DepartItem));
     }
 }

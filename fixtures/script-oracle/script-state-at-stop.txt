@@ -19,3 +19,14 @@ runstate-after	Waiting
 section removed-item
 row-before-remove	true
 row-after-remove	false
+section departing-group-save
+item-in-its-prim-at-unload	true
+row-before-unload	false
+runstate-at-save	Sleeping
+said-at-save	start,n=1
+row-after-unload	true
+row-survives-region-stop	true
+section retained-copy-restores
+said	n=2,done
+start-reran	false
+runstate-after	Waiting

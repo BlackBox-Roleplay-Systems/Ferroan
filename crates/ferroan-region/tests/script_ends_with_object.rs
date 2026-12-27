@@ -24,8 +24,11 @@
 //! `DeRezDelete` and `DeRezTake` inbound messages raise.
 //!
 //! The fourth run drives the same delete over a linkset holding more script
-//! rows than the store's pending bound, with one speaker in the root's first
-//! row and one in the child's last, and asks whether both end.
+//! rows than `MAX_PENDING_SCRIPT_ENDS`, with one speaker in the root's first
+//! row and one in the child's last, and asks whether both end. The thread here
+//! takes commands, so the batch is not refused; what the run reaches is the
+//! drain's other route past the figure, one `retire_marked` sweep carrying
+//! every row's end in a single command instead of an itemised post.
 //!
 //! The verdicts, and what a wrong implementation does instead:
 //!
@@ -44,10 +47,24 @@
 //!   sessions never drop and the run fails on the bound; the window behind
 //!   that bound would carry the object's line still, which is the say witness
 //!   the bound stands in for.
-//! - the crowd run: both of its speakers end. A record side that truncated a
-//!   departure's batch at the pending bound ends the early one and leaves the
-//!   late one — the row past the bound — held by the thread and still saying
-//!   its line, which is the fault the bound's own size used to cause.
+//! - the crowd run: both of its speakers end. A record side that capped a
+//!   departure's batch ends the early rows and leaves the late one — the row
+//!   past the figure — held by the thread and still saying its line, which is
+//!   the fault a cap at record time caused.
+//!
+//! What this leg has no recording of, and where the retained copy's is. A take
+//! copy raises no unload on either side — the guard above is why — so neither of
+//! the pin's two `DoUnload` arms is reached and there is no row for the pin to
+//! write or delete over this leg. The recording that does exist for the retained
+//! copy is `departing-group-save` and `retained-copy-restores` in
+//! `fixtures/script-oracle/script-state-at-stop.txt`, and they are the *save*
+//! arm's: an item left in a departing group, its row written at the unload, and
+//! the same item rezzed again restoring instead of restarting. Those two sections
+//! are compared in `crates/ferroan-scene/src/frame/tests/script_end_store_arms.rs`,
+//! which reads them against Ferroan's `item_left_its_prim` and the entry the drain
+//! leaves; the write itself is P4.22's (Q274 puts no script state in object XML
+//! leaving the region), so no run here can yet witness a Ferroan retained copy
+//! restoring, and this leg's own comparison stays against the pin's guard.
 //!
 //! Nothing here calls the inner function. The departure rides the frame's
 //! inbound queue and the end rides the store's queue into the frame's own
