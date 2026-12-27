@@ -46,7 +46,9 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
 async fn capture(owner: &mut Session, other: &mut Session) -> Result<(), String> {
     stand(owner).await?;
     stand(other).await?;
-    let mut known = collect_known(owner, other).await?;
+    // One bounded implementation for every rez scenario: the set is built
+    // from what the region sends, so each copy used to accumulate without end.
+    let mut known = super::edit_transform::collect_known(owner, other).await?;
     let ground = world::ray_box(owner.agent(), SCALE, GROUND_START, GROUND_END, Uuid::nil());
     owner
         .send(&ground, true)
@@ -88,34 +90,6 @@ async fn stand(session: &mut Session) -> Result<(), String> {
         .send(&update, true)
         .await
         .map_err(|error| error.to_string())
-}
-
-async fn collect_known(owner: &mut Session, other: &mut Session) -> Result<BTreeSet<Uuid>, String> {
-    let mut known = BTreeSet::new();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut quiet = Instant::now();
-    while Instant::now() < deadline {
-        drive(owner, other).await?;
-        let added = note_prims(owner, &mut known) + note_prims(other, &mut known);
-        if added > 0 {
-            quiet = Instant::now();
-        } else if quiet.elapsed() >= Duration::from_secs(2) {
-            break;
-        }
-    }
-    Ok(known)
-}
-
-fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> usize {
-    let mut added = 0;
-    while let Some(packet) = session.poll_inbox() {
-        for object in world::objects_in(&packet) {
-            if object.pcode == world::PCODE_PRIM && known.insert(object.full_id) {
-                added += 1;
-            }
-        }
-    }
-    added
 }
 
 async fn wait_at(

@@ -1,0 +1,5 @@
+# `bot.known-prims`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `bot.known-prims` | 100,000 distinct prim UUIDs per circuit, for the eight-second drain a rez scenario spends telling the prims already on the wire from the one it is about to create | `tools/bot/src/scenario/edit_transform.rs` | hard | no | The test viewer keeps no such set; the bound is Ferroan's own, on a set built entirely from what the region sends. The count is the region's own prim cap ([`region.objects`](region.objects.md), 100,000 prims), so a set larger than that means the region sent this circuit more distinct prims than it is allowed to hold. An inbox bound caps one packet and not the accumulation across the drain, so the set is checked before each insert and the drain refuses with this id rather than keep growing. |

@@ -1301,9 +1301,14 @@ pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 /// One observing circuit's pose samples for the comparator's file (Q830): the
-/// sampler keeps the first N samples, reports the first refusal past the bound
-/// once, and counts every refusal for the file's trailer.
+/// sampler keeps the first N samples, reports every refusal past the bound and
+/// counts every one of them for the file's trailer, and warns once as the list
+/// climbs past 80 percent of it.
 pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
+/// Distinct prim UUIDs one `collect_known` drain may retain (Q830): the set is
+/// built from what the region sends, so an inbox bound on one packet does not
+/// cap it, and the drain refuses past this count rather than keep growing.
+pub const BOT_KNOWN_PRIMS: &str = "bot.known-prims";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";

@@ -112,6 +112,22 @@ pub(super) async fn stand(session: &mut Session) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Distinct prim UUIDs one drain may retain, per circuit.
+///
+/// The set is built entirely from what the region sends, so a bound on one
+/// packet's inbox does not cap it: eight seconds of full updates accumulate.
+/// The number is the region's own prim cap (`region.objects`, 100,000 prims),
+/// so a set past it means the region sent this circuit more distinct prims
+/// than it is allowed to hold, and the drain refuses rather than keeps
+/// growing.
+pub(super) const KNOWN_PRIMS: u64 = 100_000;
+
+/// Prim full ids already on the wire before `ObjectAdd`. The standard region
+/// store is not empty, so the new box is the id that appears afterwards.
+///
+/// One implementation for every rez scenario, because the bound below is the
+/// point: `rez-prim`, `rez-ray` and `physics-course` each used to keep their
+/// own unbounded copy of this loop.
 pub(super) async fn collect_known(
     owner: &mut Session,
     other: &mut Session,
@@ -121,7 +137,7 @@ pub(super) async fn collect_known(
     let mut quiet = Instant::now();
     while Instant::now() < deadline {
         drive(owner, other).await?;
-        let added = note_prims(owner, &mut known) + note_prims(other, &mut known);
+        let added = note_prims(owner, &mut known)? + note_prims(other, &mut known)?;
         if added > 0 {
             quiet = Instant::now();
         } else if quiet.elapsed() >= Duration::from_secs(2) {
@@ -131,16 +147,45 @@ pub(super) async fn collect_known(
     Ok(known)
 }
 
-fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> usize {
+fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> Result<usize, String> {
     let mut added = 0;
     while let Some(packet) = session.poll_inbox() {
-        for object in world::objects_in(&packet) {
-            if object.pcode == world::PCODE_PRIM && known.insert(object.full_id) {
-                added += 1;
-            }
-        }
+        added += note_objects(known, &world::objects_in(&packet))?;
     }
-    added
+    Ok(added)
+}
+
+/// Note every prim in `objects` the set does not already hold, refusing once it
+/// reaches [`KNOWN_PRIMS`].
+///
+/// Split out from the drain so the bound is provable without a circuit, and so
+/// every rez scenario shares it: `rez-prim`, `rez-ray` and `physics-course` each
+/// used to keep their own unbounded copy of this loop.
+fn note_objects(known: &mut BTreeSet<Uuid>, objects: &[SeenObject]) -> Result<usize, String> {
+    let mut added = 0;
+    for object in objects {
+        if object.pcode != world::PCODE_PRIM || known.contains(&object.full_id) {
+            continue;
+        }
+        // Checked before the insert, so the set never holds more than the bound
+        // and the refusal leaves a readout under its own id.
+        let held = u64::try_from(known.len()).unwrap_or(u64::MAX);
+        if held >= KNOWN_PRIMS {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_KNOWN_PRIMS,
+                ferroan_diag::Kind::Hard,
+                KNOWN_PRIMS,
+                held + 1,
+                "bot",
+            );
+            return Err(format!(
+                "the region sent more than {KNOWN_PRIMS} distinct prims on one circuit"
+            ));
+        }
+        known.insert(object.full_id);
+        added += 1;
+    }
+    Ok(added)
 }
 
 pub(super) async fn wait_box(
@@ -290,4 +335,104 @@ fn near4(left: [f32; 4], right: [f32; 4], epsilon: f32) -> bool {
     left.iter()
         .zip(right)
         .all(|(a, b)| (a - b).abs() <= epsilon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bound counts distinct prims, so the test fills the set to just under
+    /// it and hands over prims the region has not sent before.
+    fn held(count: u64) -> BTreeSet<Uuid> {
+        (0..count)
+            .map(|index| Uuid::from_u128(u128::from(index)))
+            .collect()
+    }
+
+    fn fresh(index: u64) -> SeenObject {
+        SeenObject {
+            local_id: 0,
+            full_id: Uuid::from_u128(u128::from(KNOWN_PRIMS) + u128::from(index)),
+            position: [0.0; 3],
+            scale: [0.0; 3],
+            pcode: world::PCODE_PRIM,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    fn refusals() -> u64 {
+        crate::scenario::limit_hits(ferroan_diag::BOT_KNOWN_PRIMS, "refuse")
+    }
+
+    fn bound() -> usize {
+        usize::try_from(KNOWN_PRIMS).expect("the bound fits a usize")
+    }
+
+    /// The drain retains every distinct prim a circuit sends for eight seconds,
+    /// and an inbox bound on one packet does not cap that. The bound is a count of
+    /// prims and not of packets, so filling a circuit to it is not a refusal and a
+    /// repeat is not counted twice, while one distinct prim past it is - and that
+    /// leaves a readout under its own id and never grows the set.
+    ///
+    /// One test and not two, for the reason the pose sampler's own test gives: the
+    /// counter is process-global and libtest runs a crate's tests on several
+    /// threads, so two tests reading deltas of the same id would each measure the
+    /// other's refusals inside their own bracket.
+    #[test]
+    fn the_known_prim_drain_counts_prims_and_refuses_past_its_bound() {
+        let mut known = held(KNOWN_PRIMS - 2);
+        let before = refusals();
+
+        // Two distinct prims among four packets fill the set to the bound.
+        let batch = [fresh(0), fresh(0), fresh(1), fresh(1)];
+        assert_eq!(
+            note_objects(&mut known, &batch).expect("two distinct prims fill it"),
+            2
+        );
+        assert_eq!(known.len(), bound());
+        assert_eq!(
+            note_objects(&mut known, &[fresh(1)]).expect("already held"),
+            0,
+            "a prim the drain already knows is not added again"
+        );
+        assert_eq!(
+            refusals(),
+            before,
+            "filling a circuit to its bound is not a refusal"
+        );
+
+        // The next distinct prim is one past the bound, and the refusal it draws
+        // names that bound and is counted once.
+        let error =
+            note_objects(&mut known, &[fresh(2)]).expect_err("one distinct prim past the bound");
+        assert!(
+            error.contains(&KNOWN_PRIMS.to_string()),
+            "the refusal names the bound it hit: {error}"
+        );
+        assert_eq!(
+            known.len(),
+            bound(),
+            "the set never holds more than the bound"
+        );
+        assert_eq!(
+            refusals() - before,
+            1,
+            "one readout under {} for one refusal",
+            ferroan_diag::BOT_KNOWN_PRIMS
+        );
+    }
+
+    /// A non-prim object on the wire is not a prim the drain has to remember, so
+    /// it neither counts against the bound nor enters the set.
+    #[test]
+    fn the_known_prim_drain_ignores_what_is_not_a_prim() {
+        let mut known = BTreeSet::new();
+        let mut avatar = fresh(0);
+        avatar.pcode = world::PCODE_AVATAR;
+        assert_eq!(
+            note_objects(&mut known, &[avatar]).expect("no prim on the wire"),
+            0
+        );
+        assert!(known.is_empty());
+    }
 }

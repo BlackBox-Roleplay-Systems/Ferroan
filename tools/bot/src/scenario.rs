@@ -2890,6 +2890,22 @@ fn near_vec(left: [f32; 3], right: [f32; 3], epsilon: f32) -> bool {
         && (left[2] - right[2]).abs() <= epsilon
 }
 
+/// How many times `ferroan_diag` has recorded one bound's `action` since the
+/// process started, or zero when nothing has recorded it.
+///
+/// The registry is global and every bound in the workspace reports through it, so
+/// a test that refuses a bound reads its row before and after and asserts a delta
+/// rather than an absolute.
+#[cfg(test)]
+fn limit_hits(limit: &str, action: &str) -> u64 {
+    let row = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&row))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

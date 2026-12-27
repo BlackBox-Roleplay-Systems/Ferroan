@@ -173,9 +173,11 @@ pub(super) struct PoseSamples {
     /// When the sampler was armed. Every `at_ms` counts from here.
     armed: Instant,
     entries: Vec<PoseSample>,
-    /// Samples refused after the bound was reached. Counted and reported once
-    /// through `ferroan_diag`, and written into the file's trailer: the bound
-    /// is soft, so a run that reaches it still writes what arrived.
+    /// Samples refused after the bound was reached. Every refusal is counted
+    /// through `ferroan_diag` and written into the file's trailer, so the
+    /// counter and the file cannot disagree: the bound is soft, so a run that
+    /// reaches it still writes what arrived, and the number it lost is the
+    /// number the readout has to carry.
     dropped: u64,
 }
 
@@ -195,15 +197,20 @@ impl PoseSamples {
     fn take(&mut self, position: Vec3, plane: [u8; 16]) {
         if self.entries.len() >= POSE_SAMPLE_LIMIT as usize {
             self.dropped = self.dropped.saturating_add(1);
-            if self.dropped == 1 {
-                ferroan_diag::drop_bound(
-                    ferroan_diag::BOT_POSE_SAMPLES,
-                    ferroan_diag::Kind::Soft,
-                    POSE_SAMPLE_LIMIT,
-                    POSE_SAMPLE_LIMIT + 1,
-                    "bot",
-                );
-            }
+            // Every refusal is reported, not only the first one. The file's
+            // trailer carries the whole count, so a counter that saw only the
+            // first would under-report the bound by exactly the number of
+            // samples the run lost - two drops in the file, one in the
+            // readout. The helper applies its own suppression to the log line
+            // and counts every call, so reporting each one costs a counter
+            // increment and not a line per refused sample.
+            ferroan_diag::drop_bound(
+                ferroan_diag::BOT_POSE_SAMPLES,
+                ferroan_diag::Kind::Soft,
+                POSE_SAMPLE_LIMIT,
+                POSE_SAMPLE_LIMIT + self.dropped,
+                "bot",
+            );
             return;
         }
         self.entries.push(PoseSample {
@@ -211,6 +218,15 @@ impl PoseSamples {
             position,
             plane,
         });
+        // A soft limit's 80 percent line is its own readout: a run approaching
+        // the bound says so before it starts refusing, and `observe` warns once
+        // per climb and not once per sample.
+        ferroan_diag::observe(
+            ferroan_diag::BOT_POSE_SAMPLES,
+            POSE_SAMPLE_LIMIT,
+            self.entries.len() as u64,
+            "bot",
+        );
     }
 }
 
@@ -827,29 +843,69 @@ mod tests {
         );
     }
 
-    /// Q830: the sampler stops at its bound and counts what it refused. A list
-    /// that grew without limit would be a leak in a test tool, and one that
-    /// grew silently would hide the fact from the file the comparator reads.
+    /// Q830: the sampler stops at its bound, and every refusal it makes is a
+    /// count the readout carries. A list that grew without limit would be a leak
+    /// in a test tool, and one that grew silently would hide the fact from the
+    /// file the comparator reads; a helper called only on the first refusal would
+    /// leave the counter behind the number of samples the run lost.
+    ///
+    /// One test and not two, and a cumulative count and not a per-phase one. The
+    /// counter is process-global and libtest runs a crate's tests on several
+    /// threads, so two tests reading deltas of the same id would each measure the
+    /// other's refusals inside their own bracket - which is not a flaky test so
+    /// much as a test that measures the wrong thing half the time. Phasing the
+    /// claims over one sampler keeps both and makes the measurement single-writer.
     #[test]
-    fn the_pose_sampler_stops_at_its_bound_and_counts_what_it_refused() {
-        let mut samples = PoseSamples::new();
+    fn the_pose_sampler_counts_every_refusal_and_the_readout_agrees() {
+        let before = drop_counter();
+
+        // One sample offered past the bound: the bound keeps its samples in order,
+        // refuses the one that arrived late, and the readout saw that one.
+        let mut one = PoseSamples::new();
         for index in 0..=POSE_SAMPLE_LIMIT {
-            samples.take(Vec3::ZERO, [(index % 251) as u8; 16]);
+            one.take(Vec3::ZERO, [(index % 251) as u8; 16]);
         }
         assert_eq!(
-            samples.entries.len(),
+            one.entries.len(),
             POSE_SAMPLE_LIMIT as usize,
             "the bound kept more samples than it allows"
         );
         assert_eq!(
-            samples.dropped, 1,
+            one.dropped, 1,
             "exactly one sample was offered past the bound"
         );
-        assert_eq!(samples.entries[0].plane[0], 0);
+        assert_eq!(one.entries[0].plane[0], 0);
         assert_eq!(
-            samples.entries[POSE_SAMPLE_LIMIT as usize - 1].plane[0],
+            one.entries[POSE_SAMPLE_LIMIT as usize - 1].plane[0],
             ((POSE_SAMPLE_LIMIT - 1) % 251) as u8,
             "the samples kept are the ones offered, in order, and not a later set"
         );
+        assert_eq!(
+            drop_counter() - before,
+            1,
+            "the diagnostics counter saw the one refusal the file reports"
+        );
+
+        // Two refused on a second sampler: the counter is now at three, so a
+        // helper that saw only the first refusal would leave it at one behind the
+        // two the file's trailer reports.
+        let mut two = PoseSamples::new();
+        for index in 0..POSE_SAMPLE_LIMIT + 2 {
+            two.take(Vec3::ZERO, [(index % 251) as u8; 16]);
+        }
+        assert_eq!(two.entries.len(), POSE_SAMPLE_LIMIT as usize);
+        assert_eq!(two.dropped, 2, "two samples were refused");
+        assert_eq!(
+            drop_counter() - before,
+            3,
+            "the diagnostics counter counted both refusals, so it agrees with \
+             the trailer the sample file writes"
+        );
+    }
+
+    /// The pose-sample bound's drop counter, read through the shared helper so a
+    /// delta and not an absolute is what gets asserted.
+    fn drop_counter() -> u64 {
+        crate::scenario::limit_hits(ferroan_diag::BOT_POSE_SAMPLES, "drop")
     }
 }
