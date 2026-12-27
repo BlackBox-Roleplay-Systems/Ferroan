@@ -5,12 +5,14 @@
 
 //! Q842b1: the `Full` arm of the delivery post's send loop, witnessed from
 //! the worker's own path. `docs/limits/physics.collision-deliveries.md`
-//! promises two things of a region that fills the post: it drops the newest
-//! delivery — the one the frame would have read last — and it reports the
-//! count there once per heartbeat. This is the test that makes both promises
-//! fail loudly when they break: a `drop_bound` call, a `Full(_)` arm or a
-//! `dropped` counter taken out reddens the report claim, and a post that
-//! held more than its bound reddens the drop claim.
+//! promises three things of a region that fills the post: it drops the newest
+//! delivery — the one the frame would have read last — it keeps the oldest ones
+//! it already holds, and it reports the count there once per heartbeat. This is
+//! the test that makes all three fail loudly when they break: a `drop_bound`
+//! call, a `Full(_)` arm or a `dropped` counter taken out reddens the report
+//! claim, a post that held more than its bound reddens the drop claim, and a
+//! policy that made room by evicting the oldest reddens the identity claim at
+//! the foot of the test, which a count alone cannot.
 //!
 //! The witness lives in its own test binary on purpose. The counter it reads
 //! is one process-global cell that nothing releases, and the lib binary's
@@ -131,5 +133,30 @@ fn the_region_that_fills_the_post_drops_the_newest_and_reports_it() {
         deliveries.len(),
         held,
         "the drain disagrees with its own count"
+    );
+    // Which deliveries survived, and not only how many. The bound's rule is that
+    // the newest is refused, so the front of the drained post is the oldest
+    // delivery the region ever posted — the first accumulating beat's, in the
+    // order the dispatch sorted it — and a policy that kept the newest instead
+    // would front the post with a later beat's mid-run prim. The count above
+    // cannot tell those two apart; this reads which end is there.
+    let firsts: Vec<u32> = deliveries
+        .iter()
+        .take(PARTS)
+        .map(|send| send.prim)
+        .collect();
+    let want: Vec<u32> = (0..PARTS)
+        .map(|index| u32::try_from(index + 1).expect("a local id fits"))
+        .collect();
+    assert!(
+        firsts == want,
+        "the post did not front with the oldest beat's deliveries in the order \
+         the dispatch sorted them: the first eight were {:?}, not {:?}",
+        &firsts[..8.min(firsts.len())],
+        &want[..8]
+    );
+    assert_eq!(
+        deliveries[PARTS].prim, 1,
+        "the second beat's deliveries are not behind the first's"
     );
 }
