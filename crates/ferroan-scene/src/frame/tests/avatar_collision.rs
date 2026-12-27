@@ -88,7 +88,7 @@ fn rig() -> (Physics, Scene, Uuid, Heightmap) {
 
 /// The pair the pin keeps on the presence and no wire carries:
 /// `ScenePresence.m_lastColliders` and `m_lastLandCollide` (`ScenePresence.cs`
-/// 345–346 at Pin10), which `RaiseCollisionScriptEvents` (7220–7365) rebuilds
+/// 345–346 at Pin10), which `RaiseCollisionScriptEvents` (7220–7368) rebuilds
 /// from the delivery and clears when the delivery names nothing.
 fn state(scene: &Scene, agent: Uuid) -> (Vec<u32>, bool) {
     let avatar = scene.presences.get(&agent).expect("the presence");

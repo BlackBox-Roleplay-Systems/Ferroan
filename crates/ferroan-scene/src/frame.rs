@@ -15779,7 +15779,7 @@ impl Scene {
             .set_part_sound_state(delivery.prim, final_state);
     }
 
-    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5796 at
+    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5797 at
     /// Pin10 `7dbaf74dd6`): the avatar's collision door. It receives the collision
     /// set the physics worker dispatched for this avatar, updates the avatar's
     /// collision state, and raises collision script events for the avatar's
@@ -15792,7 +15792,7 @@ impl Scene {
     ///
     /// The collision plane is already applied by `character::apply` from the
     /// `CharacterAnswer.planes` field; this method will handle the script events and
-    /// damage. The pin's empty `catch` at 7365 is not copied — when the script
+    /// damage. The pin's empty `catch` at 7367 is not copied — when the script
     /// events are wired, a fault that can happen will go to the diagnostics helper,
     /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
     ///
@@ -15824,7 +15824,7 @@ impl Scene {
         // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
         // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
         // already computed the plane and applied it via character::apply, so this
-        // method does not recompute it. The pin's damage block (5747-5793) is
+        // method does not recompute it. The pin's damage block (5747-5796) is
         // not built yet; that is a later row.
 
         if delivery.colliders.is_empty() {
@@ -15842,7 +15842,7 @@ impl Scene {
             return;
         }
 
-        // 7253-7364 at Pin10: the non-empty path. The pin computes which colliders
+        // 7254-7365 at Pin10: the non-empty path. The pin computes which colliders
         // started, ended, or continued, then raises collision events for each group.
         // This method tracks the state for now; the script event wiring is a later
         // part of this row.

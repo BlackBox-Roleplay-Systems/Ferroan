@@ -2,11 +2,11 @@
 
 ## Location
 
-`ScenePresence.cs` 7365 at Pin10 `7dbaf74dd6` (Pin9 `41f18f983b` has the same).
+`ScenePresence.cs` 7367 at Pin10 `7dbaf74dd6` (Pin9 `41f18f983b` has the same).
 
 ## The bug
 
-The `RaiseCollisionScriptEvents` method wraps its entire body in a `try` block with an empty `catch`:
+The `RaiseCollisionScriptEvents` method wraps the collision-event logic in a `try` block with an empty `catch`; the parcel gate at 7222-7224 returns ahead of the try:
 
 ```csharp
 private void RaiseCollisionScriptEvents(Dictionary<uint, ContactPoint> coldata)
