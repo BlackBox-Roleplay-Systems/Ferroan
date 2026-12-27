@@ -140,10 +140,14 @@ internal static partial class Program
         // bit case is named `w-31-friction` after the bit it was written for,
         // but mask 4 is `SlConst.cs` 64's RESTITUTION and not FRICTION, which
         // is 2, so the case moves restitution from 0.625 to 0.125 and leaves
-        // friction at 0.25 standing. The name is the recording's and the case
-        // file's and the fixture's stem, so renaming it would mean regenerating
-        // the set against a fresh run of all 158; the fact is carried here and
-        // in docs/found/Q504.md instead.
+        // friction standing at the 0.375 `w-31-all` stored; the 0.25 it passes
+        // for friction, and its 9.0 for density and 0.5 for gravity, are all
+        // dropped by the mask, and the read of the case answers the four
+        // `llGetPhysicsMaterial` gives rather than the rule's own, which is
+        // empty. The name is the recording's and the case file's and the
+        // fixture's stem, so renaming it would mean regenerating every set
+        // against a fresh run of the pin; the fact is carried here and in
+        // docs/found/Q504.md instead.
         ("w-31-all", "WM(15, 1.25, 0.375, 0.625, 1.5)"),
         ("w-31-friction", "WM(4, 9.0, 0.25, 0.125, 0.5)"),
         // The two sit bits and the sit flags, whose stored two bits the read
