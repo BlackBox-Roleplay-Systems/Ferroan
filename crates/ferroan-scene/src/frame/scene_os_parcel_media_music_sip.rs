@@ -153,13 +153,15 @@ impl ParcelUrlField {
 }
 
 /// .NET's `Char.IsWhiteSpace`, which `String.IsNullOrWhiteSpace` (2024, 2049)
-/// tests every code unit of. **Measured, not derived**: the pin's
-/// `Directory.Build.props` targets `net10.0`, this host holds the 10.0.15
-/// runtime and only that one, and over every code unit from U+0000 to U+3000 it
-/// answers true for the twenty-five Unicode `White_Space` code units and for
-/// nothing else — U+001C to U+001F are **not** among them and U+0085 is, so a
-/// text of those four control characters reaches the `else` arm and the
-/// absolute-`Uri` constructor, not the blank arm.
+/// tests every code unit of. **Measured, not derived**: over every code unit from
+/// U+0000 to U+3000 the 10.0.15 runtime answers true for the twenty-five Unicode
+/// `White_Space` code units and for nothing else — U+001C to U+001F are **not**
+/// among them and U+0085 is, so a text of those four control characters reaches
+/// the `else` arm and the absolute-`Uri` constructor, not the blank arm. 10.0.15
+/// is what the pin runs on and not an assumption: the pin's
+/// `Directory.Build.props` targets `net10.0`, nothing in its tree sets
+/// `RollForward` or `RuntimeFrameworkVersion`, this host holds the 10.0.14
+/// runtime beside it, and a probe run against each prints the same twenty-five.
 ///
 /// That set is what Rust's `char::is_whitespace` reads, so the two agree at
 /// every code unit; the test below checks the agreement rather than assuming
@@ -398,11 +400,12 @@ mod tests {
     use super::*;
 
     /// The twenty-five code units `Char.IsWhiteSpace` answers true for over
-    /// U+0000 to U+3000, **measured on .NET 10.0.15 for Linux** — the runtime
-    /// the pin's `net10.0` target runs on this host, and the only one it holds —
-    /// and not derived from Unicode's `White_Space` property by hand. This is
-    /// the table [`net_is_whitespace`] has to agree with and not a copy of its
-    /// match, so the scan below reads a wrong answer as a wrong answer.
+    /// U+0000 to U+3000, **measured on .NET 10.0.15 for Linux** — the runtime the
+    /// pin's `net10.0` target resolves to on this host, 10.0.14 installed beside
+    /// it and both answering the same twenty-five — and not derived from
+    /// Unicode's `White_Space` property by hand. This is the table
+    /// [`net_is_whitespace`] has to agree with and not a copy of its match, so the
+    /// scan below reads a wrong answer as a wrong answer.
     const DOTNET_WHITE_SPACE: [char; 25] = [
         '\t', '\n', '\u{000b}', '\u{000c}', '\r', ' ', '\u{0085}', '\u{00a0}', '\u{1680}',
         '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
@@ -418,7 +421,7 @@ mod tests {
     /// `char::is_whitespace`, which the measurement says agrees and which a
     /// later Rust or a later runtime could move. Three rows beside the scan are
     /// called out because each is a way the table could be wrong and read right:
-    /// U+001C to U+001F, which an older .NET answered true and this one does not,
+    /// U+001C to U+001F, which neither runtime this host holds counts,
     /// so a text of them reaches the absolute-`Uri` constructor and not the blank
     /// arm; U+0085, which both count and which is therefore no divergence; and
     /// U+200B and U+FEFF, the two separators people mistake for whitespace and

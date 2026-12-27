@@ -2396,6 +2396,11 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
 /// both bands at the end — and the bound case's divergence on both sides.
 #[test]
 fn the_owner_section_replays_on_the_frame_channel() {
+    // This section drives the recording's own 262-byte refusal and so moves
+    // `parcel.script-url-bytes`'s counter, which the bound test reads across the
+    // crate's lock; without it here the two could run together and that test read
+    // this section's report as its own.
+    let _limits = crate::parcels::limits_lock();
     let recording = sip_recording();
     let section = recording.section("owner");
     let driven = sip_drive(section);
@@ -2521,6 +2526,9 @@ fn the_gate_sections_replay_on_the_frame_channel() {
 /// drive compared.
 #[test]
 fn the_owner_section_runs_through_the_rez_door() {
+    // The same counter and the same reason as the frame-channel drive above: the
+    // rezzed owner script runs the recording's 262-byte case and refuses it.
+    let _limits = crate::parcels::limits_lock();
     let recording = sip_recording();
     let section = recording.section("owner");
     let rezzed = sip_rez(section);
@@ -2654,7 +2662,8 @@ fn the_two_gate_sections_are_killed_through_the_rez_door() {
 /// The `parcel.script-url-bytes` bound at its own edge, which the recording's one
 /// 262-byte case cannot give: 255 bytes are stored and walked, 256 are refused with no
 /// write and no walk, and the pin's counter-witness is the recording's own line, which
-/// stores and sends all 262.
+/// stores and sends all 262, and the readout each end leaves in `ferroan-diag` is
+/// read back across the crate's lock.
 #[test]
 fn the_script_url_bound_refuses_at_256_bytes() {
     let recording = sip_recording();
@@ -2666,6 +2675,15 @@ fn the_script_url_bound_refuses_at_256_bytes() {
         262,
         "the pin's url is not the 262 bytes the recording carries"
     );
+
+    // The bound's readout is part of the bound. `docs/limits/` promises a limit hit
+    // always leaves one, and a report no test reads is a report a port can drop
+    // without anything moving, so the counter is read across the crate's lock and
+    // compared at both ends of the loop: inside the bound nothing reports, and past
+    // it the refusal reports the id exactly once.
+    let _limits = crate::parcels::limits_lock();
+    let hits = || crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse");
+    let before = hits();
 
     for (length, stored) in [(SIP_URL_BYTES, true), (SIP_URL_BYTES + 1, false)] {
         let (frame, sink) = sip_frame(section);
@@ -2704,6 +2722,11 @@ fn the_script_url_bound_refuses_at_256_bytes() {
                 "a {length}-byte url made {} sends, and the walk runs on a stored write",
                 sends.len()
             );
+            assert_eq!(
+                hits(),
+                before,
+                "a {length}-byte url is inside the bound and must not report"
+            );
         } else {
             assert_eq!(
                 sip_field_value(&got, "media-url"),
@@ -2715,6 +2738,11 @@ fn the_script_url_bound_refuses_at_256_bytes() {
                 "a {}-byte url made {} sends, and the bound's refusal walks nobody",
                 length,
                 sends.len()
+            );
+            assert_eq!(
+                hits() - before,
+                1,
+                "a {length}-byte url is past the bound and the refusal reports the id once"
             );
         }
     }
@@ -2733,19 +2761,22 @@ fn the_script_url_bound_refuses_at_256_bytes() {
 /// the same line. The first case here drives the media arm on `"   "`, which is the
 /// input that tells the two arms apart.
 ///
-/// The second is U+0085, the one control character .NET 10.0.15 — the runtime the
-/// pin's `net10.0` target runs on this host, and the only one it holds — answers
-/// whitespace for and Rust's `char::is_whitespace` agrees with. It is blank, so it
-/// empties the field and still walks.
+/// The second is U+0085, the only control character in the measured table past the
+/// ASCII five, which .NET answers whitespace for and Rust's `char::is_whitespace`
+/// agrees with. The runtime is 10.0.15, what the pin's `net10.0` target resolves to
+/// here; this host holds 10.0.14 beside it and a probe run against each prints the
+/// same twenty-five code units. U+0085 is blank, so it empties the field and still
+/// walks.
 ///
 /// The third is the measurement made behavioural, and it is the one that would
-/// catch a table read from an older .NET. U+001C is one of four control characters
-/// such a table counts and this runtime does not: on the pin a text of it is
-/// therefore **not** blank, it reaches `new Uri(url, UriKind.Absolute)` (2030 /
-/// 2055), the constructor throws `UriFormatException` on a text with no scheme —
-/// measured, not assumed, on the same runtime — and the `catch` at 2033 returns
-/// before the write at 2039 and the walk at 2040. A port that substituted a
-/// twenty-nine-code-unit table would empty the field here and send.
+/// catch a table that counted U+001C to U+001F, the four control characters a
+/// reader may expect to be whitespace and which neither runtime this host holds
+/// counts: on the pin a text of U+001C is therefore **not** blank, it reaches
+/// `new Uri(url, UriKind.Absolute)` (2030 / 2055), the constructor throws
+/// `UriFormatException` on a text with no scheme — measured, not assumed, on the
+/// same runtime — and the `catch` at 2033 returns before the write at 2039 and the
+/// walk at 2040. A port that substituted a twenty-nine-code-unit table would empty
+/// the field here and send.
 #[test]
 fn the_blank_arm_turns_on_the_measured_table_and_not_on_the_argument() {
     let recording = sip_recording();

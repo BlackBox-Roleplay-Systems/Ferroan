@@ -20,8 +20,9 @@
 // Q521's `UriKind.Absolute` arm (`absolute_uri_accepts`) walks the same files
 // through the same `ParseScheme` and `PrivateParseMinimal` helpers with the two
 // `RelativeOrAbsolute` fallbacks removed, and its answers were measured on
-// v10.0.15 for Linux — the runtime this host's SDK 10.0.114 carries — over the
-// twenty-two texts `LandObject.SetMusicUrl` and `SetMediaUrl` reach.
+// v10.0.15 for Linux, which is what a `net10.0` probe resolves to on this host
+// under its SDK 10.0.114, over the twenty-two texts `LandObject.SetMusicUrl` and
+// `SetMediaUrl` reach.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
