@@ -247,7 +247,10 @@ const FILE_NAME_PREFIX: &str = "inventory_";
 const FILE_NAME_SUFFIX: &str = ".tmp";
 /// The bound on one contents file's text. The figure is the Xfer engine's own
 /// per-file bound, [`crate::xfer::MAX_FILE_BYTES`], so a file this builder
-/// assembles is always one the engine would accept; the id it reports under is
+/// assembles is always one the engine would accept — the terminator 1667 appends
+/// after the assembly is covered by [`ITEM_BLOCK_TAIL`]'s slack and not charged on
+/// its own, the block's last three lines running to at most 39 bytes against the
+/// 64 the description's charge carries — and the id it reports under is
 /// [`ferroan_diag::TASK_INVENTORY_FILE_BYTES`], which holds its own entry. The pin
 /// bounds nothing here: 1582-1673 assembles the whole text and registers it, and
 /// the two fields that carry stored text — an item's name and its description,
