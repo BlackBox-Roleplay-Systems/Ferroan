@@ -345,14 +345,14 @@ pub struct FetchCaps {
     /// a frame that is not up, which is the same absence: there is no scene to
     /// look the agent up in.
     frame: std::sync::OnceLock<Arc<ferroan_scene::TerrainFrame>>,
-    /// `[Server]`'s `InventoryAccessModule` key, which the pin's two inventory
+    /// `[Modules]`'s `InventoryAccessModule` key, which the pin's two inventory
     /// modules compare to their own names to decide whether `AddRegion`
     /// (InventoryAccessModule.cs 107-117, HGInventoryAccessModule.cs 120-125)
     /// registers `IInventoryAccessModule` — the module
     /// `Scene.CapsUpdateItemAsset` (Scene.Inventory.cs 753-754) asks the scene
     /// for. `false` is the pin's null module: the save answers `UUID.Zero` and
-    /// writes nothing. `config.rs`'s `inventory_access` records the key, the two
-    /// names the pin ships and the shipped inis that carry them.
+    /// writes nothing. `config.rs`'s `inventory_access` reads the key from
+    /// `[Modules]` and not `[Server]`, recording the two names and the inis.
     inventory_access: bool,
 }
 
@@ -1490,7 +1490,7 @@ impl FetchCaps {
         // 745: `!TryGetScenePresence(avatarId, out avatar)` logs and answers
         // zero. The scene's presence list is the frame's presence map, read
         // through the queued lookup `TerrainFrame::presence`
-        // (`frame.rs` 10177, answered at 12683), so an upload that arrives
+        // (`frame.rs` 10238, answered at 12739), so an upload that arrives
         // after the avatar left is refused here rather than stored. A frame
         // that is not up has no scene to look in, and a read the frame cannot
         // answer is the same absence: the pin's lookup does not throw, it
@@ -1541,9 +1541,10 @@ impl FetchCaps {
         // `ItemAssetType` (145-155) reads the asset type alone, and the
         // recording's `an-inconsistent-item` case is exactly that — the pin
         // admits the offer and stores the replacement
-        // (`InventoryAccessModule.cs` 337, 412, `cases.json` 3581). No viewer
-        // sends one, since the pin's own inventory service restores an item's
-        // `InvType` and `AssetType` from what is already stored
+        // (`InventoryAccessModule.cs` 337, 412, and
+        // `fixtures/viewer-bakes/cases.json` 3579-3580, 3592 and 3613). No
+        // viewer sends one, since the pin's own inventory service restores an
+        // item's `InvType` and `AssetType` from what is already stored
         // (`XInventoryService.cs` 677-704).
         //
         // The two arms this part serves check behind `m_bypassPermissions`
@@ -4613,9 +4614,14 @@ mod tests {
         /// number 1 — YEngine — in bits 25 to 27, which a save naming a Lua
         /// target clears and one naming an engine replaces.
         ScriptEngine,
-        /// A script's asset type under another inventory type: the item the
-        /// script cap admits and `StoreScriptCompileTarget` (724-725) leaves
-        /// alone, the recording's `an-inconsistent-item` under the script's cap.
+        /// A script's asset type under the recording's own inventory type 6,
+        /// which no arm of the switch at 337 matches: the script cap admits it
+        /// on the asset type alone, `StoreScriptCompileTarget` (724-725) leaves
+        /// it alone because 6 is not a script's, and the store takes it with no
+        /// permission check and no alert. `an-inconsistent-item`
+        /// (`fixtures/viewer-bakes/cases.json` 3579-3580) carries that same 6
+        /// against a notecard's asset type, and both of its alert lists are
+        /// empty (3595-3598, 3628-3631).
         ScriptOfAnotherType,
         /// An item another agent owns, which the owner filter refuses as a
         /// missing one (`UpdateItemAsset.cs` 150).
@@ -4681,9 +4687,11 @@ mod tests {
                 "what it does",
                 SCRIPT_ENGINE_FLAGS,
             ),
+            // `inv_type` 6 is the recording's own value, neither a notecard's 7
+            // nor a script's 10, so the switch at 337 has no arm for it.
             SaveItem::ScriptOfAnotherType => (
                 10,
-                7,
+                6,
                 save_agent(),
                 SAVE_EDIT_MASK,
                 "the script",
@@ -5108,7 +5116,7 @@ mod tests {
     }
 
     /// Seat `agent` and open its viewer circuit, and hand back the feed the
-    /// module's alerts land on. `Scene::send` (`frame.rs` 17992) reaches the
+    /// module's alerts land on. `Scene::send` (`frame.rs` 18094) reaches the
     /// feed of the agent's own viewer, so an agent with no circuit open is the
     /// pin's send to a closed client, which reaches nobody. The attach's own
     /// full update is drained, so a test reads only what the save queued.
@@ -5155,7 +5163,7 @@ mod tests {
 
     /// The pose `post_login` stores. The frame's presence map keys on the
     /// agent and holds the pose, so a seated agent is one the map answers a
-    /// pose for (`frame.rs` 12575, read at 12683).
+    /// pose for (`frame.rs` 12629, read at 12739).
     fn save_presence() -> ferroan_scene::Presence {
         ferroan_scene::Presence {
             position: [128.0, 128.0, 25.0],
@@ -5821,11 +5829,13 @@ mod tests {
         }
     }
 
-    /// A script's asset type under another inventory type. The offer admits it,
-    /// because `ItemAssetType` (145-155) reads the asset type alone; the save's
-    /// switch falls through to the store with no permission check and no alert
-    /// (337); and `StoreScriptCompileTarget` (724-725) leaves the item alone,
-    /// because its `InvType` is not a script's. One write, the repointing.
+    /// A script's asset type under an inventory type no arm matches. The offer
+    /// admits it, because `ItemAssetType` (145-155) reads the asset type alone;
+    /// the save's switch falls through to the store with no permission check and
+    /// no alert (337); and `StoreScriptCompileTarget` (724-725) leaves the item
+    /// alone, because its `InvType` is not a script's. One write, the
+    /// repointing, and an empty feed: the recording's `an-inconsistent-item`
+    /// carries both of its alert lists empty as well.
     #[tokio::test]
     async fn a_compile_target_is_left_alone_on_an_item_that_is_not_a_script() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
@@ -5842,6 +5852,14 @@ mod tests {
         let writes = rig.mock.writes();
         assert_eq!(writes.len(), 1, "724-725 returned before 726");
         assert_eq!(form_field(&writes[0], "Flags"), "0");
+        // The fall-through the doc above claims, read off the feed rather than
+        // asserted in prose: at `inv_type` 7 the notecard arm would run, pass
+        // `can_edit_item` and send "Notecard updated", so this is the assertion
+        // that tells the two seeds apart.
+        assert!(
+            rig.alerts().await.is_empty(),
+            "337 has no arm for 6, so neither the check nor an alert runs"
+        );
     }
 
     /// The offer reads `target` for a script only (68) and the save keeps it for
@@ -6648,8 +6666,9 @@ mod tests {
     /// the save stores it. What it stores carries the item's **own** asset type,
     /// which is what 412 passes to `CreateAsset` — not the cap's. The recording's
     /// `an-inconsistent-item` case is this shape with the two type fields
-    /// disagreeing (`cases.json` 3581); no viewer sends one, since the pin's own
-    /// inventory service restores both from what is already stored
+    /// disagreeing (`fixtures/viewer-bakes/cases.json` 3579-3580, an inventory
+    /// type of 6 against a notecard's asset type); no viewer sends one, since
+    /// the pin's own inventory service restores both from what is already stored
     /// (`XInventoryService.cs` 677-704).
     #[tokio::test]
     async fn a_save_stores_an_item_whose_type_is_neither_caps_own() {
