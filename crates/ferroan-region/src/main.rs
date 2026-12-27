@@ -20144,13 +20144,22 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 teleport_flags: 1 << 7,
                 rights: Default::default(),
                 god: ferroan_scene::GodController::new(
-                    if is_god { ferroan_scene::god_mode::GOD_LEVEL } else { 0 },
+                    if is_god {
+                        ferroan_scene::god_mode::GOD_LEVEL
+                    } else {
+                        0
+                    },
                     false,
                     false,
                 ),
             };
             frame.attach(agent, link).unwrap().wait().await.unwrap();
-            frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+            frame
+                .arrive(agent, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
             // Set the live god flags for the mirror to read.
             frame.live_god_flags().set(agent, is_god, is_god);
         }
@@ -20301,10 +20310,19 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             look,
             teleport_flags: 1 << 7,
             rights: Default::default(),
-            god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+            god: ferroan_scene::GodController::new(
+                ferroan_scene::god_mode::GOD_LEVEL,
+                false,
+                false,
+            ),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
-        frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         frame.live_god_flags().set(agent, true, true);
 
         let before = limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop");
@@ -20685,10 +20703,19 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 look,
                 teleport_flags: 1 << 7,
                 rights: Default::default(),
-                god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+                god: ferroan_scene::GodController::new(
+                    ferroan_scene::god_mode::GOD_LEVEL,
+                    false,
+                    false,
+                ),
             };
             frame.attach(agent, link).unwrap().wait().await.unwrap();
-            frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+            frame
+                .arrive(agent, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
             frame.live_god_flags().set(agent, true, true);
 
             let answer = god_mark_post(frame, &services, agent, 1);
@@ -20772,10 +20799,19 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             look,
             teleport_flags: 1 << 7,
             rights: Default::default(),
-            god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+            god: ferroan_scene::GodController::new(
+                ferroan_scene::god_mode::GOD_LEVEL,
+                false,
+                false,
+            ),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
-        frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         frame.live_god_flags().set(agent, true, true);
 
         god_mark_post(Arc::clone(&frame), &services, agent, 1);
