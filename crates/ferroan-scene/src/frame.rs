@@ -39290,6 +39290,7 @@ mod tests {
     mod scene_admin;
     mod scene_grab_replay;
     mod script_accounting_replay;
+    mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;
