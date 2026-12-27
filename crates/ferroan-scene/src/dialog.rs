@@ -309,8 +309,11 @@ pub struct DialogRequest {
     /// `m_host.OwnerID` (1767).
     pub owner_id: Uuid,
     /// `ownerFirst` (1768): the owner presence's name split, or the account
-    /// service's first name — empty when Ferroan holds no account service, the
-    /// pin's null-service answer (1759-1761).
+    /// service's first name. Ferroan reads the presence here and answers the
+    /// empty the pin's null-account answer gives when no presence holds the
+    /// owner (1759-1761); Q368's owner-name reach serves `llTextBox` alone and
+    /// [D-Q368](../../../docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md)
+    /// registers why `llDialog`'s inline fallback is not run from this thread.
     pub owner_first: String,
     /// `ownerLast` (1769), as [`split_owner_name`] reads it.
     pub owner_last: String,
@@ -349,10 +352,13 @@ pub struct TextBoxRequest {
     /// `ownerFirstName` (13463): the pair `GetOwnerName` resolved.
     /// `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) answers an empty
     /// first name and the group's name as the last for a group-owned root, and
-    /// the account service's pair otherwise. Ferroan resolves the pair off the
-    /// owner's presence and sends nothing when it cannot resolve one at all
-    /// (`Scene::scene_text_box`), so a send this request describes carries a
-    /// name the region resolved rather than the two empties.
+    /// the account service's pair otherwise. Q368 runs that lookup off the
+    /// frame thread: `Scene::scene_text_box` posts the send as an
+    /// [`crate::owner_names::OwnerNameJob`] and
+    /// `Scene::deliver_text_box_owner_name` builds this request on the answer
+    /// and sends nothing when the answer carries no pair, so a request that
+    /// reaches the door always carries a name the region resolved and never the
+    /// two empties.
     pub owner_first: String,
     /// `ownerLastName` (13464), as above.
     pub owner_last: String,

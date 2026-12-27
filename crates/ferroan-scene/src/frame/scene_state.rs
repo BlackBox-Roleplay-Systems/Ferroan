@@ -987,6 +987,20 @@ pub(super) struct Scene {
     /// Keeps the account channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
+    /// The region's owner-identity reach (Q368), installed before the region's
+    /// scripts start: `Option<Arc<dyn OwnerNames>>`, `None` for a region with
+    /// neither a `[UserAccountService] UserAccountServerURI` nor a groups
+    /// client, which answers the pin's false branch at
+    /// `DialogModule.cs` 172 — no text box, and the 1 s at
+    /// `LSLSystemAPI.cs` 1787 still due.
+    pub(super) owner_names: Option<Arc<dyn crate::owner_names::OwnerNames>>,
+    /// The owner identities `llTextBox`'s sends are gated on, bound for the
+    /// region's owner-name worker (Q368), each job carrying the send it defers.
+    pub(super) owner_name_tx: tokio::sync::mpsc::Sender<crate::owner_names::OwnerNameJob>,
+    /// Keeps the owner-name channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _owner_name_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::owner_names::OwnerNameJob>>,
     /// The places Q484b's two requests hold for their outstanding account
     /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
     /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame

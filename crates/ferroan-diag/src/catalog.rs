@@ -894,6 +894,18 @@ pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// the zero key for `llName2Key` — and reports here.
 pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
 
+/// The owner identities one region's queue holds and the region's owner-name
+/// worker has not taken yet (Q368). The pin resolves `llTextBox`'s owner inside
+/// the send, blocking on the group record or the account connector, so it queues
+/// nothing; Ferroan's frame thread does no I/O (D39), so the deferred send leaves
+/// the frame and a job past the queue is answered the way a lookup miss is
+/// answered — no text box, and the script's one second still due, which is the
+/// pin's own silent false branch at `DialogModule.cs` 172 and `LSLSystemAPI.cs`
+/// 1787 — and reports here. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_OWNER_NAME_JOBS: &str = "region.owner-name-jobs";
+
 /// The places the frame holds for `llRequestUsername` and
 /// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
 /// queue of requests waiting for one (Q484b; Q485's `llRequestAgentData` and

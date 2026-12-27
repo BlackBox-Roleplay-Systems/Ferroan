@@ -26,20 +26,28 @@
 //! moduleless scene shouts nothing — the zero key's 1000 ms without a send,
 //! and the 1024/1025 cut pair whose sent message the recording carries as a
 //! byte count and a SHA-256 above its 64-byte literal limit: a handler that
-//! cut at 1023, or replaced a split character, hashes differently. The three
-//! URL sections carry the 100 ms on every path, including the missing module
-//! and the bad key, and the send's `groupOwned false`.
+//! cut at 1023, or replaced a split character, hashes differently. Their send
+//! no longer runs on the call's frame: Q368 moves the owner-name lookup the pin
+//! makes at 1786 off the frame thread (D39), so the call posts a job carrying
+//! the deferred send and is answered with the pin's 1 s, and the box lands on a
+//! later frame when the region answers. The recording's `tbox` lines carry no
+//! owner name pair, so the pair these tests answer with is the one
+//! `dialog-present` recorded for the same owner key. The three URL sections
+//! carry the 100 ms on every path, including the missing module and the bad key,
+//! and the send's `groupOwned false`.
 //!
 //! The scene's own values are read from each run and recorded beside it on a
 //! `scene` line, so the replay installs exactly what the pin's run had: the
 //! prim, its owner, the prim's name and its position. The seated avatars the
-//! pin's rigs seat are derived from the record too: the dialog's target is the
-//! key its own script names — the first quoted string the section's hash ties
-//! to its file — and the owner is seated with the name split the send
-//! sections' `dlg owner-first`/`dlg owner-last` lines carry, empty for the
-//! deferred `dialog-empty-list` section, whose branch this replay answers
-//! inline (docs/found/Q367.md, F1: Ferroan holds no account service, so the
-//! pin's deferral and its null-account answer read the same fields here).
+//! pin's rigs seat are derived from the record too, in the dialog family only:
+//! the dialog's target is the key its own script names — the first quoted string
+//! the section's hash ties to its file — and the owner is seated with the name
+//! split the send sections' `dlg owner-first`/`dlg owner-last` lines carry,
+//! empty for the deferred `dialog-empty-list` section, whose branch this replay
+//! answers inline. `llDialog` reads the owner's name off the presence itself
+//! (1749-1762) and only then falls back to the account service on the script
+//! thread, so the seat stands in for that fallback; the text-box family seats
+//! nobody, because Q368's lookup reads neither (docs/found/Q367.md, F1).
 //! The pin's `SendDialog` capture carries no avatar id — the recipient is the
 //! client the body reaches (1764-1773), not a field of the call — so the send
 //! sections also assert the request's avatar is that key: the one field the
@@ -48,8 +56,12 @@
 //! The rules the recording cannot carry are tested beside the replay, on the
 //! frame's own request channel: the calls without their arguments, the gone
 //! part's null-host answers, the child avatar the presence gate turns away,
-//! and doors whose bound refusal stops the script. The pin's module bounds
-//! nothing, so those last ones are Ferroan's own bound and not the pin's.
+//! doors whose bound refusal stops the script, and Q368's own four — the job's
+//! two keys and the deferred send's six fields, a lookup answered with no pair,
+//! the queue's depth and the `region.owner-name-jobs` readout it reports, and
+//! the bound refusal that now drops the box instead of stopping the script. The
+//! pin's module bounds nothing and its lookup never fails for want of a bound,
+//! so those last ones are Ferroan's own bounds and not the pin's.
 //!
 //! `dialog-*.lsl`, `textbox-*.lsl` and `loadurl-*.lsl` are the fifteen scripts
 //! the recording is of — `textbox-no-module` re-runs `textbox-bad-key` and
@@ -951,6 +963,92 @@ fn dlg_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     rx.recv_timeout(DLG_WAIT).expect("the frame did not answer")
 }
 
+/// The owner's name the recording carries, as the pair the region's owner-name
+/// worker would have resolved for the recording's one root.
+///
+/// The text-box sections carry no pair of their own: `SendTextBoxRequest`'s two
+/// name fields are not part of the six-argument `SendTextBoxToUser` the tool
+/// records (`IDialogModule.cs` 201-202 at Pin10), and the fixture does not
+/// witness the lookup at all — it witnesses the encoding once names are
+/// supplied, which is what the review's round recorded. `dialog-present` does
+/// carry the owner's pair, on its `dlg owner-first` and `dlg owner-last` lines,
+/// for the one `scene` line's owner — the key every section in the recording
+/// seats — so the pair comes off the record and not off this file.
+fn dlg_owner_pair(recording: &[DlgSection]) -> (String, String) {
+    let section = dlg_section(recording, "dialog-present");
+    let send = section
+        .dialog
+        .as_ref()
+        .expect("dialog-present: the section records no send");
+    let name = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .unwrap_or_else(|error| panic!("dialog-present: the owner's name is not text: {error}"))
+    };
+    (
+        name(send.owner_first.clone()),
+        name(send.owner_last.clone()),
+    )
+}
+
+/// Drain the frame's owner-name queue and answer every job with `answer`, the
+/// way the region's worker does with the job it took.
+///
+/// Q368's send leaves the frame as a job and lands on a later frame, so a replay
+/// that reads the door has to answer the queue first. The call was already
+/// answered with the pin's 1 s by the time a job is in the queue: the bridge
+/// answers one call at a time and has no shape for a call held open across an
+/// I/O wait (`ferroan_scripting::scene::SceneBridge`), so what this witnesses is
+/// the pair the answer carries and not the sleep's ordering.
+///
+/// The inbox is the caller's and stays alive for the run — dropping it would
+/// close the queue every later call in the test posts to — and the count is
+/// returned so a caller can say how many jobs the run posted.
+fn dlg_answer_owners(
+    frame: &TerrainFrame,
+    inbox: &mut OwnerNameInbox,
+    answer: Option<(String, String)>,
+    name: &str,
+) -> usize {
+    let mut answered = 0;
+    while let Ok(job) = inbox.try_recv() {
+        frame
+            .owner_name_resolved(job, answer.clone())
+            .expect("the frame is running");
+        answered += 1;
+    }
+    assert!(
+        answered > 0,
+        "{name}: the call posted no owner-name job for the region to answer"
+    );
+    wait_frames(frame, 3);
+    answered
+}
+
+/// The frame's owner-name queue, taken once. Every replay that reads a text box
+/// off the door takes it here, because the send no longer runs on the call's
+/// frame and the queue is the only place a job can wait.
+fn dlg_owner_inbox(frame: &TerrainFrame) -> OwnerNameInbox {
+    frame
+        .owner_name_inbox()
+        .expect("the frame's owner-name queue is handed out once")
+}
+
+/// How many times this process has refused the owner-name queue, read off
+/// `ferroan-diag`'s counter. The counter is process-global and another test in
+/// this binary can fire the same bound, so a caller compares a delta and not a
+/// value — the shape `attachment_save.rs`'s drop counter takes.
+fn dlg_owner_name_refusals() -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(
+                "ferroan_limit_hits_total{limit=\"region.owner-name-jobs\",action=\"refuse\"} ",
+            )
+            .and_then(|count| count.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
 /// The start's answer against the recording's `wake` and `run-state`: the
 /// sleep the recording's wake reads, the state its run state names, the says
 /// its `said` lines carry, and nothing else — the handler's sends are the
@@ -1546,14 +1644,20 @@ fn the_absent_avatar_is_neither_sent_nor_shouted() {
 
 /// The text box's send: the module's capture compared field for field — the
 /// avatar, the message, the channel, the prim's name and id and the part's
-/// owner — with the owner seated, because 1786 reaches the gated overload and
-/// the module sends nothing until `GetOwnerName` resolves a pair. The pin
-/// resolves it through the account service, which knows an owner the region
-/// holds no presence for; Ferroan resolves it off the presence, so the owner is
-/// seated here in the place of that lookup. The recording's `tbox` lines carry
-/// no name pair, so the pair is asserted against the look seated here and the
-/// bytes it encodes to are witnessed by
-/// `fixtures/dialog-bytes/dialog-bytes.txt`'s `ll-textbox-basic`.
+/// owner — with nobody seated. The capture records those six fields of what the
+/// module handed `LLClientView.SendTextBoxRequest` and no owner name pair
+/// (`tools/script-oracle/Sets/Dialog.cs` 217, 707-713), so the pair this test
+/// answers with is the one `dialog-present` recorded for the same owner key —
+/// the only place in the recording a resolved pair appears — and the bytes it
+/// encodes to are witnessed by `fixtures/dialog-bytes/dialog-bytes.txt`'s
+/// `ll-textbox-basic`.
+///
+/// The absent seat is Q368's fix and not an omission. The pin's `GetOwnerName`
+/// (`SceneObjectGroup.cs` 6973-6998 at Pin10) reads the group record for a
+/// group-owned root and the account service otherwise and never the presence,
+/// so an owner this region holds no viewer for still gets its box; the gate the
+/// frame used to run read that presence and dropped the box, which is the
+/// divergence the review's FIX names.
 #[test]
 fn the_text_box_send_section_matches_the_phlox_recording() {
     let recording = dlg_recording();
@@ -1561,10 +1665,24 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
     assert!(section.module, "textbox-send: the pin ran without a module");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-    dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
+    let mut inbox = dlg_owner_inbox(&frame);
     let (outcome, notes) = dlg_start(&frame, section);
     dlg_assert("textbox-send", &outcome, section);
     dlg_assert_alive("textbox-send", &notes);
+    assert!(
+        door.taken_boxes().is_empty(),
+        "textbox-send: the box went before the region answered the lookup"
+    );
+    let answered = dlg_answer_owners(
+        &frame,
+        &mut inbox,
+        Some(dlg_owner_pair(&recording)),
+        "textbox-send",
+    );
+    assert_eq!(
+        answered, 1,
+        "textbox-send: one call posted {answered} owner-name jobs, and the script calls once"
+    );
     let sent = door.taken_boxes();
     assert_eq!(
         sent.len(),
@@ -1577,25 +1695,29 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
         send,
         section.tbox.as_ref().expect("textbox-send: no record"),
     );
+    let pair = dlg_owner_pair(&recording);
     assert_eq!(
         (send.owner_first.as_str(), send.owner_last.as_str()),
-        ("testfirstname", "testlastname"),
-        "textbox-send: the send does not carry the pair the seated owner resolved"
+        (pair.0.as_str(), pair.1.as_str()),
+        "textbox-send: the send does not carry the pair the lookup resolved"
     );
 }
 
 /// The gate's false branch (1786 → `DialogModule.SendTextBoxToUser` 166-178,
 /// over `SceneObjectGroup.GetOwnerName` 6973-6998 at Pin10): the pin sends
 /// nothing when the owner's name does not resolve, and the 1 s at 1787 is still
-/// due. Ferroan resolves the pair off the owner's presence, so the section runs
-/// with nobody seated and the same branch is the one it takes — a text box the
-/// pin would not send is not sent, and the script parks exactly as long.
+/// due. Ferroan's miss is the region answering the job with `None` — an account
+/// the user service does not hold, which is what `UserManagementModule.cs`
+/// 1024-1037 records — and the same branch is the one it takes: no send, no
+/// shout, and the script parks exactly as long. What the branch is no longer
+/// decided by is the owner's presence.
 #[test]
-fn an_unresolved_owner_sends_no_text_box_and_still_sleeps() {
+fn a_lookup_miss_sends_no_text_box_and_still_sleeps() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "textbox-send");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
     let (outcome, notes) = dlg_start(&frame, section);
     dlg_assert("textbox-send", &outcome, section);
     dlg_assert_alive("textbox-send", &notes);
@@ -1603,13 +1725,195 @@ fn an_unresolved_owner_sends_no_text_box_and_still_sleeps() {
         section.wake, "1000",
         "textbox-send: the recording does not carry the send's sleep"
     );
+    dlg_answer_owners(&frame, &mut inbox, None, "textbox-send");
     assert!(
         door.taken_boxes().is_empty(),
-        "an owner the region holds no name for was sent a text box"
+        "a lookup the region answered with no pair was sent a text box"
     );
     assert!(
         section.says.is_empty(),
         "textbox-send: the false branch shouted, and the pin's sends nothing silently"
+    );
+}
+
+/// What leaves the frame on a text box, read before anything answers it: the
+/// job's two keys and the deferred send's six fields. The region reads the keys
+/// off the job — `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) takes the
+/// part's `OwnerID` and `GroupID` and runs the group record for a group-owned
+/// root — and the send carries the host's fields the part gave at 1786, so a
+/// part deleted or renamed while the lookup runs still sends what the recording
+/// says was sent, as the pin's already-queued packet does. The door has seen
+/// nothing at this point: the send is the answer's and not the call's.
+#[test]
+fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-send", &outcome, section);
+    dlg_assert_alive("textbox-send", &notes);
+    let job = inbox
+        .try_recv()
+        .expect("textbox-send: the call posted no owner-name job");
+    let want = section.tbox.as_ref().expect("textbox-send: no record");
+    assert_eq!(
+        job.owner, section.owner,
+        "the job does not carry the part's owner key"
+    );
+    assert_eq!(
+        job.group,
+        Uuid::nil(),
+        "the job carries a group key for a root the recording holds no group for"
+    );
+    assert_eq!(
+        job.send.avatar, want.avatar,
+        "the deferred send's avatar is not the key the call named"
+    );
+    assert_eq!(
+        job.send.channel, want.channel,
+        "the deferred send's channel is not the call's own"
+    );
+    assert_eq!(
+        job.send.object_id, want.object_id,
+        "the deferred send's object-id is not the part's"
+    );
+    assert_eq!(
+        job.send.owner_id, want.owner_id,
+        "the deferred send's owner-id is not the part's owner"
+    );
+    assert_eq!(
+        job.send.object_name.as_bytes(),
+        want.name.as_slice(),
+        "the deferred send's name is not the prim's"
+    );
+    want.message
+        .matches(job.send.message.as_bytes(), "textbox-send");
+}
+
+/// The queue's depth and its readout. `OWNER_NAME_JOBS` jobs in flight and the
+/// next call refused: the refusal is Ferroan's bound and not the pin's, whose
+/// module bounds nothing, and it reports through `ferroan_diag::refuse` with the
+/// id's own row under `docs/limits/region.owner-name-jobs.md` — the shape every
+/// other off-frame queue in this frame takes. The script still takes its 1 s on
+/// the refused call, because 1787's sleep follows whatever the send answered and
+/// a refused send is the pin's false branch. The jobs stay in the queue: nobody
+/// answers them here, so the depth is reached by posting and not by waiting.
+#[test]
+fn the_owner_name_queue_refuses_at_its_depth_and_reports_the_limit() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    let before = dlg_owner_name_refusals();
+    let call = || SceneCall {
+        func: SCENE_TEXT_BOX,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(section.prim),
+        item: None,
+        args: SceneArgs {
+            texts: vec![
+                b"00000000-0000-0000-0000-000036700001".to_vec(),
+                b"the message".to_vec(),
+            ],
+            ints: vec![5],
+            ..SceneArgs::default()
+        },
+    };
+    for _ in 0..OWNER_NAME_JOBS {
+        assert_eq!(
+            dlg_scene_call(&frame, call()),
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            },
+            "a call under the depth was not answered with the pin's 1 s"
+        );
+    }
+    assert_eq!(
+        dlg_owner_name_refusals(),
+        before,
+        "a call under the depth reported the bound"
+    );
+    assert_eq!(
+        dlg_scene_call(&frame, call()),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the call at the bound stopped the script's sleep"
+    );
+    assert_eq!(
+        dlg_owner_name_refusals(),
+        before + 1,
+        "the bound at the queue's depth reported nothing through ferroan-diag"
+    );
+    let mut admitted = 0;
+    while let Ok(_job) = inbox.try_recv() {
+        admitted += 1;
+    }
+    assert_eq!(
+        admitted, OWNER_NAME_JOBS,
+        "the queue holds {admitted} jobs and not the {} it was built for",
+        OWNER_NAME_JOBS
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "the queue's depth sent a text box with nobody to answer it"
+    );
+}
+
+/// The bound's new place. The text box's door refusal used to stop the script,
+/// because the send ran inside the call; the call is now answered with the pin's
+/// 1 s before the lookup leaves, so a refusal on the answer can only drop the
+/// box and leave the script running. `Bound` is Ferroan's own bound — the pin's
+/// module bounds nothing, and the production door answers `Ok(())` on every
+/// path, its `deliver` sending nothing to an unseated avatar and reporting no
+/// error — so what this witnesses is the frame surviving the refusal and the
+/// next call still being answered.
+#[test]
+fn a_bound_refusal_after_the_lookup_leaves_the_frame_running() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let frame = dlg_frame(section, Some(Arc::new(BoundDoor) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-send", &outcome, section);
+    dlg_assert_alive("textbox-send", &notes);
+    dlg_answer_owners(
+        &frame,
+        &mut inbox,
+        Some(dlg_owner_pair(&recording)),
+        "textbox-send",
+    );
+    assert_eq!(
+        dlg_scene_call(
+            &frame,
+            SceneCall {
+                func: SCENE_TEXT_BOX,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(section.prim),
+                item: None,
+                args: SceneArgs {
+                    texts: vec![
+                        b"00000000-0000-0000-0000-000036700001".to_vec(),
+                        b"the message".to_vec(),
+                    ],
+                    ints: vec![5],
+                    ..SceneArgs::default()
+                },
+            },
+        ),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the bound refusal on the answer took the frame's loop down"
     );
 }
 
@@ -1646,6 +1950,8 @@ fn the_zero_key_sleeps_without_sending() {
 /// The two cuts: a message at the cap and one unit over it. The recording
 /// carries the byte count and the digest of what was sent, so a handler that
 /// cut at 1023, at 1025, or that replaced a split character hashes differently.
+/// The cut is 1785's and runs before the job leaves, so the digest is of the
+/// message the deferred send carries and not of what the call passed.
 #[test]
 fn the_cut_sections_hash_their_message() {
     let recording = dlg_recording();
@@ -1653,12 +1959,11 @@ fn the_cut_sections_hash_their_message() {
         let section = dlg_section(&recording, name);
         let door = Arc::new(SpyDoor::default());
         let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-        // 1786's gate, as the send section's: the owner is seated in the place
-        // of the pin's account-service lookup.
-        dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
+        let mut inbox = dlg_owner_inbox(&frame);
         let (outcome, notes) = dlg_start(&frame, section);
         dlg_assert(name, &outcome, section);
         dlg_assert_alive(name, &notes);
+        dlg_answer_owners(&frame, &mut inbox, Some(dlg_owner_pair(&recording)), name);
         let sent = door.taken_boxes();
         assert_eq!(sent.len(), 1, "{name}: the handler did not send");
         let want = section.tbox.as_ref().expect("{name}: no record");
@@ -1927,12 +2232,17 @@ fn a_child_avatar_is_not_sent_a_dialog() {
 /// Ferroan's own bound reporting through the frame's established shape — the
 /// script stops with the refusal — and not a behaviour the recording carries.
 /// Each family's own send reaches its own handler's bound.
+///
+/// The text box is not one of the three any more. Q368 moves its send off the
+/// call and onto the answer, so by the time a bound can refuse it the script has
+/// already been answered with the pin's 1 s and cannot be stopped: that refusal
+/// drops the box and is
+/// [`a_bound_refusal_after_the_lookup_leaves_the_frame_running`].
 #[test]
 fn a_bound_refusal_stops_the_script() {
     let recording = dlg_recording();
-    let cases: [(&str, &str); 3] = [
+    let cases: [(&str, &str); 2] = [
         ("dialog-present", "llDialog was refused by a module bound"),
-        ("textbox-send", "llTextBox was refused by a module bound"),
         ("loadurl-send", "llLoadURL was refused by a module bound"),
     ];
     for (name, stop) in cases {
@@ -1949,12 +2259,6 @@ fn a_bound_refusal_stops_the_script() {
                 &String::from_utf8(want.owner_first.clone()).unwrap(),
                 &String::from_utf8(want.owner_last.clone()).unwrap(),
             );
-        }
-        if name == "textbox-send" {
-            // 1786's gate: the door is reached only once the module has
-            // resolved the owner's name, so the owner is seated in the place of
-            // the pin's account-service lookup.
-            dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
         }
         let (outcome, notes) = dlg_start(&frame, section);
         // The shim's `FERROAN_SCENE_THROW` raises the answer's own text and

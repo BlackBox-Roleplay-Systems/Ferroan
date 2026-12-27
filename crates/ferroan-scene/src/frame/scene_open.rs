@@ -347,6 +347,11 @@ impl TerrainFrame {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        // Q368's owner-identity queue, its own and not the account queue's for
+        // the reason `docs/limits/region.owner-name-jobs.md` records: a second
+        // producer on `ACCOUNT_JOBS`' queue would stale that row's arithmetic,
+        // which D-Q790 puts out of this row's reach.
+        let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let name_places = Arc::new(AtomicUsize::new(0));
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
@@ -542,6 +547,9 @@ impl TerrainFrame {
             account_names: None,
             account_tx: account_tx.clone(),
             _account_hold: None,
+            owner_names: None,
+            owner_name_tx: owner_name_tx.clone(),
+            _owner_name_hold: None,
             name_places: Arc::clone(&name_places),
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
@@ -638,6 +646,7 @@ impl TerrainFrame {
             set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
+            owner_name_rx: Mutex::new(Some(owner_name_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -770,6 +779,16 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(AccountInbox::new)
+    }
+
+    /// The region's owner-name worker takes this once and runs each admitted
+    /// lookup (Q368). `None` when it was already taken.
+    pub fn owner_name_inbox(&self) -> Option<OwnerNameInbox> {
+        self.owner_name_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(OwnerNameInbox::new)
     }
 
     /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
