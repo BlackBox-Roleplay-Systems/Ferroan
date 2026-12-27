@@ -6012,6 +6012,73 @@ mod tests {
         }
     }
 
+    /// A method other than POST against an outstanding uploader, read at the
+    /// listener and not at the handler, because the two answers a listener can
+    /// give differ on the wire and the recording cannot tell them apart.
+    /// `SimpleBinaryHandler.Handle` (88-152) checks its method first and answers
+    /// a bare 404, leaving the type null for `HttpResponse` to fill with its
+    /// default (10, read at 262); the path is kept, because `Stop()` runs in
+    /// `process` (418) and `process` never runs. A route miss answers the
+    /// listener's own no-handler branch instead, which the same request with a
+    /// content type reaches as a 200, so the status and the header together are
+    /// what tell the handler's 404 apart from that branch. The offer route's own
+    /// 404 for a wrong method is the recording's `get-offer` case, which carries
+    /// no content type and so cannot make this distinction either.
+    #[tokio::test]
+    async fn a_wrong_method_against_an_outstanding_uploader_is_answered_by_the_handler() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let rig = save_rig(vec![SaveItem::Notecard, SaveItem::Notecard]).await;
+        let http = save_http();
+        let path = offered_save(&rig, "UpdateNotecardAgentInventory", Some(loopback)).await;
+        let url = format!("{}{path}", rig.base);
+        assert_eq!(
+            rig.waiting(),
+            1,
+            "the uploader the two requests below are answered against"
+        );
+
+        // 91: the method is the handler's first check, so neither GET nor PUT
+        // reaches `process` and neither consumes the path.
+        for method in ["get", "put"] {
+            let response = if method == "get" {
+                http.get(&url)
+            } else {
+                http.put(&url)
+            }
+            .header("content-type", "application/octet-stream")
+            .send()
+            .await
+            .unwrap();
+            let (status, wire) = wire_of(&response);
+            let bytes = response.bytes().await.unwrap().to_vec();
+            assert_eq!(status, 404, "{method} against an outstanding uploader");
+            assert_eq!(
+                wire.as_deref(),
+                Some(HTML_DEFAULT),
+                "{method}: the handler's own 404, which is the type the pin leaves \
+                 null and `HttpResponse` fills"
+            );
+            assert!(bytes.is_empty(), "{method}: the 404 carries no body");
+        }
+        assert_eq!(rig.waiting(), 1, "and neither request consumed the path");
+
+        // 418's `Stop()` never ran, so the save the two above refused to start
+        // still completes on the same path.
+        let (status, bytes, wire) =
+            post_and_type(&http, &url, "application/octet-stream", b"llsl text").await;
+        assert_eq!(
+            status, 200,
+            "the path the 404 kept is the path the save answers"
+        );
+        assert_eq!(
+            wire.as_deref(),
+            Some(HTML_DEFAULT),
+            "and the completion carries the same type"
+        );
+        assert_eq!(from_xml(&bytes).unwrap().get("state").as_str(), "complete");
+        assert_eq!(rig.waiting(), 0, "which consumed it");
+    }
+
     /// `SimpleBinaryHandler.Handle` (88-152) is the transport the uploader's
     /// `process` runs behind: `MaxDataSize = 10000000` (131) bounds it, a body
     /// of no bytes answers a bare 400 and one past the bound a bare 413, and
