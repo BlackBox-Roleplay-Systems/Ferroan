@@ -230,6 +230,19 @@ internal sealed class EventTap
     {
         object l = m_loaderWork.Invoke(m_loader, null);
         Tap();
+        // The wait `GroupPassOnce` makes, for a tap that pumps alone. An object event
+        // the scene raises reaches the scheduler through a thread pool work item per
+        // prim (`PhloxEngine.PostObjectEvent`, counted in `ObjectPostsInFlight`), so
+        // one can land between the wrap above and the pass that runs it, and the
+        // scheduler then runs an event this tap never wrapped: `CheckRunning` names it
+        // and the set stops. Measured, not inferred — `attach` stopped a complete run
+        // of six children with "an event ran that the tap did not see: ATTACH" and
+        // recorded the same set 9 minutes later in the next run, and its ATTACH event
+        // is posted by `PhloxEngine.OnAttach` (1315-1319) through that very path, with
+        // no wait between the script's own call and the pump. The wait costs nothing
+        // where no post is in flight, which is every pass of a set that raises none.
+        Program.LanesDrained(m_h.Engine);
+        Tap();
         object e = m_exeWork.Invoke(m_exe, null);
         CheckRunning();
         return Pending(l) || Pending(e);
