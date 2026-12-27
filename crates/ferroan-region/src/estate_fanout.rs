@@ -92,9 +92,9 @@
 use ferroan_db::Pool;
 use ferroan_diag::{ESTATE_FANOUT_JOBS, Kind, refuse};
 use ferroan_scene::{
-    ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_GROUP_LIMIT, EstateBan, EstateDeltaVerdict,
-    EstateFanOut, MAX_ESTATE_MANAGERS, Pending, StoredEstate, estates_by_owner, load_estate_by_id,
-    write_estate,
+    ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_EXPERIENCE_LIMIT, ESTATE_GROUP_LIMIT, EstateBan,
+    EstateDeltaVerdict, EstateExperienceVerdict, EstateFanOut, MAX_ESTATE_MANAGERS, Pending,
+    StoredEstate, estates_by_owner, load_estate_by_id, write_estate,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -110,8 +110,23 @@ pub const FANOUT_QUEUE: usize = 16;
 /// The worker waits for the verdict instead of receiving it up front because
 /// the frame commits the delta's own estate and answers the viewer first;
 /// the walk must not touch another estate before that commit.
-pub struct EstateFanOutJob {
-    pub pending: Pending<EstateDeltaVerdict>,
+///
+/// Two variants and not one struct with six more flags (Q720): the pin runs
+/// the two deltas on two workers with two verdict shapes — `EstateDeltaVerdict`
+/// for the access worker's six bits (Q617–Q620) and `EstateExperienceVerdict`
+/// for the experience worker's six — and a job is one delta of one of them.
+/// The queue is shared because the walk is the same walk (936–956 over
+/// 1384–1405) and the bound is the same bound; only what the walk applies to
+/// each estate differs, and the two applications are separate functions below.
+pub enum EstateFanOutJob {
+    /// The access worker's delta: allow, group, ban and manager (Q719).
+    Access {
+        pending: Pending<EstateDeltaVerdict>,
+    },
+    /// The experience worker's delta: the three Experience lists (Q720).
+    Experience {
+        pending: Pending<EstateExperienceVerdict>,
+    },
 }
 
 /// Admit one job to the worker. A full queue drops the fan-out and reports
@@ -160,16 +175,24 @@ pub fn spawn_fanout_worker(
 /// before answering logs and moves on; the drop loses no store write, because
 /// the frame never committed the delta's own estate either.
 async fn run_fanout_job(job: EstateFanOutJob, pool: &Pool) {
-    let verdict = match job.pending.wait().await {
-        Ok(verdict) => verdict,
-        Err(error) => {
-            tracing::warn!(
-                "ferroan-region: the estate delta's frame answer never arrived, so its other estates were not changed: {error}"
-            );
-            return;
-        }
-    };
-    fan_out_delta(&verdict, pool).await;
+    match job {
+        EstateFanOutJob::Access { pending } => match pending.wait().await {
+            Ok(verdict) => fan_out_delta(&verdict, pool).await,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate delta's frame answer never arrived, so its other estates were not changed: {error}"
+                );
+            }
+        },
+        EstateFanOutJob::Experience { pending } => match pending.wait().await {
+            Ok(verdict) => fan_out_experiences(&verdict, pool).await,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate experience delta's frame answer never arrived, so its other estates were not changed: {error}"
+                );
+            }
+        },
+    }
 }
 
 /// The pin's walk for one delta (935-956 plus each arm's loop). The build
@@ -185,33 +208,69 @@ async fn fan_out_delta(verdict: &EstateDeltaVerdict, pool: &Pool) {
     let Some(facts) = verdict.fan_out.as_ref() else {
         return;
     };
-    // 938-939: the walk is over the region's estate owner, not the agent —
-    // an administrator's delta fans the owner's whole set out.
-    let ids = match estates_by_owner(pool, verdict.owner).await {
+    walk_estates(facts, verdict.estate_id, verdict.owner, pool, |stored| {
+        apply_fanout(stored, verdict, facts)
+    })
+    .await;
+}
+
+/// The pin's walk for one Experience delta (1384–1405 plus each branch's
+/// loop): the same build loop over the owner's other estates, the same
+/// eligibility filter at 1400, and the three Experience lists in place of the
+/// access worker's four. The two workers' build loops are the same eleven
+/// lines with the estate id, the owner and the filter's predicate in the same
+/// places, which is why [`walk_estates`] carries both.
+async fn fan_out_experiences(verdict: &EstateExperienceVerdict, pool: &Pool) {
+    let Some(facts) = verdict.fan_out.as_ref() else {
+        return;
+    };
+    walk_estates(facts, verdict.estate_id, verdict.owner, pool, |stored| {
+        apply_experience_fanout(stored, verdict, facts)
+    })
+    .await;
+}
+
+/// The build loop both workers share (936–956 and 1384–1405): the owner's
+/// estates from the store, this estate's own row skipped, each row loaded and
+/// filtered, and the touched ones stored. `apply` is the delta's share —
+/// [`apply_fanout`] for the access worker's six bits,
+/// [`apply_experience_fanout`] for the experience worker's six — and answers
+/// whether the flush would store the row.
+async fn walk_estates(
+    facts: &EstateFanOut,
+    own: u32,
+    owner: Uuid,
+    pool: &Pool,
+    apply: impl Fn(&mut StoredEstate) -> bool,
+) {
+    // 938-939, and 1387-1388 for the experience worker's: the walk is over the
+    // region's estate owner, not the agent — an administrator's delta fans the
+    // owner's whole set out.
+    let ids = match estates_by_owner(pool, owner).await {
         Ok(ids) => ids,
         Err(error) => {
             tracing::warn!(
-                "ferroan-region: estate {}'s owner walk failed, so the delta's other estates were not changed: {error}",
-                verdict.estate_id
+                "ferroan-region: estate {own}'s owner walk failed, so the delta's other estates were not changed: {error}"
             );
             return;
         }
     };
     for estate_id in ids {
         // 942-943: this estate's own row is the frame's, not the walk's.
-        if estate_id == verdict.estate_id {
+        if estate_id == own {
             continue;
         }
         // 945-949, and the null check the pin lacks: its `LoadEstateSettings`
-        // answers null for a row the owner list still names and 951's
-        // dereference throws, killing the delta worker's run. This logs and
-        // skips the estate; the walk continues with the owner's others
-        // (docs/found/Q719.md records the divergence).
+        // answers null for a row the owner list still names and the
+        // dereference at 951 (1400 for the experience worker's) throws,
+        // killing that worker's run. This logs and skips the estate; the walk
+        // continues with the owner's others (docs/found/Q719.md records the
+        // divergence).
         let mut stored = match load_estate_by_id(pool, estate_id).await {
             Ok(Some(stored)) => stored,
             Ok(None) => {
                 tracing::warn!(
-                    "ferroan-region: estate {estate_id} has no settings row, so the delta did not change it; the pin's worker throws at EstateManagementModule.cs 951 here"
+                    "ferroan-region: estate {estate_id} has no settings row, so the delta did not change it; the pin's build loop throws here (EstateManagementModule.cs 951 for the access worker, 1400 for the experience worker's)"
                 );
                 continue;
             }
@@ -226,9 +285,9 @@ async fn fan_out_delta(verdict: &EstateDeltaVerdict, pool: &Pool) {
             continue;
         }
         // The flush stores what the arm touched, even when the list op itself
-        // was a no-op — `changed[...]` (982 and its siblings) sits outside
-        // every list method's own skip.
-        if apply_fanout(&mut stored, verdict, facts)
+        // was a no-op — `changed[...]` (982 and its siblings, 1428 and its
+        // siblings) sits outside every list method's own skip.
+        if apply(&mut stored)
             && let Err(error) = write_estate(pool, &stored).await
         {
             tracing::warn!(
@@ -344,6 +403,70 @@ fn apply_fanout(
     }
     if facts.manager_remove && owner_only {
         remove_entry(&mut stored.managers, facts.target);
+        touched = true;
+    }
+    touched
+}
+
+/// One estate's share of the Experience delta, in the pin's branch order — key
+/// add (1419-1430), key remove (1442-1451), allowed add (1472-1483), allowed
+/// remove (1495-1504), blocked add (1528-1539), blocked remove (1551-1560) —
+/// and whether the flush would store it. `touched` is the pin's `changed[...]`
+/// (1428, 1449, 1481, 1502, 1537, 1558): set whenever the branch's loop
+/// reached the ops for this estate, past its filter and its cap, whether or not
+/// a list entry moved.
+///
+/// The eligibility filter is the caller's (1400, `IsEstateManagerOrOwner`
+/// against each loaded estate) and there is no stricter one of its own: the
+/// experience delta has no owner-only gate, unlike the access delta's manager
+/// arms, so every estate the walk reaches is reachable by the same agent.
+/// `facts.target` is the **experience** here and not a user (1364), which is
+/// why this function and [`apply_fanout`] are separate rather than one with six
+/// more flags.
+fn apply_experience_fanout(
+    stored: &mut StoredEstate,
+    verdict: &EstateExperienceVerdict,
+    facts: &EstateFanOut,
+) -> bool {
+    let mut touched = false;
+    // Key add (1419-1430): the cap is this estate's own key list against 8
+    // (`Constants.EstateAccessLimits.KeyExperiences`, 106) and a full list
+    // skips silently (1425-1426) — the pin's cap alerts are per delta against
+    // this estate's own list, which the gate and the frame already answered
+    // for (Q720), and none is sent per walked estate.
+    if verdict.key_add && stored.key_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+        add_entry(&mut stored.key_experiences, facts.target);
+        touched = true;
+    }
+    // Key remove (1442-1451): no cap, no target read, a miss silent.
+    if verdict.key_remove {
+        remove_entry(&mut stored.key_experiences, facts.target);
+        touched = true;
+    }
+    // Allowed add (1472-1483): the cap is the same 8 against
+    // `AllowedExperiences` (105), silent skip (1478-1479), and no ban row goes
+    // with it — an Experience is not an access entry.
+    if verdict.allowed_add && stored.allowed_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+        add_entry(&mut stored.allowed_experiences, facts.target);
+        touched = true;
+    }
+    // Allowed remove (1495-1504).
+    if verdict.allowed_remove {
+        remove_entry(&mut stored.allowed_experiences, facts.target);
+        touched = true;
+    }
+    // Blocked add (1528-1539): the cap is 8 too, and the pin re-tests the
+    // *allowed* limit against the blocked count here (1534, as
+    // `EstateSettings.AddBlockedExperience` does at 526-529), which is the
+    // same number — one constant for all three lists, so `estate.max-experiences`
+    // reads this arm too.
+    if verdict.blocked_add && stored.blocked_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+        add_entry(&mut stored.blocked_experiences, facts.target);
+        touched = true;
+    }
+    // Blocked remove (1551-1560).
+    if verdict.blocked_remove {
+        remove_entry(&mut stored.blocked_experiences, facts.target);
         touched = true;
     }
     touched
@@ -705,6 +828,167 @@ mod tests {
         assert_eq!(stored.users, vec![agent(9)]);
     }
 
+    /// The experience worker's six flags (Q720), the shape [`verdict`] takes for
+    /// the access worker's: key add and remove, allowed add and remove, blocked
+    /// add and remove, in the pin's worker's own branch order (1419, 1442,
+    /// 1472, 1495, 1528, 1551).
+    fn experience_verdict(
+        flags: [bool; 6],
+        fan_out: Option<EstateFanOut>,
+    ) -> EstateExperienceVerdict {
+        EstateExperienceVerdict {
+            fan_out,
+            key_add: flags[0],
+            key_remove: flags[1],
+            allowed_add: flags[2],
+            allowed_remove: flags[3],
+            blocked_add: flags[4],
+            blocked_remove: flags[5],
+            estate_id: 0,
+            owner: Uuid::nil(),
+        }
+    }
+
+    // 1419-1430, 1442-1451, 1472-1483, 1495-1504, 1528-1539 and 1551-1560:
+    // each of the six arms on its own list, the add committing the experience
+    // and the remove taking its first occurrence — and `touched` (1428, 1449,
+    // 1481, 1502, 1537, 1558) set past both a duplicate and a miss, since the
+    // loop reached the ops for this estate whether or not an entry moved. No
+    // ban row goes with an add: an Experience is not an access entry.
+    #[test]
+    fn the_experience_arms_commit_on_their_own_lists_and_mark_past_a_miss() {
+        let target = agent(9);
+        let facts = facts(agent(2), target);
+        for (flag, list) in [(0usize, "key"), (2, "allowed"), (4, "blocked")] {
+            let mut stored = seeded(agent(1), vec![]);
+            stored.bans = vec![EstateBan {
+                banned: target,
+                banner: agent(1),
+                time: 5,
+            }];
+            let mut flags = [false; 6];
+            flags[flag] = true;
+            let verdict = experience_verdict(flags, None);
+            assert!(
+                apply_experience_fanout(&mut stored, &verdict, &facts),
+                "{list} add marks the estate"
+            );
+            let added = match list {
+                "key" => &stored.key_experiences,
+                "allowed" => &stored.allowed_experiences,
+                _ => &stored.blocked_experiences,
+            };
+            assert_eq!(added, &vec![target], "{list} add commits the experience");
+            assert!(
+                stored.bans.len() == 1,
+                "{list} add takes no ban row, unlike the access add"
+            );
+            // The same arm's remove, on the list the add filled: the first
+            // occurrence goes, and the estate is still marked.
+            let mut flags = [false; 6];
+            flags[flag + 1] = true;
+            assert!(
+                apply_experience_fanout(&mut stored, &experience_verdict(flags, None), &facts),
+                "{list} remove marks the estate"
+            );
+            let removed = match list {
+                "key" => &stored.key_experiences,
+                "allowed" => &stored.allowed_experiences,
+                _ => &stored.blocked_experiences,
+            };
+            assert!(removed.is_empty(), "{list} remove took the entry");
+            // And a miss on an empty list marks it past the miss (1449, 1502,
+            // 1558), as the access remove does at 1004.
+            assert!(
+                apply_experience_fanout(&mut stored, &experience_verdict(flags, None), &facts),
+                "{list} remove marks past a miss"
+            );
+        }
+    }
+
+    // 1425-1426, 1478-1479 and 1534-1535: each list's own cap skips silently
+    // and never marks the estate, so the flush stores nothing for it. The
+    // blocked arm re-tests the *allowed* limit against the blocked count (1534,
+    // as `EstateSettings.AddBlockedExperience` does at 526-529), which is the
+    // same 8, and the three removes have no cap at all (1442, 1495, 1551).
+    #[test]
+    fn the_experience_adds_at_the_cap_are_silent_and_the_removes_have_no_cap() {
+        let target = agent(9);
+        let facts = facts(agent(2), target);
+        for list in ["key", "allowed", "blocked"] {
+            let mut stored = seeded(agent(1), vec![]);
+            match list {
+                "key" => stored.key_experiences = capped_list(ESTATE_EXPERIENCE_LIMIT),
+                "allowed" => stored.allowed_experiences = capped_list(ESTATE_EXPERIENCE_LIMIT),
+                _ => stored.blocked_experiences = capped_list(ESTATE_EXPERIENCE_LIMIT),
+            }
+            let before = match list {
+                "key" => stored.key_experiences.clone(),
+                "allowed" => stored.allowed_experiences.clone(),
+                _ => stored.blocked_experiences.clone(),
+            };
+            let mut flags = [false; 6];
+            flags[match list {
+                "key" => 0,
+                "allowed" => 2,
+                _ => 4,
+            }] = true;
+            assert!(
+                !apply_experience_fanout(&mut stored, &experience_verdict(flags, None), &facts),
+                "{list} add at the cap marks nothing"
+            );
+            let after = match list {
+                "key" => &stored.key_experiences,
+                "allowed" => &stored.allowed_experiences,
+                _ => &stored.blocked_experiences,
+            };
+            assert_eq!(after, &before, "{list} add at the cap skips silently");
+            assert!(
+                !after.contains(&target),
+                "{list} add at the cap does not ride past it"
+            );
+            // One slot short, and the same arm commits the eighth.
+            stored.key_experiences.truncate(ESTATE_EXPERIENCE_LIMIT - 1);
+            stored
+                .allowed_experiences
+                .truncate(ESTATE_EXPERIENCE_LIMIT - 1);
+            stored
+                .blocked_experiences
+                .truncate(ESTATE_EXPERIENCE_LIMIT - 1);
+            assert!(
+                apply_experience_fanout(&mut stored, &experience_verdict(flags, None), &facts),
+                "{list} add one slot short commits"
+            );
+            // And the remove, at the cap and past it, has no cap to read (1442,
+            // 1495, 1551).
+            let mut flags = [false; 6];
+            flags[match list {
+                "key" => 1,
+                "allowed" => 3,
+                _ => 5,
+            }] = true;
+            assert!(
+                apply_experience_fanout(&mut stored, &experience_verdict(flags, None), &facts),
+                "{list} remove has no cap"
+            );
+        }
+    }
+
+    // No arm bit: nothing runs on any of the three lists and nothing is marked,
+    // as the access worker's no-arm delta is (1407, 1440, 1460, 1493, 1516,
+    // 1549 all read their bit first).
+    #[test]
+    fn an_experience_delta_with_no_arm_is_a_no_op() {
+        let mut stored = seeded(agent(1), vec![]);
+        stored.key_experiences = vec![agent(9)];
+        assert!(!apply_experience_fanout(
+            &mut stored,
+            &experience_verdict([false; 6], None),
+            &facts(agent(2), agent(9))
+        ));
+        assert_eq!(stored.key_experiences, vec![agent(9)]);
+    }
+
     // 324-331 and 333-336: the list helpers' own skips — a zero id and a
     // duplicate are not added again, and a remove takes the first occurrence.
     #[test]
@@ -844,6 +1128,115 @@ mod tests {
         dir.assert_removed();
     }
 
+    /// The experience walk over the same real store (Q720): the owner's set and
+    /// not every estate in it (1388), this estate's own row left to the frame's
+    /// commit (1391-1392), and the key cap's silent skip (1425-1426). The
+    /// fixture's `experience` rows name the same three answers for the estates
+    /// the pin's own stub walk returned — `owner-fanout-adds-key` stores estate
+    /// 0 with the two it walked, `owner-fanout-other-estate-full` drops the
+    /// walked estate whose list is at 8 and keeps the other two, and
+    /// `manager-fanout-one-estate` stores the one the acting manager is on —
+    /// and this test is the half of those rows the frame's replay cannot reach,
+    /// because the frame runs no walk.
+    ///
+    /// The acting agent is an administrator who owns and manages nothing, as in
+    /// the access walk above, so the eligibility filter (1400) cannot answer for
+    /// the walk's scope: 1387-1388 reads `EstateSettings.EstateOwner` with no
+    /// regard to who acts.
+    #[tokio::test]
+    async fn the_experience_walk_changes_the_owner_s_touched_estates_and_nothing_else() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-experience-walk");
+        let path = dir.path().join("EstateStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/EstateStore.db"),
+            &path,
+        )
+        .expect("the fixture store");
+        let pool = ferroan_db::Pool::open(
+            ferroan_db::Backend::Sqlite,
+            &format!("Data Source={};Version=3;", path.display()),
+            &["EstateStore"],
+        )
+        .await
+        .expect("the estate store");
+
+        let (owner, stranger, target, admin) = (agent(1), agent(2), agent(3), agent(4));
+        let mut made = Vec::new();
+        for _ in 0..4 {
+            made.push(
+                create_new_estate(&pool)
+                    .await
+                    .expect("a created estate")
+                    .estate_id,
+            );
+        }
+        let (own, touched, full, theirs) = (made[0], made[1], made[2], made[3]);
+        for (id, estate_owner, keys) in [
+            (own, owner, Vec::new()),
+            (touched, owner, Vec::new()),
+            (full, owner, capped_list(ESTATE_EXPERIENCE_LIMIT)),
+            (theirs, stranger, Vec::new()),
+        ] {
+            let mut stored = default_stored(id);
+            stored.owner = estate_owner;
+            stored.key_experiences = keys;
+            write_estate(&pool, &stored)
+                .await
+                .expect("the seeded estate");
+        }
+
+        let mut verdict = experience_verdict(
+            [true, false, false, false, false, false],
+            Some(EstateFanOut {
+                is_admin: true,
+                ..facts(admin, target)
+            }),
+        );
+        verdict.estate_id = own;
+        verdict.owner = owner;
+        fan_out_experiences(&verdict, &pool).await;
+
+        // 1391-1392 and 1388: neither the frame's own estate nor a stranger's
+        // takes the add.
+        for id in [own, theirs] {
+            let stored = load_estate_by_id(&pool, id)
+                .await
+                .expect("the load")
+                .unwrap_or_else(|| panic!("estate {id} has no row"));
+            assert!(
+                !stored.key_experiences.contains(&target),
+                "estate {id} is not the walk's to change"
+            );
+        }
+        // 1425-1426: the full list skips silently, so the estate keeps its own.
+        let stored = load_estate_by_id(&pool, full)
+            .await
+            .expect("the load")
+            .unwrap_or_else(|| panic!("estate {full} has no row"));
+        assert_eq!(
+            stored.key_experiences.len(),
+            ESTATE_EXPERIENCE_LIMIT,
+            "the cap's estate keeps the list it was seeded with"
+        );
+        assert!(
+            !stored.key_experiences.contains(&target),
+            "the cap skips silently and the add does not ride past it"
+        );
+        // The touched estate takes the add, as the arm's loop does (1419-1430).
+        let stored = load_estate_by_id(&pool, touched)
+            .await
+            .expect("the load")
+            .unwrap_or_else(|| panic!("estate {touched} has no row"));
+        assert!(
+            stored.key_experiences.contains(&target),
+            "the owner's other estate takes the add"
+        );
+
+        pool.close().await;
+        dir.assert_removed();
+    }
+
     /// How many times a limit id has refused in this process, read from
     /// `ferroan_diag::metrics()` — the same helper the region's other bound
     /// tests take (`crates/ferroan-region/src/groups.rs`), and process-global
@@ -900,14 +1293,14 @@ mod tests {
         for _ in 0..FANOUT_QUEUE {
             admit_fanout(
                 &sender,
-                EstateFanOutJob {
+                EstateFanOutJob::Access {
                     pending: made.next().expect("one made per admission"),
                 },
             );
         }
         admit_fanout(
             &sender,
-            EstateFanOutJob {
+            EstateFanOutJob::Access {
                 pending: made.next().expect("one made per admission"),
             },
         );

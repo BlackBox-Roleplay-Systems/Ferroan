@@ -90,8 +90,9 @@ use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
 use ferroan_scene::{
-    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateFanOut, EstateGroupsDelta,
-    EstateManagersReply, MAX_ESTATE_MANAGERS,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateExperienceDeltaSend,
+    EstateExperienceListDelta, EstateFanOut, EstateGroupsDelta, EstateManagersReply,
+    MAX_ESTATE_MANAGERS,
 };
 use tokio::time::{Duration, Instant};
 
@@ -155,6 +156,43 @@ const NO_REPLY: i32 = 1024;
 /// but beside a routed bit they ride the delta's verdict to the frame, which
 /// hands the fan-out facts to the region's worker ([`crate::estate_fanout`]).
 const FAN_OUT_BITS: i32 = 1 | 2;
+
+/// The experience bits of the estate access type (Q720): the key pair — the
+/// pin's comment at 1407 says "add key experience" and the viewer's layout
+/// calls the list trusted (`LLClientView.cs` 6577) — the allowed pair and the
+/// blocked pair, each branch of `execExpDeltaRequests` (1407, 1440, 1460,
+/// 1493, 1516, 1549).
+///
+/// They are **the same six numbers** as the access worker's allow (4 and 8),
+/// group (16 and 32) and ban (64 and 128) bits above and mean something else,
+/// because the two workers read the one `estateAccessType` integer against
+/// their own branches: `LLClientView.cs` 11147 and 11156 are two different
+/// method names over two different handlers, and a packet's bit is whatever
+/// the handler the method name selects reads it to be. A bit's meaning is
+/// therefore the worker's and not the integer's, which is why these six carry
+/// their own names beside the three pairs above rather than reusing them.
+/// Like those six, none reads a permission of the target's — the target is an
+/// experience and not a person — so the gate answers nothing for them beyond
+/// the actor's own standing, and the three caps, the three add methods' zero
+/// and duplicate skips and the three removes' silent miss all belong to the
+/// frame's live estate model.
+const EXPERIENCE_KEY_ADD: i32 = 4;
+const EXPERIENCE_KEY_REMOVE: i32 = 8;
+const EXPERIENCE_ALLOWED_ADD: i32 = 16;
+const EXPERIENCE_ALLOWED_REMOVE: i32 = 32;
+const EXPERIENCE_BLOCKED_ADD: i32 = 64;
+const EXPERIENCE_BLOCKED_REMOVE: i32 = 128;
+
+/// The six bits the experience delta routes (Q720). The two fan-out bits and
+/// the 1024 no-reply bit route nothing alone, as they do not on the access
+/// path: a request carrying only those still drops at the routed-bits test
+/// below, because the pin runs no branch on them either.
+const EXPERIENCE_BITS: i32 = EXPERIENCE_KEY_ADD
+    | EXPERIENCE_KEY_REMOVE
+    | EXPERIENCE_ALLOWED_ADD
+    | EXPERIENCE_ALLOWED_REMOVE
+    | EXPERIENCE_BLOCKED_ADD
+    | EXPERIENCE_BLOCKED_REMOVE;
 
 /// The estate identities every gate and the admission bypass read: the
 /// estate owner (`EstateSettings.m_EstateOwner`, `EstateSettings.cs` 228)
@@ -684,6 +722,141 @@ impl StaffGate {
         post(send)
     }
 
+    /// One `estateexperiencedelta` delta (Q720), in the pin's order: the outer
+    /// gate, the routed-bits test, the loop recheck and the fan-out facts. The
+    /// answer is what the frame side sends — the three lists' branch
+    /// instructions and, on a recheck failure, the pin's alert — and it
+    /// commits nothing here.
+    ///
+    /// This is a second method and not a fourth payload on
+    /// [`Self::estate_access_delta`] because the pin runs the two on **two
+    /// workers** — `execAccessDeltaRequests` and `execExpDeltaRequests` (861
+    /// and 1312) — over two different UDP method names (`LLClientView.cs`
+    /// 11147 and 11156), and the six bits mean different things to the two.
+    /// Three differences follow from the second worker and are the reason this
+    /// is not a flag on the first:
+    ///
+    /// - **No owner drop.** `handleEstateExperienceDeltaRequest` (1281–1299)
+    ///   has no counterpart of `HandleEstateAccessDeltaRequest`'s return at
+    ///   816–817, so the estate owner is a manager of its own estate like any
+    ///   other and a delta naming it commits.
+    /// - **No owner-only gate and no manager arms.** This worker has no
+    ///   `sendManagers` dictionary (1319 holds the reply's and nothing else)
+    ///   and no bits 256 and 512, so the gate commits no list here and takes
+    ///   no identities lock across the answer: the access delta holds that
+    ///   lock because it commits the manager list inside it and the parcel
+    ///   mirror reads the commit, and there is no such order to fix.
+    /// - **The recheck is answered, not stood in for.** The two rechecks are
+    ///   byte-identical — 1376–1382 is 927–933 down to the comment's typo at
+    ///   1377 — and [`Self::estate_access_delta`] lets the outer gate's silent
+    ///   drop stand in for both of its doors. This one sends the pin's alert,
+    ///   because the row asks for the refusal to be witnessed and the alert is
+    ///   the only observable the recheck has.
+    ///
+    /// A request carrying none of the six bits routes — the two fan-out bits
+    /// (1 and 2) alone, the 1024 no-reply bit, or nothing at all — drops here
+    /// as the pin drops it, running no branch on any of them.
+    pub fn estate_experience_delta(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+        access_type: i16,
+        experience: Uuid,
+    ) -> EstateExperienceDeltaSend {
+        // The outer gate (`LLClientView.cs` 11157, the same call 11148 makes
+        // for the access delta): a failure is the pin's silent return, with no
+        // alert and nothing queued. Read before the lock because
+        // `can_issue_estate_command` takes the identities itself, and a `std`
+        // mutex is not reentrant.
+        if !self.can_issue_estate_command(agent) {
+            return EstateExperienceDeltaSend::default();
+        }
+        let bits = i32::from(access_type);
+        if bits & EXPERIENCE_BITS == 0 {
+            return EstateExperienceDeltaSend::default();
+        }
+        let identities = self.lock_identities();
+        // The loop recheck (1376–1382): `IsAdministrator` then
+        // `IsEstateManager`, and a failure is the pin's alert plus `continue`
+        // — the request is dropped, the three lists unchanged and no reply
+        // queued. In enforcement the outer gate's own condition already
+        // implies it, and with no module registered both events have no
+        // handler and answer true for everyone, so the recheck cannot fail
+        // where either door is reachable. In the bypass world it fails for the
+        // nil actor alone — `IsGridAdministrator` returns the bypass value
+        // (640–643) for every other actor while both nil checks (617–619,
+        // 674–676) come first. Unlike the access worker above, which answers
+        // the recheck with the outer gate's silent drop and so commits, this
+        // worker raises the alert the pin raises at 931 and routes nothing:
+        // the recorded `experience bypass nil-actor-adds-key` row and this
+        // return agree, and Q617's divergence stays on the access side.
+        let is_admin = self.ban_target_is_administrator(agent, &identities);
+        if !is_admin && !self.is_scene_estate_manager(agent, &identities) {
+            return EstateExperienceDeltaSend {
+                alert: Some(PERMISSIONS_ALERT.to_owned()),
+                ..Default::default()
+            };
+        }
+        // The fan-out facts (1369, 1384–1405): either do-other-estates bit set,
+        // and the delta carries who walks the owner's other estates. The
+        // requester read is the pin's own at 1376 — the `isadmin` the recheck
+        // took and the per-estate filter at 1400 short-circuits — and the two
+        // manager flags stay false because this worker has no manager arms to
+        // set them, which the fan-out's experience walk reads as no manager
+        // flag to consult. `target` is the **experience** here and not a user
+        // (`EstateManagementModule.cs` 1364), the id every branch adds or
+        // removes.
+        let fan_out = (bits & FAN_OUT_BITS != 0).then(|| EstateFanOut {
+            agent,
+            target: experience,
+            is_admin,
+            manager_add: false,
+            manager_remove: false,
+        });
+        // `needReply` (1368): bit 1024 clear. Unlike the access worker's group
+        // branches, all six of these gate their reply write on it (1435, 1456,
+        // 1488, 1509, 1544, 1565), so the payload carries the field.
+        let need_reply = bits & NO_REPLY == 0;
+        let mut send = EstateExperienceDeltaSend::default();
+        // The three branches in the pin's worker's own order — the key pair at
+        // 1407 and 1440, the allowed pair at 1460 and 1493, the blocked pair
+        // at 1516 and 1549 — each one payload carrying both of its list's
+        // bits, since one request can carry any of the six. The gate answers
+        // nothing else for them: the three caps, the three add methods' zero
+        // and duplicate skips (`EstateSettings.cs` 482–489, 502–509,
+        // 522–530) and the three removes' silent miss (491–495, 511–515,
+        // 532–536) all belong to the frame's live estate model.
+        if bits & (EXPERIENCE_KEY_ADD | EXPERIENCE_KEY_REMOVE) != 0 {
+            send.key = Some(EstateExperienceListDelta {
+                invoice,
+                target: experience,
+                add: bits & EXPERIENCE_KEY_ADD != 0,
+                remove: bits & EXPERIENCE_KEY_REMOVE != 0,
+                need_reply,
+            });
+        }
+        if bits & (EXPERIENCE_ALLOWED_ADD | EXPERIENCE_ALLOWED_REMOVE) != 0 {
+            send.allowed = Some(EstateExperienceListDelta {
+                invoice,
+                target: experience,
+                add: bits & EXPERIENCE_ALLOWED_ADD != 0,
+                remove: bits & EXPERIENCE_ALLOWED_REMOVE != 0,
+                need_reply,
+            });
+        }
+        if bits & (EXPERIENCE_BLOCKED_ADD | EXPERIENCE_BLOCKED_REMOVE) != 0 {
+            send.blocked = Some(EstateExperienceListDelta {
+                invoice,
+                target: experience,
+                add: bits & EXPERIENCE_BLOCKED_ADD != 0,
+                remove: bits & EXPERIENCE_BLOCKED_REMOVE != 0,
+                need_reply,
+            });
+        }
+        send.fan_out = fan_out;
+        send
+    }
+
     /// The ban branch's target read and the fan-out's requester read:
     /// `Scene.Permissions.IsAdministrator(user)` at 1068 and
     /// `IsAdministrator(agentID)` at 927 — the `isadmin` Q719's
@@ -715,6 +888,38 @@ impl StaffGate {
             StaffPermissions::NoModule => true,
             StaffPermissions::Bypass => !target.is_nil(),
             StaffPermissions::Enforce => self.is_administrator_snapshot(target, identities),
+        }
+    }
+
+    /// `Scene.Permissions.IsEstateManager(agentID)`, the second read of the
+    /// two estate deltas' loop rechecks — 927–933 for the access worker and
+    /// 1376–1382 for the experience worker's, the two blocks byte-identical
+    /// down to the comment's typo (`// just i case` at 928, `// just in case`
+    /// at 1377). It is **not** [`Self::is_estate_staff`]: that one is
+    /// `EstateSettings.IsEstateManagerOrOwner` (`EstateSettings.cs` 376–379),
+    /// the estate's own list read, whereas this is the permissions event the
+    /// recheck raises, and the two differ in one world.
+    ///
+    /// With no permissions module registered the event has no handler and
+    /// answers **true for everyone, nil included** (`Scene.Permissions.cs`
+    /// 911–923: the invocation list is empty, the loop never runs, `return
+    /// true` follows) — the same handler-less default
+    /// [`Self::ban_target_is_administrator`] records for `IsAdministrator`,
+    /// and the reason the recheck cannot fail in that world. Under a module
+    /// the handler runs, `PermissionsModule.IsEstateManager` (674–679): the
+    /// nil UUID rejected first, then `IsEstateManagerOrOwner`. It carries no
+    /// bypass rung of its own — unlike `IsGridAdministrator` (640–643), whose
+    /// bypass value [`Self::ban_target_is_administrator`] returns for the
+    /// first read — so the bypass world runs the handler's fold and the nil
+    /// actor fails it, which is where the recheck's alert is reachable.
+    /// The caller holds the identities lock.
+    fn is_scene_estate_manager(&self, agent: Uuid, identities: &EstateIdentities) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass | StaffPermissions::Enforce => {
+                !agent.is_nil()
+                    && (agent == identities.owner || identities.managers.contains(&agent))
+            }
         }
     }
 
@@ -2657,6 +2862,206 @@ mod tests {
         );
     }
 
+    /// A gate in one of the three permissions worlds the experience rows name,
+    /// with [`sample`]'s owner and estate manager so the recheck's second half
+    /// has someone to admit.
+    fn experience_gate(permissions: StaffPermissions) -> StaffGate {
+        let mut gate = sample(false, false, false, false);
+        gate.permissions = permissions;
+        gate
+    }
+
+    /// The `estateexperiencedelta` gate (Q720) on its own bits: the six arms
+    /// route in the pin's worker's order, each one carrying both of its list's
+    /// bits, and nothing else routes. The recording's `experience` rows replay
+    /// below; these are the cases no row names — the two fan-out bits and 1024
+    /// alone, the manager standing the recheck reads in each world, and the
+    /// fan-out facts' shape.
+    #[test]
+    fn estate_experience_delta_routes_each_pair_on_its_own_bits() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let experience = Uuid::from_u128(10);
+        let gate = experience_gate(StaffPermissions::Enforce);
+
+        // The six pairs, in the worker's own order: 4 and 8 the key list
+        // (1407, 1440), 16 and 32 the allowed list (1460, 1493), 64 and 128 the
+        // blocked list (1516, 1549). One bit of a pair routes that list's
+        // payload with the other flag false; both bits route one payload with
+        // both true, because the branch reads the two bits once and not twice.
+        for (bit, list) in [
+            (EXPERIENCE_KEY_ADD, 0usize),
+            (EXPERIENCE_KEY_REMOVE, 0),
+            (EXPERIENCE_ALLOWED_ADD, 1),
+            (EXPERIENCE_ALLOWED_REMOVE, 1),
+            (EXPERIENCE_BLOCKED_ADD, 2),
+            (EXPERIENCE_BLOCKED_REMOVE, 2),
+        ] {
+            let (add_bit, remove_bit) = match list {
+                0 => (EXPERIENCE_KEY_ADD, EXPERIENCE_KEY_REMOVE),
+                1 => (EXPERIENCE_ALLOWED_ADD, EXPERIENCE_ALLOWED_REMOVE),
+                _ => (EXPERIENCE_BLOCKED_ADD, EXPERIENCE_BLOCKED_REMOVE),
+            };
+            let send = gate.estate_experience_delta(owner, invoice, bit as i16, experience);
+            let routed = [&send.key, &send.allowed, &send.blocked];
+            let payloads = routed.iter().filter(|payload| payload.is_some()).count();
+            assert_eq!(payloads, 1, "{bit} routes {payloads} lists");
+            for (index, payload) in routed.iter().enumerate() {
+                match payload {
+                    None => assert_ne!(index, list, "{bit} routes no {index} list"),
+                    Some(payload) => {
+                        assert_eq!(index, list, "{bit} routes list {index}");
+                        assert_eq!(payload.invoice, invoice, "{bit}");
+                        assert_eq!(payload.target, experience, "{bit}");
+                        assert_eq!(payload.add, bit & add_bit != 0, "{bit}: the add flag");
+                        assert_eq!(
+                            payload.remove,
+                            bit & remove_bit != 0,
+                            "{bit}: the remove flag"
+                        );
+                        assert!(payload.need_reply, "{bit}: 1024 is clear");
+                    }
+                }
+            }
+            assert_eq!(send.alert, None, "{bit}");
+            assert_eq!(send.fan_out, None, "{bit}");
+        }
+
+        // Both bits of one pair: one payload, both flags set.
+        let send = gate.estate_experience_delta(owner, invoice, 12, experience);
+        let key = send.key.as_ref().expect("12 routes the key list");
+        assert!(key.add && key.remove, "12 sets both key flags");
+        assert!(
+            send.allowed.is_none() && send.blocked.is_none(),
+            "12 routes one list"
+        );
+
+        // Both bits of three pairs at once: all three, each on its own list.
+        let send = gate.estate_experience_delta(owner, invoice, 252, experience);
+        assert!(send.key.is_some() && send.allowed.is_some() && send.blocked.is_some());
+    }
+
+    /// The bits that route nothing (Q720): the two fan-out bits and 1024 alone,
+    /// or nothing at all. The pin runs no branch on them either, so both sides
+    /// answer with nothing and there is no divergence to record — the same rule
+    /// the access delta's own test states. Beside a routed bit the fan-out bits
+    /// do their work, which the test below and the rows below cover.
+    #[test]
+    fn estate_experience_delta_other_bits_do_nothing() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let experience = Uuid::from_u128(10);
+        for permissions in [
+            StaffPermissions::Enforce,
+            StaffPermissions::Bypass,
+            StaffPermissions::NoModule,
+        ] {
+            let gate = experience_gate(permissions);
+            for bits in [0i32, 1, 2, 3, 1024, 1027] {
+                let send = gate.estate_experience_delta(owner, invoice, bits as i16, experience);
+                assert_eq!(
+                    send,
+                    EstateExperienceDeltaSend::default(),
+                    "{permissions:?} routes bits {bits}"
+                );
+            }
+        }
+    }
+
+    /// The recheck (1376-1382) in each of the three worlds. In enforcement the
+    /// outer gate (11157) already refuses a stranger, so the recheck cannot fail
+    /// where it is reached; with no module registered both module events have no
+    /// handler and answer true for everyone, nil included; and in the bypass
+    /// world the nil actor alone fails it, because both nil checks (617-619,
+    /// 674-676) come before `IsGridAdministrator`'s bypass return (640-643). The
+    /// alert is the pin's own string at 931/1380 and nothing is routed, which is
+    /// what the recorded `experience bypass nil-actor-adds-key` row compares
+    /// below.
+    #[test]
+    fn estate_experience_delta_alerts_only_where_the_recheck_refuses() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(3);
+        let invoice = Uuid::from_u128(77);
+        let experience = Uuid::from_u128(10);
+
+        // Enforcement: the outer gate refuses the stranger silently, and admits
+        // the owner and the estate manager with no alert.
+        let gate = experience_gate(StaffPermissions::Enforce);
+        assert_eq!(
+            gate.estate_experience_delta(stranger, invoice, 4, experience),
+            EstateExperienceDeltaSend::default(),
+            "a stranger's delta is the pin's silent return"
+        );
+        for agent in [owner, manager] {
+            let send = gate.estate_experience_delta(agent, invoice, 4, experience);
+            assert_eq!(send.alert, None, "{agent} passes the recheck");
+            assert!(send.key.is_some(), "{agent} routes the key list");
+        }
+
+        // No module: both events have no handler and answer true for everyone,
+        // so even the nil actor routes and draws no alert.
+        let gate = experience_gate(StaffPermissions::NoModule);
+        let send = gate.estate_experience_delta(Uuid::nil(), invoice, 4, experience);
+        assert_eq!(send.alert, None, "no module answers true for nil");
+        assert!(send.key.is_some(), "the nil actor's delta routes");
+
+        // Bypass: the outer gate answers true for nil, the recheck refuses it,
+        // and the alert stands in place of every payload.
+        let gate = experience_gate(StaffPermissions::Bypass);
+        let send = gate.estate_experience_delta(Uuid::nil(), invoice, 4, experience);
+        assert_eq!(send.alert.as_deref(), Some(PERMISSIONS_ALERT));
+        assert!(
+            send.key.is_none() && send.allowed.is_none() && send.blocked.is_none(),
+            "the refusal routes nothing"
+        );
+        assert_eq!(send.fan_out, None, "the refusal carries no fan-out facts");
+        let send = gate.estate_experience_delta(owner, invoice, 4, experience);
+        assert_eq!(send.alert, None, "a real agent passes the bypass recheck");
+        assert!(send.key.is_some());
+    }
+
+    /// The fan-out facts (1369, 1384-1405): present when either `doOtherEstates`
+    /// bit is set, carrying the requester, the **experience** the delta names
+    /// (1364 - not a user's id), the administrator read the pin takes of the
+    /// requester at 1376, and both manager flags false, this worker having no
+    /// manager arms to set them.
+    #[test]
+    fn estate_experience_delta_carries_the_fan_out_facts_only_with_a_modifier_bit() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let experience = Uuid::from_u128(10);
+
+        // Enforcement: the owner is not an administrator on this fixture, so the
+        // pin's `isadmin` is false and the walk's per-estate filter (1398) reads
+        // the estate's own standing.
+        let gate = experience_gate(StaffPermissions::Enforce);
+        let send = gate.estate_experience_delta(owner, invoice, 5, experience);
+        let facts = send.fan_out.expect("bit 1 attaches the facts");
+        assert_eq!(facts.agent, owner);
+        assert_eq!(facts.target, experience, "the experience, not a user");
+        assert!(!facts.is_admin, "the owner is no administrator here");
+        assert!(!facts.manager_add && !facts.manager_remove);
+        assert!(send.key.is_some(), "the routed bit still routes");
+
+        // Bit 2 alone rides the same test at 1369.
+        let send = gate.estate_experience_delta(owner, invoice, 2 | 4, experience);
+        assert!(send.fan_out.is_some(), "bit 2 is a doOtherEstates bit");
+
+        // The bypass and no-module worlds answer the administrator read true for
+        // every real agent, which is what the walk's filter short-circuits on.
+        for permissions in [StaffPermissions::Bypass, StaffPermissions::NoModule] {
+            let gate = experience_gate(permissions);
+            let send = gate.estate_experience_delta(owner, invoice, 1 | 4, experience);
+            assert!(
+                send.fan_out
+                    .expect("the fan-out bits attach the facts")
+                    .is_admin,
+                "{permissions:?} answers the administrator read true"
+            );
+        }
+    }
+
     /// The pin's own delta, gate, ban and allow rows replay through the staff
     /// gate. [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)
     /// records the manager delta rows — three permission worlds against
@@ -3328,5 +3733,273 @@ mod tests {
         assert_eq!(group_rows, 69, "the fixture's group rows");
         assert_eq!(group_dropped, 3, "the enforce world's three outer drops");
         assert_eq!(group_diverged, 2, "the bypass-nil rows that diverge");
+    }
+
+    /// The pin's own `estateexperiencedelta` rows replay through the staff gate
+    /// (Q720). [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)
+    /// records thirty-eight of them — three permission worlds against the six
+    /// add and remove arms, the zero and duplicate skips, the three cap
+    /// refusals, the two boundary adds, the 1024 rows and the six fan-out rows —
+    /// each run through the pinned `EstateManagementModule`'s handler
+    /// (1281-1299), its worker (1312-1571) and the idle flush. What the gate
+    /// answers is what is compared here: the alert its recheck (1376-1382)
+    /// raises, which of the three list payloads it routes and with which flags,
+    /// the fan-out facts, and the two silent drops — the outer gate's (11157)
+    /// and the recheck's. The commits, the three cap sentences and the
+    /// `setexperience` packets belong to the pin's worker's branches and replay
+    /// on the frame side
+    /// (`crates/ferroan-scene/src/frame/tests/estate_experiences.rs`).
+    #[test]
+    fn the_recorded_experience_rows_replay_through_the_staff_gate() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+
+        fn id(text: &str) -> Uuid {
+            Uuid::parse_str(text).unwrap()
+        }
+        fn fixture_gate(
+            permissions: StaffPermissions,
+            owner: Uuid,
+            managers: Vec<Uuid>,
+        ) -> StaffGate {
+            StaffGate {
+                identities: Arc::new(Mutex::new(EstateIdentities { owner, managers })),
+                permissions,
+                allow_grid_gods: false,
+                region_owner_is_god: false,
+                region_manager_is_god: false,
+                automatic_gods: false,
+                implicit_gods: false,
+                account_uri: String::new(),
+                scope_id: Uuid::nil(),
+                levels: Arc::new(Mutex::new(LevelCache::default())),
+            }
+        }
+        let owner = id("00000000-0000-0000-0000-00000000002a");
+        let manager = id("00000000-0000-0000-0000-00000000002b");
+        let stranger = id("00000000-0000-0000-0000-00000000002c");
+        let added = id("00000000-0000-0000-0000-00000000002d");
+        let invoice = id("00000000-0000-0000-0000-000000000077");
+        let actor = |name: &str| match name {
+            "owner" => owner,
+            "manager" => manager,
+            "stranger" => stranger,
+            "nil" => Uuid::nil(),
+            other => panic!("the row names no actor {other}"),
+        };
+        // The `user=` word: parameter 2 of the packet, the **experience** every
+        // branch adds or removes (1364) and not a person's id.
+        let experience = |name: &str| match name {
+            "added" => added,
+            "owner" => owner,
+            "manager" => manager,
+            "stranger" => stranger,
+            "zero" => Uuid::nil(),
+            // The two boundary rows' targets (Q720): the id past the end of the
+            // 0x700 run a `seed_key=7` row seeds, and the run's first id, which
+            // the remove at the cap takes and leaves the still-uniform 7-id run
+            // the recorded list names from the second.
+            "seeded-experience-next" => id("00000000-0000-0000-0000-000000000707"),
+            "seeded-experience-first" => id("00000000-0000-0000-0000-000000000700"),
+            other => panic!("the row names no experience {other}"),
+        };
+        let mode = |world: &str| match world {
+            "enforce" => StaffPermissions::Enforce,
+            "bypass" => StaffPermissions::Bypass,
+            "nomodule" => StaffPermissions::NoModule,
+            other => panic!("the row names no world {other}"),
+        };
+        // The pin's `Scene.Permissions.IsAdministrator(agentID)` at 1376, as
+        // each world answers it: the handler-less default is true for everyone
+        // with no module registered (`Scene.Permissions.cs` 911-924), the
+        // bypass value for every real agent (`PermissionsModule.cs` 640-643),
+        // and the administrator fold in enforcement, where this fixture's owner
+        // and estate manager are no administrators. The recording's fan-out rows
+        // do not separate the enforcement reading from true — the estates the
+        // walk reaches belong to the same owner, so 1398's filter passes either
+        // way — so this is the one value here the fixture cannot witness, and
+        // `crate::estate_fanout`'s own tests carry the filter that reads it.
+        let is_admin_read = |permissions: StaffPermissions, agent: Uuid| match permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass => !agent.is_nil(),
+            StaffPermissions::Enforce => false,
+        };
+        // A bracketed field of a recorded result — `alerts=[…]` — split on the
+        // pin's `|` separator; empty brackets record the empty list.
+        let bracketed = |result: &str, key: &str| -> Vec<String> {
+            let marker = format!("{key}=[");
+            let start = result
+                .find(&marker)
+                .unwrap_or_else(|| panic!("the result carries no {key}: {result}"))
+                + marker.len();
+            let end = start + result[start..].find(']').unwrap();
+            let body = &result[start..end];
+            if body.is_empty() {
+                Vec::new()
+            } else {
+                body.split('|').map(str::to_owned).collect()
+            }
+        };
+
+        let mut rows = 0;
+        let mut dropped = 0;
+        let mut alerted = 0;
+        let mut compared = 0;
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("experience ") else {
+                continue;
+            };
+            rows += 1;
+            let (head, result) = rest
+                .split_once(" -> ")
+                .unwrap_or_else(|| panic!("{line} carries no result"));
+            let fields: Vec<&str> = head.split(' ').collect();
+            assert_eq!(fields.len(), 9, "{line}");
+            let word = |index: usize, prefix: &str| -> &str {
+                fields[index]
+                    .strip_prefix(prefix)
+                    .unwrap_or_else(|| panic!("{line}: field {index} is not {prefix}…"))
+            };
+            let world = mode(fields[0]);
+            let agent = actor(word(2, "actor="));
+            let bits: i32 = word(3, "bits=")
+                .parse()
+                .unwrap_or_else(|error| panic!("{line}: the bits word is not a number: {error}"));
+            let target = experience(word(4, "user="));
+            let gate = fixture_gate(world, owner, vec![manager]);
+
+            if result.starts_with("gate=false") {
+                // The outer gate (11157) refused before the handler ran: the
+                // row carries no fields at all and the gate answers its drop.
+                assert_eq!(result.trim(), "gate=false", "{line}");
+                assert_eq!(
+                    gate.estate_experience_delta(agent, invoice, bits as i16, target),
+                    EstateExperienceDeltaSend::default(),
+                    "{line}: the outer gate's silent return"
+                );
+                dropped += 1;
+                continue;
+            }
+
+            let send = gate.estate_experience_delta(agent, invoice, bits as i16, target);
+            let alerts = bracketed(result, "alerts");
+            // The recheck's alert (1380) is the only one the gate raises: the
+            // three cap sentences come out of the worker's branches and the pin
+            // sends them from there, so a row that records one records it beside
+            // an empty `lists` and an empty `stored`.
+            let refused = alerts.iter().any(|text| text == PERMISSIONS_ALERT);
+            assert_eq!(
+                send.alert.is_some(),
+                refused,
+                "{line}: the recheck's alert and the recorded one"
+            );
+            if refused {
+                alerted += 1;
+                assert_eq!(alerts.len(), 1, "{line}: one alert and no more");
+                // The recheck's `continue` routes no branch and no walk, so the
+                // alert is the only field this send carries. `is_drop` is false
+                // for it on purpose: the region's dispatch posts a drop and
+                // returns, and this alert has to reach the frame's feed.
+                assert!(
+                    send.key.is_none() && send.allowed.is_none() && send.blocked.is_none(),
+                    "{line}: the recheck's continue routes no list"
+                );
+                assert!(
+                    send.fan_out.is_none(),
+                    "{line}: a refused delta walks no other estate"
+                );
+                assert!(
+                    !send.is_drop(),
+                    "{line}: an alert is not a drop, and the frame has to queue it"
+                );
+                assert!(
+                    bracketed(result, "lists").is_empty() && bracketed(result, "stored").is_empty(),
+                    "{line}: a refused delta stores nothing"
+                );
+                continue;
+            }
+            assert_eq!(
+                send.alert, None,
+                "{line}: the gate raises no alert of its own"
+            );
+            compared += 1;
+
+            // The three payloads: one per pair of bits that is set, each carrying
+            // that pair's two flags, the echoed invoice, the experience as its
+            // target and `needReply` (1368).
+            let need_reply = bits & NO_REPLY == 0;
+            let routed = [
+                (
+                    "key",
+                    send.key.as_ref(),
+                    EXPERIENCE_KEY_ADD,
+                    EXPERIENCE_KEY_REMOVE,
+                ),
+                (
+                    "allowed",
+                    send.allowed.as_ref(),
+                    EXPERIENCE_ALLOWED_ADD,
+                    EXPERIENCE_ALLOWED_REMOVE,
+                ),
+                (
+                    "blocked",
+                    send.blocked.as_ref(),
+                    EXPERIENCE_BLOCKED_ADD,
+                    EXPERIENCE_BLOCKED_REMOVE,
+                ),
+            ];
+            for (name, payload, add, remove) in routed {
+                let bit = bits & (add | remove);
+                match payload {
+                    None => assert_eq!(bit, 0, "{line}: {name} routes with no bit"),
+                    Some(payload) => {
+                        assert_ne!(bit, 0, "{line}: {name} routes with no bit");
+                        assert_eq!(payload.invoice, invoice, "{line}: {name}");
+                        assert_eq!(
+                            payload.target, target,
+                            "{line}: {name}'s target is parameter 2"
+                        );
+                        assert_eq!(payload.add, bit & add != 0, "{line}: {name} add");
+                        assert_eq!(payload.remove, bit & remove != 0, "{line}: {name} remove");
+                        assert_eq!(payload.need_reply, need_reply, "{line}: {name} 1368");
+                    }
+                }
+            }
+
+            // The fan-out facts: present exactly when either `doOtherEstates` bit
+            // is set, which is also exactly when the row names other estates.
+            let estates = word(8, "estates=");
+            match &send.fan_out {
+                None => {
+                    assert_eq!(bits & FAN_OUT_BITS, 0, "{line}");
+                    assert_eq!(estates, "none", "{line}: no facts and no others named");
+                }
+                Some(facts) => {
+                    assert_ne!(bits & FAN_OUT_BITS, 0, "{line}");
+                    assert_ne!(estates, "none", "{line}: facts without other estates");
+                    assert_eq!(facts.agent, agent, "{line}: the requester");
+                    assert_eq!(facts.target, target, "{line}: the experience");
+                    assert!(
+                        !facts.manager_add && !facts.manager_remove,
+                        "{line}: this worker has no manager arms"
+                    );
+                    assert_eq!(
+                        facts.is_admin,
+                        is_admin_read(world, agent),
+                        "{line}: the administrator read at 1376"
+                    );
+                }
+            }
+        }
+        // Thirty-eight rows: the two the outer gate drops and the one the
+        // recheck refuses in the bypass world, the other thirty-five compared
+        // against their routing.
+        assert_eq!(rows, 38, "the fixture's experience rows");
+        assert_eq!(dropped, 2, "the enforce world's two outer drops");
+        assert_eq!(alerted, 1, "the bypass world's nil-actor refusal");
+        assert_eq!(compared, 35, "the rows the gate compares");
     }
 }

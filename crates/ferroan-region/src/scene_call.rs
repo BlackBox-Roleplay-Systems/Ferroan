@@ -711,6 +711,14 @@ pub(super) fn scene_call_with_address(
             // the gate and the manager list are not in hand.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::EstateExperienceDelta(_) => {
+            // The login-scene closure routes this call to the estate experience
+            // delta handler before it reaches the frame (Q720); the arm keeps
+            // the match exhaustive and refuses if it is reached directly, where
+            // the outer gate, the worker's recheck and the fan-out facts are
+            // not in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::SimulatorBlueBox(_) | SceneCall::EstateBlueBox(_) => {
             // The login-scene closure routes the two (260) blue-box cases to
             // `ferroan_region::estate_messages` before they reach the frame

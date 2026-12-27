@@ -432,6 +432,23 @@ pub(super) async fn dispatch_circuits(
                     estate_fanout.as_ref(),
                 );
             }
+            // Q720: `estateexperiencedelta` (LLClientView.cs 11156–11164), the
+            // pin's second estate delta worker. The outer gate at 11157 is the
+            // same call 11148 makes for the delta above, so the arm sits beside
+            // it and asks the same gate; the six bits mean something else to
+            // this worker than they do to that one, and the gate answers them
+            // with the three lists' branch instructions. There is no owner drop
+            // (1281–1299 has no counterpart of 816–817) and no identities
+            // commit, so unlike the arm above this is not the posted form.
+            if let SceneCall::EstateExperienceDelta(delta) = call {
+                return estate_experience_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    delta,
+                    estate_fanout.as_ref(),
+                );
+            }
             // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
             // carrying every converted delay, and the gate at 11127 is the
             // region's, asked once per packet as the pin's `foreach` sees it

@@ -2076,7 +2076,7 @@ fn estate_access_delta(
                 Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
                     ferroan_region::estate_fanout::admit_fanout(
                         sender,
-                        ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                        ferroan_region::estate_fanout::EstateFanOutJob::Access { pending },
                     );
                 }
                 Ok(_) => {}
@@ -2089,6 +2089,60 @@ fn estate_access_delta(
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         },
     )
+}
+
+/// The (260) `estateexperiencedelta` Experience lists delta (Q720): the outer
+/// gate and the loop recheck are [`StaffGate::estate_experience_delta`]'s, and
+/// the recheck's alert and the `setexperience` reply go to the frame, which
+/// queues them on the requesting viewer's feed and runs the three lists against
+/// the live estate model. There is no owner drop and no identities commit here,
+/// unlike [`estate_access_delta`]: the pin's second worker
+/// (`EstateManagementModule.cs` 1281–1299) has no counterpart of 816–817 and no
+/// manager list, so this gate answers the question and the frame does the
+/// work, and the posted form's ordering has nothing to order. A stopped frame
+/// warns and drops the delta; the circuit still gets its `Applied`, because the
+/// (260) message has no error reply in the pin and the connection lives.
+///
+/// The fan-out parameter is Q719's and Q720's: when the gate's send carries the
+/// `doOtherEstates` facts (1369), the frame's pending verdict joins the region's
+/// fan-out queue here and the region's worker walks the owner's other estates
+/// (1384–1405 and the six per-estate loops). `None` — no estate store to walk —
+/// leaves the delta to this estate alone, and a full queue drops the walk with
+/// the readout ([`ferroan_region::estate_fanout::admit_fanout`]); either way
+/// this estate is committed and answered. Only a delta the gate gave facts for
+/// takes a queue slot, for the reason [`estate_access_delta`] gives.
+fn estate_experience_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    delta: ferroan_client::EstateExperienceDeltaMessage,
+    estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+) -> SceneAnswer {
+    let send =
+        staff.estate_experience_delta(agent, delta.invoice, delta.access_type, delta.experience);
+    if send.is_drop() {
+        // The pin's drop: the outer gate (11157), or no bit of the six this
+        // region routes. No alert, no list, no change. The recheck's alert is
+        // not a drop — it is a send carrying the alert and nothing else, and
+        // the frame queues it and writes nothing.
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The gate's facts for the walk (1369, `doOtherEstates`), read before
+    // `send` moves into the frame call.
+    let want_fanout = send.fan_out.is_some();
+    match frame.estate_experience_delta(agent, send) {
+        Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
+            ferroan_region::estate_fanout::admit_fanout(
+                sender,
+                ferroan_region::estate_fanout::EstateFanOutJob::Experience { pending },
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!("ferroan-region: the estate experience delta was not queued: {error}");
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -2417,6 +2471,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // session is missing, and `take_avatar_packets` stamps it.
                 ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
+                }
+                // The frame already built the whole `setexperience` reply from
+                // the estate's three Experience lists (Q720); only the circuit's
+                // own session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateExperienceList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateExperienceList(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -7484,7 +7544,7 @@ mod tests {
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
         assert!(
-            matches!(inbox.try_recv(), Ok(EstateFanOutJob { .. })),
+            matches!(inbox.try_recv(), Ok(EstateFanOutJob::Access { .. })),
             "a delta carrying the facts takes the slot"
         );
 
