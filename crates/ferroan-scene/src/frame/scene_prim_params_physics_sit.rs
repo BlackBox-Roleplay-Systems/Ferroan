@@ -106,8 +106,9 @@
 //   PrimSetCollisionSound's miss shout rides the scene call's one shout slot, so
 //   a list holding two unresolvable names answers the first where the pin speaks
 //   both, and a walk that stops takes the answer whole; and
-//   PrimSetCollisionSound's aggregateScriptEvents has no counterpart because
-//   Ferroan carries no declared-event mask - docs/found/Q504.md names each.
+//   PrimSetCollisionSound's aggregateScriptEvents is carried on its child branch
+//   alone, the declared-event mask it rebuilds having no counterpart and the
+//   group root's copy being TB458's - docs/found/Q504.md names each.
 //   No C# source is copied into this file.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -155,14 +156,23 @@
 //!   the pin marks no group, schedules no full update and pushes no properties
 //!   for a damage write, so the write offers nothing.
 //!
-//! Two reaches of the two new rules are **not** here, each for a figure the
-//! pin keeps and this row cannot reach: `PrimTargetOmega`'s physical-actor
-//! branch (11220-11222), which is D147's as it is for Q467's identical call;
-//! and `aggregateScriptEvents` (5451-5502), which rebuilds a declared-event
-//! mask Ferroan does not carry and schedules one full update for a child. The
-//! first leaves the stored state where the pin's own early return leaves it;
-//! the second leaves one scheduled update unsent. docs/found/Q504.md names
-//! each.
+//! One reach of the two new rules is **not** here: `PrimTargetOmega`'s
+//! physical-actor branch (11220-11222), which is D147's as it is for Q467's
+//! identical call, and which leaves the stored state where the pin's own early
+//! return leaves it.
+//!
+//! The other, `aggregateScriptEvents` (5451-5502), is carried on its child
+//! branch alone, and that branch is the review's fifth finding. The pin marks a
+//! part that is not its own group's root for one full update, unconditionally
+//! (`SceneObjectPart.cs` 5495-5501); `StoredScene`'s collision-sound arm answers
+//! that mark as its one CRC step where it answered none, and the frame's offer
+//! path takes a step as a full update. Three things in the call stay out: the
+//! declared-event mask it rebuilds and the `m_localFlags` word it derives from
+//! that mask, for want of a mask Ferroan does not carry, so no event is gated;
+//! `UpdatePhysicsSubscribedEvents` (5499), which needs the actor D147 leaves to
+//! the physics row; and the group root's branch, `SceneObjectGroup.cs`
+//! 3078-3085, which copies the root's effective word onto every child and is
+//! TB458's. docs/found/Q504.md names each.
 //!
 //! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899) **is**
 //! here, on the scene call's one shout slot: the call answers the first
@@ -662,10 +672,20 @@ impl Scene {
     /// **first** miss and drops a later one, and a walk that stops takes the
     /// answer whole: the pin speaks each miss as it meets it, and a list holding
     /// two unresolvable names speaks twice where the call answers once. No
-    /// recorded case misses a name — the fixture's four are a key, the zero key,
-    /// the empty string and a number where a string belongs — so the recording's
-    /// two debug lines are the walk's two stops and the divergence is untested
-    /// by the fixture. docs/found/Q504.md records the pair.
+    /// recorded case misses a name — the fixture's six are a key, the zero key,
+    /// the empty string, a key at a volume over the clamp, a number where a
+    /// string belongs and a set-wide write of the key — so the recording's two
+    /// debug lines are the walk's two stops and the divergence is untested by
+    /// the fixture. docs/found/Q504.md records the pair.
+    ///
+    /// A write that resolves ends where the pin's does, at
+    /// `part.aggregateScriptEvents()` (9903), and the mark that call leaves on a
+    /// child is this rule's one viewer update: a part that is not its own group's
+    /// root is marked for a full update unconditionally (`SceneObjectPart.cs`
+    /// 5495-5501), and `apply_script_field`'s arm answers that mark as its one
+    /// CRC step, which `offer_script_effect` takes as a full update. A group root
+    /// takes the other branch, the group copy TB458 records, and marks nothing.
+    /// Q504's review, the dropped-viewer-update finding.
     pub(super) fn prim_collision_sound_set(
         &self,
         local_id: u32,

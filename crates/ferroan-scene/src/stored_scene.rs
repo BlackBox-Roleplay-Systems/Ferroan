@@ -2439,8 +2439,9 @@ pub(crate) enum ScriptFieldEdit {
     /// holds both. The pin's
     /// `aggregateScriptEvents()` (5451-5502) rebuilds the part's script-event
     /// mask and schedules one full update for a **child**; Ferroan carries no
-    /// declared-event mask, so neither half is here and the arm carries the
-    /// group mark the two setters set on a real change and no schedule.
+    /// declared-event mask, so that half is not here, and the arm carries the
+    /// group mark the two setters set on a real change plus the child's one CRC
+    /// step, which the pin's child branch takes unconditionally (Q504's review).
     CollisionSound { sound: Uuid, volume: f32 },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
@@ -7909,6 +7910,10 @@ impl StoredScene {
         // plain properties, the edge and sandbox fields, the axis-lock byte and
         // the filter's two fields mark nothing. The sound write is the arm that
         // marks where the pin does not.
+        // Resolved before the match because one arm's schedule turns on it: the
+        // pin's `aggregateScriptEvents` branches on whether the addressed part
+        // is its own group's root, and every other arm ignores the answer.
+        let root = self.root_local(local_id).unwrap_or(local_id);
         let (steps, properties, stamp) = match edit {
             ScriptFieldEdit::Text { text, color } => {
                 let stored = crate::object_properties::cut_stored_text(
@@ -8006,14 +8011,21 @@ impl StoredScene {
                 (1, false, true)
             }
             // Q504's collision sound, over the two setters at
-            // `SceneObjectPart.cs` 1693-1728: `CollisionSound` derives
-            // `CollisionSoundType` from the key alone and `CollisionSoundVolume`
-            // takes a negative volume as `0.0f`. Each setter marks the group on
-            // a real change and schedules nothing, so the mark and the CRC step
-            // both follow the comparison and the arm schedules nothing — the
-            // pin's one schedule is `aggregateScriptEvents`'s child-only full
-            // update, and Ferroan carries no declared-event mask for it to
-            // rebuild (docs/found/Q504.md records the pair).
+            // `SceneObjectPart.cs` 1693-1728 and the one call after them:
+            // `CollisionSound` derives `CollisionSoundType` from the key alone
+            // and `CollisionSoundVolume` takes a negative volume as `0.0f`, each
+            // marking the group on a real change and scheduling nothing, and
+            // `PrimSetCollisionSound` then runs `aggregateScriptEvents()`
+            // (`LSLSystemAPI.cs` 9903) whether or not either setter changed
+            // anything. That branches on the addressed part
+            // (`SceneObjectPart.cs` 5491-5501): a root reaches
+            // `SceneObjectGroup.aggregateScriptEvents()`, the group copy TB458
+            // records, which schedules nothing and of which Ferroan carries
+            // neither half; a child reaches `UpdatePhysicsSubscribedEvents();
+            // ScheduleFullUpdate();`, whose `++PseudoCRC` (3404) runs
+            // unconditionally past the null-group guard at 3401-3402, so the
+            // child's step does not follow the comparison. The event mask the child's first
+            // call rebuilds has no counterpart here (docs/found/Q504.md).
             ScriptFieldEdit::CollisionSound { sound, volume } => {
                 let volume = if *volume >= 0.0 { *volume } else { 0.0 };
                 let changed = part.collision_sound != *sound
@@ -8023,7 +8035,7 @@ impl StoredScene {
                 part.collision_sound = *sound;
                 part.collision_sound_type = crate::collision_sounds::collision_sound_type(*sound);
                 part.collision_sound_volume = volume;
-                (0, false, changed)
+                (u32::from(root != local_id), false, changed)
             }
             ScriptFieldEdit::Sound {
                 sound,
@@ -8214,7 +8226,6 @@ impl StoredScene {
                 (0, false, changed)
             }
         };
-        let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
             Ok(block) => block.revise_steps(&part, &linkset, root, steps, self.attachment(root)),
@@ -18068,6 +18079,36 @@ mod q504_omega_and_collision_sound_tests {
 
     use crate::collision_sounds::{INVALID_COLLISION_SOUND, collision_sound_type};
 
+    /// Two parts in one group, admitted root first, and the two local ids: the
+    /// shape `aggregateScriptEvents`'s branch turns on, the first part being its
+    /// own group's root and the second its child.
+    fn pair() -> (StoredScene, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        (scene, root_id, child_id)
+    }
+
     /// One part in its own group, admitted with the local id 10 — the shape
     /// [`StoredScene::note_omega`] and [`StoredScene::prim_omega`] read, and the
     /// one Q504's `PRIM_OMEGA` and `PRIM_COLLISION_SOUND` rules write.
@@ -18290,8 +18331,9 @@ mod q504_omega_and_collision_sound_tests {
     /// and `CollisionSoundVolume` stores `0.0f` for any volume that fails
     /// `value >= 0` — a finite negative the rule's clamp refuses, and the NaN
     /// the clamp lets through. Neither schedules an update and each marks the
-    /// group on a real change, so the arm answers no CRC step and pushes no
-    /// properties.
+    /// group on a real change, so the arm pushes no properties; the one CRC step
+    /// it can answer is `aggregateScriptEvents`'s child branch, and this part —
+    /// a group of one, so its own root — does not take it.
     #[test]
     fn the_collision_sound_write_derives_the_type_and_guards_the_volume() {
         let (scene, id) = solo();
@@ -18385,5 +18427,34 @@ mod q504_omega_and_collision_sound_tests {
                 "{sound}"
             );
         }
+    }
+
+    /// `aggregateScriptEvents` (`LSLSystemAPI.cs` 9903) runs on every write that
+    /// resolved and branches on the addressed part, so the child's write carries
+    /// one CRC step and the root's carries none — and the child's step does not
+    /// follow the setters' change marks, because `ScheduleFullUpdate`'s
+    /// `++PseudoCRC` (`SceneObjectPart.cs` 3404) is unconditional past the
+    /// null-group guard at 3401-3402. Q504's review found the child's viewer update dropped.
+    /// The root's branch is the group copy TB458 records and stays out, and the
+    /// event mask the child's first call rebuilds has no Ferroan counterpart.
+    #[test]
+    fn a_collision_sound_write_schedules_the_child_and_not_the_root() {
+        let (scene, root_id, child_id) = pair();
+        let edit = ScriptFieldEdit::CollisionSound {
+            sound: Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap(),
+            volume: 0.25,
+        };
+        let child = scene.apply_script_field(child_id, &edit);
+        assert_eq!(child.crc_delta, vec![(child_id, 1)]);
+        assert!(child.properties.is_empty());
+
+        let root = scene.apply_script_field(root_id, &edit);
+        assert_eq!(root.crc_delta, vec![(root_id, 0)]);
+        assert!(root.properties.is_empty());
+
+        // The child a second time, which now changes nothing at all: the pin's
+        // call is not behind the setters' marks, so the step is still one.
+        let again = scene.apply_script_field(child_id, &edit);
+        assert_eq!(again.crc_delta, vec![(child_id, 1)]);
     }
 }

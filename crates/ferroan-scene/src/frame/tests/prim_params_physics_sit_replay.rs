@@ -74,11 +74,13 @@
 //! so "phantom, physics and shape really reach the body" is not this row's
 //! claim and the recording cannot make it.
 //!
-//! Three tests at the foot of the file are not replays of the recording and
-//! share none of its harness but the frame builder. Each witnesses a shape no
-//! recorded case writes: `PRIM_OMEGA`'s rate as a text, `llTargetOmega`'s gain
-//! through the pin's one shared setter, and `PRIM_COLLISION_SOUND`'s name that
-//! resolves to nothing.
+//! Four tests at the foot of the file are not replays of the recording. The
+//! first three witness a shape no recorded case writes: `PRIM_OMEGA`'s rate as a
+//! text, `llTargetOmega`'s gain through the pin's one shared setter, and
+//! `PRIM_COLLISION_SOUND`'s name that resolves to nothing. The fourth witnesses a
+//! shape the recording does write and cannot carry: `PRIM_COLLISION_SOUND` on a
+//! group child, whose scheduled viewer update is a packet, and a recording has a
+//! column for a stored field and a said line and no column for either.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -117,6 +119,15 @@ const PPS_SCRIPT_ITEMS: [u128; 3] = [0x5040_0011, 0x5040_0012, 0x5040_0013];
 /// distinct from every section's so no frame can be started with another's.
 const PPS_TEXT_UUID: u128 = 0x5040_0003;
 const PPS_TEXT_ITEM: u128 = 0x5040_0014;
+
+/// The four ids of the outgoing-update witness below: the agent that watches, the
+/// group's two prims and the root's script item. Like the text witness's, none
+/// is one of the recording's three sections, and all four are distinct from
+/// every other id here so no frame can be started with another's.
+const PPS_VIEWER_AGENT: u128 = 0x5040_0004;
+const PPS_VIEWER_ROOT: u128 = 0x5040_0005;
+const PPS_VIEWER_CHILD: u128 = 0x5040_0006;
+const PPS_VIEWER_ITEM: u128 = 0x5040_0015;
 
 /// The group's placement, the root's rotation and the child's offset
 /// (PrimParamsPhysicsSit.cs). The root is turned 180 degrees about Z, which is
@@ -1203,5 +1214,135 @@ fn a_collision_sound_miss_keeps_the_sound_and_speaks_the_name() {
     assert_eq!(
         part.collision_sound_volume, 0.25,
         "the miss stored the volume the pin's early return never reached"
+    );
+}
+
+/// The addressed child's outgoing update, which the review's fifth finding asked
+/// to be checked and no recorded line carries. The recording does write this
+/// shape — `link-collision` selects `-1`, so both sections of the linkset write
+/// the child as well as the root — but its columns are said lines and stored
+/// fields, and a viewer update is neither. So the witness needs a feed, and this
+/// is the only place one collision-sound write can be seen leaving.
+///
+/// The frame is the recording's `linkset-root` shape with the write narrowed to
+/// one: two prims, the script in the root, `llSetLinkPrimitiveParams(2, ...)`
+/// addressing the child by link number, so the host and the addressed part are
+/// different parts and the walk re-points before it writes. One open viewer
+/// watches the whole group and the feed is cleared before the script starts, so
+/// the full updates left in it are this call's alone.
+///
+/// What the pin schedules is the child's. `PrimSetCollisionSound` ends at
+/// `part.aggregateScriptEvents()` (`LSLSystemAPI.cs` 9903), which on a part that
+/// is not its own group's root takes the child branch at `SceneObjectPart.cs`
+/// 5495-5501 and marks that part for a full update unconditionally; a group root
+/// instead reaches `SceneObjectGroup.cs` 3078-3085, which copies the root's
+/// effective word onto the children and marks nothing. So the child's uuid is the
+/// whole of the list and the root's absence is the other half of the witness.
+#[test]
+fn a_collision_sound_write_on_a_child_offers_the_child_and_not_the_root() {
+    let agent = Uuid::from_u128(PPS_VIEWER_AGENT);
+    let frame = pps_frame(vec![
+        pps_part(
+            PPS_VIEWER_ROOT,
+            1,
+            PPS_AT,
+            PPS_ROOT_ROT,
+            [0.0; 3],
+            Some(PPS_VIEWER_ITEM),
+        ),
+        pps_part(
+            PPS_VIEWER_CHILD,
+            2,
+            PPS_AT,
+            PPS_IDENTITY,
+            PPS_CHILD_OFFSET,
+            None,
+        ),
+    ]);
+    let feed = attach(&frame, agent).1;
+    login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+    // Initial data runs over the frames after the reply; let it land, then clear
+    // it so the feed holds this write's own traffic only. `full_flags` is what
+    // drains the initial full updates and the text replay's witness is shaped the
+    // same way for the same reason.
+    wait_frames(&frame, 6);
+    let _ = full_flags(&feed, agent);
+    let _ = feed.drain_properties(10_000);
+    let says = start_pps_script(
+        &frame,
+        Uuid::from_u128(PPS_VIEWER_ROOT),
+        PPS_VIEWER_ITEM,
+        r#"default {
+    state_entry() {
+        llSetLinkPrimitiveParams(2, [53, "9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.25]);
+        llSay(0, "cs-child");
+    }
+}"#,
+        1,
+    );
+    let spoken: Vec<&[u8]> = says
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| say.message.as_slice())
+        .collect();
+    assert_eq!(
+        spoken,
+        [&b"cs-child"[..]],
+        "the write did not run to the line after it"
+    );
+    let mut fulls = Vec::new();
+    feed.drain_pass(
+        false,
+        &mut Vec::<u32>::new(),
+        |_: &Vec<u32>, _| true,
+        |_, update| {
+            if let crate::terse::ViewerUpdate::Full { part, .. } = update {
+                fulls.push(part.uuid);
+            }
+        },
+    );
+    assert_eq!(
+        fulls,
+        vec![Uuid::from_u128(PPS_VIEWER_CHILD)],
+        "the write did not offer the addressed child's full update, and offered no other part's"
+    );
+    // The stored half, read where the recording reads it: the child holds the key,
+    // the derived type and the clamped volume, and the root — which the selection
+    // never named — holds nothing.
+    let child = frame
+        .objects
+        .script_part(
+            frame
+                .objects
+                .local_id_of_uuid(Uuid::from_u128(PPS_VIEWER_CHILD))
+                .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_VIEWER_CHILD)),
+        )
+        .unwrap_or_else(|| panic!("the child is not live in the frame"));
+    assert_eq!(
+        child.collision_sound,
+        Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").expect("a key"),
+        "the write did not store the key on the part it addressed"
+    );
+    assert_eq!(
+        child.collision_sound_type, 1,
+        "the derived type did not follow the key"
+    );
+    assert_eq!(
+        child.collision_sound_volume, 0.25,
+        "the volume did not follow the key"
+    );
+    let root = frame
+        .objects
+        .script_part(
+            frame
+                .objects
+                .local_id_of_uuid(Uuid::from_u128(PPS_VIEWER_ROOT))
+                .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_VIEWER_ROOT)),
+        )
+        .unwrap_or_else(|| panic!("the root is not live in the frame"));
+    assert_eq!(
+        root.collision_sound,
+        Uuid::nil(),
+        "a write that named only the child also stored on the root"
     );
 }
