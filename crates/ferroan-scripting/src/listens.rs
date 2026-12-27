@@ -1088,9 +1088,10 @@ impl ListenManager {
     /// order at `ReleaseScriptResources` (`LSLSystemAPI.cs` 807–839 at Pin10
     /// `7dbaf74dd6`), where the item's listens go first of all. The drive's two
     /// arms still ask for [`Self::remove_all`]: a reset and a state change each
-    /// post `ferroan_scene_release_listens(0)` (`executor.cpp` 13878, 13956),
-    /// because the script goes on living and its rate record must not go with
-    /// the registrations a fresh `state_entry` re-arms.
+    /// post `ferroan_scene_release_listens(0)`, the executor's `llResetScript`
+    /// arm and its `HandlerRunStatus::StateChange` arm, because the script goes
+    /// on living and its rate record must not go with the registrations a fresh
+    /// `state_entry` re-arms.
     ///
     /// What still has no caller is a path that unloads a held session: a derez
     /// command touches the rez counts and nothing else (`thread.rs`'s

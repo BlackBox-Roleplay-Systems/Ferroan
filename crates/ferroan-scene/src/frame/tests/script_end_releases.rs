@@ -7,7 +7,7 @@
 //! `frame/script_ends.rs`'s `drain_script_ends` releases the two holds the
 //! frame thread owns before it posts the ends to the script thread, because the
 //! pin makes both first: `ReleaseScriptResources` (`LSLSystemAPI.cs` 807-839 at
-//! Pin10 `7dbaf74dd6`) forgets the item's listens at 810, and
+//! Pin10 `7dbaf74dd6`) forgets the item's listens first of all, and
 //! `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927) takes the controls off
 //! every root presence that holds the script's. Nothing else in the tree drove
 //! either: the region's end-to-end run's scripts set a timer and `llSay`, and
@@ -37,17 +37,17 @@
 //! other release and neither leg can be driven from a scene of this shape. Its
 //! question removal needs an open permission question, and
 //! `Scene::scene_request_permissions` opens one only for a granter that is a
-//! presence (`scene_permissions.rs` 3362-3371: an absent granter ends every
-//! permission and posts the zero mask without asking), so the run needs the
-//! viewer pipeline's attach, handshake and login. Its grant leg is a no-op in
-//! both of the row's own doors and not only here: `set_item_grant`
-//! (`stored_scene.rs` 7538-7556) writes the two words onto the item row itself,
-//! and both doors retire the row or hide the part before the drain runs, so
-//! `end_permissions` reads no grant and returns at `stored_scene.rs` 549. What
-//! does bite is the leg before that return — the holder scan at 506-548, which
-//! unregisters the avatar's taken controls for the item and sends the pin's two
-//! `ScriptControlChange` packets — and it needs a presence holding a granted
-//! `llTakeControls` registration, the harness `controls_state.rs` builds.
+//! presence — `scene_permissions.rs` ends every permission and posts the zero
+//! mask without asking when the granter is absent — so the run needs the viewer
+//! pipeline's attach, handshake and login. Its grant leg is a no-op in both of
+//! the row's own doors and not only here: `StoredScene::set_item_grant` writes
+//! the two words onto the item row itself, and both doors retire the row or hide
+//! the part before the drain runs, so `Scene::end_permissions` reads no grant
+//! and returns before it reaches the holder. What does bite is the leg before
+//! that return — the holder scan, which unregisters the avatar's taken controls
+//! for the item and sends the pin's two `ScriptControlChange` packets — and it
+//! needs a presence holding a granted `llTakeControls` registration, the harness
+//! `controls_state.rs` builds.
 //! `crates/ferroan-scene/entries/script-end-with-object-q841.md` carries both.
 
 use super::{Scene, object_scene};

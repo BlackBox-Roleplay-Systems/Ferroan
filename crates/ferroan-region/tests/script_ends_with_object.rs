@@ -220,13 +220,12 @@ fn lsl_row(item: u128, asset: u128, running: bool) -> InventoryItem {
 /// The masks are the copyable object's, not `blank_part`'s zeros: the owner's
 /// and the base masks carry the effective bits and the item's own permissions
 /// carry them too, because `LinksetPermissions::from_parts` intersects every
-/// non-landmark inventory row's `current_permissions` into the owner's mask
-/// (`client_flags.rs` 118-155). With zeros the owner's effective mask has no
-/// `PERM_COPY`, `can_copy` refuses, and a take copy is denied by
-/// `ActionPermissions::allows` (`object_permissions.rs` 261) — which leaves the
-/// prim in the scene exactly as an admitted one does, so the leg would pass on
-/// a refusal. `Take` and `Delete` answer `own` before the mask is read, so
-/// only the copy leg needs them.
+/// non-landmark inventory row's `current_permissions` into the owner's mask.
+/// With zeros the owner's effective mask has no `PERM_COPY`, `can_copy`
+/// refuses, and a take copy is denied by `ActionPermissions::allows` — which
+/// leaves the prim in the scene exactly as an admitted one does, so the leg
+/// would pass on a refusal. `Take` and `Delete` answer `own` before the mask is
+/// read, so only the copy leg needs them.
 fn placed_part(
     uuid: u128,
     owner: u128,
@@ -336,8 +335,8 @@ fn crowd_frame() -> Arc<TerrainFrame> {
 
 /// Seat the agent the three legs ride: attached with the region's own default
 /// rights, then its login pose, which is what makes it an active presence for
-/// `can_delete` and `can_take` (`frame.rs` 36187, 36479). The answer is the
-/// viewer's feed, so the run can read the packets the departure sent it.
+/// `can_delete` and `can_take`. The answer is the viewer's feed, so the run can
+/// read the packets the departure sent it.
 fn seat(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
     let feed = frame.new_feed();
     frame
@@ -418,7 +417,7 @@ fn start_speaker(
 /// The admitted local id of the part with `uuid`, read back off the frame the
 /// way the region's own rez wiring reads it: admission reassigns every part's
 /// local id from the frame's counter, and a removed part is hidden and answers
-/// `None` (`frame.rs` 8960-8966), which is what the two legs' premises read.
+/// `None`, which is what the two legs' premises read.
 fn local_of(frame: &TerrainFrame, uuid: Uuid) -> u32 {
     frame
         .local_id_of_uuid(uuid)
@@ -649,8 +648,7 @@ fn depart(frame: &TerrainFrame, agent: Uuid, local: u32, leg: Leg) {
     match leg {
         Leg::Delete => {
             // The plain delete: the trash setting off, as the no-trash path
-            // needs, and as the pin's own `DeleteToInventory` branch decides
-            // at 2962.
+            // needs, and as the pin's own `DeleteToInventory` branch decides.
             frame
                 .set_use_trash_on_delete(false)
                 .expect("the frame takes the setting")
