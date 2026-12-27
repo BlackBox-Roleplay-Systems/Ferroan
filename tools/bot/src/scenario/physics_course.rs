@@ -321,6 +321,23 @@ fn ray_endpoint(place: Vec3) -> Vec3 {
     Vec3::new(place.x, place.y, place.z - REZ_RAISE)
 }
 
+/// The two numbers [`rez_course`] holds one piece to: the ray endpoint the
+/// `ObjectAdd` carries, and the centre the wait reads back and compares against.
+///
+/// One function and not three calls at the site, because the fault worth guarding
+/// is in the *pair* and not in either half. Sending the centre and expecting the
+/// centre plus the rise - what the review measured - keeps each half defensible on
+/// its own and stands every piece a quarter of a metre high, so a test that
+/// recomposes [`place_at`], [`ray_endpoint`] and the rule inverted again witnesses
+/// two helpers cancelling and not the packet. The tests drive this instead, and
+/// the pair is what they read every geometry claim from.
+fn placement(origin: Vec3, facing: Quat, piece: &Piece) -> (Vec3, [f32; 3]) {
+    let place = place_at(origin, facing, piece);
+    let endpoint = ray_endpoint(place);
+    let expected = [place.x, place.y, place.z];
+    (endpoint, expected)
+}
+
 /// Rez the four pieces and wait for each one on both circuits.
 ///
 /// Returns the pieces confirmed, in course order, and the first failure. A
@@ -349,9 +366,7 @@ async fn rez_course(
         // the endpoint is the centre minus the rise and the wait reads the
         // centre back. Both circuits are held to it, because `wait_object` puts
         // this predicate on every object each of them saw.
-        let place = place_at(origin, facing, piece);
-        let endpoint = ray_endpoint(place);
-        let expected = [place.x, place.y, place.z];
+        let (endpoint, expected) = placement(origin, facing, piece);
         // The orientation this piece has to come back with. Only the three
         // floats are on the wire: the object-data block carries X, Y and Z and
         // the decoder rebuilds W, so W is not compared and cannot drift.
@@ -562,19 +577,21 @@ mod tests {
     ///
     /// Pin10 `Scene.AddNewPrim` (2691-2706) hands `GetNewRezLocation` a hard-coded
     /// `0.5f, 0.5f, 0.5f` scale and that function ends at `pos = RayEnd; pos.Z +=
-    /// scale.Z / 2f` (2667-2675). This is the rule `ray_endpoint` undoes, written
-    /// out so a test can read a landing back without a region.
+    /// scale.Z / 2f` (2667-2675). This is the rule [`placement`] is held to, written
+    /// out here so a test can check the pair the packet and the wait are held to
+    /// against the pin's own arithmetic and not against itself.
     fn placed_centre(endpoint: Vec3) -> Vec3 {
         Vec3::new(endpoint.x, endpoint.y, endpoint.z + REZ_RAISE)
     }
 
-    /// Where a piece's centre comes back: the endpoint its packet carries, run
-    /// through the region's own placement rule. Every geometry claim in these
-    /// tests is read from this and not from the endpoint, so a packet that stops
-    /// subtracting the rise reddens them instead of being witnessed as the
-    /// geometry it aims at.
+    /// Where a piece's centre comes back: the centre [`placement`] says the wait
+    /// reads back, which is the pair [`rez_course`] sends and compares and not this
+    /// module's own inversion of it. Every geometry claim in these tests is read
+    /// from this and not from the endpoint, so a pair that stops subtracting the
+    /// rise reddens them instead of being witnessed as the geometry it aims at.
     fn landed(piece: &Piece, origin: Vec3, facing: Quat) -> Vec3 {
-        placed_centre(ray_endpoint(place_at(origin, facing, piece)))
+        let (_, expected) = placement(origin, facing, piece);
+        Vec3::from(expected)
     }
 
     /// Walking north, the pieces stand on the line and rise away from the
@@ -635,18 +652,24 @@ mod tests {
     }
 
     /// The packet subtracts the rise and the piece lands where the course aims
-    /// it, on both circuits' reading of the same rule.
+    /// it, on the pair [`rez_course`] sends and compares.
     ///
     /// This is the review's own measurement. On the recorded 25.00 m terrain the
     /// first step came back with a bottom of 25.25 m and a top of 25.65 m, because
     /// the course sent its intended centre as the ray endpoint and Pin10 adds
     /// `scale.Z / 2` of a hard-coded 0.5 m scale to that endpoint; the intended
-    /// top is 25.40 m and the step stands on the terrain. A packet that stops
-    /// subtracting, subtracts twice, or is compared against the endpoint instead
-    /// of the landing reddens here. The vertical tolerance the wait uses is
-    /// smaller than the error it would have to absorb; that much is held by the
-    /// compiler at the two constants and not here, so this test measures the
-    /// geometry and does not restate the constant.
+    /// top is 25.40 m and the step stands on the terrain.
+    ///
+    /// Every claim here is read from what [`placement`] returns and not from the
+    /// helpers it is built of, because the fault is in the pair and not in either
+    /// half. A pair that sends the centre and expects the centre plus the rise -
+    /// the review's own - keeps the endpoint exactly one rise below the
+    /// expectation, so it satisfies the first assertion and misses the second by
+    /// the whole rise; a test that inverted [`ray_endpoint`] a second time would
+    /// cancel the two helpers and stay green through it. The vertical tolerance the
+    /// wait uses is smaller than the error it would have to absorb; that much is
+    /// held by the compiler at the two constants and not here, so this test measures
+    /// the geometry and does not restate the constant.
     #[test]
     fn the_packet_aims_below_the_landing_and_the_step_stands_on_the_terrain() {
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
@@ -658,19 +681,34 @@ mod tests {
         );
         for piece in &COURSE {
             let place = place_at(origin, facing, piece);
-            let endpoint = ray_endpoint(place);
-            let centre = placed_centre(endpoint);
+            let (endpoint, expected) = placement(origin, facing, piece);
+            let centre = Vec3::from(expected);
+            // The packet aims one rise below the centre the piece has to come back
+            // at, and not at that centre.
             assert!(
-                (place.z - endpoint.z - REZ_RAISE).abs() <= 1.0e-6,
+                (expected[2] - endpoint.z - REZ_RAISE).abs() <= 1.0e-6,
                 "{}'s endpoint is not its centre minus the {REZ_RAISE} m rise: \
-                 {place:?} against {endpoint:?}",
+                 {expected:?} against {endpoint:?}",
                 piece.name
             );
+            // The wait reads the centre back against the centre the course names,
+            // and not against the endpoint the packet carried. This is the
+            // assertion the review's fault fails.
             assert!(
-                (centre.z - place.z).abs() <= Z_TOL,
-                "{} lands {} m from the centre the course names: {centre:?}",
+                (expected[2] - place.z).abs() <= 1.0e-6,
+                "{}'s wait expects {expected:?} and not the centre the course names \
+                 at z {}",
                 piece.name,
-                centre.z - place.z
+                place.z
+            );
+            // The pair and the pin's own arithmetic agree on where the piece
+            // lands, read off the endpoint the packet carries.
+            let by_rule = placed_centre(endpoint);
+            assert!(
+                (by_rule.z - centre.z).abs() <= 1.0e-6,
+                "{}'s wait expects {centre:?}, where the pin's placement rule puts \
+                 the centre at {by_rule:?} for that endpoint",
+                piece.name
             );
             // Nothing stands under the terrain, whatever the rise did.
             let bottom = lowest(piece, centre, facing);

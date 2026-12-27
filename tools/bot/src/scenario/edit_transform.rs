@@ -112,14 +112,21 @@ pub(super) async fn stand(session: &mut Session) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Distinct prim UUIDs one drain may retain, per circuit.
+/// Distinct prim UUIDs the one drain may retain, counted over its two circuits
+/// together and not per circuit.
+///
+/// [`collect_known`] fills a single set from both sessions, so the bound is on
+/// their union. That is the honest shape and not a looser one: the two circuits
+/// are connected to the same region and are sent the same object list, so a prim
+/// either saw alone still counts once and the union cannot exceed what the region
+/// holds. Reading it as two sets of this size would double the memory the bound
+/// buys and would still be counted against the same region cap.
 ///
 /// The set is built entirely from what the region sends, so a bound on one
 /// packet's inbox does not cap it: eight seconds of full updates accumulate.
 /// The number is the region's own prim cap (`region.objects`, 100,000 prims),
-/// so a set past it means the region sent this circuit more distinct prims
-/// than it is allowed to hold, and the drain refuses rather than keeps
-/// growing.
+/// so a set past it means the region sent more distinct prims than it is
+/// allowed to hold, and the drain refuses rather than keeps growing.
 pub(super) const KNOWN_PRIMS: u64 = 100_000;
 
 /// Prim full ids already on the wire before `ObjectAdd`. The standard region
@@ -179,7 +186,7 @@ fn note_objects(known: &mut BTreeSet<Uuid>, objects: &[SeenObject]) -> Result<us
                 "bot",
             );
             return Err(format!(
-                "the region sent more than {KNOWN_PRIMS} distinct prims on one circuit"
+                "the region sent more than {KNOWN_PRIMS} distinct prims across both circuits"
             ));
         }
         known.insert(object.full_id);
@@ -368,11 +375,11 @@ mod tests {
         usize::try_from(KNOWN_PRIMS).expect("the bound fits a usize")
     }
 
-    /// The drain retains every distinct prim a circuit sends for eight seconds,
-    /// and an inbox bound on one packet does not cap that. The bound is a count of
-    /// prims and not of packets, so filling a circuit to it is not a refusal and a
-    /// repeat is not counted twice, while one distinct prim past it is - and that
-    /// leaves a readout under its own id and never grows the set.
+    /// The drain retains every distinct prim the two circuits send for eight
+    /// seconds, and an inbox bound on one packet does not cap that. The bound is a
+    /// count of prims and not of packets, so filling the shared set to it is not a
+    /// refusal and a repeat is not counted twice, while one distinct prim past it
+    /// is - and that leaves a readout under its own id and never grows the set.
     ///
     /// One test and not two, for the reason the pose sampler's own test gives: the
     /// counter is process-global and libtest runs a crate's tests on several
@@ -398,7 +405,7 @@ mod tests {
         assert_eq!(
             refusals(),
             before,
-            "filling a circuit to its bound is not a refusal"
+            "filling the shared set to its bound is not a refusal"
         );
 
         // The next distinct prim is one past the bound, and the refusal it draws
@@ -434,5 +441,41 @@ mod tests {
             0
         );
         assert!(known.is_empty());
+    }
+
+    /// The bound is on the one set the drain fills from both circuits, so a prim
+    /// the two saw together is remembered once and the two circuits add to the
+    /// same total and not to two totals of this size each.
+    ///
+    /// What it witnesses is the set's arithmetic: two batches into one `&mut` set
+    /// count their union, which is what [`KNOWN_PRIMS`] is charged against. What it
+    /// cannot witness is the wiring - [`collect_known`] needs two live circuits, so
+    /// replacing that one set with a pair of them reddens nothing here, and the
+    /// bound's own file says so rather than leaving a test to imply it.
+    ///
+    /// It reads no counter, so the process-global counter the test above brackets
+    /// does not apply here; nothing it offers can reach the bound.
+    #[test]
+    fn the_known_prim_bound_counts_the_union_of_the_two_circuits_once() {
+        let mut known = BTreeSet::new();
+        let shared = fresh(0);
+        let owner_only = fresh(1);
+        let watcher_only = fresh(2);
+
+        // One circuit's updates, then the other's, the first prim in both.
+        assert_eq!(
+            note_objects(&mut known, &[shared, owner_only]).expect("two distinct prims"),
+            2
+        );
+        assert_eq!(
+            note_objects(&mut known, &[shared, watcher_only]).expect("one of them is new"),
+            1,
+            "a prim both circuits sent is one prim the drain remembers"
+        );
+        assert_eq!(
+            known.len(),
+            3,
+            "the set holds the union of the two circuits and not their sum"
+        );
     }
 }
