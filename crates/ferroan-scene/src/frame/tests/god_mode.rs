@@ -202,11 +202,11 @@ fn agent_list_keys(answer: SceneAnswer) -> Vec<String> {
 
 /// The frame's four reads of `IsViewerUIGod`, every one of them off the
 /// viewer's link and none of them the controller's own answer: the
-/// `Request::ViewerGod` arm behind `Scene::viewer_god` (frame.rs 13668-13675)
-/// and `viewer_is_god` (21303-21307), which is the hide checks' predicate;
-/// `llGetAgentList`'s nil key for a god (`scene_agent_information.rs`
-/// 374-382); and `iwGetAgentList`'s filter, which leaves a god out of the
-/// answer whole (`scene_agent_queries.rs` 424-430).
+/// `Request::ViewerGod` arm behind `Scene::viewer_god` and `viewer_is_god`,
+/// which is the hide checks' predicate; `llGetAgentList`'s nil key for a god
+/// (`scene_agent_information.rs`'s `scene_get_agent_list`); and
+/// `iwGetAgentList`'s filter, which leaves a god out of the answer whole
+/// (`scene_agent_queries.rs`'s `query_agent_list`).
 fn assert_live_reads(scene: &mut Scene, agent: Uuid, god: bool) {
     let (reply, mut answered) = oneshot::channel();
     assert!(answer(

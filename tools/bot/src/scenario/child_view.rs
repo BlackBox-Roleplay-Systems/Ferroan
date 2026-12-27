@@ -113,7 +113,10 @@ async fn events(
     loop {
         let body = match caps::poll_event_queue_body(http, url, ack).await {
             Ok(body) => body,
-            Err(caps::EqPollError::Retry) => continue,
+            // A poll the region answered with nothing and a poll refused at the
+            // transport both keep this loop polling: it wants the crossing hint
+            // and not proof of what the queue holds, so the two are alike here.
+            Err(caps::EqPollError::Retry | caps::EqPollError::Unreachable) => continue,
             Err(_) => return Err("home event queue closed before child admission".into()),
         };
         let batch = caps::parse_event_queue(&body)?;
