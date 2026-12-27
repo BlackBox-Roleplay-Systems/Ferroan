@@ -402,6 +402,56 @@ mod tests {
         body: String,
     }
 
+    /// A loopback URL with nothing listening on it, and the socket that keeps it
+    /// so.
+    ///
+    /// Two tests here ask for a service that is not there. The missing-service
+    /// face is the one with no stub, so the only way to ask for it is a number
+    /// nobody listens on, and that number used to be a bind of port 0 whose
+    /// socket was dropped — port 0 on every test, on the reasoning that keeps
+    /// the stubs apart. It does not keep two draws apart: an operating system
+    /// offers a dropped number to the next bind, and these tests run sixty-four
+    /// at a time in one binary (#297's race, and a loaded host makes it common).
+    ///
+    /// It goes wrong from either end. A stub of another test can be given the
+    /// drawn number, so the connect succeeds and the missing-service face reads
+    /// whatever that stranger answers instead of the transport text of a connect
+    /// nothing accepted. And a stub of this test can be given a number another
+    /// test had drawn and dropped, so the client of that test connects here and
+    /// a stub owed one request keeps two.
+    ///
+    /// Holding the socket closes both doors. A socket that bound and never
+    /// listens answers a connect with a refusal, and no bind is given the number
+    /// while it is held. The holder is kept only where this host refuses a
+    /// connect to it, so a host that answers otherwise falls back to the dropped
+    /// socket and loses nothing it had. The caller keeps the holder to the end
+    /// of its test, past every connect that draws on the URL.
+    fn closed_upstream() -> (String, Option<tokio::net::TcpSocket>) {
+        let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("a loopback address"))
+            .expect("a bound port");
+        let address = socket.local_addr().expect("the bound address");
+        // A refusal comes back at once from the loopback. The wait is short and
+        // is only ever spent on a host that does not refuse, where the draw falls
+        // back to the dropped socket.
+        let hold = if refused(address, Duration::from_secs(1)) {
+            Some(socket)
+        } else {
+            drop(socket);
+            None
+        };
+        (format!("http://{address}"), hold)
+    }
+
+    /// Whether a connect to `address` is refused here, within `wait`.
+    fn refused(address: std::net::SocketAddr, wait: Duration) -> bool {
+        matches!(
+            std::net::TcpStream::connect_timeout(&address, wait),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+        )
+    }
+
     /// A one-path stub that answers what a queue hands it and keeps every
     /// request it took. Port 0 on every test, so no two lanes and no two tests
     /// in a run contend for one port.
@@ -723,15 +773,10 @@ mod tests {
     #[tokio::test]
     async fn a_missing_slow_or_refusing_service_throws_and_logs_no_password() {
         // A port nothing listens on: the pin's `new Uri` accepts it and the
-        // connect fails, which is the throw at WebUtil.cs 1288-1292.
-        let closed = {
-            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a loopback port");
-            let address = socket.local_addr().expect("the bound address");
-            drop(socket);
-            format!("http://{address}")
-        };
+        // connect fails, which is the throw at WebUtil.cs 1288-1292. The holder
+        // is kept to the end of the test, past the connect and past the stub
+        // started below it, so neither can be given the number.
+        let (closed, _hold) = closed_upstream();
         let stub = Stub::start(vec![(503, String::new())]).await;
         let client = AuthClient::new(&stub.base);
         let missing = AuthClient::new(&closed);
@@ -865,14 +910,10 @@ mod tests {
     /// dependency's.
     #[tokio::test]
     async fn no_error_text_carries_the_password() {
-        let closed = {
-            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a loopback port");
-            let address = socket.local_addr().expect("the bound address");
-            drop(socket);
-            format!("http://{address}")
-        };
+        // The service that is not there, drawn before any stub of this test so
+        // that the stubs below cannot be given a number this test had already
+        // dropped. The holder is kept to the end of the test.
+        let (closed, _hold) = closed_upstream();
         // Seventy levels of nesting against a depth bound of 64, well formed
         // and well inside the reply bound, so the refusal is the parse's own
         // and not the reader's. The nesting is `type="List"` at every level
