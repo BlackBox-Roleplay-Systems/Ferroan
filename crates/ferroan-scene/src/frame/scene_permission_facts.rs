@@ -1,0 +1,341 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The one door the object-permission gates read their facts through
+//! (Q876, P5.116).
+//!
+//! Twelve handlers in `frame.rs` gathered these facts by hand, each a little
+//! differently, and the twelve are tabled with what the pin reads at each in
+//! [docs/found/Q876.md](../../../../docs/found/Q876.md). Eleven built an
+//! [`ActionPermissions`]: the mode was a fixed `PermissionMode::Enforce` at ten
+//! of them, `lsl_can_edit` read the scene's field and `allows_permission_change`
+//! read no mode at all; the group service's slot was wired to the login
+//! membership map at nine and to a closure answering `None` at the other two;
+//! the friends' grant was a helper answering `false` at nine and a hand-rolled
+//! closure at two; `allows_duplicate` left the client-cache slot empty for an
+//! action the pin reads it for; and `can_delete` and `can_take` hardcoded
+//! `administrator: false` beside the nine that read it. The twelfth,
+//! `allows_permission_change`, hand-rolls the pin's `CanEditObjectPerms`
+//! (1362–1388), which never reaches [`ActionPermissions`], and reads the same
+//! login map for a group-service read.
+//! And [`Scene::with_target`]'s `ActionTarget` always said `attachment: false`
+//! beside the pin's `IsAttachment` refusal. This file is the one place those
+//! facts are gathered for an agent, so a handler names the action and the
+//! target and nothing else.
+//!
+//! The pin's two `GetObjectPermissions` overloads read different sources for
+//! the same facts, and the door keeps them apart rather than collapsing them.
+//! The UUID overload (`PermissionsModule.cs` 933–985 at Pin10 `7dbaf74dd6`)
+//! takes its privileges from `IsAdministrator` (944), refuses a worn object at
+//! 961–962, asks the friends module at 969 and reads the group **service** at
+//! 973 — `GroupMemberPowers(groupID, userID, …)` 546–560, whose
+//! `GroupsModule.GetMembershipData` is 552. The presence overload (988–1040)
+//! takes `sp.IsGod` (999), refuses at 1014–1015, asks the friends module at
+//! 1022 and reads the **client's** membership cache at 1028 —
+//! `GroupMemberPowers(groupID, sp, …)` 562–574, `client.IsGroupMember` 569
+//! and `client.GetGroupPowers` 572. [`ActionPermissions`] keeps the two apart
+//! in its own `service_group_powers` and `membership` slots, and
+//! [`ActionPermissions::allows`] picks between them from the action's own
+//! by-id shape, so a handler names its action and the slots follow.
+//!
+//! The frame does no I/O (D39), so no check may wait on the group service.
+//! [`Scene::note_group_powers`] keeps the copy the service slot reads and
+//! [`GROUP_POWERS_MAX_AGE`] bounds how long one push stands in for a check-time
+//! read; the age, why it is that number and the gaps it leaves are
+//! [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+//!
+//! The friends' grants keep the narrowing `DeleteRights.friend_roots` already
+//! carried: the pin's `IsFriendWithPerms(user, objectOwner)` (662–672, the
+//! grant read at 670) filters on the object's owner, and the set carries a
+//! grantee UUID alone. It is empty in production — the region's attach builds
+//! `DeleteRights::default()` beside the membership map it does carry
+//! (`ferroan-region`'s `circuit_dispatch.rs` 839–842) and no friends module is
+//! wired — and Q862's packets carry the owner with the grantee; the door stays
+//! [`Scene::set_delete_rights`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ferroan_diag::{Kind, REGION_GROUP_POWERS_AGE, refuse};
+use uuid::Uuid;
+
+use crate::client_flags::PermissionMode;
+use crate::object_permissions::{ActionPermissions, ActionTarget};
+
+use super::Scene;
+
+/// How long one push of the group service's answer stands in for a check-time
+/// read ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)).
+///
+/// Sixty seconds is the pin's own bound and not Ferroan's: the addon that
+/// serves the group service holds a `GroupMembershipData` for
+/// `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds (`RemoteConnectorCacheWrapper.cs`
+/// 49, written with every entry at 83, converted to milliseconds by
+/// `ExpiringCacheOS.cs` 168–170 and clamped upward to that cache's own 30000 ms
+/// purge interval at 61 and 184) between reads of the service, so a Ferroan
+/// copy of the same age answers what the pin's own connector would have been
+/// answering. A copy past it still answers and reports
+/// `region.group-powers-age` once per entry: dropping it would refuse every
+/// group right sixty seconds after each login, because nothing else refreshes
+/// the copy in production.
+pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// One viewer's copy of the group service's membership answer (Q876).
+///
+/// The pin asks the service at the moment of the check
+/// (`PermissionsModule.GroupMemberPowers` 546–560 at Pin10 `7dbaf74dd6`), so
+/// its answer is never old. Ferroan's frame cannot ask. The region fetches
+/// `config.groups.memberships(agent)` once per arrival and carries the map in
+/// the `ViewerLink` it posts with [`Scene::attach`]
+/// (`ferroan-region`'s `circuit_dispatch.rs` 712–724, 839–842), and
+/// [`Scene::note_group_powers`] stamps that fetch; a later role change reaches
+/// the same stamp through [`Scene::set_delete_rights`]. The entry dies with its
+/// viewer: the departure path removes it beside the presence, as
+/// [D203](../../../../docs/decisions/D203-the-sit-claims-map.md) does for the
+/// sit claims.
+pub(super) struct GroupPowersCopy {
+    /// Group id to the powers the service answered.
+    memberships: HashMap<Uuid, u64>,
+    /// When the push that filled this copy landed.
+    taken: Instant,
+    /// Whether the age readout has already gone out for this entry, so a
+    /// stale copy reports once and not on every check that reads it. The
+    /// counter behind `refuse` still takes every report; this stops the log
+    /// line from repeating on a hot path.
+    reported: AtomicBool,
+}
+
+impl Scene {
+    /// The region's group-service answer for one viewer (Q876).
+    ///
+    /// Two callers, and together they are the whole of Ferroan's refresh: the
+    /// attach that carries the arrival's fetch of
+    /// `config.groups.memberships(agent)`, and [`Scene::set_delete_rights`]'s
+    /// `Inbound::DeleteRights`, the door a role change reaches
+    /// (`frame/inbound.rs` 1286). An agent with no open viewer is not stored,
+    /// which matches the rights push's own guard — that arm drops the rights
+    /// when the viewer is gone — so a copy never outlives the viewer it was
+    /// pushed for. The attach calls this after the insert for the same reason.
+    ///
+    /// A role change between an arrival and a push has no path here and no
+    /// path anywhere: the pin forgets an entry per agent through `ForgetAgent`
+    /// (`RemoteConnectorCacheWrapper.cs` 137) on every group and role change,
+    /// and Ferroan's notifier is P5.31b (Q770). [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
+    /// names that gap.
+    pub(super) fn note_group_powers(&mut self, agent: Uuid, memberships: &HashMap<Uuid, u64>) {
+        if !self.viewers.contains_key(&agent) {
+            return;
+        }
+        self.group_powers.insert(
+            agent,
+            GroupPowersCopy {
+                memberships: memberships.clone(),
+                taken: Instant::now(),
+                reported: AtomicBool::new(false),
+            },
+        );
+    }
+
+    /// The copy the service slot reads for one agent, or `None` when this
+    /// agent has no open viewer or no push has landed for it — the answer the
+    /// pin gives when `GroupsModule` is null (549–550), which is also what an
+    /// absent entry means here.
+    ///
+    /// A copy past [`GROUP_POWERS_MAX_AGE`] still answers and reports once
+    /// ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)).
+    fn group_powers_copy(&self, agent: Uuid) -> Option<&HashMap<Uuid, u64>> {
+        let copy = self.group_powers.get(&agent)?;
+        let age = copy.taken.elapsed();
+        if age >= GROUP_POWERS_MAX_AGE && !copy.reported.swap(true, Ordering::AcqRel) {
+            refuse(
+                REGION_GROUP_POWERS_AGE,
+                Kind::Soft,
+                GROUP_POWERS_MAX_AGE.as_secs(),
+                age.as_secs(),
+                "group powers age",
+            );
+        }
+        Some(&copy.memberships)
+    }
+
+    /// The facts every object-permission gate reads for one agent (Q876).
+    ///
+    /// This is the only place a handler gathers them. Nine of the twelve reach
+    /// it inside [`Self::with_target`], which resolves the target, and the
+    /// closure between them names the action. One, `can_rez_at`, has no target
+    /// and passes `None`. Two resolve their own target or need the facts apart
+    /// from a mask — the media write and `allows_permission_change` — and call
+    /// the accessors below.
+    pub(super) fn permission_facts(&self, agent: Uuid) -> PermissionFacts<'_> {
+        PermissionFacts {
+            scene: self,
+            agent,
+            service: self.group_powers_copy(agent),
+        }
+    }
+}
+
+/// The facts one agent's checks read, gathered once (Q876).
+///
+/// Built by [`Scene::permission_facts`]. It holds the scene and the agent and
+/// nothing else: the maps the gates consult are read by reference, so a check
+/// neither clones the viewer's membership map — which [`Scene::login_groups`]
+/// did on every gate call — nor waits on anything.
+pub(super) struct PermissionFacts<'a> {
+    scene: &'a Scene,
+    agent: Uuid,
+    /// The group service's copy for this agent, or `None` when no push has
+    /// landed for it. This is the pin's `GroupsModule.GetMembershipData`
+    /// answer (552) and the service slot of [`ActionPermissions`].
+    service: Option<&'a HashMap<Uuid, u64>>,
+}
+
+impl PermissionFacts<'_> {
+    /// The mode the region installed with
+    /// [`Scene::set_edit_permissions`](super::TerrainFrame::set_edit_permissions).
+    ///
+    /// Ten of the twelve handlers hardcoded `PermissionMode::Enforce` beside it
+    /// and so ignored the region's settings entirely, `lsl_can_edit` read this
+    /// field, and `allows_permission_change` read no mode at all although the
+    /// pin answers `m_bypassPermissionsValue` at 1365 before every term of
+    /// `CanEditObjectPerms`: a `[Permissions]` section with
+    /// `serverside_object_permissions = false` switched the parcel gates off and
+    /// left every object gate enforcing.
+    pub(super) fn mode(&self) -> PermissionMode {
+        self.scene.permission_mode
+    }
+
+    /// The console's forced result in bypass mode, true from the pin's
+    /// initializer (`PermissionsModule.cs` 81–82) and changed only by the
+    /// console (483–485), which Ferroan has not ported.
+    pub(super) fn bypass_value(&self) -> bool {
+        true
+    }
+
+    /// `GroupMemberPowers(groupID, userID, ref powers)` (546–560) for one
+    /// group: the group service's answer for this agent, or `None` when no
+    /// push has landed for it, which is also the pin's null-`GroupsModule`
+    /// answer (549–550).
+    pub(super) fn group_powers(&self, group: Uuid) -> Option<u64> {
+        self.service?.get(&group).copied()
+    }
+
+    /// The pin's `ActionPermissions` for this agent and target, run through
+    /// `body`.
+    ///
+    /// `target` is the resolved object or `None`; [`ActionPermissions::allows`]
+    /// and [`ActionPermissions::can_select`] answer false for `None` and
+    /// [`ActionPermissions::can_rez`] reads the parcel instead. The two group
+    /// slots are wired from their own source and the action's by-id shape
+    /// picks between them, so a handler wires nothing.
+    ///
+    /// `is_god` is the viewer's pushed mark, the one [`Scene::can_take`] and
+    /// [`Scene::can_delete`] read today and the other nine hardcoded to
+    /// `false`. The pin's presence overload takes `sp.IsGod` (999) and its
+    /// UUID overload `IsAdministrator` (944), which is the
+    /// `administrator` slot below; god mode is not granted in production, so
+    /// the value is false either way and the GodController row owns widening
+    /// it.
+    ///
+    /// The friends' grant answers from the viewer's
+    /// `DeleteRights.friend_roots`, which the region's attach leaves empty and
+    /// Q862's packets fill. The pin filters on the object's owner (662–672)
+    /// and the set carries a grantee UUID alone, so a grant recorded for one
+    /// owner would answer for another's object; that narrowing is
+    /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)'s
+    /// third gap and Q862's to widen. The grantee the engine passes is the
+    /// acting agent on the presence and UUID friend arms (969, 1022, 1050,
+    /// 1076) and the object's root or part UUID on the two delete overloads
+    /// (1275, 1314, TB96), and one set answers both. The hand-rolled closures
+    /// this replaced compared the owner against the root's own owner and the
+    /// grantee against the root's own UUID, which are always the arguments the
+    /// engine passes, so neither comparison ever decided anything.
+    pub(super) fn actor<T>(
+        &self,
+        target: Option<&ActionTarget<'_>>,
+        body: impl FnOnce(&ActionPermissions<'_>) -> T,
+    ) -> T {
+        let rights = self.scene.viewers.get(&self.agent);
+        // The client-cache slot: `client.IsGroupMember` and
+        // `client.GetGroupPowers` (569, 572) read what the viewer's own cache
+        // holds, and in Ferroan that is the membership map the region pushed
+        // with the rights. `member_powers` filters it by the group, so the
+        // entry is the root's group the way the handlers' `membership` read it.
+        let cached = rights.map(|viewer| &viewer.link.rights.groups);
+        let friends = rights.map(|viewer| &viewer.link.rights.friend_roots);
+        let is_god = rights.is_some_and(|viewer| viewer.link.rights.is_god);
+        // The service slot: [`Self::group_powers`] over the copy, so the two
+        // readers of the pin's 552 answer the same thing here and at
+        // `allows_permission_change`.
+        let service = self.service;
+        let service_powers = move |group: Uuid| service.and_then(|map| map.get(&group).copied());
+        let friend_powers =
+            move |grantee: Uuid, _owner: Uuid| friends.is_some_and(|set| set.contains(&grantee));
+        let membership = target.and_then(|root| {
+            let group = root.root.group_id;
+            cached
+                .and_then(|map| map.get(&group).copied())
+                .map(|powers| (group, powers))
+        });
+        let actor = ActionPermissions {
+            agent: self.agent,
+            is_god,
+            mode: self.scene.permission_mode,
+            membership,
+            presence: self.scene.presence_state(self.agent),
+            administrator: self.scene.is_administrator(self.agent),
+            bypass_value: self.bypass_value(),
+            service_group_powers: &service_powers,
+            friend_grant: &friend_powers,
+        };
+        body(&actor)
+    }
+}
+
+/// Test-only hooks for the age bound (Q876).
+#[cfg(test)]
+impl Scene {
+    /// Rewinds one viewer's copy to `by` in the past, so a test can put it
+    /// past [`GROUP_POWERS_MAX_AGE`] without waiting for the clock. It also
+    /// clears the readout latch, so a test that ages a copy which has already
+    /// reported still sees one report and not two.
+    ///
+    /// Returns false when the host has been up for less than `by` and no
+    /// earlier instant exists to stamp, or when the agent has no copy. A test
+    /// handed false has not reached the stale path and must say so instead of
+    /// passing: a battery that skips silently witnesses nothing.
+    pub(super) fn age_group_powers(&mut self, agent: Uuid, by: Duration) -> bool {
+        let Some(taken) = Instant::now().checked_sub(by) else {
+            return false;
+        };
+        let Some(copy) = self.group_powers.get_mut(&agent) else {
+            return false;
+        };
+        copy.taken = taken;
+        copy.reported.store(false, Ordering::Release);
+        true
+    }
+
+    /// Whether the age readout has gone out for this agent's copy.
+    pub(super) fn group_powers_reported(&self, agent: Uuid) -> bool {
+        self.group_powers
+            .get(&agent)
+            .is_some_and(|copy| copy.reported.load(Ordering::Acquire))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The age bound is the pin's own groups-addon cache life, not a number
+    /// Ferroan chose. `RemoteConnectorCacheWrapper.cs` 49 sets
+    /// `GROUPS_CACHE_TIMEOUT = 1 * 60` and 83 writes every entry with it, so
+    /// the constant has to be sixty seconds or the two drift apart.
+    #[test]
+    fn the_group_powers_age_is_the_pins_own_cache_life() {
+        assert_eq!(GROUP_POWERS_MAX_AGE, Duration::from_secs(60));
+        assert_eq!(GROUP_POWERS_MAX_AGE.as_secs(), 60);
+    }
+}

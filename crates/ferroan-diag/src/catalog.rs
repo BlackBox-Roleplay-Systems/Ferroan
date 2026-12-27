@@ -858,6 +858,26 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// The age a viewer's group-service copy may reach before the frame reports it
+/// (`region.group-powers-age`, Q876). The bound is
+/// `GROUP_POWERS_MAX_AGE` in
+/// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
+/// and it is the pin's own: `RemoteConnectorCacheWrapper` holds a
+/// `GroupMembershipData` for `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
+/// (`RemoteConnectorCacheWrapper.cs` 49, written at 83 through
+/// `ExpiringCacheOS.AddOrUpdate`, which turns seconds into milliseconds at
+/// 168–170) between reads of the group service. Ferroan's frame does no I/O
+/// (D39), so the region's arrival fetch stands in for the read — stamped at
+/// `Request::Attach` and refreshed by an `Inbound::DeleteRights` push — and
+/// this is how long one such fetch is served before it is reported. A check that finds the copy past the
+/// age reports here once per entry and serves it anyway: dropping the copy
+/// would refuse every group right in the region a minute after each login,
+/// because nothing refreshes a copy again until a role change pushes, and that
+/// is a wrong the pin never makes. The configured count is the bound and the
+/// observed count is the age in seconds. The decision that carries the
+/// reasoning is
+/// [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+pub const REGION_GROUP_POWERS_AGE: &str = "region.group-powers-age";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself

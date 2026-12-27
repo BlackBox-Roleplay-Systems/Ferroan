@@ -244,7 +244,7 @@ use crate::notecard::{
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
-use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::object_permissions::{ActionTarget, ObjectAction, PresenceState};
 use crate::objects::{InventoryItem, omv_uuid};
 use crate::prim_appearance::number_of_sides;
 use crate::prim_flags::PHYS_NONE;
@@ -510,6 +510,13 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q876's (P5.116) own module, not a Q795 move: the row adds no banner group to
+// this file, so the object-permission facts' one door and the group-service
+// copy behind it live in their own `impl Scene` from the start. This file
+// carries only the declaration, the twelve handlers' calls into it, the
+// `with_target` attachment read and the departure's removal of the copy;
+// `src/frame/inbound.rs` carries the `Inbound::DeleteRights` arm's refresh.
+mod scene_permission_facts;
 // Q809's (P4.12a) own module, not a Q795 move: the row adds no banner group
 // to this file, so the permission question's registry, the request handler's
 // pin order, the answer handler and the two readers live in their own `impl
@@ -10946,10 +10953,6 @@ impl Drop for TerrainFrame {
     }
 }
 
-fn no_friend_grant(_: Uuid, _: Uuid) -> bool {
-    false
-}
-
 fn push_inbound(tx: &SyncSender<Inbound>, post: Inbound) -> Result<(), TerrainError> {
     match tx.try_send(post) {
         Ok(()) => Ok(()),
@@ -11372,6 +11375,14 @@ fn answer(
             };
             link.feed.configure_culling(scene.interest);
             link.feed.set_viewer(agent);
+            // Q876: the arrival carries the region's fetch of the group service
+            // — `config.groups.memberships(agent)` at `ferroan-region`'s
+            // `circuit_dispatch.rs` 712–724, into `DeleteRights { groups }` at
+            // 839–842 — and that fetch is the copy the object-permission
+            // facts' service slot reads until a role change pushes another.
+            // Read before `link` moves into the viewer, and stamped after the
+            // insert, because the note refuses an agent with no open viewer.
+            let group_powers = link.rights.groups.clone();
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -11385,6 +11396,7 @@ fn answer(
                     cache_empty: true,
                 },
             );
+            scene.note_group_powers(agent, &group_powers);
             let _ = reply.send(local_id);
         }
         Request::AttachmentWalk { agent, reply } => {
@@ -12764,6 +12776,12 @@ fn answer(
                 }
             }
             scene.appearance.remove(&agent);
+            // Q876: the group-service copy dies with its viewer, as the pin's
+            // connector does for an agent it forgets (`ForgetAgent`,
+            // `RemoteConnectorCacheWrapper.cs` 137). The map then holds one
+            // entry per live viewer, and a re-arrival stamps a fresh one over
+            // the id the arrival reuses.
+            scene.group_powers.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
             // entry per attached agent that has not arrived.
@@ -22876,75 +22894,40 @@ impl Scene {
         }
     }
 
+    /// `CanRezObject` (`PermissionsModule.cs` 1789–1821): the parcel's owner,
+    /// the `CreateObject` flag, an administrator, then a deeded group's
+    /// `CreateGroupObjects` and `AllowRez` powers. There is no target object,
+    /// so the two object slots of the facts stay empty and the pin's group
+    /// service read (1814, 1816) is the copy behind the service slot.
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
-        let groups = self.login_groups(agent);
-        let actor = ActionPermissions {
-            agent,
-            is_god: false,
-            mode: PermissionMode::Enforce,
-            membership: None,
-            presence: self.presence_state(agent),
-            administrator: self.is_administrator(agent),
-            bypass_value: true,
-            service_group_powers: &|group| groups.get(&group).copied(),
-            friend_grant: &no_friend_grant,
-        };
         let Some(parcels) = &self.parcels else {
             return false;
         };
-        actor.can_rez(parcels.at_metres(position[0], position[1]))
+        self.permission_facts(agent).actor(None, |actor| {
+            actor.can_rez(parcels.at_metres(position[0], position[1]))
+        })
     }
 
     fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
-        let groups = self.login_groups(agent);
-        let presence = self.presence_state(agent);
-        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
-            let membership = groups
-                .get(&target.root.group_id)
-                .map(|powers| (target.root.group_id, *powers));
-            let actor = ActionPermissions {
-                agent,
-                is_god: false,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator,
-                bypass_value: true,
-                service_group_powers: &|group| groups.get(&group).copied(),
-                friend_grant: &no_friend_grant,
-            };
-            actor.allows(ObjectAction::Edit, Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::Edit, Some(target))
+            })
         })
         .unwrap_or(false)
     }
 
     fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
-        let groups = self.login_groups(agent);
-        let presence = self.presence_state(agent);
-        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
-            let membership = groups
-                .get(&target.root.group_id)
-                .map(|powers| (target.root.group_id, *powers));
-            let actor = ActionPermissions {
-                agent,
-                is_god: false,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator,
-                bypass_value: true,
-                service_group_powers: &|group| groups.get(&group).copied(),
-                friend_grant: &no_friend_grant,
-            };
-            actor.allows(ObjectAction::Move, Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::Move, Some(target))
+            })
         })
         .unwrap_or(false)
     }
 
     /// `CanSellObject` (`Scene.Permissions.cs` 365–381 over
-    /// `PermissionsModule.cs` 1924–1963): the attachment refusal, then god,
+    /// `PermissionsModule.cs` 1924–1962): the attachment refusal, then god,
     /// then the group's effective owner masks — Transfer always, Copy only
     /// for a copy sale — then the owner, and only a deeded group's members
     /// reach the `ObjectSetForSale` power. God mode is not granted in
@@ -22952,25 +22935,10 @@ impl Scene {
     /// passes it (`ViewerLink.rights`); the pin's god branch stays with the
     /// GodController row.
     fn allows_sell(&self, agent: Uuid, local_id: u32, sale_type: u8) -> bool {
-        let groups = self.login_groups(agent);
-        let presence = self.presence_state(agent);
-        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
-            let membership = groups
-                .get(&target.root.group_id)
-                .map(|powers| (target.root.group_id, *powers));
-            let actor = ActionPermissions {
-                agent,
-                is_god: false,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator,
-                bypass_value: true,
-                service_group_powers: &|group| groups.get(&group).copied(),
-                friend_grant: &no_friend_grant,
-            };
-            actor.allows(ObjectAction::Sell(sale_type), Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::Sell(sale_type), Some(target))
+            })
         })
         .unwrap_or(false)
     }
@@ -25532,24 +25500,15 @@ impl Scene {
     /// answers true everywhere, and production's module reads the by-id
     /// modify mask. Ferroan reads the mode the scene holds:
     /// [`PermissionMode::NoModule`] answers true as the module-less harness
-    /// does, and the wired [`ActionPermissions`] runs the other modes, for
+    /// does, and the wired [`crate::object_permissions::ActionPermissions`]
+    /// runs the other modes, for
     /// the script's owner on the addressed part's group — the agent both of
     /// the pin's call sites pass is the group's owner.
     fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
-        let groups = self.login_groups(agent);
-        let actor = ActionPermissions {
-            agent,
-            is_god: false,
-            mode: self.permission_mode,
-            membership: None,
-            presence: self.presence_state(agent),
-            administrator: self.is_administrator(agent),
-            bypass_value: true,
-            service_group_powers: &|group| groups.get(&group).copied(),
-            friend_grant: &no_friend_grant,
-        };
         self.with_target(local_id, |target| {
-            actor.allows(ObjectAction::EditById, Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::EditById, Some(target))
+            })
         })
         .unwrap_or(false)
     }
@@ -35242,30 +35201,21 @@ impl Scene {
             root: &root,
             part: &part,
             masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
+            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`
+            // (`SceneObjectGroup.cs` 319–331 against 816), the same read
+            // `with_target` makes for the nine gates that reach it through
+            // that door. This one resolves its own target because the part
+            // outlives the check (Q876).
+            attachment: self.objects.is_attachment(local_id),
             deleted: false,
         };
-        let groups = self.login_groups(agent);
-        let presence = self.presence_state(agent);
-        let actor = ActionPermissions {
-            agent,
-            is_god: false,
-            mode: PermissionMode::Enforce,
-            membership: groups
-                .get(&target.root.group_id)
-                .map(|powers| (target.root.group_id, *powers)),
-            presence,
-            administrator: self.is_administrator(agent),
-            bypass_value: true,
-            service_group_powers: &|group| groups.get(&group).copied(),
-            friend_grant: &no_friend_grant,
-        };
-        let gates = crate::media_write::MediaGates::new(
-            actor.can_control_media(&target),
-            target.part.owner_id == agent,
-            actor.is_group_member(target.part.group_id),
-        );
+        let gates = self.permission_facts(agent).actor(Some(&target), |actor| {
+            crate::media_write::MediaGates::new(
+                actor.can_control_media(&target),
+                target.part.owner_id == agent,
+                actor.is_group_member(target.part.group_id),
+            )
+        });
         let is_set_entry = matches!(op, crate::media_write::MediaWrite::SetEntry { .. });
         // `ScheduleFullAnimUpdate`'s decision (3426–3428), for the script
         // door only: the update and the navigate schedule a plain full
@@ -35656,44 +35606,31 @@ impl Scene {
     /// privileges from the administrator rule and the group services, and
     /// check the modify mask on the addressed part's group.
     fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
-        let groups = self.login_groups(agent);
-        let actor = ActionPermissions {
-            agent,
-            is_god: false,
-            mode: PermissionMode::Enforce,
-            membership: None,
-            presence: self.presence_state(agent),
-            administrator: self.is_administrator(agent),
-            bypass_value: true,
-            service_group_powers: &|group| groups.get(&group).copied(),
-            friend_grant: &no_friend_grant,
-        };
-        self.with_target(local_id, |target| actor.allows(action, Some(target)))
-            .unwrap_or(false)
+        self.with_target(local_id, |target| {
+            self.permission_facts(agent)
+                .actor(Some(target), |actor| actor.allows(action, Some(target)))
+        })
+        .unwrap_or(false)
     }
 
-    /// `CanDuplicateObject`: Copy, Transfer when the agent is not the owner,
-    /// and `CanRezObject` at the parcel the caller resolved.
+    /// `CanDuplicateObject` (1237–1254): Copy, Transfer when the agent is not
+    /// the owner, and `CanRezObject` at the parcel the caller resolved. Both
+    /// group sources belong to it and the door wires both: the pin reaches
+    /// `GetObjectPermissions(sp, sog, false)`, the presence overload, so the
+    /// root's group powers come from the client's membership cache, and its
+    /// rez half reads the group service at 1814. This left the cache slot
+    /// empty until Q876, so a member of the object's own deeded group read the
+    /// everyone masks where the pin reads the group's.
     fn allows_duplicate(
         &self,
         agent: Uuid,
         local_id: u32,
         parcel: Option<&crate::parcels::Parcel>,
     ) -> bool {
-        let groups = self.login_groups(agent);
-        let actor = ActionPermissions {
-            agent,
-            is_god: false,
-            mode: PermissionMode::Enforce,
-            membership: None,
-            presence: self.presence_state(agent),
-            administrator: self.is_administrator(agent),
-            bypass_value: true,
-            service_group_powers: &|group| groups.get(&group).copied(),
-            friend_grant: &no_friend_grant,
-        };
         self.with_target(local_id, |target| {
-            actor.allows(ObjectAction::Duplicate(parcel), Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::Duplicate(parcel), Some(target))
+            })
         })
         .unwrap_or(false)
     }
@@ -37001,10 +36938,30 @@ impl Scene {
         }
     }
 
-    /// `CanEditObjectPermissions`: the owner, an administrator, or a deeded
-    /// group member with modify and `ObjectManipulate`.
+    /// `CanEditObjectPermissions` (`PermissionsModule.cs` 1362–1388): the
+    /// region's settings answer first (1365), then the owner, then a deeded
+    /// group's `EffectiveOwnerPerms` modify (1373–1378), and only then the
+    /// group service's `ObjectManipulate` power at 1381. This is the twelfth
+    /// gate and the one the door serves without its `actor`: 1362–1388 never
+    /// reaches `GetObjectPermissions`, so it carries neither the attachment
+    /// refusal nor the friends' grant, and routing it through
+    /// [`Self::permission_facts`]`().actor` would add both.
+    ///
+    /// The pin's administrator arm at 1370 (`IsAdministrator(userID)`) is not
+    /// repeated here, and cannot be observed missing: this gate's only caller
+    /// ORs [`Self::is_administrator`] in one line above — the pin's own lift at
+    /// `SceneObjectPart.cs` 4825–4828 — and that read is the predicate, being
+    /// `StaffGate::is_administrator` over 617–631, so reading it twice on one
+    /// path would add nothing. What the `administrator` slot does for the
+    /// eleven builders, and why this gate is none of them, is recorded in
+    /// [docs/found/Q876.md](../../../../docs/found/Q876.md). (Q876)
     fn allows_permission_change(&self, agent: Uuid, local_id: u32) -> bool {
-        let groups = self.login_groups(agent);
+        let facts = self.permission_facts(agent);
+        match facts.mode() {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return facts.bypass_value(),
+            PermissionMode::Enforce => {}
+        }
         self.with_target(local_id, |target| {
             if target.root.owner_id == agent {
                 return true;
@@ -37015,8 +36972,8 @@ impl Scene {
             if target.masks.effective_owner & ferroan_types::PERM_MODIFY == 0 {
                 return false;
             }
-            groups
-                .get(&target.root.group_id)
+            facts
+                .group_powers(target.root.group_id)
                 .is_some_and(|powers| powers & crate::client_flags::OBJECT_MANIPULATE != 0)
         })
         .unwrap_or(false)
@@ -37524,25 +37481,9 @@ impl Scene {
     }
 
     fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
-        let groups = self.login_groups(agent);
-        let presence = self.presence_state(agent);
-        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
-            let membership = groups
-                .get(&target.root.group_id)
-                .map(|powers| (target.root.group_id, *powers));
-            let actor = ActionPermissions {
-                agent,
-                is_god: false,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator,
-                bypass_value: true,
-                service_group_powers: &|group| groups.get(&group).copied(),
-                friend_grant: &no_friend_grant,
-            };
-            actor.can_select(Some(target))
+            self.permission_facts(agent)
+                .actor(Some(target), |actor| actor.can_select(Some(target)))
         })
         .unwrap_or(false)
     }
@@ -37673,9 +37614,11 @@ impl Scene {
     /// `DefaultPermissionsModule.IsAdministrator` (PermissionsModule.cs
     /// 617-631), the rule the region installs from `StaffGate::is_administrator`
     /// and the one [`Self::permissions_is_god`] reads under enforcement. The
-    /// object-permission gates build their own `ActionPermissions` with a
-    /// hardcoded `PermissionMode::Enforce` beside it, so this stays the folded
-    /// rule and the mode is applied where 1731 reads it.
+    /// object-permission gates read it through the door at
+    /// [`Self::permission_facts`], which fills the `administrator` slot the
+    /// pin's UUID overload answers from (944) and leaves the mode to the
+    /// region (Q876), so this stays the folded rule and the mode is applied
+    /// where `LandManagementModule.cs` 1731 reads it.
     fn is_administrator(&self, agent: Uuid) -> bool {
         self.parcels
             .as_ref()
@@ -37783,6 +37726,23 @@ impl Scene {
         Some(best_avatar_responsiveness(&looker, &entity))
     }
 
+    /// Resolve the addressed part and the root of its linkset into an
+    /// [`ActionTarget`] for one check (Q876).
+    ///
+    /// `attachment` is the group's `IsAttachment` (`SceneObjectGroup.cs` 319–331
+    /// at Pin10 `7dbaf74dd6`), read through [`StoredScene::is_attachment`],
+    /// which is that field's own Ferroan reader: the pin's
+    /// `GetObjectPermissions` refuses a worn object at 961–962 and 1014–1015,
+    /// after the owner and before the group and everyone rights, and
+    /// `ActionPermissions::object_mask` answers 0 for it in the same place.
+    /// This said `false` on purpose until Q876: a derez never reaches a check,
+    /// so the delete and take paths could not tell, and the one caller that
+    /// can — the attach request — reads the flag itself first
+    /// (`frame/scene_attachments.rs` 545–564). Both still do; every other gate
+    /// that reaches this door reads the flag it was always meant to read, and
+    /// `allows_permission_change` reads none, because 1362–1388 has no
+    /// attachment term. Permissions read `IsAttachment`, not
+    /// `IsAttachmentCheckFull` (816).
     fn with_target<T>(
         &self,
         local_id: u32,
@@ -37794,8 +37754,7 @@ impl Scene {
             root: &root,
             part: &part,
             masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
+            attachment: self.objects.is_attachment(local_id),
             deleted: false,
         };
         Some(body(&target))
@@ -37858,14 +37817,9 @@ impl Scene {
                 .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
             self.offer_flag_effect(&effect);
             let allowed = if action == crate::take::DerezAction::Delete {
-                self.can_delete(agent, root, &rights)
+                self.can_delete(agent, root)
             } else {
-                self.can_take(
-                    agent,
-                    root,
-                    &rights,
-                    action == crate::take::DerezAction::TakeCopy,
-                )
+                self.can_take(agent, root, action == crate::take::DerezAction::TakeCopy)
             };
             if allowed {
                 // The trash decision (2962): the setting, or a god deleting
@@ -38227,38 +38181,25 @@ impl Scene {
         }
     }
 
-    /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
-    /// the owner, a friend modify grant on the root, or group powers. Like
+    /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: the
+    /// worn refusal at 1266 ahead of the owner at 1269 and the god at 1272,
+    /// then a friend modify grant on the root, or group powers. Like
     /// [`Self::can_take`] this also answers for a freshly rezzed prim:
     /// [`Self::with_target`] resolves the runtime part as its own root, and
     /// the stored group through its parts.
-    fn can_delete(&self, agent: Uuid, local_id: u32, rights: &DeleteRights) -> bool {
-        let presence = if self.presences.contains_key(&agent) {
-            PresenceState::Active
-        } else {
-            PresenceState::Missing
-        };
+    ///
+    /// This gate reads no `DeleteRights` of its own since Q876: the facts come
+    /// from [`Self::permission_facts`], which reads the viewer link's rights
+    /// the region installed and the group-service copy behind them. Its
+    /// hand-rolled friends' closure compared the grantee against the root's own
+    /// UUID and the owner against the root's own owner, which are always the
+    /// two arguments TB96's presence arm passes (1275), so it answered no more
+    /// than `friend_roots.contains(&root_id)` — which the door answers.
+    fn can_delete(&self, agent: Uuid, local_id: u32) -> bool {
         self.with_target(local_id, |target| {
-            let group = target.root.group_id;
-            let membership = rights.groups.get(&group).map(|powers| (group, *powers));
-            let root_id = target.root.uuid;
-            let owner = target.root.owner_id;
-            let permissions = ActionPermissions {
-                agent,
-                is_god: rights.is_god,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator: false,
-                bypass_value: true,
-                service_group_powers: &|_| None,
-                friend_grant: &|grantee, grant_owner| {
-                    grant_owner == owner
-                        && grantee == root_id
-                        && rights.friend_roots.contains(&root_id)
-                },
-            };
-            permissions.allows(ObjectAction::Delete, Some(target))
+            self.permission_facts(agent).actor(Some(target), |actor| {
+                actor.allows(ObjectAction::Delete, Some(target))
+            })
         })
         .unwrap_or(false)
     }
@@ -38519,38 +38460,26 @@ impl Scene {
     /// agent on the packet. Like [`Self::can_delete`] this also answers for a
     /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
     /// as its own root, and the stored group through its parts.
-    fn can_take(&self, agent: Uuid, local_id: u32, rights: &DeleteRights, take_copy: bool) -> bool {
+    ///
+    /// Both refusals of a worn group land here now rather than only at the
+    /// attach request's own pre-check: the take's `sog.IsAttachment` (1974)
+    /// sits ahead of the owner at 1977, and the copy's `sog.IsAttachment &&
+    /// !sp.IsGod` (2014), and [`Self::with_target`] carries the flag the pin
+    /// reads (Q876). This gate reads no `DeleteRights` of its own since then;
+    /// the facts come from [`Self::permission_facts`], and its hand-rolled
+    /// friends' closure compared the grantee against the root's own UUID and
+    /// the owner against the root's own owner, which are always the two
+    /// arguments TB96's presence arm passes (1275), so it answered no more
+    /// than `friend_roots.contains(&root_id)` — which the door answers.
+    fn can_take(&self, agent: Uuid, local_id: u32, take_copy: bool) -> bool {
         let action = if take_copy {
             ObjectAction::TakeCopy
         } else {
             ObjectAction::Take
         };
-        let presence = if self.presences.contains_key(&agent) {
-            PresenceState::Active
-        } else {
-            PresenceState::Missing
-        };
         self.with_target(local_id, |target| {
-            let group = target.root.group_id;
-            let membership = rights.groups.get(&group).map(|powers| (group, *powers));
-            let root_id = target.root.uuid;
-            let owner = target.root.owner_id;
-            let permissions = ActionPermissions {
-                agent,
-                is_god: rights.is_god,
-                mode: PermissionMode::Enforce,
-                membership,
-                presence,
-                administrator: false,
-                bypass_value: true,
-                service_group_powers: &|_| None,
-                friend_grant: &|grantee, grant_owner| {
-                    grant_owner == owner
-                        && grantee == root_id
-                        && rights.friend_roots.contains(&root_id)
-                },
-            };
-            permissions.allows(action, Some(target))
+            self.permission_facts(agent)
+                .actor(Some(target), |actor| actor.allows(action, Some(target)))
         })
         .unwrap_or(false)
     }
@@ -38981,6 +38910,7 @@ mod tests {
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
     mod part_camera_replay;
+    mod permission_facts;
     mod permissions_state;
     mod physics_sit_replay;
     mod position_replay;
@@ -39205,6 +39135,7 @@ mod tests {
             allow_land_resell: true,
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
+            group_powers: HashMap::new(),
             remote_data: None,
             http_request: None,
             http_shard: "OpenSim".to_owned(),
@@ -64296,6 +64227,7 @@ mod tests {
             allow_land_resell: true,
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
+            group_powers: HashMap::new(),
             remote_data: None,
             http_request: None,
             http_shard: "OpenSim".to_owned(),

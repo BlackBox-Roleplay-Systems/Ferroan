@@ -1,0 +1,784 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q876 (P5.116): the object-permission facts every handler reads through
+//! [`Scene::permission_facts`], each fact witnessed by a case that turns red
+//! when the fact is the one the handlers built by hand before it.
+//!
+//! Before Q876 twelve gates in `frame.rs` gathered these facts themselves and
+//! each gathered them a little differently: eleven built an `ActionPermissions`
+//! and the twelfth, `allows_permission_change`, hand-rolled the pin's
+//! `CanEditObjectPerms` (1362–1388), which never reaches that struct. Four
+//! facts were wrong or unreachable, and one case below turns red on each of
+//! the four:
+//!
+//! - **the mode** was a fixed `PermissionMode::Enforce` at ten of the eleven
+//!   handlers that build an `ActionPermissions`, so a region whose
+//!   `[Permissions]` section carries
+//!   `serverside_object_permissions = false` switched the parcel gates off and
+//!   left every object gate enforcing. The pin installs one mode for the whole
+//!   module (`PermissionsModule.cs` 158 sets `m_bypassPermissions`, and 81–82
+//!   the `m_bypassPermissionsValue` it forces) and every gate reads it.
+//! - **the group service's slot** was wired to the login membership map at nine
+//!   of the eleven builders and to a closure answering `None` at the other two.
+//!   The pin asks the service at the moment of the check
+//!   (`GroupMemberPowers(groupID, userID, …)` 546–560 over
+//!   `GroupsModule.GetMembershipData` 552) on its UUID overload and the
+//!   client's own cache (`client.IsGroupMember` 569, `client.GetGroupPowers`
+//!   572) on its presence overload, and the two disagree often enough that the
+//!   oracle records a pair of cases for it — `group-shared-client-only` and
+//!   `group-shared-service-only` below.
+//! - **the friends' grant** was `no_friend_grant`, a helper answering `false`,
+//!   at nine of the eleven builders and a hand-rolled closure at the other two.
+//!   The pin's `IsFriendWithPerms` grant is read at 670 (UUID overload, asked at
+//!   969), 670 again on the presence overload (asked at 1022), and on the two
+//!   delete overloads with the object's own UUID as the grantee (1275, 1314 —
+//!   TB96).
+//! - **`with_target`'s `ActionTarget` always said `attachment: false`**, beside
+//!   the pin's refusal of a worn object ahead of the group and everyone
+//!   rights: 961–962 on the UUID overload, 1014–1015 on the presence one,
+//!   1266 in `CanDeleteObject`, 1974 in `CanTakeObject` and 2014 in
+//!   `CanTakeCopyObject`.
+//!
+//! The two `Request::Attach` and `Inbound::DeleteRights` stamps of the
+//! group-service copy are witnessed beside the source split, because a copy
+//! that no door fills would refuse every group right in production — the
+//! regression this file exists to keep out.
+//!
+//! Every expectation is read off the pin's C# at the line the case names, at
+//! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and the recorded cases
+//! below are replayed from `fixtures/permissions/objects.json`, whose
+//! `revision` is that pin. The scenes are the hand-built ones
+//! [`crate::parcels::ParcelMap::test_cover`], [`StoredScene::admit`] and
+//! [`Scene::attach`] make: no frame thread runs, so one post is one gate call.
+
+use super::*;
+
+use serde::Deserialize;
+
+/// The acting viewer, the stranger who owns the objects, the group the parcel
+/// and the linkset name, and the estate the parcel cover belongs to. None of
+/// the four is an administrator: [`Scene::is_administrator`] reads the parcel
+/// map's installed callback and these scenes install none, so the privileged
+/// arm of every gate stays closed and a case cannot pass by accident.
+const AGENT: Uuid = Uuid::from_u128(876_001);
+const OWNER: Uuid = Uuid::from_u128(876_002);
+const GROUP: Uuid = Uuid::from_u128(876_003);
+const ESTATE: Uuid = Uuid::from_u128(876_004);
+
+/// The root's and the child's UUIDs. The child's is the oracle's own
+/// (`client_flags.rs` gives the observed child `Uuid::from_u128(4)`), which is
+/// what makes `object-grant-child`'s grant land on the addressed part.
+const ROOT_UUID: Uuid = Uuid::from_u128(1);
+const CHILD_UUID: Uuid = Uuid::from_u128(4);
+
+/// Where the viewer arrives, and where the rez gate is asked.
+const SEAT: [f32; 3] = [128.0, 128.0, 25.0];
+
+/// The `PermissionsModule.cs` words `CanRezObject` (1789–1821) reads, which
+/// `object_permissions.rs` holds privately: `CREATE_GROUP_OBJECTS` is
+/// `1 << 26` (72) and `ALLOW_REZ` is `1 << 25` (70).
+const CREATE_GROUP_OBJECTS: u32 = 1 << 26;
+const ALLOW_REZ: u64 = 1 << 25;
+
+/// A group-service copy that answers with [`ALLOW_REZ`], so a parcel carrying
+/// [`CREATE_GROUP_OBJECTS`] admits and the gate's answer turns on the copy
+/// alone.
+fn rezzing() -> HashMap<Uuid, u64> {
+    let mut groups = HashMap::new();
+    groups.insert(GROUP, ALLOW_REZ);
+    groups
+}
+
+/// A hand-built region: one 256 m parcel under [`ESTATE`], optionally owned by
+/// [`GROUP`] and carrying `flags`, and one admitted linkset of `parts` parts —
+/// one is a root alone, two is a root and the child — under `owner` in `group`,
+/// carrying the four mask words `masks` names (base, owner, group, everyone)
+/// and `flags` the part flags. Returns the scene and the local ids, root first,
+/// which [`StoredScene::admit`] assigns in part order.
+///
+/// The shape is the `region` builder in `deed_object.rs` beside this one and
+/// the same three builders: a parcel cover, an admitted linkset, and a viewer.
+/// The masks are the fixture's own words where a case needs a known effective
+/// set, and `LinksetPermissions::from_parts` folds them the way the oracle's
+/// `expected.effective*Mask` rows record.
+fn region(
+    flags: u32,
+    group_parcel: bool,
+    owner: Uuid,
+    group: Uuid,
+    parts: u32,
+    masks: [u32; 4],
+) -> (Scene, Vec<u32>) {
+    let mut parcels = crate::parcels::ParcelMap::test_cover(ESTATE, flags);
+    if group_parcel {
+        parcels.set_group(group);
+    }
+    let mut scene = scene_with(&Arc::new(parcels));
+    scene.permission_mode = PermissionMode::Enforce;
+    scene.objects = admitted(owner, group, parts, masks);
+    let ids = (200..200 + parts).collect();
+    (scene, ids)
+}
+
+/// One admitted linkset of `parts` parts under `owner` in `group`.
+fn admitted(owner: Uuid, group: Uuid, parts: u32, masks: [u32; 4]) -> Arc<StoredScene> {
+    let mut built = Vec::new();
+    for index in 0..parts {
+        let mut part = crate::xml::blank_part();
+        part.uuid = if index == 0 { ROOT_UUID } else { CHILD_UUID };
+        part.link_num = if index == 0 {
+            i32::from(parts > 1)
+        } else {
+            index as i32 + 1
+        };
+        part.name = format!("q876-{index}");
+        part.group_position = SEAT;
+        part.owner_id = owner;
+        part.group_id = group;
+        part.flags = PART_FLAGS;
+        part.base_mask = masks[0];
+        part.owner_mask = masks[1];
+        part.group_mask = masks[2];
+        part.everyone_mask = masks[3];
+        built.push(part);
+    }
+    let mut next = 200u32;
+    Arc::new(StoredScene::admit(
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: built,
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        false,
+        || {
+            let id = next;
+            next += 1;
+            id
+        },
+    ))
+}
+
+/// The part flags every scene here carries: the fixture's own 1024, which is
+/// what its `effective*Mask` rows were recorded against.
+const PART_FLAGS: u32 = 1024;
+
+/// One viewer attached over the scene's first object with `rights` on its link
+/// and arrived over [`SEAT`].
+///
+/// The attach is the first of the two doors that fill the group-service copy:
+/// `frame.rs`'s `Request::Attach` arm stamps it from `link.rights.groups`, the
+/// map the region's arrival fetch went into (`ferroan-region`'s
+/// `circuit_dispatch.rs` 712–724, 839–842), exactly as it does in production.
+/// The returned feed is dropped by every caller that only asks a gate.
+fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
+    let feed = Arc::new(ViewerFeed::with_objects(
+        scene.board.clone(),
+        Arc::clone(&scene.objects),
+    ));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(true)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights,
+        viewer_god: false,
+    };
+    let (reply, _answer) = oneshot::channel();
+    assert!(answer(
+        Request::Attach { agent, link, reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    arrive_in(scene, agent, SEAT);
+}
+
+/// A viewer holding `groups` in the login membership map and `friends` in the
+/// friends' set. `friends` is keyed the way the pin's delete overloads key it —
+/// an object UUID — which is the narrowing
+/// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
+/// records as Q862's to widen.
+fn member(scene: &mut Scene, agent: Uuid, groups: HashMap<Uuid, u64>, friends: &[Uuid]) {
+    let mut rights = DeleteRights::default();
+    rights.groups = groups;
+    rights.friend_roots = friends.iter().copied().collect();
+    viewer(scene, agent, rights);
+}
+
+/// The mask words a stranger gets nothing from: the owner holds transfer and
+/// modify, the group and everyone hold nothing, so every gate below refuses on
+/// the masks alone and turns only on the fact under test.
+const STRANGER_GETS_NOTHING: [u32; 4] = [0x9E000, 0x9E000, 0, 0];
+
+/// The mask words of the fixture's `group-shared-client-only`: the group holds
+/// modify and the effective group-or-everyone set therefore does, which is what
+/// makes the worn-object case below admit under the old `attachment: false`.
+const GROUP_HOLDS_MODIFY: [u32; 4] = [0x9E000, 0x9E000, 0x4000, 0];
+
+/// The mode the region installed switches the gates, at
+/// [`Scene::allows_edit`].
+///
+/// Ten of the eleven `ActionPermissions` builders hardcoded
+/// `PermissionMode::Enforce` beside the field the region writes with
+/// [`TerrainFrame::set_edit_permissions`], so a
+/// `[Permissions]` section with `serverside_object_permissions = false` — the
+/// setting that puts the module in bypass (`PermissionsModule.cs` 158) — left
+/// every object gate enforcing. Both arms of the setting are recorded in the
+/// fixture: `permissions-bypassed` (bypass, every decision true) and
+/// `unregistered-handler-missing-object` (no module, every decision true but
+/// the selection one). Red on the old code at both ends: it enforced.
+#[test]
+fn the_region_mode_switches_the_object_gates_off() {
+    let (mut scene, ids) = region(0, false, OWNER, GROUP, 1, STRANGER_GETS_NOTHING);
+    member(&mut scene, AGENT, HashMap::new(), &[]);
+    scene.permission_mode = PermissionMode::Enforce;
+    assert!(
+        !scene.allows_edit(AGENT, ids[0]),
+        "the masks give a stranger nothing to enforce"
+    );
+
+    scene.permission_mode = PermissionMode::Bypass;
+    assert!(
+        scene.allows_edit(AGENT, ids[0]),
+        "bypass answers the console's value before any mask is read"
+    );
+    assert!(
+        scene.allows_by_id(AGENT, ids[0], ObjectAction::EditById),
+        "and the by-id actions take it too"
+    );
+
+    scene.permission_mode = PermissionMode::NoModule;
+    assert!(
+        scene.allows_edit(AGENT, ids[0]),
+        "a region with no permissions module answers true for every agent"
+    );
+}
+
+/// The group service's copy answers the rez gate and the login map does not,
+/// at [`Scene::can_rez_at`] — the one gate that reads the service slot with no
+/// target at all, so it witnesses the source and the stamp together.
+///
+/// The pin asks `GroupsModule.GetMembershipData` at 552 through
+/// `GroupMemberPowers(groupID, userID, …)` 546–560, and `CanRezObject` reaches
+/// it at 1814 and 1816. The two doors fill the copy: the attach stamps it from
+/// the arrival's fetch, and `Inbound::DeleteRights` refreshes it on a role
+/// change (`frame/inbound.rs` 1286). Red on the old code at every step — it
+/// had no copy, and read the login map, which this scene leaves empty.
+#[test]
+fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
+    let (mut scene, _ids) = region(
+        CREATE_GROUP_OBJECTS,
+        true,
+        OWNER,
+        GROUP,
+        1,
+        STRANGER_GETS_NOTHING,
+    );
+    // The parcel belongs to the group and carries `CreateGroupObjects`, so
+    // `can_rez` asks the service slot whether this agent is a member at all
+    // (`object_permissions.rs` 154–156).
+    member(&mut scene, AGENT, HashMap::new(), &[]);
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the parcel's group is named, so the answer turns on the copy"
+    );
+
+    // The attach stamped an empty copy: the viewer's own link carried no
+    // membership, which is what the region's arrival fetch left it with for an
+    // agent in no group. A role change then pushes the group through the stamp
+    // both doors call.
+    scene.note_group_powers(AGENT, &rezzing());
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "the copy answers what the service answered"
+    );
+
+    // The login map is still empty, and the gate still answers from the copy:
+    // the two sources are separate slots and the rez gate reads the service's.
+    assert!(
+        scene.viewers[&AGENT].link.rights.groups.is_empty(),
+        "the login map stays empty"
+    );
+    assert!(scene.can_rez_at(AGENT, SEAT));
+
+    // The other door, as the region posts it: the rights push carries the
+    // group service's new answer and refreshes the copy beside the link it
+    // installs (`frame/inbound.rs` 1286). Taking the group away takes the
+    // right with it.
+    apply(
+        Inbound::DeleteRights {
+            agent: AGENT,
+            rights: DeleteRights::default(),
+        },
+        &mut scene,
+    );
+    assert!(
+        scene.viewers[&AGENT].link.rights.groups.is_empty(),
+        "the push installs the rights it carries"
+    );
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// The copy dies with its viewer, as the pin's connector does for an agent it
+/// forgets (`RemoteConnectorCacheWrapper.cs` 137, `ForgetAgent`).
+///
+/// A copy that outlived its viewer would answer for an agent who has left, and
+/// the departure path removes it beside the presence for the reason
+/// [D203](../../../../../docs/decisions/D203-the-sit-claims-map.md) gives the
+/// sit claims. Red on the old code, which had no copy to remove.
+#[test]
+fn the_group_powers_copy_dies_with_its_viewer() {
+    let (mut scene, _ids) = region(
+        CREATE_GROUP_OBJECTS,
+        true,
+        OWNER,
+        GROUP,
+        1,
+        STRANGER_GETS_NOTHING,
+    );
+    viewer(&mut scene, AGENT, {
+        let mut rights = DeleteRights::default();
+        rights.groups = rezzing();
+        rights
+    });
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert!(
+        scene.group_powers.contains_key(&AGENT),
+        "the attach stamped a copy"
+    );
+
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: AGENT,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    assert!(
+        !scene.group_powers.contains_key(&AGENT),
+        "the departure drops the copy beside the viewer"
+    );
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// A copy past its bound still answers and reports once, at the bound
+/// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md) picks
+/// and `scene_permission_facts.rs` holds.
+///
+/// Sixty seconds is the pin's own groups-addon cache life
+/// (`RemoteConnectorCacheWrapper.cs` 49, written at 83), so a Ferroan copy of the
+/// same age answers what the pin's connector would have been answering. The
+/// alternative — dropping a stale copy — would refuse every group right sixty
+/// seconds after each login, because nothing else refreshes the copy in
+/// production until Q770's notifier lands. Red on the old code, which had no
+/// bound to honour and no readout to raise.
+#[test]
+fn a_copy_past_its_age_still_answers_and_reports_once() {
+    let (mut scene, _ids) = region(
+        CREATE_GROUP_OBJECTS,
+        true,
+        OWNER,
+        GROUP,
+        1,
+        STRANGER_GETS_NOTHING,
+    );
+    viewer(&mut scene, AGENT, {
+        let mut rights = DeleteRights::default();
+        rights.groups = rezzing();
+        rights
+    });
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert!(
+        !scene.group_powers_reported(AGENT),
+        "a fresh copy reports nothing"
+    );
+
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(
+        scene.age_group_powers(AGENT, aged),
+        "the host has been up for less than {aged:?}, so the stale path was not reached"
+    );
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a stale copy still answers rather than refusing every group right"
+    );
+    assert!(
+        scene.group_powers_reported(AGENT),
+        "and the first stale read raises the bound's readout"
+    );
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert!(
+        scene.group_powers_reported(AGENT),
+        "the latch holds, so the readout goes out once per entry and not per check"
+    );
+}
+
+/// The friends' grant on the addressed part answers the by-id delete, at
+/// [`Scene::allows_by_id`] with [`ObjectAction::DeleteById`].
+///
+/// The pin's `CanDeleteObjectByIDs` asks `IsFriendWithPerms(objectID, owner)`
+/// (1314) with the *addressed part's* UUID as the grantee, while
+/// `CanDeleteObject` asks it with the linkset root's (1275) — TB96, which
+/// `object_permissions.rs` 252 encodes. `friend-with-modify-rights` records
+/// both halves: the grant on the acting agent answers `canEdit` and `canDelete`
+/// is false, and `object-grant-child` records the part grant answering
+/// `canDeleteById` while `canDelete` stays false.
+///
+/// Red on the old code, whose nine handlers passed `no_friend_grant`, a helper
+/// answering `false`, and whose two hand-rolled closures compared the owner
+/// against the root's own owner and the grantee against the root's own UUID —
+/// always the arguments the engine passes, so neither comparison decided
+/// anything.
+#[test]
+fn the_friends_grant_on_the_addressed_part_answers_the_by_id_delete() {
+    let (mut scene, ids) = region(0, false, OWNER, GROUP, 2, STRANGER_GETS_NOTHING);
+    member(&mut scene, AGENT, HashMap::new(), &[CHILD_UUID]);
+
+    assert!(
+        scene.allows_by_id(AGENT, ids[1], ObjectAction::DeleteById),
+        "the grant names the addressed part, and 1314 asks about it"
+    );
+    assert!(
+        !scene.can_delete(AGENT, ids[1]),
+        "the presence overload asks about the root's UUID, which the grant does not name"
+    );
+    assert!(
+        !scene.allows_edit(AGENT, ids[1]),
+        "and no edit mask admits the stranger"
+    );
+}
+
+/// A worn object refuses a stranger before the group and everyone rights are
+/// looked at, at [`Scene::allows_edit`].
+///
+/// `with_target` always built its `ActionTarget` with `attachment: false`, so
+/// the pin's refusal at 1014–1015 (the presence overload; 961–962 is the UUID
+/// one) never ran and the stranger read the group's masks. The scene below
+/// gives the group modify, so the old code admitted: red on it.
+///
+/// The two derez callers already filtered worn objects — `derez_objects` skips
+/// one for a delete and `scene_attachments.rs` pre-checks one for a take — so
+/// the flag's only effect is on the gates that were wrong, which is why the
+/// change is confined. The attach request's own pre-check stays for the reason
+/// its comment gives: the pin *announces* that refusal (1974–1975 into the
+/// caller's alert) where `ActionPermissions::allows` answers silently.
+#[test]
+fn a_worn_object_refuses_a_stranger_before_the_group_rights() {
+    let (mut scene, ids) = region(0, false, OWNER, GROUP, 1, GROUP_HOLDS_MODIFY);
+    let mut groups = HashMap::new();
+    groups.insert(GROUP, 0);
+    member(&mut scene, AGENT, groups, &[]);
+    scene.objects.set_attachment(ids[0], 1);
+
+    assert!(
+        !scene.allows_edit(AGENT, ids[0]),
+        "the worn refusal runs ahead of the group masks the login cache holds"
+    );
+    assert!(
+        !scene.allows_move(AGENT, ids[0]),
+        "and ahead of the move mask too"
+    );
+    assert!(
+        !scene.can_delete(AGENT, ids[0]),
+        "1266 refuses a worn object before the owner"
+    );
+    assert!(
+        !scene.can_take(AGENT, ids[0], false),
+        "1974 refuses one before a take"
+    );
+    assert!(
+        !scene.allows_by_id(AGENT, ids[0], ObjectAction::EditById),
+        "the UUID overload refuses at 961–962, which the by-id action reads"
+    );
+}
+
+// The recorded matrix below replays the oracle's own cases through the door.
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Recorded {
+    cases: Vec<RecordedCase>,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+struct RecordedCase {
+    input: RecordedInput,
+    settings: RecordedSettings,
+    expected: RecordedExpected,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedInput {
+    name: String,
+    attachment: bool,
+    base_mask: u32,
+    owner_mask: u32,
+    group_mask: u32,
+    everyone_mask: u32,
+    flags: u32,
+    member: bool,
+    /// The agent is a member of a group the object does not name. The oracle
+    /// puts that membership in `Uuid::from_u128(6)`, which
+    /// `client_flags.rs`'s `membership_group` returns for both slots.
+    #[serde(default)]
+    member_of_other_group: bool,
+    powers: u64,
+    friend_can_modify: bool,
+    owns_object: bool,
+    deeded: bool,
+    #[serde(default)]
+    actions: RecordedProbe,
+    child: Option<RecordedChild>,
+}
+
+/// The oracle's `actions` probe, narrowed to the three words the door's
+/// services read. `serviceMember` overrides `member` for the group service's
+/// slot alone, which is the pair of cases below built for; the two grants name
+/// the delete grantees TB96 separates. The probe's other words — the missing
+/// and deleted object and presence, the forced denial, the absent handler —
+/// drive guards that sit ahead of the facts this file witnesses, and no case
+/// in [`RECORDED`] carries one.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct RecordedProbe {
+    service_member: Option<bool>,
+    root_grant: bool,
+    part_grant: bool,
+}
+
+/// The linked child, and the one word the door reads: `observe` names the part
+/// the case addresses, which is what makes `object-grant-child`'s grant land on
+/// the child and `object-grant-root`'s miss it. The child's own `ownerMask` is
+/// not read here — `LinksetPermissions::from_parts` folds it into the linkset
+/// the store rebuilds, and the door reads the folded word.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedChild {
+    observe: bool,
+}
+
+/// The one setting the door reads. The fixture's `settings` block is
+/// snake_case where its `input` block is camelCase, and `permissionmodules`
+/// is the constant `replay_cases` asserts, so neither is restated here.
+#[derive(Deserialize)]
+struct RecordedSettings {
+    serverside_object_permissions: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedExpected {
+    can_edit: bool,
+    can_edit_by_id: bool,
+    can_delete: bool,
+    can_delete_by_id: bool,
+    can_link: bool,
+    can_delink: bool,
+    can_move: bool,
+    can_take: bool,
+}
+
+/// The cases replayed through the door, and why each is here.
+///
+/// `group-shared-client-only` and `group-shared-service-only` are the pair the
+/// oracle built for the two sources: the first is in the client's membership
+/// cache and not in the service's, the second the reverse, and the recorded
+/// answers split on the action's by-id shape — `canEdit` true and
+/// `canEditById` false for the first, the reverse for the second.
+/// `group-shared-member` and `group-shared-nonmember` hold both sources agreed
+/// and vary only the membership, and `member-of-unrelated-group` holds a
+/// membership in a group the object does not name, which the client-cache slot
+/// has to filter out.
+///
+/// `friend-with-modify-rights` records the grant on the acting agent (edit and
+/// move answer, delete does not), `object-grant-root` and `object-grant-child`
+/// record the two delete grantees (TB96), and `attachment-other` and
+/// `attachment-friend` record the worn refusal with and without the grant.
+/// `permissions-bypassed` records the mode the region installs.
+const RECORDED: &[&str] = &[
+    "group-shared-client-only",
+    "group-shared-service-only",
+    "group-shared-member",
+    "group-shared-nonmember",
+    "member-of-unrelated-group",
+    "friend-with-modify-rights",
+    "object-grant-root",
+    "object-grant-child",
+    "attachment-other",
+    "attachment-friend",
+    "permissions-bypassed",
+];
+
+/// The eight decisions a gate here drives, against the pin's recorded answer
+/// for every case in [`RECORDED`].
+///
+/// The door is driven at the handlers, not at [`ActionPermissions`]: a scene
+/// carries the case's object, a viewer carries its two group slots and its
+/// friends' set, and the gate reads them through
+/// [`Scene::permission_facts`]. `twelve_object_decisions_match_pin8_case_by_case`
+/// builds the permissions struct by hand and so witnesses the engine; this
+/// witnesses the wiring into it, which is what Q876 changed.
+///
+/// Two of the eight are not driven: `canDuplicate` and `canTakeCopy` need the
+/// parcel the caller resolved and the copy semantics beside it, and
+/// `canSelectObject` reads the part's viewer flags rather than the masks. The
+/// count below keeps a fixture that stopped carrying the probe from leaving the
+/// test comparing nothing.
+#[test]
+fn the_recorded_matrix_reaches_the_handlers_through_the_door() {
+    let fixture: Recorded = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/objects.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture is recorded at the pin these cases cite"
+    );
+    let mut compared = 0usize;
+    for name in RECORDED {
+        let case = fixture
+            .cases
+            .iter()
+            .find(|case| &case.input.name == name)
+            .unwrap_or_else(|| panic!("the fixture carries {name}"));
+        let input = &case.input;
+        let probe = &input.actions;
+        let child = input.child.as_ref();
+
+        // The object's owner, group and masks, as `replay_cases` builds them:
+        // `ownsObject` makes the agent the owner, `deeded` makes the group the
+        // owner, and neither holds here but both are read so a case that names
+        // one cannot pass by accident.
+        let owner = if input.owns_object {
+            AGENT
+        } else if input.deeded {
+            GROUP
+        } else {
+            OWNER
+        };
+        // The group the case's agent is a member of, which is the object's own
+        // unless `memberOfOtherGroup` names another. Both slots answer for the
+        // group asked about and no other, so a membership elsewhere answers
+        // nothing and the case falls to the everyone masks.
+        let member_of = if input.member_of_other_group {
+            Uuid::from_u128(6)
+        } else {
+            GROUP
+        };
+        let parts = if child.is_some() { 2 } else { 1 };
+        let masks = [
+            input.base_mask,
+            input.owner_mask,
+            input.group_mask,
+            input.everyone_mask,
+        ];
+        let (mut scene, ids) = region(input.flags, false, owner, GROUP, parts, masks);
+        scene.permission_mode = if case.settings.serverside_object_permissions {
+            PermissionMode::Enforce
+        } else {
+            PermissionMode::Bypass
+        };
+        // The two group slots. In production they read one fetch — the region's
+        // arrival answer goes into the link's membership map and the attach
+        // stamps the copy from it — and the door keeps the two apart because
+        // the pin has two overloads. These cases differ them on purpose.
+        let mut cached = HashMap::new();
+        if input.member {
+            cached.insert(member_of, input.powers);
+        }
+        let mut service = HashMap::new();
+        if probe.service_member.unwrap_or(input.member) {
+            service.insert(member_of, input.powers);
+        }
+        let mut friends = Vec::new();
+        if input.friend_can_modify {
+            friends.push(AGENT);
+        }
+        if probe.root_grant {
+            friends.push(ROOT_UUID);
+        }
+        if probe.part_grant {
+            friends.push(CHILD_UUID);
+        }
+        member(&mut scene, AGENT, cached, &friends);
+        // The service slot is the copy, so a role-change push is what fills it
+        // when it differs from the link's own map.
+        scene.note_group_powers(AGENT, &service);
+        if input.attachment {
+            scene.objects.set_attachment(ids[0], 1);
+        }
+
+        // The addressed part: the fixture observes the child when the case says
+        // so, which is what makes `object-grant-child`'s grant land on it.
+        let addressed = if child.is_some_and(|child| child.observe) {
+            ids[1]
+        } else {
+            ids[0]
+        };
+        let expected = &case.expected;
+        let label = &input.name;
+        assert_eq!(
+            scene.allows_edit(AGENT, addressed),
+            expected.can_edit,
+            "{label}: canEdit"
+        );
+        assert_eq!(
+            scene.allows_by_id(AGENT, addressed, ObjectAction::EditById),
+            expected.can_edit_by_id,
+            "{label}: canEditById"
+        );
+        assert_eq!(
+            scene.can_delete(AGENT, addressed),
+            expected.can_delete,
+            "{label}: canDelete"
+        );
+        assert_eq!(
+            scene.allows_by_id(AGENT, addressed, ObjectAction::DeleteById),
+            expected.can_delete_by_id,
+            "{label}: canDeleteById"
+        );
+        assert_eq!(
+            scene.allows_by_id(AGENT, addressed, ObjectAction::Link),
+            expected.can_link,
+            "{label}: canLink"
+        );
+        assert_eq!(
+            scene.allows_by_id(AGENT, addressed, ObjectAction::Delink),
+            expected.can_delink,
+            "{label}: canDelink"
+        );
+        assert_eq!(
+            scene.allows_move(AGENT, addressed),
+            expected.can_move,
+            "{label}: canMove"
+        );
+        assert_eq!(
+            scene.can_take(AGENT, addressed, false),
+            expected.can_take,
+            "{label}: canTake"
+        );
+        compared += 1;
+    }
+    assert_eq!(
+        compared,
+        RECORDED.len(),
+        "every recorded case named above was replayed"
+    );
+}

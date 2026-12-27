@@ -503,7 +503,7 @@ impl Scene {
     /// 1479's `CanTakeObject` is [`Self::can_take`] with `take_copy` false,
     /// which is `PermissionsModule.CanTakeObject` (1964–2003) over the same
     /// rights the region installed on the viewer link — and its
-    /// `sog.IsAttachment` refusal (1973–1975) is the object_permissions
+    /// `sog.IsAttachment` refusal (1974–1975) is the object_permissions
     /// engine's attachment arm, so an already-worn group is refused here and
     /// never reaches 684's duplicate refusal. (Q571c)
     pub(super) fn client_on_object_attach(&mut self, agent: Uuid, local_id: u32, point: u8) {
@@ -535,34 +535,34 @@ impl Scene {
         let Some(root) = self.objects.root_local(local_id) else {
             return;
         };
-        // 1479–1483: the take refusal and the one alert it sends.
-        let Some(rights) = self
-            .viewers
-            .get(&agent)
-            .map(|viewer| viewer.link.rights.clone())
-        else {
+        // 1479–1483: the take refusal and the one alert it sends. The viewer
+        // link carries the rights [`Self::can_take`] reads through the
+        // object-permission facts, and an agent with no link has nothing to
+        // answer with, so the guard stays ahead of both refusals.
+        if !self.viewers.contains_key(&agent) {
             return;
-        };
-        // 1973–1975 inside `CanTakeObject`, ahead of the owner arm at 1977: a
+        }
+        // 1974–1975 inside `CanTakeObject`, ahead of the owner arm at 1977: a
         // group that is already worn is not takeable, so this refusal lands
         // before 684's duplicate test ever runs and the viewer is told. It is
-        // read here rather than through [`Self::can_take`] because that door
-        // answers `attachment: false` on purpose — `with_target`
-        // (`frame.rs`'s `ActionTarget`) carries the false because a derez never
-        // reaches the check, TB184 and `DeRezObjects` 2915–2921's tautology —
-        // and an attach request can name a worn group, which is the one case
-        // the derez path's tautology was written without. The packet's own id
-        // is the argument and not `root`, because the registry resolves one:
-        // `StoredScene::is_attachment` takes `root_local(local_id)` and tests
-        // that, which is the pin's `part.ParentGroup.IsAttachment` over
-        // `GetSceneObjectPart(objectLocalID)` — a packet naming a linkset
-        // member is refused for the group that holds it, as 1973–1975 refuses
+        // read here rather than left to [`Self::can_take`] because that refusal
+        // is the one the pin *announces*: 1974–1975 answers a boolean and
+        // `DeRezObjects`'s caller sends the alert, while
+        // `ActionPermissions::allows`' attachment term answers silently, and
+        // Q876 gave `with_target` the true `IsAttachment` so that term now
+        // refuses a worn group too. Reading the flag here keeps the alert this
+        // path owes and keeps the refusal ahead of the duplicate test. The
+        // packet's own id is the argument and not `root`, because the registry
+        // resolves one: `StoredScene::is_attachment` takes `root_local(local_id)`
+        // and tests that, which is the pin's `part.ParentGroup.IsAttachment`
+        // over `GetSceneObjectPart(objectLocalID)` — a packet naming a linkset
+        // member is refused for the group that holds it, as 1974–1975 refuses
         // it. `root` below is the same id resolved once more for the writes.
         if self.objects.is_attachment(local_id) {
             self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
             return;
         }
-        if !self.can_take(agent, local_id, &rights, false) {
+        if !self.can_take(agent, local_id, false) {
             self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
             return;
         }

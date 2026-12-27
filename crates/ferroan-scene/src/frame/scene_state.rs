@@ -493,6 +493,19 @@ pub(super) struct Scene {
     /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
     /// as the module's own initializer is.
     pub(super) permission_mode: PermissionMode,
+    /// The group-service copies the object-permission facts' service slot
+    /// reads, one per agent the region has pushed for (Q876). The pin asks the
+    /// group service at the moment of the check
+    /// (`PermissionsModule.GroupMemberPowers` 546–560 at Pin10 `7dbaf74dd6`,
+    /// `GroupsModule.GetMembershipData` at 552) and this frame does no I/O
+    /// (D39), so the region pushes the answer through
+    /// `Inbound::DeleteRights` and `GROUP_POWERS_MAX_AGE` in
+    /// `scene_permission_facts` bounds how long one push stands in for a
+    /// check-time read. An entry dies
+    /// with its viewer, as the sit claims do (D203).
+    /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
+    /// carries the age, the refresh triggers and the two gaps.
+    pub(super) group_powers: HashMap<Uuid, crate::frame::scene_permission_facts::GroupPowersCopy>,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
