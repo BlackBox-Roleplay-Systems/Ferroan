@@ -1,0 +1,1506 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The two-server motion comparator over Q830's course (Q834).
+//!
+//! `cargo xtask live run physics-course` writes one pose-samples file per side:
+//! the watching circuit's record of every avatar block the region sent while the
+//! walker ran the fixed input script past a step, a ramp, a wall and a landing.
+//! Q830 landed those two files as evidence and compared nothing, because the
+//! only comparator that existed - [`super::twice`] - wildcards exactly the three
+//! fields this row exists to judge: the packed position Z, the sixteen plane
+//! bytes and `AgentMovementComplete`'s Z. This module is that comparison.
+//!
+//! It reads two recordings and judges three measures against the envelope table
+//! in `docs/found/Q834.md`, which is Q153d's table brought over unchanged: **position with Z**, **the collision plane** and **the
+//! moment of each contact**. Every finding names the side that is off, the sample
+//! it is off at, the size of it, and the line of the table it was judged against.
+//!
+//! # Three verdicts, and which measure earns which
+//!
+//! The table does not put everything in one basket, and neither does this:
+//!
+//! - a **failure** is a judged measure outside its envelope. The exit code is 1
+//!   when there is at least one.
+//! - a **reported difference** is a difference the table declines to judge. The
+//!   wall's contact moment is one ("the solver's manifold choice and the order of
+//!   simultaneous contacts are under the hard wait, so a difference there is a
+//!   reported difference and not a failure"), and so is a position difference on
+//!   a sample that is in contact, because the table's 1 mm per sample belongs to
+//!   "the samples that are not in contact" and not to the ones that are.
+//! - a **print** is a measure with no envelope at all. The contact moment while
+//!   standing and on a ramp is one: Q830 recorded that gap and this dispatch
+//!   answered that such a moment "is printed and never judged".
+//!
+//! The arrival pose is the one measure compared exactly, on all three axes, and a
+//! difference in it is a failure. Q153d's table has no arrival row - it recorded
+//! that as an open finding - and the dispatch answered it, so the line this cites
+//! is the dispatch's and is named as such in every finding that carries it.
+//!
+//! # What a sample's case is
+//!
+//! The table names its rows by case - standing, walking, a step, a ramp, a wall,
+//! a landing - and a recording carries no case label. The case is therefore read
+//! off the plane the block itself carried, which is the only case information the
+//! file holds: no plane computed, a flat support, a tilted walkable support, or a
+//! support the pin's `MaxSlopeAngle` refuses. Nothing is inferred from the
+//! position, because the position is what is being measured.
+//!
+//! # What the recording cannot witness
+//!
+//! The course passes on one metre of travel and its nearest piece's near face is
+//! 2.5 m down the walk line, so a run may never meet the geometry; Q830 said so
+//! in as many words and left it here. A recording that met nothing but flat ground
+//! therefore exercises the standing, walking and arrival rows and none of the
+//! step, ramp, wall or landing ones, and this module says which rows a recording
+//! exercised rather than letting an empty section read as a passing one.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::ExitCode;
+
+use super::avatars_capture::{Plane, recorded_plane};
+
+/// The bound on the bytes one recording holds while this comparator reads it.
+///
+/// Hard, and reported under [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before it
+/// refuses. A course run writes seven samples in a little over four hundred
+/// bytes, so a megabyte is over two thousand times the file this row has seen,
+/// and it bounds the sample list with it: every row the parser accepts costs at
+/// least the width of four decimal numbers plus a 32-character plane column, so
+/// no file inside the bound can build a list of consequence.
+const SAMPLES_LIMIT: u64 = 1024 * 1024;
+
+/// `docs/found/Q153d.md`, the collision-plane row: "the normal within 1 degree
+/// on an isolated flat face, away from edges". This is the band two sides'
+/// normals are compared inside, and not a classifier: the region's own ground
+/// contacts carry normals a degree and a quarter off up, so a class that used
+/// this number would call flat ground a ramp.
+const PLANE_DEGREES: f32 = 1.0;
+/// The pitch the course gives its ramp, `tools/bot/src/scenario/physics_course.rs`
+/// 92 (`RAMP_PITCH = -15.0`). It is the only tilt any piece of the course
+/// carries: the step, the wall and the landing are all rezzed at `pitch: 0.0`,
+/// which is what makes the ramp separable from them at all.
+const RAMP_PITCH_DEGREES: f32 = 15.0;
+/// The boundary between "a face the course left flat" and "the ramp", at the
+/// midpoint of the two families the course actually makes.
+///
+/// This is a reading of the scenario and not a tolerance, and the difference
+/// matters: it is derived from the pitch the course rezzes and from nothing
+/// either server measured, so neither side can move it by performing better. The
+/// table's own 1 degree is not used here because it is a comparison band between
+/// two normals and not a description of a face, and the region's ground contacts
+/// sit outside it. A contact near an edge of a face carries a normal that is
+/// neither family's, which is what "away from edges" in the table's own row is
+/// for; such a sample lands in whichever family its tilt is nearer and the row
+/// the table attaches to that family is the one it is judged against.
+const RAMP_SPLIT_DEGREES: f32 = RAMP_PITCH_DEGREES / 2.0;
+/// The same table's standing row: "at most 1 mm of depth against an isolated flat
+/// face". The plane row's "height term within 1 mm of the surface it rests on" is
+/// the same millimetre, so one number carries both.
+const DEPTH_METRES: f32 = 0.001;
+/// The walking row: "1 mm of position per sample on the samples that are not in
+/// contact".
+const PER_SAMPLE_METRES: f32 = 0.001;
+/// "the sample at which the transition happens either side by one heartbeat",
+/// read as one sample of the recording. `docs/found/Q834.md` records the reading
+/// and the measurement behind it: the two C# recordings this row was built on
+/// carry the same positions at samples whose clocks differ by 402 ms, so a
+/// window narrower than the clock drift would judge the clock and not the
+/// physics.
+const MOMENT_SAMPLES: u64 = 1;
+
+/// The line of the dispatch that answers Q153d's second gap, cited by every
+/// arrival finding because the table has no row of its own to cite.
+const ARRIVAL_LINE: &str = "the dispatch: the arrival pose is compared exactly, \
+all three axes, since Q829 made both servers report the same number; a difference \
+is a failure";
+
+/// One avatar block the watching circuit saw: its time, the position the block
+/// carried and the plane it carried.
+struct Sample {
+    at_ms: u64,
+    position: [f32; 3],
+    plane: Plane,
+}
+
+impl Sample {
+    /// The surface class this sample's own plane reports.
+    fn face(&self) -> Face {
+        let Some(tilt) = self.plane.tilt_degrees() else {
+            return Face::None;
+        };
+        if self.plane.walkable() == Some(false) {
+            Face::Wall
+        } else if tilt > RAMP_SPLIT_DEGREES {
+            Face::Ramp
+        } else {
+            Face::Ground
+        }
+    }
+
+    /// How far this sample's own point sits above the surface its plane reports,
+    /// or `None` when the block carried no plane.
+    fn depth(&self) -> Option<f32> {
+        self.plane.above(self.position)
+    }
+}
+
+/// The surface class one sample's plane reports, and the only case a recording
+/// can state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Face {
+    /// `Vector4.UnitW`: no plane computed, so no support and no verdict.
+    None,
+    /// A walkable support whose tilt is nearer to up than to the ramp's pitch:
+    /// flat ground, the top of a step and the top of a landing are all this
+    /// class, and the table's own rows tell them apart by the transition and not
+    /// by the face.
+    Ground,
+    /// A walkable support nearer the ramp's [`RAMP_PITCH_DEGREES`] than to up.
+    Ramp,
+    /// A support the pin's `MaxSlopeAngle` refuses: the wall.
+    Wall,
+}
+
+impl Face {
+    /// The name this row prints, which is the table's own word for the case.
+    fn name(&self) -> &'static str {
+        match self {
+            Face::None => "no plane computed",
+            Face::Ground => "flat ground",
+            Face::Ramp => "the ramp",
+            Face::Wall => "a wall",
+        }
+    }
+}
+
+/// One side's recording: the file the watching circuit wrote.
+struct Recording {
+    path: String,
+    side: String,
+    region: Option<String>,
+    dropped: u64,
+    samples: Vec<Sample>,
+}
+
+/// One change of surface class inside one recording, and the sample it happens at.
+struct Moment {
+    /// The index of the first sample carrying the new class.
+    at: usize,
+    at_ms: u64,
+    from: Face,
+    to: Face,
+}
+
+/// What a comparison does with a difference: fails on it, reports it, or prints
+/// it. Which of the three a difference earns is the table's decision and not
+/// this module's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// A judged measure outside its envelope. Sets the exit code.
+    Fail,
+    /// A difference the table declines to judge. Never sets the exit code.
+    Report,
+    /// A measure with no envelope. Never sets the exit code.
+    Print,
+}
+
+impl Verdict {
+    fn word(&self) -> &'static str {
+        match self {
+            Verdict::Fail => "FAIL",
+            Verdict::Report => "REPORT",
+            Verdict::Print => "PRINT",
+        }
+    }
+}
+
+/// The whole comparison: the report's lines and the three counters.
+pub(crate) struct Report {
+    lines: Vec<String>,
+    failures: usize,
+    reported: usize,
+    printed: usize,
+}
+
+impl Report {
+    fn push(&mut self, verdict: Verdict, measure: &str, detail: String) {
+        match verdict {
+            Verdict::Fail => self.failures += 1,
+            Verdict::Report => self.reported += 1,
+            Verdict::Print => self.printed += 1,
+        }
+        self.lines
+            .push(format!("{:6} {measure:<13} {detail}", verdict.word()));
+    }
+
+    fn note(&mut self, line: impl Into<String>) {
+        self.lines.push(line.into());
+    }
+}
+
+/// `cargo xtask live compare-course <one recording> <the other>`.
+///
+/// Prints the report and exits 1 when any judged measure is outside its
+/// envelope. A reported difference and a print never set the exit code, because
+/// the table says neither is a failure.
+pub(crate) fn run(first: &str, second: &str) -> ExitCode {
+    let first = Path::new(first);
+    let second = Path::new(second);
+    match compare(first, second) {
+        Ok(report) => {
+            for line in &report.lines {
+                println!("{line}");
+            }
+            if report.failures == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            eprintln!("live: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Read two recordings and judge them. The pure half: everything `run` prints
+/// comes from this, and every test in this file drives it.
+pub(crate) fn compare(first: &Path, second: &Path) -> Result<Report, String> {
+    let a = read_recording(first)?;
+    let b = read_recording(second)?;
+    let mut report = Report {
+        lines: Vec::new(),
+        failures: 0,
+        reported: 0,
+        printed: 0,
+    };
+    header(&mut report, "a", &a);
+    header(&mut report, "b", &b);
+    report.note(String::new());
+
+    if a.samples.is_empty() || b.samples.is_empty() {
+        return Err(format!(
+            "{} and {} hold {} and {} samples; a comparison needs one from each",
+            a.path,
+            b.path,
+            a.samples.len(),
+            b.samples.len()
+        ));
+    }
+    if a.samples.len() != b.samples.len() {
+        report.push(
+            Verdict::Report,
+            "recording",
+            format!(
+                "the two recordings hold {} and {} samples, so from sample {} onward one side \
+has no pair and the sample is not judged",
+                a.samples.len(),
+                b.samples.len(),
+                // Samples are counted from one in every line of the report, and
+                // `min` is how many do have a pair.
+                a.samples.len().min(b.samples.len()) + 1
+            ),
+        );
+    }
+
+    arrival(&mut report, &a, &b);
+    planes(&mut report, &a, &b);
+    positions(&mut report, &a, &b);
+    contacts(&mut report, &a, &b);
+    coverage(&mut report, &a, &b);
+
+    report.note(String::new());
+    report.note(format!(
+        "verdict: {} - {} failures, {} reported differences, {} printed",
+        if report.failures == 0 { "green" } else { "red" },
+        report.failures,
+        report.reported,
+        report.printed
+    ));
+    Ok(report)
+}
+
+fn header(report: &mut Report, which: &str, recording: &Recording) {
+    report.note(format!(
+        "{which}: {}  side {}  region {}  {} samples, {} dropped",
+        recording.path,
+        recording.side,
+        recording.region.as_deref().unwrap_or("not stated"),
+        recording.samples.len(),
+        recording.dropped
+    ));
+}
+
+/// The two sides as a finding names them: the slot and the file's own `side`,
+/// because two recordings of the same server are otherwise indistinguishable
+/// once they are side by side in one line.
+fn labels(a: &Recording, b: &Recording) -> (String, String) {
+    (format!("a ({})", a.side), format!("b ({})", b.side))
+}
+
+/// The arrival pose: the first sample of each recording, compared exactly on all
+/// three axes.
+fn arrival(report: &mut Report, a: &Recording, b: &Recording) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    let (first, second) = (&a.samples[0], &b.samples[0]);
+    let axes = ["x", "y", "z"];
+    let mut off = Vec::new();
+    for (axis, (left, right)) in axes
+        .iter()
+        .zip(first.position.iter().zip(second.position.iter()))
+    {
+        if left != right {
+            off.push(format!(
+                "{axis} {} against {} ({:.4} m)",
+                format_metres(*left),
+                format_metres(*right),
+                (left - right).abs()
+            ));
+        }
+    }
+    if off.is_empty() {
+        report.push(
+            Verdict::Print,
+            "arrival",
+            format!(
+                "exact on all three axes: {} {} {} on both sides, against {ARRIVAL_LINE}",
+                format_metres(first.position[0]),
+                format_metres(first.position[1]),
+                format_metres(first.position[2])
+            ),
+        );
+    } else {
+        report.push(
+            Verdict::Fail,
+            "position",
+            format!(
+                "sample 1, the arrival pose, is off on {}; side {} rezzed at {} and side {} at \
+{}, {} and {} ms; the arrival is compared exactly on all three axes, against {ARRIVAL_LINE}",
+                off.join(", and "),
+                side_a,
+                join_position(first.position),
+                side_b,
+                join_position(second.position),
+                first.at_ms,
+                second.at_ms
+            ),
+        );
+    }
+    let (run_a, run_b) = (leading_run(a), leading_run(b));
+    report.push(
+        Verdict::Print,
+        "arrival",
+        format!(
+            "the recording opens on {} sample(s) of the same block on side {} ({} ms) and \
+{} on side {} ({} ms)",
+            run_a, side_a, first.at_ms, run_b, side_b, second.at_ms
+        ),
+    );
+}
+
+/// How many samples at the head of a recording carry the same block as the first.
+fn leading_run(recording: &Recording) -> usize {
+    let first = &recording.samples[0];
+    let mut count = 1;
+    for sample in recording.samples.iter().skip(1) {
+        if sample.position != first.position || sample.plane.raw() != first.plane.raw() {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// The collision plane, on every paired sample: the normal within one degree,
+/// the depth within a millimetre and the walkable verdict exact.
+fn planes(report: &mut Report, a: &Recording, b: &Recording) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    for index in 0..a.samples.len().min(b.samples.len()) {
+        let (left, right) = (&a.samples[index], &b.samples[index]);
+        let sample = index + 1;
+        match (left.plane.measured(), right.plane.measured()) {
+            (None, None) => {}
+            (Some((normal_a, _)), Some((normal_b, _))) => {
+                let degrees = normal_degrees(normal_a, normal_b);
+                // Whether this sample has already failed on some measure, so the
+                // bytes note below cannot claim the sample is inside its
+                // envelopes when a line above has just failed it.
+                let mut failed = degrees > PLANE_DEGREES;
+                if degrees > PLANE_DEGREES {
+                    report.push(
+                        Verdict::Fail,
+                        "collision plane",
+                        format!(
+                            "sample {sample}, side {} normal is {:.3} degrees from side {}'s \
+({:.6},{:.6},{:.6} against {:.6},{:.6},{:.6}); against \"collision plane / all six\": the \
+normal within 1 degree on an isolated flat face, away from edges",
+                            side_a,
+                            degrees,
+                            side_b,
+                            normal_a[0],
+                            normal_a[1],
+                            normal_a[2],
+                            normal_b[0],
+                            normal_b[1],
+                            normal_b[2]
+                        ),
+                    );
+                }
+                let (depth_a, depth_b) = (left.depth(), right.depth());
+                if let (Some(depth_a), Some(depth_b)) = (depth_a, depth_b) {
+                    let off = (depth_a - depth_b).abs();
+                    if off > DEPTH_METRES {
+                        failed = true;
+                        report.push(
+                            Verdict::Fail,
+                            "collision plane",
+                            format!(
+                                "sample {sample}, side {} sits {:.4} m from the surface side {} \
+does ({depth_a:.6} m against {depth_b:.6} m, off by {off:.6} m); against \"collision plane / \
+all six\": the plane's height term within 1 mm of the surface it rests on",
+                                side_a, off, side_b
+                            ),
+                        );
+                    }
+                }
+                match (left.plane.walkable(), right.plane.walkable()) {
+                    (Some(walk_a), Some(walk_b)) if walk_a != walk_b => {
+                        failed = true;
+                        report.push(
+                            Verdict::Fail,
+                            "collision plane",
+                            format!(
+                                "sample {sample}: side {} reads the plane {} and side {} reads \
+it {}, a slope of {:.3} degrees against {:.3}; against \"collision plane / all six\": walkable \
+or unwalkable exact, and \"collision plane / a ramp and a wall\": the slope verdict exact \
+against `MaxSlopeAngle`",
+                                side_a,
+                                verdict_word(walk_a),
+                                side_b,
+                                verdict_word(walk_b),
+                                left.plane.tilt_degrees().unwrap_or_default(),
+                                right.plane.tilt_degrees().unwrap_or_default()
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+                if left.plane.raw() != right.plane.raw() && !failed {
+                    report.push(
+                        Verdict::Report,
+                        "collision plane",
+                        format!(
+                            "sample {sample}: the two sides' bytes differ - {} against {} - with \
+the normal, the depth and the verdict all inside their envelopes, and the table sets no \
+byte-exactness for the plane",
+                            hex(&left.plane.raw()),
+                            hex(&right.plane.raw())
+                        ),
+                    );
+                }
+            }
+            _ => report.push(
+                Verdict::Fail,
+                "collision plane",
+                format!(
+                    "sample {sample}: side {} carries {} and side {} carries {}, so the two \
+sides disagree on whether a plane was computed at all; against \"collision plane / all six\"",
+                    side_a,
+                    if left.plane.is_none() {
+                        "no plane computed"
+                    } else {
+                        "a plane"
+                    },
+                    side_b,
+                    if right.plane.is_none() {
+                        "no plane computed"
+                    } else {
+                        "a plane"
+                    }
+                ),
+            ),
+        }
+    }
+}
+
+/// Position with Z, on every paired sample, against the row the sample's own
+/// face puts it in.
+fn positions(report: &mut Report, a: &Recording, b: &Recording) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    for index in 1..a.samples.len().min(b.samples.len()) {
+        let (left, right) = (&a.samples[index], &b.samples[index]);
+        let sample = index + 1;
+        let off = distance(&left.position, &right.position);
+        let (face_a, face_b) = (left.face(), right.face());
+        // The arrival is judged exactly above, and sample 1 is the first one the
+        // input script could have moved.
+        if face_a == Face::None || face_b == Face::None {
+            if off > PER_SAMPLE_METRES {
+                report.push(
+                    Verdict::Fail,
+                    "position",
+                    format!(
+                        "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, on \
+a sample whose plane is {} on one side and {} on the other; against \"feet height / walking\": \
+1 mm of position per sample on the samples that are not in contact",
+                        side_a,
+                        join_position(left.position),
+                        side_b,
+                        join_position(right.position),
+                        off,
+                        face_a.name(),
+                        face_b.name()
+                    ),
+                );
+            }
+            continue;
+        }
+        if face_a == Face::Wall || face_b == Face::Wall {
+            report.push(
+                Verdict::Report,
+                "position",
+                format!(
+                    "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, on a \
+sample whose plane is {}; against \"feet height / a wall\": not a feet measure, the avatar \
+stays on the ground it started from and a vertical face is a contact and not a support",
+                    side_a,
+                    join_position(left.position),
+                    side_b,
+                    join_position(right.position),
+                    off,
+                    face_a.name()
+                ),
+            );
+            continue;
+        }
+        if face_a != face_b {
+            report.push(
+                Verdict::Report,
+                "position",
+                format!(
+                    "sample {sample}: side {} is on {} and side {} on {}, {:.4} m apart, \
+and no row of the table covers two different faces on one sample",
+                    side_a,
+                    face_a.name(),
+                    side_b,
+                    face_b.name(),
+                    off
+                ),
+            );
+            continue;
+        }
+        // Both sides are on the same kind of support, so the feet measure is the
+        // depth against that face and not the position along it: the table's 1 mm
+        // per sample belongs to the samples that are not in contact, and these are.
+        if let (Some(depth_a), Some(depth_b)) = (left.depth(), right.depth()) {
+            let off = (depth_a - depth_b).abs();
+            if off > DEPTH_METRES {
+                report.push(
+                    Verdict::Fail,
+                    "position",
+                    format!(
+                        "sample {sample}, side {} is {:.4} m above its support and side {} is \
+{:.4} m above its own, off by {off:.6} m on {}; against \"feet height / standing\": at \
+most 1 mm of depth against an isolated flat face, away from edges",
+                        side_a,
+                        depth_a,
+                        side_b,
+                        depth_b,
+                        face_a.name()
+                    ),
+                );
+            }
+        }
+        if off > PER_SAMPLE_METRES {
+            report.push(
+                Verdict::Report,
+                "position",
+                format!(
+                    "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, both in \
+contact on {}; against \"feet height / walking\": the 1 mm of position per sample is scoped to \
+the samples that are not in contact, so this difference is reported, and the verdict on a \
+sample in contact rests on the depth each side sits above its own support, under \"collision \
+plane / all six\"",
+                    side_a,
+                    join_position(left.position),
+                    side_b,
+                    join_position(right.position),
+                    off,
+                    face_a.name()
+                ),
+            );
+        }
+    }
+}
+
+/// The moment of each contact: every change of surface class inside one
+/// recording, paired in order between the two.
+fn contacts(report: &mut Report, a: &Recording, b: &Recording) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    let (moments_a, moments_b) = (moments(&a.samples), moments(&b.samples));
+    // The contact each recording opens on. On this course that is the arrival's
+    // own ground, which is what the table calls standing, and the table has no
+    // contact-moment row for it: Q830's first gap.
+    for (which, recording) in [("a", a), ("b", b)] {
+        let opening = &recording.samples[0];
+        report.push(
+            Verdict::Print,
+            "contact moment",
+            format!(
+                "side {which} opens the recording on {} at sample 1 ({} ms); against no \
+row of the table, which is Q830's first gap: the contact moment while standing and on a ramp \
+has no envelope, so it is printed and never judged",
+                opening.face().name(),
+                opening.at_ms
+            ),
+        );
+    }
+    for index in 0..moments_a.len().max(moments_b.len()) {
+        match (moments_a.get(index), moments_b.get(index)) {
+            (Some(left), Some(right)) => judge_moment(report, a, b, left, right),
+            (Some(left), None) => report.push(
+                Verdict::Report,
+                "contact moment",
+                format!(
+                    "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
+has no such change",
+                    index + 1,
+                    side_a,
+                    left.to.name(),
+                    left.at + 1,
+                    left.at_ms,
+                    side_b
+                ),
+            ),
+            (None, Some(right)) => report.push(
+                Verdict::Report,
+                "contact moment",
+                format!(
+                    "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
+has no such change",
+                    index + 1,
+                    side_b,
+                    right.to.name(),
+                    right.at + 1,
+                    right.at_ms,
+                    side_a
+                ),
+            ),
+            (None, None) => break,
+        }
+    }
+}
+
+/// Which of the table's rows the two recordings had anything to judge.
+///
+/// The course passes on one metre of travel and its nearest piece's near face is
+/// 2.5 m down the walk line, so a run may meet no geometry at all. An empty
+/// section is not a passing one: this says which rows a recording exercised, and
+/// marks the ones it did not as unjudged rather than letting the silence read as
+/// green.
+fn coverage(report: &mut Report, a: &Recording, b: &Recording) {
+    for face in [Face::Ground, Face::Ramp, Face::Wall, Face::None] {
+        let on = |recording: &Recording| {
+            recording
+                .samples
+                .iter()
+                .filter(|sample| sample.face() == face)
+                .count()
+        };
+        let (left, right) = (on(a), on(b));
+        report.push(
+            Verdict::Print,
+            "coverage",
+            format!(
+                "{}: {} sample(s) on side a and {} on side b, against {}",
+                face.name(),
+                left,
+                right,
+                rows(face)
+            ),
+        );
+        if left == 0 && right == 0 {
+            report.push(
+                Verdict::Print,
+                "coverage",
+                format!(
+                    "{}: neither recording carries a sample on this face, so those rows are \
+unjudged here and not passed",
+                    face.name()
+                ),
+            );
+        }
+    }
+}
+
+/// The rows of Q153d's table a surface class reaches.
+fn rows(face: Face) -> &'static str {
+    match face {
+        Face::Ground => {
+            "\"feet height / standing\" and \"feet height / walking\", \"collision plane / all \
+six\", \"obstacle collision / all six\""
+        }
+        Face::Ramp => {
+            "\"feet height / a ramp\", \"collision plane / a ramp and a wall\"; the contact \
+moment on a ramp has no row, which is Q830's first gap"
+        }
+        Face::Wall => {
+            "\"feet height / a wall\", \"collision plane / a ramp and a wall\", \"obstacle \
+collision / a wall\""
+        }
+        // A sample with no plane computed is not a contact, so no contact row
+        // reaches it; the walking row's per-sample millimetre is the one line
+        // that does, and it is the line the `positions` half judges it under.
+        Face::None => {
+            "no row: a sample with no plane computed is not a contact, and the only line that \
+reaches it is \"feet height / walking\"'s 1 mm of position per sample"
+        }
+    }
+}
+
+fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment, right: &Moment) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    let sample = left.at + 1;
+    let gap = i64::try_from(left.at)
+        .unwrap_or(0)
+        .abs_diff(i64::try_from(right.at).unwrap_or(0));
+    let clock = i64::try_from(left.at_ms)
+        .unwrap_or(0)
+        .abs_diff(i64::try_from(right.at_ms).unwrap_or(0));
+    let detail = format!(
+        "moment: side {} changes from {} to {} at sample {} ({} ms) and side {} from {} \
+to {} at sample {} ({} ms), {} sample(s) and {} ms apart",
+        side_a,
+        left.from.name(),
+        left.to.name(),
+        sample,
+        left.at_ms,
+        side_b,
+        right.from.name(),
+        right.to.name(),
+        right.at + 1,
+        right.at_ms,
+        gap,
+        clock
+    );
+    match left.to {
+        // A step and a landing are both a ground contact that begins after the
+        // recording's own opening one - every moment is, by construction, since
+        // the opening contact is not a change - and the table gives them one row.
+        Face::Ground => {
+            if gap > MOMENT_SAMPLES {
+                report.push(
+                    Verdict::Fail,
+                    "contact moment",
+                    format!(
+                        "{detail}, more than one sample either side; against \"obstacle \
+collision / a step and a landing\": the sample at which the transition happens either side by \
+one heartbeat"
+                    ),
+                );
+            } else {
+                report.push(
+                    Verdict::Print,
+                    "contact moment",
+                    format!(
+                        "{detail}, inside the \
+one-heartbeat window; against \"obstacle collision / a step and a landing\""
+                    ),
+                );
+            }
+        }
+        // The ramp has no contact-moment row, so this is printed and not judged.
+        Face::Ramp => report.push(
+            Verdict::Print,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which is Q830's first gap: the contact \
+moment on a ramp has no envelope, so it is printed and never judged"
+            ),
+        ),
+        // The wall's moment is a reported difference and not a failure, in the
+        // table's own words.
+        Face::Wall => report.push(
+            Verdict::Report,
+            "contact moment",
+            format!(
+                "{detail}; against \"obstacle collision / a wall\": the solver's manifold choice \
+and the order of simultaneous contacts are under the hard wait, so a difference there is a \
+reported difference and not a failure"
+            ),
+        ),
+        // Contact ending has no row either, and is reported beside the ones that
+        // do rather than dropped.
+        _ => report.push(
+            Verdict::Report,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which covers the moment a contact begins \
+and not the moment one ends"
+            ),
+        ),
+    }
+}
+
+/// Every change of surface class in one recording, in order.
+fn moments(samples: &[Sample]) -> Vec<Moment> {
+    let mut found = Vec::new();
+    for (index, pair) in samples.windows(2).enumerate() {
+        let (from, to) = (pair[0].face(), pair[1].face());
+        if from != to {
+            found.push(Moment {
+                at: index + 1,
+                at_ms: pair[1].at_ms,
+                from,
+                to,
+            });
+        }
+    }
+    found
+}
+
+fn verdict_word(walkable: bool) -> &'static str {
+    if walkable { "walkable" } else { "unwalkable" }
+}
+
+/// The angle in degrees between two normals.
+fn normal_degrees(first: [f32; 3], second: [f32; 3]) -> f32 {
+    let length = |normal: [f32; 3]| {
+        (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt()
+    };
+    let (la, lb) = (length(first), length(second));
+    if la <= f32::EPSILON || lb <= f32::EPSILON {
+        return 180.0;
+    }
+    let dot = (first[0] * second[0] + first[1] * second[1] + first[2] * second[2]) / (la * lb);
+    dot.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+fn distance(first: &[f32; 3], second: &[f32; 3]) -> f32 {
+    let (dx, dy, dz) = (
+        first[0] - second[0],
+        first[1] - second[1],
+        first[2] - second[2],
+    );
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn join_position(position: [f32; 3]) -> String {
+    format!(
+        "{} {} {}",
+        format_metres(position[0]),
+        format_metres(position[1]),
+        format_metres(position[2])
+    )
+}
+
+fn format_metres(value: f32) -> String {
+    format!("{value:.4}")
+}
+
+fn hex(bytes: &[u8; 16]) -> String {
+    let mut text = String::with_capacity(32);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// Read one recording: its header, then its rows.
+fn read_recording(path: &Path) -> Result<Recording, String> {
+    let text = read_bounded(path)?;
+    let mut side: Option<String> = None;
+    let mut region: Option<String> = None;
+    let mut declared: Option<u64> = None;
+    let mut dropped: Option<u64> = None;
+    let mut samples: Vec<Sample> = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix('#') else {
+            samples.push(read_row(path, number + 1, line)?);
+            continue;
+        };
+        // A header line carries `key: value`. The file's own title carries no
+        // colon and is skipped rather than refused: it is a comment, and the
+        // three keys below are what a comparison needs.
+        let Some((key, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "side" => side = Some(value.to_string()),
+            "region" => region = Some(value.to_string()),
+            "samples" => declared = Some(parse_count(path, number + 1, key, value)?),
+            "dropped" => dropped = Some(parse_count(path, number + 1, key, value)?),
+            _ => {}
+        }
+    }
+    let (side, declared, dropped) = (
+        side.ok_or_else(|| format!("{} states no side", path.display()))?,
+        declared.ok_or_else(|| format!("{} states no sample count", path.display()))?,
+        dropped.ok_or_else(|| format!("{} states no drop count", path.display()))?,
+    );
+    if samples.len() as u64 != declared {
+        return Err(format!(
+            "{} declares {declared} samples and carries {}",
+            path.display(),
+            samples.len()
+        ));
+    }
+    Ok(Recording {
+        path: path.display().to_string(),
+        side,
+        region,
+        dropped,
+        samples,
+    })
+}
+
+/// The leading number of a header's value. `dropped` carries more than the
+/// count - "0 against a bound of 4096" - so the count is the first word and the
+/// rest of the line is the writer's own note, which this reader does not judge.
+fn parse_count(path: &Path, line: usize, key: &str, value: &str) -> Result<u64, String> {
+    let head = value
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| malformed(path, line, &format!("the {key} header carries no count")))?;
+    head.parse::<u64>().map_err(|error| {
+        format!(
+            "{} line {line}: the {key} header is not a count: {error}",
+            path.display()
+        )
+    })
+}
+
+fn read_row(path: &Path, line: usize, text: &str) -> Result<Sample, String> {
+    let mut fields = text.split_whitespace();
+    let mut field = |what: &str| -> Result<String, String> {
+        fields
+            .next()
+            .map(str::to_owned)
+            .ok_or_else(|| missing(path, line, what))
+    };
+    let at_ms = field("a time")?
+        .parse::<u64>()
+        .map_err(|error| malformed(path, line, &error.to_string()))?;
+    let mut position = [0_f32; 3];
+    for (axis, what) in position.iter_mut().zip(["x", "y", "z"]) {
+        let text = field(what)?;
+        *axis = text.parse().map_err(|error: std::num::ParseFloatError| {
+            malformed(path, line, &error.to_string())
+        })?;
+        if !axis.is_finite() {
+            return Err(malformed(path, line, &format!("the {what} is not finite")));
+        }
+    }
+    let column = field("a plane column")?;
+    if fields.next().is_some() {
+        return Err(malformed(
+            path,
+            line,
+            "a row carries more than five columns",
+        ));
+    }
+    let raw = hex_column(path, line, &column)?;
+    Ok(Sample {
+        at_ms,
+        position,
+        plane: recorded_plane(raw)?,
+    })
+}
+
+fn hex_column(path: &Path, line: usize, column: &str) -> Result<[u8; 16], String> {
+    let bytes = column.as_bytes();
+    if bytes.len() != 32 {
+        return Err(malformed(
+            path,
+            line,
+            &format!("a plane column is {} characters and not 32", bytes.len()),
+        ));
+    }
+    let mut raw = [0_u8; 16];
+    for (index, slot) in raw.iter_mut().enumerate() {
+        let pair = &column[index * 2..index * 2 + 2];
+        let high = pair.as_bytes()[0];
+        let low = pair.as_bytes()[1];
+        let digit = |byte: u8| -> Result<u32, String> {
+            match byte {
+                b'0'..=b'9' => Ok(u32::from(byte - b'0')),
+                b'a'..=b'f' => Ok(u32::from(byte - b'a') + 10),
+                b'A'..=b'F' => Ok(u32::from(byte - b'A') + 10),
+                _ => Err(malformed(
+                    path,
+                    line,
+                    &format!("a plane column carries '{}'", char::from(byte)),
+                )),
+            }
+        };
+        *slot = (digit(high)? * 16 + digit(low)?) as u8;
+    }
+    Ok(raw)
+}
+
+fn missing(path: &Path, line: usize, what: &str) -> String {
+    malformed(path, line, &format!("a row has no {what}"))
+}
+
+fn malformed(path: &Path, line: usize, reason: &str) -> String {
+    format!("{} line {line}: {reason}", path.display())
+}
+
+/// Read one file whole, refusing past [`SAMPLES_LIMIT`] before it allocates more
+/// than one byte over the bound.
+fn read_bounded(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(SAMPLES_LIMIT.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > SAMPLES_LIMIT {
+        ferroan_diag::refuse(
+            ferroan_diag::LIVE_COURSE_SAMPLES_BYTES,
+            ferroan_diag::Kind::Hard,
+            SAMPLES_LIMIT,
+            bytes.len() as u64,
+            "xtask",
+        );
+        return Err(format!(
+            "{} exceeds {} ({SAMPLES_LIMIT} bytes)",
+            path.display(),
+            ferroan_diag::LIVE_COURSE_SAMPLES_BYTES
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("{} is not utf-8: {error}", path.display()))
+}
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// The seven rows one C# course run wrote, verbatim: the avatar is rezzed at
+    /// 127.9986 127.9986 26.0498, walks 2.25 m and never leaves the ground it
+    /// arrived on. Captured from a `cargo xtask live run physics-course grid`
+    /// leg with `--physics jolt`, at the tip this branch was cut from.
+    const CSHARP_ROWS: &str = "405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+3448 128.1264 128.0040 26.0486 16dbbfbb16d0bdbbc7fd7f3f9c10bc41
+3448 128.2970 128.0113 26.0469 218c1f3c608c1f3cc9f97f3f5decdb41
+4056 129.1496 128.0476 26.0353 4564f63c0ba3243c0bdf7f3f5226f141
+4461 130.2155 128.0930 25.9987 e58a4b3de1e9243cb5ab7f3fa0b40242
+4664 130.2530 128.0946 25.9987 e58a4b3de1e9243cb5ab7f3fa1b40242
+";
+
+    /// A second C# run of the same course: the same positions to the last digit
+    /// on five of the seven samples, the clock 402 ms behind from sample 3 on,
+    /// and sample 5's plane and position a few tenths of a millimetre and 4 cm
+    /// away. This is the dispatch's green half.
+    const CSHARP_OTHER_ROWS: &str = "405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+3850 128.1264 128.0040 26.0486 16dbbfbb16d0bdbbc7fd7f3f9c10bc41
+3850 128.2970 128.0113 26.0469 218c1f3c608c1f3cc9f97f3f5decdb41
+4456 129.1923 128.0494 26.0340 4564f63c0ba3243c0bdf7f3f5326f141
+4864 130.2155 128.0930 25.9987 e58a4b3de1e9243cb5ab7f3fa0b40242
+5067 130.2530 128.0946 25.9987 e58a4b3de1e9243cb5ab7f3fa1b40242
+";
+
+    /// `Vector4.UnitW`: the block carried no plane, which is what an avatar
+    /// carries while nothing holds it.
+    const AIRBORNE: &str = "0000000000000000000000000000803f";
+    /// A flat support: a normal straight up and the step's own height term, taken
+    /// from the Ferroan side of the same run.
+    const FLAT_ABOVE: &str = "00000000000000000000803f3433cb41";
+    /// The ramp's face at the pitch `physics_course.rs` rezzes it at, taken from
+    /// the Ferroan side of the same run.
+    const RAMP_FACE: &str = "726584bee9bc33bceb46773f5a962ec1";
+    /// A vertical face: a normal along the walk line, 130.0 m down it, and the
+    /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
+    const WALL_FACE: &str = "0000803f000000000000000000000242";
+
+    /// One recording, with the header the course run writes above `rows`. The
+    /// count in the header is derived from `rows` and not stated beside it, so a
+    /// fixture cannot disagree with itself the way the reader refuses one.
+    fn recording(side: &str, rows: &str) -> String {
+        let count = rows.lines().count();
+        format!(
+            "# Q830 physics-course pose samples\n\
+             # side: {side}\n\
+             # region: 6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             # samples: {count}\n\
+             # dropped: 0 against a bound of 4096\n\
+             # columns: at_ms x y z plane - the plane is the 16 bytes the avatar block \
+carried, in hex, unnormalised\n\
+             {rows}"
+        )
+    }
+
+    fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text)
+            .unwrap_or_else(|error| panic!("could not write {}: {error}", path.display()));
+        path
+    }
+
+    fn compare_pair(dir: &Path, a: &str, b: &str) -> Report {
+        let first = write(dir, "a.txt", a);
+        let second = write(dir, "b.txt", b);
+        compare(&first, &second)
+            .unwrap_or_else(|error| panic!("the comparison was refused: {error}"))
+    }
+
+    /// The report's lines carrying one verdict word on one measure.
+    fn selected(report: &Report, word: &str, measure: &str) -> Vec<String> {
+        report
+            .lines
+            .iter()
+            .filter(|line| line.starts_with(word) && line.contains(measure))
+            .cloned()
+            .collect()
+    }
+
+    fn transcript(report: &Report) -> String {
+        report.lines.join("\n")
+    }
+
+    /// The dispatch's green half: the C# recording against a second C# recording,
+    /// one server, one course, two runs whose clocks drift 402 ms while their
+    /// positions stay put. Nothing here is outside its envelope, so the run is
+    /// green and the exit code is the zero one.
+    #[test]
+    fn two_csharp_recordings_are_green() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-green");
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", CSHARP_ROWS),
+            &recording("csharp", CSHARP_OTHER_ROWS),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "the two C# runs went red:\n{}",
+            transcript(&report)
+        );
+        // They do differ, and the table gives those differences rows that are
+        // not failures: the plane's bytes at sample 5 and 0.0428 m of position
+        // on a sample in contact.
+        assert!(
+            report.reported >= 1,
+            "nothing was reported:\n{}",
+            transcript(&report)
+        );
+        // And the two sides are named apart, because a comparator that calls
+        // both "csharp" cannot say which side is off.
+        assert!(
+            transcript(&report).contains("a (csharp)")
+                && transcript(&report).contains("b (csharp)"),
+            "the sides are not named:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// One offset, on the arrival: the dispatch says the arrival pose is
+    /// compared exactly on all three axes and a difference is a failure, so the
+    /// smallest step the file can carry, one digit of the fourth decimal at
+    /// 0.1 mm, is already too much. That is a tenth of the millimetre the rows
+    /// elsewhere in the same table allow, which is what makes this the arrival's
+    /// own proof and not the standing row's.
+    #[test]
+    fn a_tenth_of_a_millimetre_on_the_arrival_fails() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-arrival");
+        // One token of one row: the arrival's x, 127.9986 to 127.9987. Every
+        // other byte of the two files is the same, so this is the only
+        // difference the comparator can see.
+        let offset = CSHARP_ROWS.replacen("405 127.9986", "405 127.9987", 1);
+        assert_ne!(
+            offset, CSHARP_ROWS,
+            "the offset did not land in the fixture"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &offset),
+            &recording("csharp", CSHARP_ROWS),
+        );
+        let failures = selected(&report, "FAIL", "position");
+        assert_eq!(
+            failures.len(),
+            1,
+            "expected one failure:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            failures[0].contains("the arrival pose"),
+            "the failure is not the arrival's:\n{}",
+            failures[0]
+        );
+        assert!(
+            failures[0].contains("0.0001 m"),
+            "the failure does not carry its size:\n{}",
+            failures[0]
+        );
+        assert!(
+            failures[0].contains("compared exactly on all three axes"),
+            "the failure does not name the line it judges against:\n{}",
+            failures[0]
+        );
+        dir.assert_removed();
+    }
+
+    /// One offset, on the collision plane: the height term of sample 3's plane,
+    /// 2 mm further from the surface. The table's collision-plane row allows the
+    /// height term 1 mm, so this is a failure under that row, and the feet
+    /// height row for a standing avatar allows the same millimetre, so the same
+    /// sample fails a second time. The normal is untouched and stays inside its
+    /// degree, which is what makes the height term the measure under test.
+    #[test]
+    fn two_millimetres_of_plane_height_fails() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-plane");
+        // Sample 3's plane, whose last four bytes are its height term: 2 mm is
+        // 1049 units of the 2^-23 step at that exponent, so 0x3c109c becomes
+        // 0x3c14b5 and the bytes read b514bc41.
+        let offset = CSHARP_ROWS.replacen(
+            "16dbbfbb16d0bdbbc7fd7f3f9c10bc41",
+            "16dbbfbb16d0bdbbc7fd7f3fb514bc41",
+            1,
+        );
+        assert_ne!(
+            offset, CSHARP_ROWS,
+            "the offset did not land in the fixture"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &offset),
+            &recording("csharp", CSHARP_ROWS),
+        );
+        let planes = selected(&report, "FAIL", "collision plane");
+        assert_eq!(
+            planes.len(),
+            1,
+            "expected one plane failure:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            planes[0].contains("the plane's height term within 1 mm"),
+            "the plane failure is not the height term's:\n{}",
+            planes[0]
+        );
+        assert!(
+            planes[0].contains("sample 3"),
+            "the plane failure does not name its sample:\n{}",
+            planes[0]
+        );
+        // The same sample also fails the standing row, and the bytes note does
+        // not claim the sample is inside its envelopes once a line has failed it.
+        assert_eq!(
+            report.failures,
+            2,
+            "expected two failures:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "REPORT", "collision plane").is_empty(),
+            "a reported difference claims the sample is inside its envelopes:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// One offset, on the moment of a contact.
+    ///
+    /// The real C# recording has no moment to move: C# never leaves the ground on
+    /// this course, so the recording holds exactly one contact, the opening one,
+    /// and the table has no row for that - Q830's first gap. A moment can only be
+    /// judged when both sides have one to pair, so this pair is the captured rows
+    /// with an airborne span and a landing appended to both, side b's span two
+    /// samples longer. The two landings carry the same millisecond, so the
+    /// difference the failure names is the sample count and not the clock.
+    #[test]
+    fn a_contact_moment_two_samples_late_fails() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-moment");
+        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let side_a = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n{landing}");
+        let side_b = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             {landing}"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
+        );
+        let moments = selected(&report, "FAIL", "contact moment");
+        assert_eq!(
+            moments.len(),
+            1,
+            "expected one contact-moment failure:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            moments[0].contains("2 sample(s) and 0 ms apart"),
+            "the failure does not name a sample gap with no clock gap:\n{}",
+            moments[0]
+        );
+        assert!(
+            moments[0].contains("more than one sample either side"),
+            "the failure does not name the row it judges against:\n{}",
+            moments[0]
+        );
+        // The sample at which one side is still airborne and the other has
+        // landed is the same difference seen from two more measures, and it
+        // fails them too.
+        assert!(
+            report.failures >= 3,
+            "the moment failure did not reach the other measures:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// The ramp's contact moment has no envelope, so it is printed and never
+    /// judged: the dispatch's first gap answer. Both sides reach the ramp on the
+    /// same sample, the moment pairs, and nothing goes red.
+    #[test]
+    fn a_ramp_contact_moment_is_printed_and_never_judged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-ramp");
+        let rows = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.5942 128.0960 26.2487 {RAMP_FACE}\n"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a ramp moment went red:\n{}",
+            transcript(&report)
+        );
+        let prints = selected(&report, "PRINT", "contact moment");
+        assert!(
+            prints
+                .iter()
+                .any(|line| line.contains("the contact moment on a ramp has no envelope")),
+            "the ramp moment was not printed as unjudged:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// A wall's contact moment stays a reported difference, in the table's own
+    /// words: the dispatch's second gap answer. Both sides meet the wall on the
+    /// same sample, the moment pairs, and it is reported and not failed.
+    #[test]
+    fn a_wall_contact_moment_is_reported_and_not_failed() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-wall");
+        let rows = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5273 130.5942 128.0960 26.1987 {WALL_FACE}\n"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a wall moment went red:\n{}",
+            transcript(&report)
+        );
+        let reports = selected(&report, "REPORT", "contact moment");
+        assert!(
+            reports
+                .iter()
+                .any(|line| line.contains("a reported difference and not a failure")),
+            "the wall moment was not reported under the hard wait:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// A recording that met nothing but flat ground exercises three of the
+    /// table's rows and none of the others, and the report says so rather than
+    /// letting an empty section read as a passing one.
+    #[test]
+    fn coverage_names_the_rows_a_recording_exercised() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-coverage");
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", CSHARP_ROWS),
+            &recording("csharp", CSHARP_ROWS),
+        );
+        let lines = selected(&report, "PRINT", "coverage");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("flat ground: 7 sample(s) on side a and 7 on side b")),
+            "the samples on flat ground were not counted:\n{}",
+            transcript(&report)
+        );
+        for face in ["the ramp", "a wall", "no plane computed"] {
+            assert!(
+                lines.iter().any(|line| line.contains(&format!("{face}:"))
+                    && line.contains("unjudged here and not passed")),
+                "{face} was not marked unjudged:\n{}",
+                transcript(&report)
+            );
+        }
+        dir.assert_removed();
+    }
+
+    /// The bound on the bytes one recording holds, reported through
+    /// `ferroan_diag` under its own id before the read refuses. The reader stops
+    /// at the bound plus one byte, so this is the smallest file it refuses.
+    #[test]
+    fn an_oversized_recording_is_refused_under_its_limit() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-bound");
+        let mut text = recording("csharp", CSHARP_ROWS);
+        while (text.len() as u64) <= SAMPLES_LIMIT {
+            text.push('\n');
+        }
+        text.push('x');
+        assert!(
+            text.len() as u64 > SAMPLES_LIMIT,
+            "the fixture is inside the bound"
+        );
+        let first = write(dir.path(), "a.txt", &text);
+        let second = write(dir.path(), "b.txt", &recording("csharp", CSHARP_ROWS));
+        let error = compare(&first, &second)
+            .err()
+            .unwrap_or_else(|| panic!("an oversized recording was accepted"));
+        assert!(
+            error.contains(ferroan_diag::LIVE_COURSE_SAMPLES_BYTES),
+            "the refusal does not name its limit id: {error}"
+        );
+        dir.assert_removed();
+    }
+}

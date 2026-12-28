@@ -1383,6 +1383,17 @@ pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
+/// The bytes one pose-samples recording may hold while Q834's two-server motion
+/// comparator reads it: the file `cargo xtask live run physics-course` writes per
+/// side, read whole and then parsed row by row. Hard, and charged before the
+/// read allocates more than one byte past the bound, so an oversized file costs
+/// that byte and a refusal rather than an allocation of the whole file. The
+/// sample count is bounded with it rather than given a limit of its own, because
+/// every row the parser accepts costs at least the width of four decimal numbers
+/// plus a 32-character plane column and a file inside the bound therefore cannot
+/// build a list of consequence; a count that disagrees with the rows the file
+/// carries is refused by name instead.
+pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
