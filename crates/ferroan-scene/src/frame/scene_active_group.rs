@@ -34,9 +34,9 @@
 //! (`ScenePresence.cs` 1253) and publishes the presence only after it
 //! (`SceneGraph.cs` 732), so a 387 alone leaves the window between an arrival
 //! and the first update open: `Request::Arrive` carries an
-//! `active_group: Option<Uuid>` (`frame.rs` 2985–3003) and the arrival's handler
+//! `active_group: Option<Uuid>` (`frame.rs` 2995–3013) and the arrival's handler
 //! writes the same field between `presences.entry(agent)` and
-//! `scene.announce(agent)` (11558–11574), the region's seat having read the
+//! `scene.announce(agent)` (11569–11636), the region's seat having read the
 //! membership before it posted. `None` names nothing and leaves what a 387 or an
 //! earlier arrival named, which is the module-off and the no-active-membership
 //! case and the one departure this carrier makes from the constructor's zeroing

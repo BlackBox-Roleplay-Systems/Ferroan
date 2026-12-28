@@ -20104,7 +20104,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// **What the witness reads, and why not the presence.** The frame already
     /// holds a presence for this agent before the arrival runs — the login pose
     /// seats one (`Request::Pose`, `crates/ferroan-scene/src/frame.rs`
-    /// 12857-12887), measured here rather than assumed, and an earlier draft of
+    /// 12867-12897), measured here rather than assumed, and an earlier draft of
     /// this test asserted the presence away and was red on the fixed tree. What
     /// the fix promises is not the absence of a presence but the absence of the
     /// arrival *operation*, and the seat's own trace of it is the viewer address
