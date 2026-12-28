@@ -1613,19 +1613,24 @@ impl FetchCaps {
         // pointing at an asset nothing stored, and 419 answers the id that was
         // never stored to a viewer told the save completed.
         //
-        // A **failure** is a throw, and it takes 416 with it. An exception at
-        // 414 passes through 413-419 and through `Scene.CapsUpdateItemAsset`'s
-        // unguarded module call (`Scene.Inventory.cs` 754), so the item keeps
-        // the reference it had and 755-756 never runs — it sits behind the
-        // module's answer — and the throw reaches `SimpleBinaryHandler.Handle`'s
-        // catch-all (`SimpleBinaryHandler.cs` 140-150), which answers a bare 500
-        // by which time `Stop()` (418) has consumed the path.
+        // A **failure** is a throw, and it takes everything after it with it.
+        // An exception at 414 passes through 413-419, and one at 416 — the
+        // item's own write failing inside `InventoryService.UpdateItem`'s
+        // `StoreItem` (`XInventoryService.cs` 709) — passes through 419 the
+        // same way, for nothing between the two and the caller catches either.
+        // Both reach `Scene.CapsUpdateItemAsset`'s unguarded module call
+        // (`Scene.Inventory.cs` 754) and so skip 755-756, which sits behind the
+        // module's answer; the item keeps the reference it had, and the throw
+        // reaches `SimpleBinaryHandler.Handle`'s catch-all
+        // (`SimpleBinaryHandler.cs` 140-150), which answers a bare 500 by which
+        // time `Stop()` (418) has consumed the path.
         //
         // So the two are told apart here, and the difference is kept where the
         // pin keeps it: the item's persisted reference. Ferroan's client reports
-        // a failure as `Err`, and a region with no asset client at all cannot
-        // store either, so both take 416 and 755-756 with them and leave the
-        // item as the service holds it. What neither does is answer the 500:
+        // a failure as `Err`, on either of the two writes, and a region with no
+        // asset client at all cannot store either, so those take 416 and
+        // 755-756 with them and leave the item as the service holds it. What
+        // neither does is answer the 500:
         // [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
         // decides that the completion is answered, and 419's id goes out either
         // way. The recording carries one case of each shape,
@@ -1633,7 +1638,9 @@ impl FetchCaps {
         // `fixtures/viewer-bakes/cases.json`, and each records the reference the
         // item was left pointing at — the new id in the first, the one it had in
         // the second — so both are compared against the pin on the item and the
-        // second only on the status.
+        // second only on the status. The third shape, 416's own throw, is
+        // `an-inventory-write-that-throws`: the asset store takes the document,
+        // the item's write fails, and the compile target is never stored.
         let asset = Asset {
             id: pending.asset_id,
             name: item.name.clone(),
@@ -1652,19 +1659,28 @@ impl FetchCaps {
         };
         if !failed {
             item.asset_id = pending.asset_id;
-            if let Some(client) = &self.inventory {
-                let _ = client.update_item(&item).await;
-            }
-            // 755-756: the scene stores the compile target the offer read once
-            // the module has answered. Its `!newAssetId.IsZero()` half is always
-            // true — 419 answers `asset.FullID`, the id `CreateAsset` minted
-            // (`Scene.Inventory.cs` 1650-1657), and every refusal above returned
-            // before it — so the target the offer carried is all that decides.
-            // A failed store skips it with 416, the module's answer being the
-            // throw's first stop.
-            if let Some(target) = &pending.compile_target {
-                self.store_script_compile_target(pending.agent_id, pending.item_id, target)
-                    .await;
+            // 416: the item's own write. `None` is not a failure — there is no
+            // client to fail, and 723 would find no item either, so
+            // `store_script_compile_target` returns without writing one — but
+            // an `Err` is 416's throw, and it takes 755-756 with it the way
+            // 414's does: the item keeps the reference the service holds, which
+            // is the one it had, and the compile target is never stored.
+            let write_failed = match &self.inventory {
+                Some(client) => client.update_item(&item).await.is_err(),
+                None => false,
+            };
+            if !write_failed {
+                // 755-756: the scene stores the compile target the offer read
+                // once the module has answered. Its `!newAssetId.IsZero()` half
+                // is always true — 419 answers `asset.FullID`, the id
+                // `CreateAsset` minted (`Scene.Inventory.cs` 1650-1657), and
+                // every refusal above returned before it — so the target the
+                // offer carried is all that decides. A failed store skips it
+                // with 416, the module's answer being the throw's first stop.
+                if let Some(target) = &pending.compile_target {
+                    self.store_script_compile_target(pending.agent_id, pending.item_id, target)
+                        .await;
+                }
             }
         }
         // 449-456: `LLSDAssetUploadComplete` with the stored asset, the item
@@ -4879,9 +4895,11 @@ mod tests {
         /// an id of its own, and both read as `Ok(false)` from
         /// `AssetClient::store` (`remote_asset.rs` 127-136).
         store: AssetStore,
-        /// Whether `UPDATEITEM` admits the write, which `check_return`
-        /// reports as `Ok(false)`.
-        update: std::sync::atomic::AtomicBool,
+        /// What `UPDATEITEM` does with the write: `Admits` and `Refuses` answer
+        /// `True` and `False`, which `check_return` reports as `Ok`, and
+        /// `Fails` answers a status that is not a success, which `post_raw`
+        /// reports as `Err`.
+        update: InventoryWrite,
         recorded: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     }
 
@@ -5214,14 +5232,38 @@ mod tests {
         Absent,
     }
 
+    /// What the rig's inventory service does with an `UPDATEITEM` write. The
+    /// service answers its reads whichever state this is in, so unlike
+    /// [`AssetStore`] there is no "nothing is listening" state: the write is
+    /// the one request that fails.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InventoryWrite {
+        /// `XInventoryService.UpdateItem` (657-709) takes the item and answers
+        /// `True`, which `check_return` (`inventory.rs` 532) reads as
+        /// `Ok(true)`.
+        Admits,
+        /// The write was refused: a normal reply carrying `False`, which
+        /// `check_return` reads as `Ok(false)` — the answer `UpdateItem` gives
+        /// when the database could not take the item (659-675, 678-704). 412-420
+        /// reads the result neither way, so the item is left as the service
+        /// holds it and the save goes on to 755-756.
+        Refuses,
+        /// The write request itself failed, which is what a throw inside
+        /// `UpdateItem`'s `StoreItem` (709) leaves its caller: the client
+        /// answers `Err`. The rig's mock answers a non-success status for the
+        /// write alone, which `post_raw` (`inventory.rs` 504-505) reports as the
+        /// transport `Err` a service that could not answer produces.
+        Fails,
+    }
+
     /// The configuration a save rig is built with. Every field is the shipped
     /// region's answer, so a test names only what it changes.
     #[derive(Clone, Copy)]
     struct SaveRigOptions {
         /// What the asset service does with a store.
         store: AssetStore,
-        /// Whether `UPDATEITEM` admits the write.
-        update: bool,
+        /// What the inventory service does with an `UPDATEITEM` write.
+        update: InventoryWrite,
         /// `m_bypassPermissions` (483).
         bypass: bool,
         /// The configured editor set the script arm reads.
@@ -5237,7 +5279,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 store: AssetStore::Admits,
-                update: true,
+                update: InventoryWrite::Admits,
                 bypass: false,
                 script_editors: ScriptEditors::All,
                 inventory_access: true,
@@ -5260,7 +5302,7 @@ mod tests {
     async fn save_rig_with(
         answers: Vec<SaveAnswer>,
         store: bool,
-        update: bool,
+        update: InventoryWrite,
         bypass: bool,
     ) -> SaveRig {
         save_rig_full(
@@ -5347,7 +5389,7 @@ mod tests {
         let mock = Arc::new(SaveMock {
             answers: std::sync::Mutex::new(answers),
             store,
-            update: std::sync::atomic::AtomicBool::new(update),
+            update,
             recorded: std::sync::Mutex::new(Vec::new()),
         });
         let asset_mock = Arc::clone(&mock);
@@ -5394,14 +5436,26 @@ mod tests {
                             .unwrap();
                         let body = String::from_utf8_lossy(&bytes).into_owned();
                         mock.record("/xinventory", bytes.to_vec());
-                        let reply = if body.contains("METHOD=GETITEM") {
-                            mock.answer()
+                        let (status, reply) = if body.contains("METHOD=GETITEM") {
+                            (StatusCode::OK, mock.answer())
                         } else if body.contains("METHOD=UPDATEITEM") {
-                            save_result_reply(mock.update.load(std::sync::atomic::Ordering::SeqCst))
+                            match mock.update {
+                                // A write that fails answers a status that is
+                                // not a success and carries no `<RESULT>` at
+                                // all, which `post_raw` reports as the transport
+                                // `Err` a service that could not answer produces.
+                                InventoryWrite::Fails => {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, String::new())
+                                }
+                                verdict => (
+                                    StatusCode::OK,
+                                    save_result_reply(verdict == InventoryWrite::Admits),
+                                ),
+                            }
                         } else {
-                            save_result_reply(true)
+                            (StatusCode::OK, save_result_reply(true))
                         };
-                        (StatusCode::OK, reply)
+                        (status, reply)
                     }
                 }),
             );
@@ -5784,6 +5838,81 @@ mod tests {
             // 449-456 answers the class default and reads neither the item nor
             // its flags, so the completion names no target either.
             assert_eq!(complete.get("inventory_item_flags").as_u64(), 0);
+        }
+    }
+
+    /// 416's own throw: the item's write failing takes 755-756 with it, the way
+    /// 414's does. A script saved under a target that moves a bit, with the
+    /// inventory service answering the `UPDATEITEM` at 416 with a request that
+    /// fails rather than a value. The document is stored, the repointing is made
+    /// and fails, and because nothing between 416 and the caller catches the
+    /// throw the scene never reaches `StoreScriptCompileTarget` — so the
+    /// repointing is the only `UPDATEITEM` that reaches the service, carrying the
+    /// new asset id 413 put on the item and the flags the item had, and the 723
+    /// re-read a compile target would cost never happens.
+    ///
+    /// The other two rows are the control. A **refusal** is a value the service
+    /// returns, not a throw: `UpdateItem` answers `False`, `check_return` reads
+    /// it as `Ok(false)`, and 412-420 reads the result neither way, so 416 ran
+    /// and 755-756 follows it exactly as it does under an admitted write. One
+    /// that skipped the compile target for a refusal as well would pass the
+    /// first row and fail these; one that discarded the failure — the shape this
+    /// test was written against — would pass the last two and fail the first.
+    #[tokio::test]
+    async fn a_script_save_whose_inventory_write_fails_stores_no_compile_target() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        for (write, expected) in [
+            (InventoryWrite::Fails, 1usize),
+            (InventoryWrite::Refuses, 2),
+            (InventoryWrite::Admits, 2),
+        ] {
+            let rig = save_rig_full(
+                vec![SaveAnswer::Kind(SaveItem::Script); 3],
+                SaveRigOptions {
+                    update: write,
+                    ..SaveRigOptions::default()
+                },
+            )
+            .await;
+            let path = offered_save_request(
+                &rig,
+                "UpdateScriptAgent",
+                Some(loopback),
+                save_request(save_item_id(), Uuid::nil(), "luau"),
+            )
+            .await;
+            let complete = saved(&rig, &path).await;
+            // D-Q857: the completion is answered whatever the write returned,
+            // and 419's id goes out either way.
+            assert_eq!(complete.get("state").as_str(), "complete", "{write:?}");
+            let new_asset = complete.get("new_asset").as_uuid();
+            assert_ne!(new_asset, Uuid::nil(), "{write:?}");
+            let writes = rig.mock.writes();
+            assert_eq!(
+                writes.len(),
+                expected,
+                "{write:?}: 416's throw takes 755-756 with it, a refusal does not"
+            );
+            assert_eq!(
+                form_field(&writes[0], "AssetID"),
+                new_asset.to_string(),
+                "{write:?}: 413 repointed the item before 416 wrote it"
+            );
+            assert_eq!(
+                form_field(&writes[0], "Flags"),
+                "0",
+                "{write:?}: 416 writes the flags the item had, not a target's"
+            );
+            if write == InventoryWrite::Fails {
+                // The failed 416 write is the last call the save made: the offer's
+                // read, the module's, the store and the write that took 755-756
+                // with it, and no third read for a compile target never stored.
+                assert_eq!(
+                    rig.mock.paths(),
+                    vec!["/xinventory", "/xinventory", "/assets/", "/xinventory"],
+                    "the throw at 416 skips the 723 re-read"
+                );
+            }
         }
     }
 
@@ -6411,23 +6540,23 @@ mod tests {
     #[tokio::test]
     async fn a_save_refuses_what_the_item_is_not() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
-        let cases: Vec<(Vec<SaveItem>, bool, bool, &str)> = vec![
+        let cases: Vec<(Vec<SaveItem>, bool, InventoryWrite, &str)> = vec![
             (
                 vec![SaveItem::Notecard, SaveItem::Refused],
                 true,
-                true,
+                InventoryWrite::Admits,
                 "the item is gone by the save",
             ),
             (
                 vec![SaveItem::Notecard, SaveItem::OtherOwned],
                 true,
-                true,
+                InventoryWrite::Admits,
                 "the item is another agent's by the save",
             ),
             (
                 vec![SaveItem::NoEdit, SaveItem::NoEdit],
                 true,
-                true,
+                InventoryWrite::Admits,
                 "the agent may not edit it",
             ),
         ];
@@ -6507,24 +6636,36 @@ mod tests {
     #[tokio::test]
     async fn a_save_answers_the_asset_id_whether_the_services_admit_it_or_not() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
-        let cases: Vec<(AssetStore, bool, &str)> = vec![
+        let cases: Vec<(AssetStore, InventoryWrite, &str)> = vec![
             (
                 AssetStore::Admits,
-                true,
+                InventoryWrite::Admits,
                 "the asset store admits the document",
             ),
-            (AssetStore::Refuses, true, "the asset store refuses"),
-            (AssetStore::Admits, false, "the inventory write refuses"),
-            (AssetStore::Refuses, false, "and both at once"),
+            (
+                AssetStore::Refuses,
+                InventoryWrite::Admits,
+                "the asset store refuses",
+            ),
+            (
+                AssetStore::Admits,
+                InventoryWrite::Refuses,
+                "the inventory write refuses",
+            ),
+            (
+                AssetStore::Refuses,
+                InventoryWrite::Refuses,
+                "and both at once",
+            ),
             (
                 AssetStore::Unreachable,
-                true,
+                InventoryWrite::Admits,
                 "the asset service throws: the pin answers 500 and writes nothing, \
                  and this answers the completion and writes nothing",
             ),
             (
                 AssetStore::Absent,
-                true,
+                InventoryWrite::Admits,
                 "the region has an inventory service and no asset service URI at all",
             ),
         ];
@@ -6692,7 +6833,7 @@ mod tests {
                 SaveAnswer::Kind(SaveItem::WrongType),
             ],
             true,
-            true,
+            InventoryWrite::Admits,
             false,
         )
         .await;
@@ -6743,7 +6884,7 @@ mod tests {
                 SaveAnswer::Kind(SaveItem::NoEdit),
             ],
             true,
-            true,
+            InventoryWrite::Admits,
             true,
         )
         .await;
@@ -7325,7 +7466,7 @@ mod tests {
 
         let http = save_http();
         let served = save_rig(Vec::new()).await;
-        let bypassed = save_rig_with(Vec::new(), true, true, true).await;
+        let bypassed = save_rig_with(Vec::new(), true, InventoryWrite::Admits, true).await;
         // `absent-presence` runs against a rig whose agent has left. The seed
         // exchange that answers the two cap names reads no presence, so the rig
         // is unseated after its names were exchanged and before any upload.
