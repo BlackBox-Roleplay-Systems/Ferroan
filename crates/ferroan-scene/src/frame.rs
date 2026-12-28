@@ -64960,18 +64960,24 @@ mod tests {
         second_seeds.store(true, Ordering::Release);
         let before = frames(&frame);
         frame.handshake_reply(second, 0x7).unwrap();
+        // The three do not land in one read. `SendInitialData` queues the
+        // full update, the appearance and the animations across ticks, so a
+        // feed polled once on a loaded host can hold the first alone — which
+        // is what the Windows leg saw. Collect over several reads until all
+        // three have come; the deadline then names what did.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let sent = loop {
-            let kinds = packet_kinds(&second_feed);
-            if !kinds.is_empty() {
-                break kinds;
+        let mut sent = Vec::new();
+        while sent.len() < 3 {
+            sent.extend(packet_kinds(&second_feed));
+            if sent.len() >= 3 {
+                break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "SendInitialData never ran"
+                "SendInitialData never ran to the end, and sent {sent:?}"
             );
             std::thread::sleep(Duration::from_millis(5));
-        };
+        }
         let seen = frames(&frame);
         assert_eq!(sent, [('F', 60), ('A', 60), ('M', 60)]);
         assert!(
