@@ -66795,7 +66795,14 @@ mod tests {
     /// then turns god mode off, so 2398's `sp.IsGod` is false at the mark even
     /// though the administrator rule still admits it. The map's `IsGod` rule
     /// names neither agent, so a gate left on the settings could not tell the
-    /// two apart and a gate left on `IsViewerUIGod` would admit the second.
+    /// two apart; what the second agent does rule out is a gate on a god flag
+    /// the toggle does not move — the attach-time value, true for an agent
+    /// that arrived under `automatic_gods` — and the toggle's own move of
+    /// both levels (182-195), read live off the controller, is what turns it
+    /// false at the mark. An `IsViewerUIGod` gate is not one this suite can
+    /// rule out at all: no state of the controller puts that flag true where
+    /// `IsGod` is false, so it refuses these two agents exactly as `IsGod`
+    /// does.
     /// `the_mark_alerts_a_god_with_no_configured_owner_or_group` is the third
     /// half — with the controller answering yes the same agent reaches the ini
     /// alert — so no single rule keeps this suite green.
