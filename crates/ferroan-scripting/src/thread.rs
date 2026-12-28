@@ -3421,6 +3421,14 @@ fn apply_enable_disable(
             // left off the queue here and not put on it to be dropped by
             // [`drive_held`]'s guard, which would spend a run-queue slot and a
             // report of the bound to do it.
+            //
+            // The guard's catch makes the gate's deletion indistinguishable
+            // from keeping it through every door the thread answers, so no
+            // test witnesses the gate: the enqueue it refuses would run in a
+            // pass the loop takes between commands, whose drive report goes
+            // nowhere, and the guard forgets the session before it can say,
+            // post or answer anything. The pair's figures are pinned instead,
+            // in `script_lifecycle.rs` beside the held flag's own tick test.
             if !held.paused {
                 // `Host::enqueue` is already the pin's `!m_RunIndex.ContainsKey`
                 // half: a script on the queue is left where it is (1637-1660).

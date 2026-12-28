@@ -1312,6 +1312,83 @@ fn a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_tick
     thread.stop().unwrap();
 }
 
+/// The held flag's tick on a session the parcel also pauses — the pair no
+/// other start here builds, `run: false` being the parcel's answer and
+/// `hold: true` the stored flag's, the two figures the pin reads separately
+/// (397 and 404). The gate at the held-fresh arm is `AddToRunQueue`'s own
+/// (3205-3206): a script the parcel pauses is never queued, whatever posts
+/// it, and the pin has a door that queues it later, `ResumeForParcel`.
+/// Ferroan has no counterpart to that door — a parcel-paused session stays
+/// paused for its lifetime, as `thread.rs`'s `a_paused_start_is_never_driven`
+/// holds against `PhloxExecutionScheduler.cs` 2782 — so the gate refuses the
+/// queue outright, and the owed `state_entry` the load posted stays owed for
+/// as long as the session lives.
+///
+/// No capture records the pair: `stopped` is the flag's figure and
+/// `parcel-paused` the parcel's, and neither scenario holds both, so the
+/// figures below are held to the C# and to the neighbor test's own. The tick
+/// the unpaused held script answers with `entered` answers this pair with
+/// silence and a flag written, because a parcel pause does not untick the
+/// owner's box and the drive the tick would have queued is refused before it
+/// is asked for. What the gate costs when deleted is not visible from here
+/// or from any test, for the reason the gate's comment gives; this test pins
+/// the pair's figures, not the gate's deletion.
+#[test]
+fn a_held_script_the_parcel_pauses_is_ticked_on_and_still_runs_nothing() {
+    let mut thread = ScriptThread::start().unwrap();
+
+    let trace = scenario("stopped");
+    let mut run = Side::start_with(
+        &thread,
+        trace.source_text(),
+        0x0878_0040,
+        false,
+        true,
+        HELD_LOCAL,
+    );
+    let item = run.item;
+
+    // The pair: the flag's figure holds it and the parcel's pauses it, and
+    // the load owes the `state_entry` that `start_with` asserts unrun.
+    let held = run.lifecycle(&thread);
+    assert!(held.loaded, "the held start kept no interpreter");
+    assert!(
+        held.parcel_paused,
+        "the start was not the held-and-paused pair this test names: {held:?}"
+    );
+    assert!(
+        !held.general_enable && !held.running && !held.terminated,
+        "the held start's flag is not the off figure the hold carries: {held:?}"
+    );
+    assert!(run.said.is_empty(), "the held script said {:?}", run.said);
+
+    // The tick: the flag is written and the pause stands. The silence is the
+    // pair's figure where the unpaused held script says `entered`, and the
+    // reads are the whole of the witness — the pass that applied the request
+    // is the thread's own, and its drive report goes nowhere.
+    assert!(
+        thread.region_set_enabled(item, true).unwrap(),
+        "the thread held no session for {}",
+        item
+    );
+    run.settle(&thread);
+    let after = run.lifecycle(&thread);
+    assert!(
+        after.parcel_paused,
+        "the tick of the box unticked the parcel's pause: {after:?}"
+    );
+    assert!(
+        after.general_enable && after.running,
+        "the tick did not write the owner's flag on a script the parcel pauses: {after:?}"
+    );
+    assert!(
+        run.said.is_empty(),
+        "the parcel-paused held script said {:?} after the tick",
+        run.said
+    );
+    thread.stop().unwrap();
+}
+
 /// The hold's other half: `ResetNow` spends the membership at 858 — "a reset of a
 /// held script owes it nothing more" — ahead of `script.Reset()` (859), so a reset
 /// of a held script takes the stopped arm (860) and the fresh `state_entry` it
