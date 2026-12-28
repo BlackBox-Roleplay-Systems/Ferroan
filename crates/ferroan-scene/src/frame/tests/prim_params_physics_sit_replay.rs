@@ -78,12 +78,12 @@
 //! first four witness a shape no recorded case writes: `PRIM_OMEGA`'s rate as a
 //! text, `llTargetOmega`'s gain through the pin's one shared setter,
 //! `PRIM_COLLISION_SOUND`'s name that resolves to nothing, and two misses before
-//! a name that resolves, which pins the call answering the first miss and
-//! posting the second while the write after them still stores. The fifth
-//! witnesses a shape the recording does write and
-//! cannot carry: `PRIM_COLLISION_SOUND` on a group child, whose scheduled viewer
-//! update is a packet, and a recording has a column for a stored field and a
-//! said line and no column for either.
+//! a name that resolves, which pins both misses riding the one answer in the
+//! order the pin spoke them and ahead of the say the script runs next, while the
+//! write after them still stores. The fifth witnesses a shape the recording does
+//! write and cannot carry: `PRIM_COLLISION_SOUND` on a group child, whose
+//! scheduled viewer update is a packet, and a recording has a column for a
+//! stored field and a said line and no column for either.
 
 use super::*;
 use ferroan_scripting::RegionNote;
