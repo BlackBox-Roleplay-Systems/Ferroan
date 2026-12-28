@@ -43,7 +43,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, RanEvent, RegionDelay,
-    RegionNote, RegionSink, ScheduleError, ScriptThread, StartRouting, UrlHost, UrlRequestAnswer,
+    RegionNote, RegionSink, RunState, ScheduleError, ScriptThread, SessionState, StartRouting,
+    UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
 
@@ -272,6 +273,33 @@ fn wait_delay(
             return delay;
         }
         assert!(Instant::now() < until, "the delay readout never converged");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The session's scheduler readout — its run state, its queue and its
+/// heap's earliest wake — waited for until `ready` reads it, for the race
+/// [`wait_delay`] names: the queue moves on a drive of its own, and a test
+/// that read once would race it.
+fn wait_session(
+    thread: &ScriptThread,
+    item: Uuid,
+    ready: impl Fn(&SessionState) -> bool,
+) -> SessionState {
+    let until = Instant::now() + WAIT;
+    loop {
+        let state = thread
+            .session_state(item)
+            .expect("the readout")
+            .expect("the session is held");
+        if ready(&state) {
+            return state;
+        }
+        assert!(
+            Instant::now() < until,
+            "the session readout never converged: {:?}",
+            state.runstate
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1247,8 +1275,18 @@ fn a_second_inbound_request_waits_out_the_floor() {
     }
     assert!(!reached, "the second request ran inside the floor's window");
 
-    // The wake releases it at the deadline, and the delivery's own handler
-    // start arms the next window.
+    // The wake releases it at the deadline, and the release arms nothing:
+    // the pin's `DeliverNextQueuedEvent` runs the held event's handler
+    // through `DoEvent` and not `StartEvent`, so the deadline stays where
+    // the last handler start left it (2189-2216 at Pin10 `7dbaf74dd6`,
+    // TB258 and D237). The review's second repro read the third request off
+    // this: posted at the same 1,000 ms reading with the clock still there,
+    // it ran at 2,000 ms here because the delivery re-armed the floor, where
+    // the pin's `MinDelayHolds` reads false at `now == NextEventAllowedOn`
+    // (3157-3159) and its `ProcessEventQueue` starts the request at once
+    // (1846-1857). What the third's own start then arms is the observation
+    // the review asked for in place of the deadline the divergent delivery
+    // required.
     thread.set_region_clock(Some(1_000)).expect("the pump runs");
     let says = says_then_settle(&notes, 1);
     assert_eq!(
@@ -1257,8 +1295,8 @@ fn a_second_inbound_request_waits_out_the_floor() {
     );
     let delay = wait_delay(&thread, item, |delay| delay.wakes == 0);
     assert_eq!(
-        delay.next_allowed_on, 2_000,
-        "the delivery armed no deadline"
+        delay.next_allowed_on, 1_000,
+        "the wake's delivery armed a deadline past the wake the pin leaves it at"
     );
     let state = thread
         .session_state(item)
@@ -1268,6 +1306,195 @@ fn a_second_inbound_request_waits_out_the_floor() {
         state.queue,
         Vec::<&str>::new(),
         "the delivered request stayed queued"
+    );
+
+    // The third request, posted at the reading the clock still holds, runs
+    // at once: a floor does not hold a start at its own deadline.
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000C".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"three".to_vec(),
+            },
+        )
+        .expect("the third request is under every cap");
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http three",
+        "the third request waited out a window the pin's floor does not hold"
+    );
+    // Its own handler start arms the next window, as `StartEvent` does.
+    let delay = wait_delay(&thread, item, |delay| delay.next_allowed_on == 2_000);
+    assert_eq!(
+        delay.wakes, 0,
+        "the third request's start armed a wake with nothing held"
+    );
+    let names: Vec<&str> = delay
+        .events
+        .iter()
+        .map(|(name, ran)| {
+            assert!(*ran, "the trace carries a dropped entry");
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "STATE_ENTRY",
+            "HTTP_REQUEST",
+            "HTTP_REQUEST",
+            "HTTP_REQUEST"
+        ],
+        "the trace is not the four handlers that ran"
+    );
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+}
+
+/// Two requests queued during a sleep wait out the floor one at a time
+/// (Q844a). The review's repro: a one-second floor, two requests posted
+/// while the script slept, both confirmed queued, and the clock advanced to
+/// 5,000 ms — both handlers ran at that one reading, because the drive
+/// handed the queue's head to the executor without reading the deadline.
+/// The pin reads the deadline when it takes the queued head, restores the
+/// head and arms the wake when the floor still holds it (`TransitionToWait`,
+/// `PhloxExecutionScheduler.cs` 1535-1545 at Pin10 `7dbaf74dd6`), so the
+/// first starts at 5,000 ms, arms 6,000 ms with it, and the second waits
+/// for the wake that deadline carries.
+///
+/// The sleep is what puts two posts on the queue at once. A post that
+/// arrives at an idle session goes through the admission's own floor check,
+/// which is the path the review found correct (`Command::PostHttpRequest`)
+/// and not the one under test here: both of these arrive while
+/// `state_entry` is parked, so neither meets it and the drive's delivery
+/// point is the only place the rule can be read.
+#[test]
+fn two_requests_queued_during_a_sleep_wait_out_the_floor() {
+    let source = r#"default {
+        state_entry() { llMinEventDelay(1.0); llSleep(5.0); llSay(0, "awake"); }
+        http_request(key id, string method, string body) { llSay(0, "http " + body); }
+    }"#;
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00CB);
+    let (sink, notes) = channel_sink();
+    thread
+        .set_region_clock(Some(0))
+        .expect("the clock is frozen at zero");
+    thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00AB),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .expect("the start is admitted");
+
+    // The floor, and the park the two requests below arrive inside: the
+    // heap's earliest wake is the frozen reading plus the sleep's five
+    // seconds, and no deadline is armed — `state_entry`'s own handler start
+    // found the floor at zero, so it armed nothing.
+    let delay = wait_delay(&thread, item, |delay| delay.floor_ms == 1_000);
+    assert_eq!(
+        delay.next_allowed_on, 0,
+        "the floor was armed before any handler start ran under it"
+    );
+    let state = wait_session(&thread, item, |state| state.runstate == RunState::Sleeping);
+    assert_eq!(
+        state.wake,
+        Some(5_000),
+        "the start's sleep is not on the heap at the frozen reading plus its five seconds"
+    );
+
+    // Both requests queue behind the park, in arrival order, and neither
+    // arms a deadline or a wake of its own: the floor's state is the
+    // handler starts' to move.
+    for (request_id, body) in [
+        ("37333733-0000-4000-8000-00000000000D", "one"),
+        ("37333733-0000-4000-8000-00000000000E", "two"),
+    ] {
+        thread
+            .post_http_request(
+                item,
+                HttpRequestPost {
+                    request_id: request_id.as_bytes().to_vec(),
+                    method: b"POST".to_vec(),
+                    body: body.as_bytes().to_vec(),
+                },
+            )
+            .expect("the request is under every cap");
+    }
+    let state = wait_session(&thread, item, |state| state.queue.len() == 2);
+    assert_eq!(
+        state.queue,
+        ["HTTP_REQUEST", "HTTP_REQUEST"],
+        "the two requests are not on the session's queue in arrival order"
+    );
+    let delay = thread
+        .region_delay(item)
+        .expect("the readout")
+        .expect("the session is held");
+    assert_eq!(
+        delay.wakes, 0,
+        "a request queued behind the sleep armed a wake of its own"
+    );
+    assert_eq!(
+        delay.next_allowed_on, 0,
+        "a request queued behind the sleep moved the deadline"
+    );
+
+    // The sleep's end at 5,000 ms: the parked handler resumes and says, and
+    // the first queued request starts under it — the start that arms 6,000
+    // ms. The second is still queued, behind the deadline that start left,
+    // and the wake carrying it is on the heap.
+    thread.set_region_clock(Some(5_000)).expect("the pump runs");
+    let says = says_then_settle(&notes, 2);
+    assert_eq!(
+        &says[0].message, b"awake",
+        "the resumed handler did not say at 5,000 ms"
+    );
+    assert_eq!(
+        &says[1].message, b"http one",
+        "the first queued request did not start at 5,000 ms"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.wakes == 1);
+    assert_eq!(
+        delay.next_allowed_on, 6_000,
+        "the first queued request's start did not arm the second's deadline"
+    );
+    let state = wait_session(&thread, item, |state| !state.queue.is_empty());
+    assert_eq!(
+        state.queue,
+        ["HTTP_REQUEST"],
+        "the second request is not the one still queued"
+    );
+
+    // The wake the first start's floor armed releases the second at
+    // 6,000 ms, and that release arms nothing, as the delivery above's does.
+    thread.set_region_clock(Some(6_000)).expect("the pump runs");
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http two",
+        "the wake did not release the second request at its deadline"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.wakes == 0);
+    assert_eq!(
+        delay.next_allowed_on, 6_000,
+        "the wake's delivery armed a deadline past the wake the pin leaves it at"
+    );
+    let state = thread
+        .session_state(item)
+        .expect("the readout")
+        .expect("the session is held");
+    assert_eq!(
+        state.queue,
+        Vec::<&str>::new(),
+        "the released request stayed queued"
     );
     let names: Vec<&str> = delay
         .events
