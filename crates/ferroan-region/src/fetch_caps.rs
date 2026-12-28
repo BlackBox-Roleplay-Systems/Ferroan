@@ -1611,7 +1611,7 @@ impl FetchCaps {
         // answer as a **200** carrying the zero as its `<string>`, setting no
         // status of its own on the path. `AssetClient::store` reads a completed
         // exchange whose echo is not the id it sent as `Ok(false)`
-        // (`remote_asset.rs` 139-157), and 412-420 reads neither result: 416
+        // (`remote_asset.rs` 139-158), and 412-420 reads neither result: 416
         // runs and **persists** 413's repoint. The item is therefore left
         // pointing at an asset nothing stored, and 419 answers the id that was
         // never stored to a viewer told the save completed.
@@ -4911,7 +4911,7 @@ mod tests {
         /// echoes back the id the region sent; `Refuses` answers as
         /// `AssetService.Store` does when the database could not take it, with
         /// an id of its own, and both read as `Ok(false)` from
-        /// `AssetClient::store` (`remote_asset.rs` 139-157), while `Fails`
+        /// `AssetClient::store` (`remote_asset.rs` 139-158), while `Fails`
         /// answers the status the pin's fault leaves behind HTTP and reads as
         /// that client's `Err`.
         store: AssetStore,
@@ -5231,7 +5231,7 @@ mod tests {
     enum AssetStore {
         /// `AssetService.Store` (`AssetService.cs` 170-189) takes the document
         /// and the service echoes back the id that was sent, so
-        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 139-157).
+        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 139-158).
         Admits,
         /// The database could not take the document and `Store` answers
         /// `UUID.Zero` (177-180) — a normal reply carrying an id of its own,

@@ -9859,7 +9859,7 @@ mod tests {
     /// `FetchCaps::seated` (`fetch_caps.rs` 1770) answers `false` for every
     /// agent — every save refused as one whose avatar left the scene, at
     /// `Scene.Inventory.cs` 745's own lookup, and no alert queued on the
-    /// circuit — and `is_administrator` (`fetch_caps.rs` 1869) answers `false`
+    /// circuit — and `is_administrator` (`fetch_caps.rs` 1870) answers `false`
     /// for every agent, so a script saved under
     /// `allowed_script_editors = Administrators` is refused whatever the
     /// account's level says. Neither deletion is one the compiler catches: a
