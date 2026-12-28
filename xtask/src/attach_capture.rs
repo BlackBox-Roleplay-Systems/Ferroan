@@ -267,6 +267,28 @@ const COMPRESSED_CRC_AT: usize = 22;
 /// The fewest bytes a compressed block's data can hold and still carry every
 /// field above. A block shorter than this is not one this comparator reads.
 const COMPRESSED_HEAD: usize = COMPRESSED_CRC_AT + 4;
+/// Where that block's `CompressedFlags` sit: the u32 the pin writes after the
+/// rotation, at `LLClientView.cs` 8342, at Pin10 `7dbaf74dd6`. Measured on the
+/// captured blocks the comparator's own tests read — `part-2.bin` carries `0x20`
+/// there, `part-9.bin` `0xa0` and the tree at `part-3.bin` `0x02` — and the
+/// offset `xtask/src/prim_compressed.rs` reads for the same purpose.
+const COMPRESSED_FLAGS_AT: usize = 64;
+/// `CompressedFlags.HasParent` (`LLClientView.cs` 7878). The pin sets it from the
+/// same `part.ParentID != 0` test that writes the field (8262–8266 and
+/// 8353–8355), so flag and field are in lockstep and the flag alone says whether
+/// the four bytes are there.
+const COMPRESSED_HAS_PARENT: u32 = 0x20;
+/// `CompressedFlags.HasAngularVelocity` (7882). The pin writes twelve bytes of
+/// angular velocity between the owner and the parent when it is set (8349–8351),
+/// so it moves the parent twelve bytes later.
+const COMPRESSED_HAS_ANGULAR_VELOCITY: u32 = 0x80;
+/// Where the parent sits with no angular velocity ahead of it: the four bytes
+/// after the owner's sixteen, which follow the flags. The pin writes the parent
+/// part's own local id here, at 8355.
+const COMPRESSED_PARENT_AT: usize = COMPRESSED_FLAGS_AT + 4 + 16;
+/// What [`COMPRESSED_HAS_ANGULAR_VELOCITY`] moves it by: the vector the pin
+/// writes at 8351.
+const COMPRESSED_ANGULAR_VELOCITY: usize = 12;
 /// The packet the scenario sends to put its objects away. The first one behind
 /// the module's six closes the window: what follows is cleanup, not the module.
 const CLEANUP: MsgId = DeRezObject::ID;
@@ -714,7 +736,11 @@ impl Walk {
     /// region data, which is the whole of that block's bytes plus a constant
     /// header. Everything the block carries past those fields is the pin's own
     /// packed form and is read as bytes; only the ids it names and its
-    /// `PseudoCRC` are masked, as they are in a full block.
+    /// `PseudoCRC` are masked, as they are in a full block. One of the ids it
+    /// names is the parent: the general branch writes the parent part's local id
+    /// into the block at `LLClientView.cs` 8355 under a `HasParent` flag set from
+    /// the same test, so [`Walk::compressed_blocks`] maps it through the local
+    /// token map exactly as [`Walk::object_update_blocks`] maps `parent_id`.
     ///
     /// No avatar filter runs here. The pin's compressed path iterates
     /// `compressedUpdates`, a list of `SceneObjectPart` entities
@@ -744,6 +770,17 @@ impl Walk {
             block.data[COMPRESSED_LOCAL_AT..COMPRESSED_LOCAL_AT + 4]
                 .copy_from_slice(&object.to_le_bytes());
             block.data[COMPRESSED_CRC_AT..COMPRESSED_HEAD].fill(0);
+            // The parent the block belongs to, mapped as a full block's
+            // `parent_id` is above: the pin writes the parent part's own local id
+            // at `LLClientView.cs` 8355, so an id left standing here is a
+            // run-specific number compared as payload. Mapped before [`scan`], as
+            // the full path maps it before it scans, and the flags decide whether
+            // the field is there at all.
+            if let Some(at) = compressed_parent(&block.data)? {
+                let parent = compressed_u32(&block.data, at)?;
+                let parent_token = self.tokens.local(parent);
+                block.data[at..at + 4].copy_from_slice(&parent_token.to_le_bytes());
+            }
             scan(&mut block.data, &self.tokens);
             blocks.push(Published {
                 r#type: number(packet.id),
@@ -950,6 +987,60 @@ fn compressed_head(data: &[u8]) -> Result<(Uuid, u32), String> {
         data[COMPRESSED_LOCAL_AT + 3],
     ]);
     Ok((uuid, local))
+}
+
+/// One little-endian u32 out of a compressed block's data, bounds-checked.
+fn compressed_u32(data: &[u8], at: usize) -> Result<u32, String> {
+    let Some(bytes) = data.get(at..at + 4) else {
+        return Err(format!(
+            "a compressed block carries {} bytes and the field at {at} needs {}",
+            data.len(),
+            at + 4
+        ));
+    };
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Where an `ObjectUpdateCompressed` block's optional parent field sits, or
+/// `None` when the block carries no parent.
+///
+/// `CompressedFlags.HasParent` is set from the same `part.ParentID != 0` test
+/// that writes the field (`LLClientView.cs` 8262–8266 and 8353–8355 at Pin10
+/// `7dbaf74dd6`), so the flag says whether the four bytes are there, and
+/// `HasAngularVelocity` moves them twelve bytes later because the pin writes the
+/// vector between the owner and the parent (8349–8351). Nothing written after the
+/// parent moves it: text, media URL, particles, sound and the name values all
+/// follow (8357 onward).
+///
+/// The trees-and-grass branch writes `CompressedFlags.Tree` alone (8186) and
+/// returns without a parent field at all (8190), and `Tree` carries no
+/// `HasParent` bit (7870 against 7878), so the flag test excludes it without the
+/// pcode and length test `xtask/src/prim_compressed.rs`'s `redact` needs. That
+/// test is not
+/// decoration: read naively at [`COMPRESSED_PARENT_AT`], the tree at
+/// `fixtures/prim-compressed/part-3.bin` answers 4, which is the state byte the
+/// branch writes there and not a parent.
+///
+/// A capture is external input, so the length is checked before anything is
+/// sliced and a block whose flags promise a field it does not reach is refused by
+/// name rather than read past.
+fn compressed_parent(data: &[u8]) -> Result<Option<usize>, String> {
+    let flags = compressed_u32(data, COMPRESSED_FLAGS_AT)?;
+    if flags & COMPRESSED_HAS_PARENT == 0 {
+        return Ok(None);
+    }
+    let mut at = COMPRESSED_PARENT_AT;
+    if flags & COMPRESSED_HAS_ANGULAR_VELOCITY != 0 {
+        at += COMPRESSED_ANGULAR_VELOCITY;
+    }
+    if data.len() < at + 4 {
+        return Err(format!(
+            "a compressed block carries {} bytes and its flags say a parent sits at {at}, which \
+             the block does not reach",
+            data.len()
+        ));
+    }
+    Ok(Some(at))
 }
 
 fn body<M: Msg>(message: &M) -> Vec<u8> {
@@ -1869,6 +1960,49 @@ mod tests {
         }
     }
 
+    /// The captured mesh child at `fixtures/prim-compressed/part-2.bin`: a block
+    /// the pin's general branch wrote under `CompressedFlags.HasParent`, 227 bytes
+    /// of data whose flags at 64 are `0x20` and whose parent at 84 is the local id
+    /// of the group it belongs to. `xtask/src/prim_compressed.rs` holds that
+    /// fixture set; this comparator's own recording holds no `13` at all, so the
+    /// witness for a compressed parent is a captured block and not a run of this
+    /// scenario.
+    ///
+    /// The captured parent is overwritten with `ids.parent`, so two seeds carry
+    /// the parent each one's own scenario used. That is what two real runs carry
+    /// and what the block's own constant cannot show: on a constant `1` the two
+    /// runs agree whether or not the comparator maps the field, which is exactly
+    /// the control the review of 28 December at 13:45 ran first.
+    fn mesh_child(ids: &Ids) -> ObjectUpdateCompressed {
+        let bytes = fs::read(crate::repo_root().join("fixtures/prim-compressed/part-2.bin"))
+            .expect("the captured mesh child reads");
+        let mut reader = Reader::new(&bytes);
+        let mut block = object_update_compressed::ObjectData::decode(&mut reader)
+            .expect("the captured block decodes as the pin wrote it");
+        assert_eq!(
+            reader.remaining(),
+            0,
+            "the fixture file is exactly one block, so the test reads a whole one"
+        );
+        let at = compressed_parent(&block.data)
+            .expect("the captured block's flags say where its parent sits")
+            .expect("and it carries one");
+        assert_eq!(
+            at, COMPRESSED_PARENT_AT,
+            "the captured block carries no angular velocity, so the parent sits where the flag \
+             test puts it"
+        );
+        block.data[at..at + 4].copy_from_slice(&ids.parent.to_le_bytes());
+        ObjectUpdateCompressed {
+            region_data: object_update_compressed::RegionData {
+                region_handle: ids.handle,
+                time_dilation: ids.dilation,
+            },
+            object_data: vec![block],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
     /// A run that produced a `13` is read and not refused, and its block is
     /// published one entry per block named by the object it belongs to — the thing
     /// the module doc used to say a compressed block could not do.
@@ -1976,6 +2110,116 @@ mod tests {
             published_block[20..COMPRESSED_CRC_AT],
             captured[20..COMPRESSED_CRC_AT],
             "and the pcode and the state did not: they are the object, not a time"
+        );
+    }
+
+    /// A compressed block names the parent it belongs to by the same token a full
+    /// block's `parent_id` gets, so two runs whose parents are their own
+    /// scenarios' publish one entry.
+    ///
+    /// This is the review's own experiment of 28 December at 13:45, which compared
+    /// two runs on the captured mesh child: the control with identical parent bytes
+    /// passed and the child given each run's corresponding parent local id failed.
+    /// What failed was the body, because the parent's four bytes are payload the
+    /// comparator hashed as they stood, and [`object_order`] cannot reach inside a
+    /// digest to regroup what it covers.
+    #[test]
+    fn a_compressed_block_names_its_parent_by_the_token_a_full_block_uses() {
+        let group = number(ObjectUpdateCompressed::ID).to_string();
+        let run = |seed: u128| {
+            let records = with_extra(seed, |tape, ids| {
+                tape.recv(&mesh_child(ids));
+            });
+            (
+                held(&records)["received"][group.clone()]
+                    .as_array()
+                    .expect("the run's compressed group is a list")
+                    .clone(),
+                records,
+            )
+        };
+        let (first, records) = run(1);
+        let (second, _) = run(2);
+        assert_eq!(
+            first, second,
+            "two runs whose parents are their own scenarios' publish one entry, and the parent \
+             the run carried is not in it"
+        );
+
+        // The same reading, taken apart: the entry names the parent by a token and
+        // not by the id the run carried.
+        let record = records
+            .iter()
+            .find(|record| {
+                record.kind == Kind::UdpOut
+                    && parse_packet(&record.bytes)
+                        .is_ok_and(|packet| packet.id == ObjectUpdateCompressed::ID)
+            })
+            .expect("the run carried the compressed datagram");
+        let packet = parse_packet(&record.bytes).expect("it parses");
+        let mut walk = Walk {
+            tokens: Tokens::default(),
+            owner: owner(),
+        };
+        walk.avatar_locals(&records)
+            .expect("the walk reads the capture");
+        let published = walk
+            .received(&packet, record)
+            .expect("a compressed update is read");
+        assert_eq!(published.len(), 1, "one block, one entry");
+        let republished =
+            ObjectUpdateCompressed::decode(&published[0].body).expect("the published body decodes");
+        let block = &republished.object_data[0].data;
+        let at = compressed_parent(block)
+            .expect("the published block still says it carries a parent")
+            .expect("and still does");
+        let parent = u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]]);
+        assert_ne!(
+            parent,
+            ids(1).parent,
+            "the run's own parent left with the ids"
+        );
+        assert!(
+            (LOCAL_BASE..LOCAL_BASE + u32::try_from(MAX_TOKENS).expect("the bound fits a u32"))
+                .contains(&parent),
+            "and the entry names it by the token the local map gives: {parent:#010x}"
+        );
+    }
+
+    /// A block whose flags promise a parent it does not reach is refused by name
+    /// and not read past. The flags come out of the capture, so a capture can carry
+    /// `HasParent` on a block too short to hold the field, and the walk refuses it
+    /// rather than indexing past the end of a buffer a run sized.
+    #[test]
+    fn a_compressed_block_whose_flags_promise_a_parent_it_does_not_reach_is_refused() {
+        let mut block = mesh_child(&ids(1))
+            .object_data
+            .into_iter()
+            .next()
+            .expect("the captured mesh child carries one block");
+        block.data.truncate(COMPRESSED_PARENT_AT);
+        let error = compressed_parent(&block.data)
+            .expect_err("the flags promise a field the block does not reach");
+        assert!(
+            error.contains("does not reach"),
+            "the refusal names the block's own length: {error}"
+        );
+
+        // The same block the way a capture reaches it, through the walk.
+        let records = with_extra(1, |tape, ids| {
+            tape.recv(&ObjectUpdateCompressed {
+                region_data: object_update_compressed::RegionData {
+                    region_handle: ids.handle,
+                    time_dilation: ids.dilation,
+                },
+                object_data: vec![block],
+                omitted_trailing_blocks: 0,
+            });
+        });
+        let error = select(&records).expect_err("the walk refuses the block");
+        assert!(
+            error.contains("does not reach"),
+            "and the refusal is the run's own error, not a panic: {error}"
         );
     }
 
