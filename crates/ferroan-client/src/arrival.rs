@@ -205,21 +205,13 @@ fn channel_version(text: &str) -> Vec<u8> {
     string_to_bytes(text, 1024)
 }
 
-/// `Utils.StringToBytes(str, maxlen)`: stops at the first NUL, keeps whole
-/// UTF-8 characters, then appends a terminator. `maxlen` includes that
-/// terminator. An empty result has no terminator.
+/// `Utils.StringToBytes(str, maxlen)`, the rule
+/// [`ferroan_protocol::string_to_bytes`] carries for the whole workspace.
+/// Every caller in this crate reaches it through here rather than keeping a
+/// second copy, and the tests below exercise it through `channel_version` at
+/// the 1024 bound.
 pub(crate) fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
-    let text = text.split('\0').next().unwrap_or_default();
-    let mut end = text.len().min(maxlen.saturating_sub(1));
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end == 0 {
-        return Vec::new();
-    }
-    let mut bytes = text.as_bytes()[..end].to_vec();
-    bytes.push(0);
-    bytes
+    ferroan_protocol::string_to_bytes(text, maxlen)
 }
 
 #[cfg(test)]
