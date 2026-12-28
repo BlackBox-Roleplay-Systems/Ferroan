@@ -871,7 +871,7 @@ fn attach_terrain_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         look: look_of("Handshake"),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(
