@@ -1263,6 +1263,111 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
     assert_eq!(packets[0].agent_data.agent_id, OWNER, "6569");
 }
 
+/// One distinct connection, for the reply bound's own flood: an entry is keyed by
+/// `(agent, session)` and the session is the circuit's and not the packet's, so
+/// bounding the list needs that many connections and not that many requests from
+/// one.
+fn connection(index: usize) -> Uuid {
+    Uuid::from_u128(0x4d00 + index as u128)
+}
+
+/// One removal per request: the remove branch has no cap (1440–1458), so every
+/// request reaches the reply queue and the lists stay empty — which keeps these
+/// three cases about the bound and not about `estate.max-experiences`.
+fn reply_flood() -> EstateExperienceDeltaSend {
+    key_send(false, true, ADDED)
+}
+
+/// **One client's stream queues one owed reply and not one per request** (Q720):
+/// the pin's `sendExperienceLists` is keyed by the client object (1319) and every
+/// one of the six branches overwrites the entry it finds (1436, 1457, 1489,
+/// 1510, 1545, 1566), so three requests down one connection are one reply and
+/// not three. The bound counts entries and not requests for this reason, and a
+/// batch that appended per request would grow the list on every packet one
+/// client sends — which is what this reddens, the first of the three below.
+#[test]
+fn one_clients_stream_queues_one_owed_reply_and_not_one_per_request() {
+    let mut scene = experience_scene();
+    let before = scene.experience_batch.pending_replies();
+    for _ in 0..3 {
+        scene.estate_experience_delta(OWNER, SESSION, &reply_flood());
+    }
+    assert_eq!(
+        scene.experience_batch.pending_replies(),
+        before + 1,
+        "one entry for the connection, the pin's dictionary set at 1436"
+    );
+}
+
+/// **The owed-reply list is bounded, and the bound reports** (Q720, AGENTS.md
+/// §6): the pin's dictionary caps nothing and is cleared only at its flush
+/// (1344–1345, 1347–1349), and neither did this batch before the bound — the
+/// flush runs at the first frame tick past a deadline every admitted request
+/// pushes out (1328–1329), so a frame that stops answering holds entries for the
+/// life of the region. `MAX_EXPERIENCE_REPLIES` is the cap and
+/// `estate.experience-replies` its readout. An unbounded list answers this one
+/// by holding the 4097th entry, and a cap that reported nothing would answer it
+/// by holding the 4097th silently.
+#[test]
+fn the_owed_reply_list_is_bounded_past_its_cap_and_reports() {
+    let _limits = crate::parcels::limits_lock();
+    let hits = || crate::parcels::limit_hits(ferroan_diag::ESTATE_EXPERIENCE_REPLIES, "refuse");
+    let cap = crate::frame::scene_estate_experiences::MAX_EXPERIENCE_REPLIES;
+    let mut scene = experience_scene();
+    let before = hits();
+    for index in 0..cap {
+        scene.estate_experience_delta(connection(index), SESSION, &reply_flood());
+    }
+    assert_eq!(
+        scene.experience_batch.pending_replies(),
+        cap,
+        "every distinct connection is listed"
+    );
+    assert_eq!(hits(), before, "a listed connection reports nothing");
+    // One connection past the cap: the fresh entry is refused and the ones
+    // already listed stand, so the flush still answers them.
+    scene.estate_experience_delta(connection(cap), SESSION, &reply_flood());
+    assert_eq!(
+        scene.experience_batch.pending_replies(),
+        cap,
+        "the fresh entry is refused and the listed ones stand"
+    );
+    assert_eq!(
+        hits(),
+        before + 1,
+        "the refusal reports under estate.experience-replies"
+    );
+}
+
+/// **The bound counts entries and not requests** (Q720): a connection already
+/// listed asks again past the cap, and the pin's dictionary set (1436) overwrites
+/// its invoice and appends nothing, so there is no fresh entry to refuse and the
+/// readout stays quiet. A bound that tested the list's length before the lookup
+/// would report here and drop the overwrite, which is a different behaviour from
+/// the pin's and this is what tells them apart.
+#[test]
+fn a_listed_client_overwrites_past_the_cap_and_reports_nothing() {
+    let _limits = crate::parcels::limits_lock();
+    let hits = || crate::parcels::limit_hits(ferroan_diag::ESTATE_EXPERIENCE_REPLIES, "refuse");
+    let cap = crate::frame::scene_estate_experiences::MAX_EXPERIENCE_REPLIES;
+    let mut scene = experience_scene();
+    for index in 0..cap {
+        scene.estate_experience_delta(connection(index), SESSION, &reply_flood());
+    }
+    let before = hits();
+    scene.estate_experience_delta(connection(0), SESSION, &reply_flood());
+    assert_eq!(
+        scene.experience_batch.pending_replies(),
+        cap,
+        "the overwrite appends nothing"
+    );
+    assert_eq!(
+        hits(),
+        before,
+        "an overwrite is not a fresh entry, so nothing is refused"
+    );
+}
+
 /// **A peer reload inside the idle interval** (Q720's first fix): the two
 /// accepted adds above, and a reloaded estate landing between them and the
 /// flush. The pin's `changed` dictionary holds the settings object the branches
