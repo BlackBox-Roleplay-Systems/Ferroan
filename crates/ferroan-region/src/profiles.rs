@@ -1215,13 +1215,17 @@ mod tests {
             );
 
             // The verb is the recording's and not this crate's, and it is not always
-            // the POST: `tower-http` 0.6.11 `follow_redirect/mod.rs` 274-282 turns a
-            // 301 or a 302 into a GET and drops the body and the payload headers, and
-            // the pin's runtime does the same, so a 307 keeps the POST and its 56 bytes
-            // and a 302 keeps neither. Both were measured, and both agree.
+            // the POST: `tower-http` 0.6.11 `follow_redirect/mod.rs` 273-292 turns a
+            // 301 or a 302 into a GET while the method is a POST (274-282) and a 303
+            // into a GET whatever the method was (283-290), dropping the body and the
+            // four payload headers in each case, and leaves a 307 or a 308 alone
+            // (291) — the pin's runtime does the same, so a 307 keeps the POST and its
+            // 56 bytes and a 302 keeps neither. Both were measured, and both agree.
+            // Any other status is handed back unfollowed (292), which the recording
+            // carries none of.
             let sent = &hop["destination_request"];
             let verb = match hop["status"].as_u64().expect("the status") {
-                301 | 302 | 303 => "GET",
+                301..=303 => "GET",
                 307 | 308 => "POST",
                 other => panic!(
                     "{label}: the recording carries status {other}, which this test does not know"
