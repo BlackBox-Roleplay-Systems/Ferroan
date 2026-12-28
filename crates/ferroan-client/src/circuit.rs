@@ -2989,12 +2989,12 @@ impl State {
                 // the shape the `AccessListReply` arm above runs for the same
                 // reason. This crate does not split (`docs/PROTOCOL.md`), so an
                 // effect list past `udp.datagram` refuses here; the readout is
-                // `encode_payload`'s own (7348-7356) and the bound is the one
+                // `encode_payload`'s own (7363-7375) and the bound is the one
                 // every other packet takes, so nothing new is owed. What
                 // `continue` buys is the rest of the batch: the feed handed the
                 // whole loop its packets at 2486, so returning would drop every
-                // update queued behind this one effect and end the recipient's
-                // circuit at 9089. Splitting the packet is Q884.
+                // update behind this effect and end the recipient's circuit at
+                // the serve loop's `Err(error)` (9105-9108). Splitting is Q884.
                 AvatarPacket::ViewerEffect(packet) => match encode_payload(packet.as_ref()) {
                     Err(CircuitError::TooLarge) => continue,
                     Ok(payload) => payload,

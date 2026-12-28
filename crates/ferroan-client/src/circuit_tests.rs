@@ -8595,8 +8595,8 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
 /// Q865's third reading: the refusal is one packet's and not the circuit's. An
 /// effect list past `udp.datagram` drops that packet with the readout and the
 /// update queued behind it still leaves, where propagating the error would end
-/// the recipient's circuit at 9089 and discard the rest of the batch the feed
-/// handed the loop whole at 2486.
+/// the recipient's circuit at the serve loop's `Err(error)` (9105-9108) and
+/// discard the rest of the batch the feed handed the loop whole at 2486.
 ///
 /// The pin does not drop an oversized packet either. `SendViewerEffect` ends
 /// with `OutPacket` (`LLClientView.cs` 3377), whose two-argument form asks for

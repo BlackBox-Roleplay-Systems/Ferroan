@@ -446,7 +446,7 @@ impl Body {
                 // `AgentUpdate` measures against that point rather than the
                 // origin. The `Filter` below keeps its zero: it mirrors what the
                 // client has *sent*, and a fresh view has sent no camera, so
-                // `camera_significant` (1516) still calls the viewer's first
+                // `camera_significant` (1530) still calls the viewer's first
                 // update significant. `MakeRootAgent`'s 1636 reset is in the
                 // `m_teleportFlags != Default` branch and a hop that creates its
                 // presence goes through this constructor with `fresh(landed)`,
