@@ -139,16 +139,22 @@ fn east_owner() -> Uuid {
 /// The part the script's door drives from, whose owner is the avatar it moves.
 const PART: u128 = 0x511C_00A1;
 
-/// The seat every door case's presence takes before the call
-/// (`Program.cs` 186's `SeatPosition`), inside the west band and 2 m up, so
-/// neither the boundary clamp at 1914-1938 nor the rule's own narrowing at
-/// 4595-4603 binds on the seat. Its X and Y are the fixture's `start_x` and
-/// `start_y` on all five rows, which is what `every_recorded_door_matches_the_pin`
-/// reads them for; only the Z is mirrored, and nothing records a Z.
+/// The seat height the three hand-built rig cases take before the call. Every
+/// recorded row carries its own in the fixture's `start_z` column and
+/// [`door_world_owned`] seeds the seat from that column, so this constant
+/// reaches no recorded row; the recorded five are 2 as well, the pin's
+/// `SeatPosition` (`Program.cs` 186). The seat's X and Y are each row's own,
+/// the fixture's `start_x` and `start_y` on the recorded five, which is what
+/// `every_recorded_door_matches_the_pin` reads them for, and (128, 128) on the
+/// three rig cases, and both axes are inside their band, so neither the
+/// boundary clamp at 1914-1938 nor the rule's own narrowing at 4595-4603 binds
+/// on it. Neither reads a height: `Scene.TestLandRestrictions` takes no Z at
+/// all (`Scene.cs` 4593).
 const SEAT_Z: f32 = 2.0;
 /// The Z a door case hands `LocalTeleport` (`Program.cs` 505 and its four
-/// siblings). 1949-1953 raises it and the recording drops it, so it is 40 here
-/// and would be any figure above the ground.
+/// siblings). The recording keeps the height the call left in it, in the
+/// fixture's `end_z` column, and not this request's, so the figure here is 40
+/// and would be any figure above the ground 1949-1953 raises to.
 const DOOR_Z: f32 = 40.0;
 /// The look vector a door case hands `LocalTeleport` when it does not say
 /// otherwise (`Program.cs` 194's `Look`). Flags 8 opens the gate at 1955
