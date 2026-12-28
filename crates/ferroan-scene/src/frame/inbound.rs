@@ -951,6 +951,18 @@ pub(super) struct Avatar {
     /// constant, which is what it wrote before this row and what its own comment
     /// said.
     pub(super) collision_plane: [f32; 4],
+    /// `ScenePresence.m_lastColliders` (`ScenePresence.cs` 345 at Pin10): the
+    /// local ids of the colliders from the last frame's collision update.
+    /// `RaiseCollisionScriptEvents` (7220-7368 at Pin10) reads this to decide
+    /// which colliders started, ended, or continued, and sends collision events
+    /// to the avatar's attachments. Cleared when the collision set becomes
+    /// empty. Q842b2 (P4.20d2b).
+    pub(super) last_colliders: Vec<u32>,
+    /// `ScenePresence.m_lastLandCollide` (`ScenePresence.cs` 346 at Pin10):
+    /// whether the avatar was colliding with land (id 0) in the last frame's
+    /// collision update. `RaiseCollisionScriptEvents` reads this to decide
+    /// whether to send land collision start, continue, or end events. Q842b2.
+    pub(super) last_land_collide: bool,
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -1280,12 +1292,20 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             agent,
             destination_id,
             local_ids,
-        } => scene.derez_objects(
-            agent,
-            crate::take::DerezAction::Delete,
-            destination_id,
-            &local_ids,
-        ),
+        } => {
+            // A packet's take or delete names no item id: the worker mints it
+            // (`CreateItemForObject` 881), as it does for every admission but
+            // the attachment copy. Nothing waits on a reply for an id the frame
+            // never named, so the answer is discarded here and read only by
+            // `scene_attachments.rs` (Q512).
+            let _ = scene.derez_objects(
+                agent,
+                crate::take::DerezAction::Delete,
+                destination_id,
+                &local_ids,
+                None,
+            );
+        }
         Inbound::DeRezTake {
             agent,
             take_copy,
@@ -1297,7 +1317,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 crate::take::DerezAction::Take
             };
-            scene.derez_objects(agent, action, destination_id, &local_ids)
+            // As the delete arm above: no named item, so no one reads the
+            // answer (Q512).
+            let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
         }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
@@ -1657,6 +1679,11 @@ impl Avatar {
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
+            // `ScenePresence.cs` 345-346: `private List<uint> m_lastColliders =
+            // new();` and `private bool m_lastLandCollide;`. A fresh presence
+            // has no collision state. Q842b2 (P4.20d2b).
+            last_colliders: Vec::new(),
+            last_land_collide: false,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own

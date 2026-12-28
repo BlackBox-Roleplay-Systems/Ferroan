@@ -647,6 +647,8 @@ impl Scene {
             vec![facts.root_local_id],
             // The verdict is the answer: the call is parked on the lane.
             Some(call),
+            // No named item: only the attachment copy carries one.
+            None,
         ) {
             Ok(()) => TransferVerdict::Pending {
                 call,

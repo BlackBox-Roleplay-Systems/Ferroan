@@ -210,6 +210,12 @@ pub struct TakeBundle {
     /// GroupID)` sends `LastOwnerID` instead). The folder lookup and the
     /// `UpdateCreateInventoryItem` reply name this id, not the deleter's.
     pub item_owner: Uuid,
+    /// The item's id when the admission's caller named one
+    /// ([`TakeJob::named_item`]), and `None` for every other admission:
+    /// `CreateItemForObject` 881 mints `UUID.Random()` and nothing else. The
+    /// worker reads this in place of a fresh id, so the group and the row carry
+    /// one id and not two.
+    pub item_id: Option<Uuid>,
 }
 
 /// One `DeRezObjects` admission, already checked, adjusted and narrowed,
@@ -250,19 +256,29 @@ pub struct TakeJob {
     /// verdict run the second's delete, so the frame holds a parked call under
     /// this number and the worker reports the verdict against it.
     pub call: Option<u64>,
+    /// The item id the caller already holds and wants this copy's item to
+    /// carry. Only the attachment copy names one: `AttachmentsModule.cs`
+    /// 1189–1207 takes the id out of the copy's own result at 1204 and writes
+    /// it into `group.FromItemID` at 1205, so the group and the inventory row
+    /// agree, and the ground detach's nil-item guard (844–846) passes on the
+    /// next call. Every other admission leaves this `None` and the worker mints
+    /// the id as `CreateItemForObject` 881 does.
+    pub named_item: Option<Uuid>,
 }
 
 impl TakeJob {
-    /// [`plan_bundles`] over this job's own fields.
+    /// [`plan_bundles_named`] over this job's own fields.
     pub fn bundles(self, propagate: bool) -> Vec<TakeBundle> {
         let TakeJob {
             agent,
             action,
             destination,
             groups,
+            named_item,
+            // The parked call's identifier rides the verdict and not the plan.
             ..
         } = self;
-        plan_bundles(agent, action, destination, groups, propagate)
+        plan_bundles_named(agent, action, destination, groups, propagate, named_item)
     }
 
     /// The job's root local ids, in admitted order. The copy worker reads them
@@ -326,12 +342,18 @@ impl TakeInbox {
 /// `PropagatePermissions()` result for this copy. A bundle whose first group
 /// carries no root part is skipped; admission cannot produce one, and the task
 /// logs the skip the way C# logs a null item.
-pub fn plan_bundles(
+///
+/// `named_item` is [`TakeJob::named_item`], and it goes to the first bundle the
+/// plan produced: the pin reads `items[0].ID` at `AttachmentsModule.cs` 1204,
+/// and a bundle the plan skipped made no item, so the first planned bundle is
+/// the first item the copy returned.
+pub fn plan_bundles_named(
     agent: Uuid,
     action: DerezAction,
     destination: Uuid,
     groups: Vec<ObjectGroup>,
     propagate: bool,
+    named_item: Option<Uuid>,
 ) -> Vec<TakeBundle> {
     let grouped = bundle_by_owner(groups.into_iter().map(|group| {
         let owner = group
@@ -392,9 +414,26 @@ pub fn plan_bundles(
             root,
             asset_creator,
             item_owner,
+            item_id: None,
         });
     }
+    if let (Some(id), Some(first)) = (named_item, bundles.first_mut()) {
+        first.item_id = Some(id);
+    }
     bundles
+}
+
+/// [`plan_bundles_named`] with no item named, which is every admission but the
+/// attachment copy: the worker mints the id there as `CreateItemForObject` 881
+/// does.
+pub fn plan_bundles(
+    agent: Uuid,
+    action: DerezAction,
+    destination: Uuid,
+    groups: Vec<ObjectGroup>,
+    propagate: bool,
+) -> Vec<TakeBundle> {
+    plan_bundles_named(agent, action, destination, groups, propagate, None)
 }
 
 /// `SceneObjectPartInventory.MaskEffectivePermissions` (1785–1818): the
@@ -972,6 +1011,91 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].item_owner, taker, "a take's item is the taker's");
         assert_eq!(taken[0].perms.flags, ITEM_FLAG_SLAM_PERM);
+    }
+
+    /// The item an attachment copy names (Q512): `AttachmentsModule.cs`
+    /// 1189-1207 copies one group, reads `items[0].ID` at 1204 and writes that
+    /// id into the group's `FromItemID` at 1205, so the group and the row the
+    /// copy just stored carry one id and no other. The plan therefore puts the
+    /// named item on the **first** bundle it produced and leaves every other
+    /// bundle's `None`: a plan that named it on all of them would write one id
+    /// onto rows the copy never made, and one that dropped it would leave the
+    /// group pointing at an id no row holds, which is exactly what the 844-846
+    /// `IsZero` guard reads as temporary and answers with "not wearing an
+    /// attachment".
+    #[test]
+    fn the_named_item_lands_on_the_first_bundle_and_no_other() {
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let named = Uuid::from_u128(0x5120_0700);
+        let mut first = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        first.uuid = Uuid::from_u128(0x41);
+        first.owner_id = owner;
+        let mut second = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        second.uuid = Uuid::from_u128(0x42);
+        second.owner_id = other;
+
+        let bundles = plan_bundles_named(
+            owner,
+            DerezAction::TakeCopy,
+            Uuid::nil(),
+            vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+            false,
+            Some(named),
+        );
+        assert_eq!(bundles.len(), 2, "one bundle per object owner");
+        assert_eq!(
+            bundles[0].item_id,
+            Some(named),
+            "the first bundle carries the id the caller named"
+        );
+        assert_eq!(
+            bundles[1].item_id, None,
+            "no other bundle claims an item the copy never made"
+        );
+
+        // The control: the same two groups planned without a name leave both
+        // bundles to the worker's own `Uuid::new_v4()`, which is what every
+        // other admission passes.
+        let mut third = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        third.owner_id = owner;
+        let mut fourth = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        fourth.owner_id = other;
+        let unnamed = plan_bundles(
+            owner,
+            DerezAction::TakeCopy,
+            Uuid::nil(),
+            vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![third],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![fourth],
+                },
+            ],
+            false,
+        );
+        assert_eq!(unnamed.len(), 2);
+        for bundle in &unnamed {
+            assert_eq!(bundle.item_id, None, "an unnamed plan names nothing");
+        }
     }
 
     #[test]
