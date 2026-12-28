@@ -307,29 +307,44 @@ impl Scene {
     /// the module is reached.
     ///
     /// The gate runs on the frame's answer as the pin's `OsslCheck` does, and
-    /// the caller carries no session facts — the nil host and no world, which
-    /// every other scene call's gate runs against (D229) — so the
-    /// per-function line's estate forms refuse every caller here exactly as
-    /// they do on the pin's harness.
+    /// against the caller the pin hands it. `OsslCheck(TlSevere, function)` is
+    /// `Ossl.Check(level, function, World, m_host, OsslItem)` (`LSLSystemAPI.cs`
+    /// 11747-11749) with `OsslItem` the script's own inventory row
+    /// (11746), so an `Allow_osSetContentType = <uuid>` line reads the calling
+    /// part's owner — `OsslGate.cs` 217 tests `host.OwnerID` against the listed
+    /// ones — and a `Creators_` line reads the item. `Scene::scene_ossl_check`
+    /// is that caller: the part the call names, resolved off the region's own
+    /// parts and reading the nil owner for one the region no longer holds, and
+    /// the item's facts off that part's live inventory. Running this arm's gate
+    /// through `scene_gated` instead refused a listed owner, because that helper
+    /// hands the gate a nil host and no item; the review's first FIX found it.
+    ///
+    /// The position stays the origin and the world stays [`NoWorld`], so the
+    /// parcel, estate and god tokens fail closed whatever the caller holds —
+    /// Q418's, Q546's and D229's stance, and not a reason to refuse an owner
+    /// list, which reads no world fact at all.
     pub(super) fn scene_os_set_content_type(&self, call: &SceneCall) -> SceneAnswer {
-        self.scene_gated(ThreatLevel::Severe, "osSetContentType", || {
-            match self.url_call_view(call, false) {
-                UrlCallView::NoModule | UrlCallView::Refused => {
-                    SceneAnswer::Value(SceneValue::Void)
-                }
-                UrlCallView::Broken(text) => SceneAnswer::Failed(text.into()),
-                UrlCallView::Ready { host, request, .. } => {
-                    let name = call
-                        .args
-                        .texts
-                        .get(1)
-                        .map_or_else(Vec::new, |name| name.to_vec());
-                    let name = String::from_utf8_lossy(&name);
-                    host.content_type(request, &name);
-                    SceneAnswer::Value(SceneValue::Void)
-                }
+        // 1. The gate, at the pin's `TlSevere` (12683). A denial stops the
+        //    script with the gate's thrown text, as `OsslCheck` throws it.
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Severe, "osSetContentType", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        // 2. The body, in the pin's order: an id the parse refuses returns
+        //    (12684), and the rest hands `type` to the module as given (12685).
+        match self.url_call_view(call, false) {
+            UrlCallView::NoModule | UrlCallView::Refused => SceneAnswer::Value(SceneValue::Void),
+            UrlCallView::Broken(text) => SceneAnswer::Failed(text.into()),
+            UrlCallView::Ready { host, request, .. } => {
+                let name = call
+                    .args
+                    .texts
+                    .get(1)
+                    .map_or_else(Vec::new, |name| name.to_vec());
+                let name = String::from_utf8_lossy(&name);
+                host.content_type(request, &name);
+                SceneAnswer::Value(SceneValue::Void)
             }
-        })
+        }
     }
 
     /// The mime string one content-type constant names: the pin's `switch`
