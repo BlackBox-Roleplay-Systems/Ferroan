@@ -8,9 +8,8 @@
 //! Before Q876 twelve gates in `frame.rs` gathered these facts themselves and
 //! each gathered them a little differently: eleven built an `ActionPermissions`
 //! and the twelfth, `allows_permission_change`, hand-rolled the pin's
-//! `CanEditObjectPerms` (1362–1388), which never reaches that struct. Four
-//! facts were wrong or unreachable, and one case below turns red on each of
-//! the four:
+//! `CanEditObjectPerms` (1362–1388), which never reaches that struct. Five
+//! facts were wrong or unreachable, and one case below turns red on each:
 //!
 //! - **the mode** was a fixed `PermissionMode::Enforce` at ten of the eleven
 //!   handlers that build an `ActionPermissions`, so a region whose
@@ -39,6 +38,14 @@
 //!   rights: 961–962 on the UUID overload, 1014–1015 on the presence one,
 //!   1266 in `CanDeleteObject`, 1974 in `CanTakeObject` and 2014 in
 //!   `CanTakeCopyObject`.
+//! - **the client's cache slot** was `None` at [`Scene::allows_duplicate`],
+//!   although `CanDuplicateObject` (1237–1254) reaches `GetObjectPermissions(sp,
+//!   sog, false)` at 1245, the presence overload, which asks the **client's**
+//!   cache at 1028 over `client.IsGroupMember` 569 and `client.GetGroupPowers`
+//!   572 and never the group service. A member of the object's own group read
+//!   the everyone masks where the pin reads the group's, and `can_copy` — Copy,
+//!   and Transfer when the agent is not the owner — then refused a copy the pin
+//!   allows.
 //!
 //! The two `Request::Attach` and `Inbound::DeleteRights` stamps of the
 //! group-service copy are witnessed beside the source split, because a copy
@@ -61,11 +68,15 @@ use serde::Deserialize;
 /// and the linkset name, and the estate the parcel cover belongs to. None of
 /// the four is an administrator: [`Scene::is_administrator`] reads the parcel
 /// map's installed callback and these scenes install none, so the privileged
-/// arm of every gate stays closed and a case cannot pass by accident.
+/// arm of every gate stays closed and a case cannot pass by accident. The
+/// duplicate case below adds a second viewer and a second group, and neither is
+/// an administrator either.
 const AGENT: Uuid = Uuid::from_u128(876_001);
 const OWNER: Uuid = Uuid::from_u128(876_002);
 const GROUP: Uuid = Uuid::from_u128(876_003);
 const ESTATE: Uuid = Uuid::from_u128(876_004);
+const OTHER_AGENT: Uuid = Uuid::from_u128(876_005);
+const OTHER_GROUP: Uuid = Uuid::from_u128(876_006);
 
 /// The root's and the child's UUIDs. The child's is the oracle's own
 /// (`client_flags.rs` gives the observed child `Uuid::from_u128(4)`), which is
@@ -77,8 +88,10 @@ const CHILD_UUID: Uuid = Uuid::from_u128(4);
 const SEAT: [f32; 3] = [128.0, 128.0, 25.0];
 
 /// The `PermissionsModule.cs` words `CanRezObject` (1789–1821) reads, which
-/// `object_permissions.rs` holds privately: `CREATE_GROUP_OBJECTS` is
+/// `object_permissions.rs` holds privately: `CREATE_OBJECTS` is `1 << 6` (71),
+/// `CREATE_GROUP_OBJECTS` is
 /// `1 << 26` (72) and `ALLOW_REZ` is `1 << 25` (70).
+const CREATE_OBJECTS: u32 = 1 << 6;
 const CREATE_GROUP_OBJECTS: u32 = 1 << 26;
 const ALLOW_REZ: u64 = 1 << 25;
 
@@ -225,6 +238,33 @@ const STRANGER_GETS_NOTHING: [u32; 4] = [0x9E000, 0x9E000, 0, 0];
 /// modify and the effective group-or-everyone set therefore does, which is what
 /// makes the worn-object case below admit under the old `attachment: false`.
 const GROUP_HOLDS_MODIFY: [u32; 4] = [0x9E000, 0x9E000, 0x4000, 0];
+
+/// The mask words of a group that holds Copy. `LinksetPermissions::from_parts`
+/// folds the group word into `group_or_everyone` and leaves `everyone` holding
+/// the owner's Transfer alone, so a member of the object's group reads Copy and
+/// Transfer and copies where a stranger, reading `everyone`, reads no Copy at
+/// all: the split the duplicate gate's cache slot turns on.
+const GROUP_HOLDS_COPY: [u32; 4] = [0x9E000, 0x9E000, 0x9E000, 0];
+
+/// A membership cache naming one group. The powers word is a marker and never
+/// read by the case below: the object is not deeded, so
+/// `ActionPermissions::object_mask`'s member arm turns on whether the cache
+/// names the group at all and not on the powers it answered.
+fn membership_of(group: Uuid) -> HashMap<Uuid, u64> {
+    let mut groups = HashMap::new();
+    groups.insert(group, 1);
+    groups
+}
+
+/// The parcel under [`SEAT`], resolved the way the duplicate's own caller does:
+/// at the source group's position, and `None` where no parcel is there, which
+/// `CanRezObject` refuses.
+fn seat_parcel(scene: &Scene) -> Option<&crate::parcels::Parcel> {
+    scene
+        .parcels
+        .as_ref()
+        .and_then(|parcels| parcels.at_metres(SEAT[0], SEAT[1]))
+}
 
 /// The mode the region installed switches the gates, at
 /// [`Scene::allows_edit`].
@@ -600,6 +640,55 @@ fn a_worn_object_refuses_a_stranger_before_the_group_rights() {
     );
 }
 
+/// The client's membership cache answers the duplicate gate and the group
+/// service does not, at [`Scene::allows_duplicate`].
+///
+/// `CanDuplicateObject` (1237–1254) reaches `GetObjectPermissions(sp, sog,
+/// false)` at 1245, the presence overload, so the root's group powers come from
+/// the **client's** cache at 1028 (`client.IsGroupMember` 569,
+/// `client.GetGroupPowers` 572) and not from the service the UUID overload
+/// reads at 973. [`Scene::allows_duplicate`] left that slot empty until Q876,
+/// so a member of the object's group read the everyone masks where the pin
+/// reads the group's, and `can_copy` — Copy, and Transfer when the agent is not
+/// the owner — refused a copy the pin allows.
+///
+/// The parcel carries [`CREATE_OBJECTS`], so the gate's rez half answers for
+/// every agent and what the case turns on is the mask alone. Red on the old
+/// code at the first assertion, which had no cache to read, and red on a door
+/// that wired the slot from the service copy at the second.
+#[test]
+fn the_client_cache_answers_the_duplicate_gate_and_the_service_does_not() {
+    let (mut scene, ids) = region(CREATE_OBJECTS, false, OWNER, GROUP, 1, GROUP_HOLDS_COPY);
+    member(&mut scene, AGENT, membership_of(GROUP), &[]);
+    assert!(
+        scene.allows_duplicate(AGENT, ids[0], seat_parcel(&scene)),
+        "a member of the object's group copies from the cache the pin reads"
+    );
+
+    // The service copy is emptied and the answer does not move: the presence
+    // overload never asks the service, so a door that wired the slot from the
+    // copy would refuse here.
+    scene.note_group_powers(AGENT, &HashMap::new());
+    assert!(
+        scene.allows_duplicate(AGENT, ids[0], seat_parcel(&scene)),
+        "the cache answers, and the emptied copy beside it changes nothing"
+    );
+
+    // A second viewer whose cache names another group and whose service copy
+    // does name the object's. It arrived, so the refusal below is the masks'
+    // and not the presence guard's.
+    member(&mut scene, OTHER_AGENT, membership_of(OTHER_GROUP), &[]);
+    scene.note_group_powers(OTHER_AGENT, &membership_of(GROUP));
+    assert!(
+        scene.presence_state(OTHER_AGENT) != PresenceState::Missing,
+        "the second viewer arrived over the same seat"
+    );
+    assert!(
+        !scene.allows_duplicate(OTHER_AGENT, ids[0], seat_parcel(&scene)),
+        "the service's answer does not stand in for the cache's"
+    );
+}
+
 // The recorded matrix below replays the oracle's own cases through the door.
 
 #[derive(Deserialize)]
@@ -731,11 +820,16 @@ const RECORDED: &[&str] = &[
 ///
 /// The fixture records twelve object decisions; this case compares eight of
 /// them at every case in [`RECORDED`]. The four left out are decisions the
-/// eight do not contain: `canRez`, which the other six cases drive through
+/// eight do not contain: `canRez`, which the cases above drive through
 /// `can_rez_at` without comparing the fixture's answer, and `canTakeCopy`,
 /// `canDuplicate` and `canSelectObject`, which need the parcel the caller
 /// resolved and the copy semantics beside it, or the part's viewer flags
-/// rather than the masks. The count below keeps a fixture that stopped
+/// rather than the masks. `canDuplicate` has a case of its own,
+/// `the_client_cache_answers_the_duplicate_gate_and_the_service_does_not`: this
+/// case builds its scene over a parcel naming no group, so that gate's rez half
+/// would answer from the fixture's own flags alone, and the case resolves a
+/// parcel carrying `CreateObject` and compares the pin's cited lines rather than
+/// the fixture's answer. The count below keeps a fixture that stopped
 /// carrying the probe from leaving the test comparing nothing.
 #[test]
 fn the_recorded_matrix_reaches_the_handlers_through_the_door() {
