@@ -53,7 +53,8 @@
 //! them, with `.mydomain.com;localhost` as the shipped example of a bypass list:
 //! a leading dot and a bare name, which is what an unanchored regex reads and not
 //! a glob. The defaults are therefore the field initials at `HttpRequestModule.cs`
-//! 72-77 and `OutboundUrlFilter.cs` 135-138, which is what [`HttpConfig::pin_defaults`]
+//! 72-77 with the two `Initialise` locals at 121 and 123, and
+//! `OutboundUrlFilter.cs` 135-138, which is what [`HttpConfig::pin_defaults`]
 //! holds, and a shipped file's figure is the operator's own setting, which [`read`]
 //! takes. [`port_from`] already reads the last one the way the pin reads it;
 //! [`read`] reads the other twelve.
@@ -1465,35 +1466,47 @@ mod tests {
     use std::sync::MutexGuard;
 
     /// The pin's own defaults, which is what a region with none of these keys
-    /// reads: the field initials at `HttpRequestModule.cs` 72-77 and the filter's
-    /// at `OutboundUrlFilter.cs` 135-138, over no section at all.
+    /// reads: over no section at all, the module's field initials at
+    /// `HttpRequestModule.cs` 72-77 with the two `Initialise` locals at 121 and
+    /// 123, and the filter's at `OutboundUrlFilter.cs` 135-138.
+    ///
+    /// Every figure below is the pin's own literal copied out of those lines and
+    /// not [`HttpConfig::pin_defaults`], which is the very table `read` seeds its
+    /// own `http` from: comparing the reader against that table compares it with
+    /// itself, and would pass whatever the table said.
     #[test]
     fn the_pin_defaults_hold_with_no_section() {
+        // `OutboundUrlFilter.cs` 135-136's one literal, copied here for the same
+        // reason as every other figure below.
+        const PIN_BLACKLIST: &str = "0.0.0.0/8|10.0.0.0/8|100.64.0.0/10|127.0.0.0/8|169.254.0.0/16|172.16.0.0/12|192.0.0.0/24|192.0.2.0/24|192.88.99.0/24|192.168.0.0/16|198.18.0.0/15|198.51.100.0/24|203.0.113.0/24|224.0.0.0/4|240.0.0.0/4|255.255.255.255/32";
         let config = Config::parse("[Startup]\nSomething = 1\n").expect("parses");
         let got = read(&config, 1000).expect("reads");
         // Field by field, because `HttpConfig` carries no `PartialEq` and this
         // row may not add one to a type four rows already read.
-        let want = HttpConfig::pin_defaults(1000);
-        assert_eq!(got.http.timeout_ms, want.timeout_ms);
-        assert_eq!(got.http.max_threads, want.max_threads);
-        assert_eq!(got.http.body_max, want.body_max);
-        assert_eq!(got.http.prim_per_sec, want.prim_per_sec);
-        assert_eq!(got.http.prim_burst, want.prim_burst);
-        assert_eq!(got.http.owner_per_sec, want.owner_per_sec);
-        assert_eq!(got.http.owner_burst, want.owner_burst);
-        assert_eq!(got.http.blacklist, want.blacklist);
-        assert_eq!(got.http.except, want.except);
-        assert_eq!(got.http.refresh_minutes, want.refresh_minutes);
-        assert_eq!(got.http.now_seconds, want.now_seconds);
+        assert_eq!(got.http.timeout_ms, 30_000, "`HttpRequestModule.cs` 123");
+        assert_eq!(got.http.max_threads, 8, "`HttpRequestModule.cs` 121");
+        assert_eq!(got.http.body_max, 16_384, "`HttpRequestModule.cs` 72");
+        assert_eq!(got.http.prim_per_sec, 1.0, "`HttpRequestModule.cs` 74");
+        assert_eq!(got.http.prim_burst, 3.0, "`HttpRequestModule.cs` 75");
+        assert_eq!(got.http.owner_per_sec, 25.0, "`HttpRequestModule.cs` 76");
+        assert_eq!(got.http.owner_burst, 5.0, "`HttpRequestModule.cs` 77");
+        assert_eq!(
+            got.http.blacklist, PIN_BLACKLIST,
+            "`OutboundUrlFilter.cs` 135-136"
+        );
+        assert_eq!(got.http.except, "", "`OutboundUrlFilter.cs` 137");
+        assert_eq!(
+            got.http.refresh_minutes, 30,
+            "`OutboundUrlFilter.cs` 69, 138"
+        );
+        assert_eq!(got.http.now_seconds, 1000, "the argument `read` was given");
         assert_eq!(got.xmlrpc.port, 0, "the pin's module starts disabled");
         // The XML-RPC module's own filter reads the same three `[Network]` keys
-        // (`XMLRPCModule.cs` 124), so with no section it carries the same list.
-        assert_eq!(got.xmlrpc.outbound.blacklist, got.http.blacklist);
-        assert_eq!(got.xmlrpc.outbound.except, got.http.except);
-        assert_eq!(
-            got.xmlrpc.outbound.refresh_minutes,
-            got.http.refresh_minutes
-        );
+        // (`XMLRPCModule.cs` 124) and seeds itself from the same table, so with no
+        // section it carries the same three figures.
+        assert_eq!(got.xmlrpc.outbound.blacklist, PIN_BLACKLIST);
+        assert_eq!(got.xmlrpc.outbound.except, "");
+        assert_eq!(got.xmlrpc.outbound.refresh_minutes, 30);
     }
 
     /// `[Network]`, the four keys `HttpRequestModule.cs` 117 and
