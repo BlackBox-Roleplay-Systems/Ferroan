@@ -17,7 +17,9 @@
 //! script's handler with the pin's held and changed words — and the
 //! call-site gates the review round added: a dropped (child, in-transit or
 //! stale-sequence), a camera-only and a repeatedly-held update each post
-//! exactly what `LLClientView.HandleAgentUpdate`'s gate lets them (8833-8893).
+//! exactly what `LLClientView.HandleAgentUpdate`'s gate lets them (8833-8893),
+//! and the record's own lifetime — a stop keeps it, and a group's removal ends
+//! it with the item, as the pin's instance state ends (Q799's review FIX).
 //! The pin's bodies are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs`
 //! 6455-6741, `LLClientView.SendTakeControls` 2948-2964 and
 //! `LLClientView.HandleAgentUpdate` 8784-8893 at Pin10 7dbaf74dd6.
@@ -1371,6 +1373,14 @@ fn a_stopped_scripts_take_is_released_and_its_start_takes_it_again() {
         vec![(false, CONTROL_FWD, false), (false, CONTROL_FWD, true)],
         "the release sent the pin's two packets with the removed event word (6663-6664)"
     );
+    // The record the review's other half asks about, read off the frame's own
+    // map: an ordinary stop keeps it, `ReleaseControlsOnUnload` (761-773)
+    // removing no `MiscAttributes`, and the start below is what reads it back.
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the stop kept the record the script's own `llTakeControls` wrote (3439-3440)"
+    );
 
     // The stopped script's take no longer suppresses the avatar: the same raw
     // forward word now rides through to the presence.
@@ -1640,5 +1650,176 @@ fn the_restart_prune_drops_the_record_and_the_release_then_answers_nothing() {
             .ignored_controls,
         CONTROL_FWD,
         "the prune left the registration standing and the release did not touch it"
+    );
+}
+
+/// The stored part with the test's own agent as its owner, which is what
+/// `CanDeleteObject`'s owner rule admits without god mode
+/// (`PermissionsModule.CanDeleteObject` 1269-1270, the attachment refusal at
+/// 1266 the check never reaches; `ActionPermissions::allows`'s `own`). Nothing
+/// else differs from [`ctrl_frame`], so the two cases below turn on the one word
+/// the delete and the take gate read and not on a privilege.
+fn ctrl_frame_owned(mask: i32) -> TerrainFrame {
+    let mut part = ctrl_part(agent_uuid(), mask);
+    part.owner_id = agent_uuid();
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// One item's `Control` record read off the frame's own map: the three words
+/// `register_taken_controls` writes beside the registration — `controls`,
+/// `accept`, `pass_on` — or `None` for an item the region holds no record for.
+fn ctrl_record(frame: &TerrainFrame) -> Option<(u32, i32, i32)> {
+    frame
+        .control_record(item_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the record was read")
+}
+
+/// Q799's review FIX, at the door the review names second: the viewer's delete
+/// with trash off. The record's lifetime is its item's, as the pin's is — a word
+/// of the script instance's own runtime state (`LSLSystemAPI.cs` 3439 at Pin10
+/// `7dbaf74dd6`, over the dictionary the instance's constructor opens at
+/// `RuntimeState.cs` 401), ended by `DeleteSceneObject(group, silent,
+/// removeScripts: true)` (`Scene.cs` 2934-2940) through `RemoveScriptInstances`
+/// → `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
+/// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and its
+/// state with the group. Ferroan keeps the record per item on the scene instead,
+/// so the removal ends it here; before the fix the record of the deleted item
+/// stood until the restart's `PruneSavedScripts` swept it, one entry per
+/// departed item for as long as the region ran.
+///
+/// The witness is the record itself plus what it gates. The stale registration
+/// on the avatar is asserted rather than assumed: `crate::controls` states that
+/// deferral and the pin's `OnRemoveScript` unregisters no presence either, so a
+/// change that retired the registration with the group would leave the case
+/// green for a reason it does not name. And the record is read directly, not
+/// inferred from a later request: the retake refuses on the grant, which the
+/// delete never ends, so a retake takes nothing back with or without the record
+/// — the reason `a_control_request_for_an_item_with_no_record_does_nothing`
+/// gives for the same gap.
+#[test]
+fn a_deleted_group_retires_the_record_of_its_scripts() {
+    let frame = ctrl_frame_owned(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // The owner's own delete through the door the region's `DeRezObject` arm
+    // reaches, trash off so the group is removed at once and not queued for the
+    // copy worker (`Scene.m_useTrashOnDelete`, `Scene.cs` 1069).
+    frame
+        .set_use_trash_on_delete(false)
+        .expect("the setting takes");
+    wait_frames(&frame, 3);
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .derez_delete(agent, Uuid::nil(), vec![local])
+        .expect("the frame is running");
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.view(local).is_none(),
+        "the delete left the group in the scene, so nothing below witnesses a removal"
+    );
+    assert!(
+        frame.objects.is_removed(local),
+        "the group carries no IsDeleted mark"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record retired with the item the group carried (`Scene.cs` 2938-2939)"
+    );
+
+    // The two readers of the record then answer the pin's nothing for an item
+    // with no record (762-763, 912-913): no packet and no registration.
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    ctrl_control_request(&frame, Some(item_uuid()), false);
+    assert_eq!(
+        ctrl_packets(&feed),
+        Vec::<(bool, u32, bool)>::new(),
+        "a release and a retake of a removed item's record sent a packet"
+    );
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.registrations,
+        vec![(item_uuid(), CONTROL_FWD, CONTROL_FWD)],
+        "the stale registration stands, the deferral `crate::controls` states and the pin's `OnRemoveScript` shares"
+    );
+    assert_eq!(
+        state.ignored_controls, CONTROL_FWD,
+        "the release with no record left the registration and the union alone"
+    );
+}
+
+/// The same end at the door the review names first: taking the object into
+/// inventory. `DeRezObject` with Take and no copy admits through
+/// `CanTakeObject` and removes the group in the copy job's own loop
+/// (`enqueue_derez_copies`), the pin's `DeleteToInventory` →
+/// `DeleteGroupFromScene` order (`AsyncSceneObjectGroupDeleter.cs` 84-88), and
+/// the record goes with it. The trashed delete reaches this same loop by the
+/// trash branch of the same call, so one case covers both routes through it.
+///
+/// What makes the case a witness of the retirement and not of the removal is
+/// the record read after it: the group leaving is what both this case and
+/// `a_deleted_group_retires_the_record_of_its_scripts` already assert, and only
+/// the record's absence separates the fix from its absence.
+#[test]
+fn a_taken_group_retires_the_record_of_its_scripts() {
+    let frame = ctrl_frame_owned(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .derez_take(agent, false, Uuid::nil(), vec![local])
+        .expect("the frame is running");
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.view(local).is_none(),
+        "the take left the group in the scene, so nothing below witnesses a removal"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record retired with the item the taken group carried"
+    );
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    assert_eq!(
+        ctrl_packets(&feed),
+        Vec::<(bool, u32, bool)>::new(),
+        "a release of a taken item's record sent a packet"
     );
 }
