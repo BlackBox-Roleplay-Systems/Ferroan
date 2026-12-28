@@ -2544,9 +2544,8 @@ fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
     let band = section.part_band();
 
     let _limits = crate::parcels::limits_lock();
-    let script_hits = || {
-        crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse")
-    };
+    let script_hits =
+        || crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse");
     let text_hits = || crate::parcels::limit_hits(ferroan_diag::PARCEL_TEXT, "refuse");
 
     // ── The recording's 262 bytes, which the bound now lets through in full ──────
@@ -2563,7 +2562,10 @@ fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
         .expect("the backup inbox is the region task's to take once");
     let mark = sink.lock().expect("the sink is not poisoned").len();
     let before = (script_hits(), text_hits());
-    let answer = sip_answer(&frame, sip_build_call(section, "osSetParcelMediaURL", &long));
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMediaURL", &long),
+    );
     assert!(
         matches!(answer, SceneAnswer::Value(SceneValue::Void)),
         "the recording's 262-byte url answered {answer:?}"
@@ -2577,7 +2579,8 @@ fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
     );
     let walked = sip_render_sent(&frame, sends[0].0, &sends[0].1);
     assert_eq!(
-        walked.media, long,
+        walked.media,
+        long,
         "the walk carried {} bytes and the recording's line carries 262",
         walked.media.len()
     );
@@ -2591,7 +2594,10 @@ fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
         .try_recv()
         .expect("the 262-byte write queued no land store");
     assert_eq!(
-        job.land.expect("the queued job carries no land store").parcel.media_url,
+        job.land
+            .expect("the queued job carries no land store")
+            .parcel
+            .media_url,
         String::from_utf8_lossy(&long),
         "the queued land row does not hold the url the band holds"
     );
@@ -2634,9 +2640,9 @@ fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
         1,
         "the element refused a url at its own budget and the refusal reports `parcel.text` once"
     );
-    let job = backup.try_recv().expect(
-        "a url at the budget is inside the bound, and its write must queue the land store",
-    );
+    let job = backup
+        .try_recv()
+        .expect("a url at the budget is inside the bound, and its write must queue the land store");
     let land = job.land.expect("the queued job carries no land store");
     assert_eq!(land.parcel.id, band.id, "the queued row is another band's");
     assert_eq!(
@@ -2936,7 +2942,10 @@ fn the_setters_queue_the_land_store_with_no_viewer_present() {
     // A blank clear: the music field empties, the row still queues, and the
     // media url the set above left is still on it — the pin's blank arm stores
     // the whole land object too (2050 then 2039).
-    let answer = sip_answer(&frame, sip_build_call(section, "osSetParcelMusicURL", b"   "));
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMusicURL", b"   "),
+    );
     assert!(
         matches!(answer, SceneAnswer::Value(SceneValue::Void)),
         "the clear answered {answer:?}"
