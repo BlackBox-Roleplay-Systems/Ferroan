@@ -11367,6 +11367,17 @@ constexpr size_t kUrlEvents = 64;
 // the three arguments the pin's PostScriptEvent carries (UrlModule.cs
 // 227-230: urlcode, URL_REQUEST_GRANTED/DENIED, the URL with the legacy
 // ending slash or the denial reason).
+//
+// Since Q844a this queue holds those two alone. An inbound request — the
+// post `UrlModule.HttpRequestHandler` makes when a client reaches a granted
+// URL (807) — rides the session's posted queue as its own head kind, because
+// the pin appends it to the script's one event queue and delivers it in
+// arrival order beside every other event
+// (`RuntimeState.cs` 482, `PhloxExecutionScheduler.cs` 1527 at Pin10), and
+// a queue the engine keeps beside that one cannot keep an order with it. The
+// two a URL call answers are posted from inside the script's own handler, so
+// nothing the script queued can be behind one and this queue's order is the
+// pin's.
 struct PendingUrlEvent {
     std::string code;
     std::string status;
@@ -11626,6 +11637,13 @@ int ran_code(int event) {
     // 1315-1323 at Pin10), through the same posted-event path as every other
     // kind.
     case Luau::LSLEvent::Attach: return FERROAN_RAN_ATTACH;
+    // Q844a: an `http_request` the engine delivers reports its own code
+    // where it used to report 0 — the grant and the denial a URL call
+    // answers and the inbound post a request arriving at one becomes alike,
+    // both being that event, and the pin arms its floor at either handler
+    // start and names either in its trace (PhloxExecutionScheduler.cs 3142,
+    // SupportedEventList.cs 35 at Pin10).
+    case Luau::LSLEvent::HttpRequest: return FERROAN_RAN_HTTP_REQUEST;
     // Q466: the four target events the frame's target check posts, each
     // through the same posted-event path (PhloxEngine.cs 1560-1586 at Pin10).
     case Luau::LSLEvent::AtTarget: return FERROAN_RAN_AT_TARGET;
@@ -12996,6 +13014,23 @@ struct HeadEvent {
     int32_t hr_status = 0;
     const uint8_t *hr_body = nullptr;
     size_t hr_body_len = 0;
+    // The inbound `http_request` event's three texts (Q844a): the request's
+    // own id, its method and its body, as `UrlModule.HttpRequestHandler`
+    // posts them when a client reaches a granted URL
+    // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). These are three texts and
+    // not the http_response head's id, status and body because the middle
+    // argument is the method's text and not an integer; the id crosses as
+    // the engine's uuid value in both, the handler's declared parameter
+    // being `key request_id` (builtins.txt 1646 at SLua a02d459a). The
+    // entry refuses a head of this kind with any of the three null or a
+    // length past FERROAN_URL_POST_KEY_BYTES /
+    // FERROAN_URL_POST_BODY_BYTES, so the pusher reads all three whole.
+    const uint8_t *hreq_id = nullptr;
+    size_t hreq_id_len = 0;
+    const uint8_t *hreq_method = nullptr;
+    size_t hreq_method_len = 0;
+    const uint8_t *hreq_body = nullptr;
+    size_t hreq_body_len = 0;
     // The `object_rez` event's one argument (Q450c): the rezzed object's root
     // key. The pin's `PostObjectRez` posts it as the text of the root's uuid
     // (`LSLSystemAPI.cs` 6420 at Pin10, `new object[] { rootKey }`), the engine
@@ -13177,6 +13212,29 @@ void push_http_response_args(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, head->hr_status);
     lua_createtable(handler, 0, 0);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->hr_body), head->hr_body_len);
+}
+
+// The inbound `http_request` event's three arguments (Q844a): the request's
+// id, its method and its body, pushed from the head the drive was handed.
+// The order, the count and the types are the pin's — `UrlModule.cs` 807 at
+// Pin10 `7dbaf74dd6` posts `new Object[] { requestID.ToString(),
+// request.HttpMethod, requestBody }` and the engine's table declares the
+// handler `http_request(key request_id, string method, string body)`
+// (`builtins.txt` 1646 at SLua a02d459a) — and the id crosses through the
+// same string-to-key cast the http_response head's request id and the two
+// URL calls' returns ride, the handler's declared parameter being a key.
+// The push is `push_url_event`'s over a head instead of a
+// `PendingUrlEvent`: the same three arguments, read from where this event
+// arrived. The bounds are the caps ferroan_executor_region_continue refuses
+// a longer event at.
+void push_http_request_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->hreq_id),
+                          head->hreq_id_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hreq_method),
+                    head->hreq_method_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hreq_body),
+                    head->hreq_body_len);
 }
 
 // The `email` event's packed mail (Q273a): four [u32 little-endian
@@ -13722,6 +13780,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         // not from the lane's answer queue: the dispatch below tells the two
         // apart by this flag alone, reset every slice.
         bool head_dataserver = false;
+        // This slice's `http_request` event comes from the posted head
+        // (Q844a) — the inbound post a request arriving at a granted URL
+        // became — and not from the engine's URL events, which hold the
+        // grant and the denial a URL call answers: the dispatch below tells
+        // the two apart by this flag alone, reset every slice, and reads the
+        // head's three texts or the queue's entry accordingly.
+        bool head_http_request = false;
         if (!script->isHandlerActive()) {
             // The engine only pends state_exit when the departing state
             // handles it. The commit runs the change into the new state's
@@ -13912,6 +13977,23 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::HttpResponse;
                     kind_event = Luau::LSLEvent::HttpResponse;
                     break;
+                case FERROAN_HEAD_HTTP_REQUEST:
+                    // The inbound request (Q844a): the post the URL module
+                    // makes when a client reaches a granted URL
+                    // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), which the
+                    // pin appends to the script's one event queue and
+                    // delivers in arrival order with every other event
+                    // (`RuntimeState.cs` 482,
+                    // `PhloxExecutionScheduler.cs` 1527). The three texts
+                    // ride the head, as the dispatch below reads them, and
+                    // the kind rides `kind_event` for the reason the
+                    // http_response case above records. A state with no
+                    // `http_request` handler takes the drop below, which is
+                    // the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::HttpRequest;
+                    kind_event = Luau::LSLEvent::HttpRequest;
+                    break;
                 case FERROAN_HEAD_OBJECT_REZ:
                     // The rezzed object's key (Q450c): the mask bit is the
                     // engine's own — `LSLEventBit::ObjectRez`, the bit of
@@ -13994,6 +14076,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // answer's: the dispatch below reads the head's payload for
                 // it and the lane queue's for the other.
                 head_dataserver = head.kind == FERROAN_HEAD_DATASERVER;
+                head_http_request = head.kind == FERROAN_HEAD_HTTP_REQUEST;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
                 // A dataserver event the lane call's body posted (P4.21): the
@@ -14002,10 +14085,18 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // script runs, after the queued events, in order.
                 event = Luau::LSLEvent::Dataserver;
             } else if (!session.record.url_events.empty()) {
-                // The URL posts wait behind the start's own events, in post
-                // order, as the pin's queue holds them: the start posted
-                // state_entry and changed first, and a URL call posts while
-                // the handler runs.
+                // The grant and the denial a URL call answered (Q844a: the
+                // inbound request no longer rides here, it rides the posted
+                // queue as its own head kind). These two wait behind the
+                // start's own events, in post order, as the pin's queue
+                // holds them: the start posted state_entry and changed
+                // first, and a URL call posts while the handler runs. A
+                // handler that posted an ordinary event and then requested a
+                // URL therefore delivers the ordinary one first, whichever
+                // of the two the script made first — the pin's one queue
+                // would keep the arrival order, and the divergence is the
+                // one `note_queue_depth`'s comment records for the lane's
+                // events too (`docs/found/Q372.md`).
                 event = Luau::LSLEvent::HttpRequest;
             } else {
                 out.finished = true;
@@ -14106,18 +14197,29 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 script->callEventHandler(event, push_start_change, &session.record.start_parameter);
         } else if (event == Luau::LSLEvent::HttpRequest) {
             // The delivered event's bit is raised as the pin's dispatch
-            // raises it, and the push carries the post's three arguments
-            // (UrlModule.cs 227-230). The handler start consumes them, so
-            // the queue pops whatever the run returns: a resume continues
-            // on the arguments already on the handler's stack. The push
-            // reads the payload and does not write it; the engine's
-            // context parameter is the non-const pointer its contract
-            // states.
-            PendingUrlEvent *payload = &session.record.url_events.front();
+            // raises it, and the push carries the post's three arguments.
+            // The handler start consumes them, so the queue pops whatever
+            // the run returns: a resume continues on the arguments already
+            // on the handler's stack. The push reads the payload and does
+            // not write it; the engine's context parameter is the
+            // non-const pointer its contract states.
+            //
+            // Two producers reach this arm (Q844a). An inbound request rides
+            // the posted head — `head_http_request` — and the drive's own
+            // head bookkeeping moves the session's queue, so nothing is
+            // erased here. A grant or a denial the module answered rides the
+            // engine's URL events and is erased after its handler ran, as it
+            // was. Both carry the same three arguments and take the same
+            // push; the two payloads differ only in where they live.
             script->setCurrentEvents(
                 script->getCurrentEvents() | Luau::LSLEventBit::HttpRequest);
-            result = script->callEventHandler(event, push_url_event, payload);
-            session.record.url_events.erase(session.record.url_events.begin());
+            if (head_http_request) {
+                result = script->callEventHandler(event, push_http_request_args, &head);
+            } else {
+                PendingUrlEvent *payload = &session.record.url_events.front();
+                result = script->callEventHandler(event, push_url_event, payload);
+                session.record.url_events.erase(session.record.url_events.begin());
+            }
             script->setCurrentEvents(
                 script->getCurrentEvents() & ~Luau::LSLEventBit::HttpRequest);
         } else if (event == Luau::LSLEvent::Listen) {
@@ -16683,6 +16785,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 int32_t head_hr_status,
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
+                                                const uint8_t *head_hreq_id,
+                                                size_t head_hreq_id_len,
+                                                const uint8_t *head_hreq_method,
+                                                size_t head_hreq_method_len,
+                                                const uint8_t *head_hreq_body,
+                                                size_t head_hreq_body_len,
                                                 const uint8_t *head_oz_key,
                                                 const uint8_t *head_attach_key,
                                                 int32_t head_rtp_mask,
@@ -16794,6 +16902,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_status = head_hr_status;
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
+    head.hreq_id = head_hreq_id;
+    head.hreq_id_len = head_hreq_id_len;
+    head.hreq_method = head_hreq_method;
+    head.hreq_method_len = head_hreq_method_len;
+    head.hreq_body = head_hreq_body;
+    head.hreq_body_len = head_hreq_body_len;
     head.oz_key = head_oz_key;
     head.attach_key = head_attach_key;
     head.rtp_mask = head_rtp_mask;
@@ -16814,7 +16928,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
-        head_kind != FERROAN_HEAD_OBJECT_REZ &&
+        head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
         head_kind != FERROAN_HEAD_TARGET_EVENT) {
         write_cstr(err, err_cap, "unknown posted event kind");
@@ -16907,6 +17021,25 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
         write_cstr(err, err_cap, "posted http_response event is not valid");
+        return 1;
+    }
+    // The inbound request's three texts (Q844a): the id and the method are
+    // never empty at the pin — `requestID.ToString()` is the poll service's
+    // own UUID and `request.HttpMethod` the word the request line carried
+    // (`PollServiceHttpRequest.cs` 54, `UrlModule.cs` 807 at Pin10
+    // `7dbaf74dd6`) — and the body may be, a GET carrying none, so only the
+    // two texts carry a zero-length refusal. The bounds are the caps the
+    // script thread's own post checked before it queued (`post_http_request`
+    // in thread.rs, reported under script.http-request-post-bytes), restated
+    // here as every other kind's are: the C boundary does not trust the Rust
+    // side's arithmetic.
+    if (head_kind == FERROAN_HEAD_HTTP_REQUEST &&
+        (head_hreq_id == nullptr || head_hreq_method == nullptr || head_hreq_body == nullptr ||
+         head_hreq_id_len == 0 || head_hreq_method_len == 0 ||
+         head_hreq_id_len > FERROAN_URL_POST_KEY_BYTES ||
+         head_hreq_method_len > FERROAN_URL_POST_KEY_BYTES ||
+         head_hreq_body_len > FERROAN_URL_POST_BODY_BYTES)) {
+        write_cstr(err, err_cap, "posted http_request event is not valid");
         return 1;
     }
     // An object_rez head's key is the fixed 16 bytes the pusher reads whole
