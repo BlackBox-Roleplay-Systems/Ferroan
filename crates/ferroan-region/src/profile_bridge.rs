@@ -819,4 +819,53 @@ mod tests {
             "the rows the service answered did not reach the (42)"
         );
     }
+
+    /// The one exit past the argument gate that answers **nothing**, for both list
+    /// methods and through the real route: a row the reader refuses loses the whole
+    /// request and not the rows read before it, because the pin's `AsUUID` throws
+    /// inside the `foreach` (580 and 941), `HandleGenericMessage`'s `catch`
+    /// (9008-9012) logs it, and both senders are after the loop. Both of
+    /// [`list_rows`]'s two exits are probed — a row that is not a map, which is
+    /// `(OSDMap)map` throwing (579-580 and 940-941), and a row whose id member is
+    /// an integer, which [`row_uuid`] refuses — and each array is seeded with a
+    /// readable row first, so an implementation that answers the empty list or the
+    /// rows before the bad one is red rather than merely different. The control for
+    /// both is `the_same_route_answering_rows_fills_the_reply` above;
+    /// `a_row_uuid_is_read_in_the_form_the_service_wrote_it` is the unit half of
+    /// the same refusal and does not reach a packet.
+    #[tokio::test]
+    async fn a_row_the_reader_refuses_loses_every_row_before_it() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let args = [target.to_string(), target.to_string()];
+        let methods: [(&str, &str); 2] = [
+            ("avatarclassifiedsrequest", "classifieduuid"),
+            ("avatarpicksrequest", "pickuuid"),
+        ];
+        for (method, key) in methods {
+            let readable = format!(
+                r#"{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}}"#
+            );
+            let bodies = [
+                format!(r#"{{"result":[{readable},"not a map"]}}"#),
+                format!(r#"{{"result":[{readable},{{"{key}":7,"name":"a row"}}]}}"#),
+            ];
+            for body in bodies {
+                let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
+                let answer = generic_message(
+                    registered(addr),
+                    Uuid::from_u128(9),
+                    method,
+                    &args,
+                )
+                .reply()
+                .await
+                .expect("the answer");
+                assert!(
+                    matches!(answer, SceneReply::Missing),
+                    "{method} answered {answer:?} for {body}, but a row the reader \
+                     refuses must lose the whole request and send no packet"
+                );
+            }
+        }
+    }
 }
