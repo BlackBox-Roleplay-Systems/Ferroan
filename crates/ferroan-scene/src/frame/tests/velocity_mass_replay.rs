@@ -887,6 +887,35 @@ fn the_rest_section_matches_the_phlox_recording() {
 fn the_body_section_matches_the_phlox_recording() {
     let recording = velocity_mass_recording();
     let section = recording.section("body");
+    // Every run the recording carries is replayed below, and the three names
+    // this test uses are the whole of the section. The other three sections of
+    // this file go through `replay_runs`, which iterates `section.runs` and so
+    // compares a run nobody named; this one addresses its runs by name, because
+    // the read run needs no worker and the two write runs need one apiece, and
+    // a fourth recorded run would then pass unseen. The check is the partition
+    // and not a bare count: equal lengths with every named run carried make the
+    // two sets equal, and a failure says which run arrived and which the test
+    // did not ask for.
+    let named = ["read", "set", "set-local"];
+    let carried: Vec<&str> = section.runs.iter().map(|run| run.name.as_str()).collect();
+    assert_eq!(
+        carried.len(),
+        named.len(),
+        "the {} section carries {} runs ({}) and this test names {}",
+        section.name,
+        carried.len(),
+        carried.join(", "),
+        named.len()
+    );
+    for name in named {
+        assert!(
+            carried.contains(&name),
+            "the {} section carries {} and holds no {} run this test replays",
+            section.name,
+            carried.join(", "),
+            name
+        );
+    }
     let read = section.run("read");
     // The stand-in's two vectors, tied to the recording's own lines before they
     // are seeded: the `vel` line is the part's velocity and the `omega` line its
