@@ -632,6 +632,7 @@ fn the_chat_pause_is_written_only_under_the_chat_throttle() {
         format_string_throttle: true,
         chat_throttle: false,
         http_in_flight_throttle: true,
+        link_message_throttle: true,
     };
 
     let long_on = run_under(LONG_SHOUT, on, "the long shout with the switch on");
