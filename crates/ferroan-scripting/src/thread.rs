@@ -16855,6 +16855,132 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// Q841's fourth self-review pass: a load the queue refuses for an item the
+    /// thread already holds does not retire the session that stands.
+    ///
+    /// The regression this witnesses is the third pass's own fix, and the rule it
+    /// replaced is the whole difference. [`SharedRuntime::un_admit_posted`]
+    /// reclaimed wherever no posting for the item had been admitted, which also
+    /// covers the poster that stood behind an already-standing mark for a **live**
+    /// session: [`SharedRuntime::admit_posted`] puts no mark of its own where one
+    /// stands, so that poster's latch stays false, it is the last to leave, and
+    /// the rule read a running session's record as a placeholder to take back —
+    /// retiring the mark, the sleep depth, the damage handoff and any owed
+    /// retirement entry for an object whose script is still held and still
+    /// running. None of the three probes above reaches the shape: FIX 1's posts
+    /// one refused load per fresh item, FIX 2's replacement is admitted once the
+    /// unload has taken its item off `started`, and the probe above posts both of
+    /// its loads for an item no session holds.
+    ///
+    /// The shape is the one a re-rez racing the previous start produces, and the
+    /// refusal is the arm's own: `started.contains_key` answers
+    /// [`ScheduleError::Engine`] ahead of the held limit, so no filler sessions
+    /// and no park are needed. The synchronous start that holds the subject
+    /// publishes no count of its own — only the async posters do — so the posting
+    /// below is the one entry the item has and its refusal is the last count-out.
+    /// The three records a live session publishes are set before it and read
+    /// after, behind a read command posted on the same channel: the completion
+    /// answers while the refusal's arm is still running and the posting's count
+    /// leaves when its guard drops at the end of it, so the read is the fence and
+    /// not the completion.
+    ///
+    /// The pin's rule is the one the probe above cites, and it reaches a second
+    /// load for one object rather than a second object: the engine's unload route
+    /// drops a request for an item it never registered (`PhloxEngine`
+    /// `PostScriptEvent` at Pin10 `7dbaf74dd6`), so a refused load leaves the
+    /// object's records exactly as it found them and the `m_LetGo` count (874) is
+    /// never touched by one.
+    #[test]
+    fn a_refused_load_for_a_held_item_leaves_the_held_session_alone() {
+        let id = 0x841_0415u128;
+        let item_id = item(id);
+        let session_id = SessionId::Item(item_id);
+        let mut thread = ScriptThread::start().unwrap();
+        let runtime = thread.shared_runtime();
+        let source = b"default { state_entry() { } }";
+
+        // The subject's own life, held. The synchronous start publishes no
+        // posting, so the item has no count of its own yet.
+        thread
+            .region_start(
+                item_id,
+                asset(id),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .expect("the subject's session is admitted");
+
+        // The records a running session publishes, set before the refusal so the
+        // reads below have something to lose and their loss is not vacuous.
+        runtime.note_queue_depth(session_id, 3);
+        runtime.publish_damage(
+            session_id,
+            Some(crate::runtime::DamageHandoff {
+                kind: crate::events::DamageEventKind::OnDamage,
+                hook: None,
+            }),
+        );
+        assert!(
+            runtime.runtime_s(session_id).is_some()
+                && runtime.queue_depth(session_id) == Some(3)
+                && runtime.damage(session_id).is_some(),
+            "the session publishes none of the three records before the refusal"
+        );
+
+        // The second load for the held item, refused by the arm's own
+        // already-held guard.
+        let (done_tx, done_rx) = mpsc::channel();
+        thread
+            .region_start_async(
+                item_id,
+                asset(id),
+                source,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                none(),
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done_tx.send(result);
+                }),
+            )
+            .expect("the second load is posted while the queue has room");
+        match done_rx.recv_timeout(NOTE_WAIT) {
+            Ok(Err(ScheduleError::Engine(message))) => assert_eq!(
+                message, "the item is already held on the script thread",
+                "the load for the held item was refused for another reason"
+            ),
+            Ok(other) => panic!("the load for the held item was not refused: {other:?}"),
+            Err(error) => panic!("the load's completion never ran: {error}"),
+        }
+        thread
+            .session_state(item_id)
+            .expect("the thread answers behind the refusal");
+
+        // The session stands, and so does every record it published. The four
+        // are read out together for the reason the probe above gives: a panic in
+        // the first ends the test and leaves the rest claimed and not seen.
+        let held = thread.session_state(item_id).unwrap().is_some();
+        let mark = runtime.runtime_s(session_id).is_some();
+        let depth = runtime.queue_depth(session_id);
+        let damage = runtime.damage(session_id).is_some();
+        assert!(
+            held && mark && depth == Some(3) && damage,
+            "the refused load retired the session the thread still holds: the \
+             session is {held}, the run-time mark {mark}, the sleep depth \
+             {depth:?} and the damage handoff {damage}"
+        );
+        thread.stop().unwrap();
+    }
+
     /// Q841's review FIX 3 at the document door. The rule is the region start's
     /// and the flag is the same one: a marked item leaves the run queue before
     /// it executes (`PhloxExecutionScheduler.DoTimeslices`,

@@ -370,13 +370,13 @@ pub struct SharedRuntime {
     ///
     /// The count is a count and not a set because two posters can stand behind
     /// one item — a re-rez racing the previous start's refusal — and the first
-    /// to drop must not read the second's absence as its own. The flag beside
-    /// the count is what the reclaim then reads, and reading *which* poster
-    /// recorded the mark instead is what left the growth Q841's third
-    /// self-review pass names: two refused loads for one item, the last
-    /// count-out recording nothing, returned without reclaiming and left
-    /// [`Self::marks`] one entry richer per such event with no session and no
-    /// posting behind it.
+    /// to drop must not read the second's absence as its own. The two flags
+    /// beside it are what the reclaim then reads, and each of the two readings
+    /// that leaves one out is a pass this row recorded: reading *which* poster
+    /// recorded the mark left [`Self::marks`] one entry richer per such event
+    /// with no session and no posting behind it (the third pass), and reading
+    /// the admitted latch alone retired a live session's records for the poster
+    /// that stood behind it and recorded nothing (the fourth).
     ///
     /// It carries no bound of its own and adds no limit id: an entry stands
     /// only between a poster's admission and that load's completion, and a
@@ -388,17 +388,28 @@ pub struct SharedRuntime {
     posted: Mutex<HashMap<Uuid, PostedLoads>>,
 }
 
-/// One item's outstanding posted loads, and whether any of them was admitted
-/// (Q841's review FIX 1 and FIX 2, with the flag the third self-review pass
-/// added). The two fields answer the two questions [`SharedRuntime::posted`]'s
-/// readers ask, and neither is derivable from the other: the count says how
-/// many postings are still to be settled, the flag says whether one of them
-/// became a session.
+/// One item's outstanding posted loads, and the two things about the mark under
+/// [`SharedRuntime::marks`] that the reclaim has to know (Q841's review FIX 1 and
+/// FIX 2, with the flag the third self-review pass added and the bit the fourth
+/// added). The three fields answer three questions, and none is derivable from
+/// the others: the count says how many postings are still to be settled, the
+/// placeholder says whether the standing mark is one these postings put there,
+/// and the latch says whether one of them became a session.
 struct PostedLoads {
     /// Loads posted and not yet counted out. Two posters can stand behind one
     /// item, so the first to leave must not read the second's absence as its
     /// own, and the entry is removed only where this reaches zero.
     outstanding: usize,
+    /// The poster that created this entry found no mark standing for the item, so
+    /// the mark under [`SharedRuntime::marks`] is a placeholder these postings
+    /// put and not a session's own record. Set once at creation and never
+    /// revised, because only the creating poster can answer the question: a
+    /// second poster finds the entry already there and finds the mark standing
+    /// for a reason it cannot tell apart from the first's, which is why the
+    /// answer is kept on the entry rather than read off the poster that leaves
+    /// last. An admitted load makes the statement false in effect, and
+    /// [`Self::admitted`] is what says so.
+    placeholder: bool,
     /// A posting for this item was admitted, so a session stands and the mark
     /// under [`SharedRuntime::marks`] is that session's own record and not a
     /// placeholder for one. Latched rather than read off the last count-out,
@@ -491,10 +502,13 @@ impl SharedRuntime {
     /// of replacing it.
     ///
     /// What a poster owes is therefore the item's posting count and not "the
-    /// record it put", which is why this answers nothing. The reclaim on the
-    /// last count-out reads [`PostedLoads::admitted`] and not which poster put
-    /// the mark in — the rule Q841's third self-review pass settled, the entry
-    /// below naming what reading the poster instead left standing.
+    /// record it put", which is why this answers nothing to its caller. The
+    /// answer it does give about the mark is kept on the entry instead, as
+    /// [`PostedLoads::placeholder`]: the reclaim on the last count-out reads it
+    /// beside [`PostedLoads::admitted`], and only a poster that finds this cell
+    /// vacant can tell a session's record from a sibling poster's. The third
+    /// self-review pass settled the latch and the fourth this half, the entry
+    /// below naming what each one alone left standing.
     ///
     /// The posting is counted either way, and counted here rather than by the
     /// caller: a poster whose item the thread already holds still has a load
@@ -508,6 +522,7 @@ impl SharedRuntime {
     pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) {
         let id = SessionId::Item(item);
         let mut marks = self.lock_marks();
+        let mut placeholder = false;
         if let std::collections::hash_map::Entry::Vacant(slot) = marks.entry(id) {
             slot.insert(RuntimeMark {
                 // The same fresh record [`Self::mark`] publishes, the two Q509b
@@ -522,44 +537,60 @@ impl SharedRuntime {
                 profiling: false,
                 peak_memory: 0,
             });
+            // This poster put the mark in, so whatever stands under the id when
+            // it leaves is its own doing and not a session's record.
+            placeholder = true;
         }
         drop(marks);
         let mut posted = self.lock_posted();
-        posted
-            .entry(item)
-            .or_insert_with(|| PostedLoads {
-                outstanding: 0,
-                admitted: false,
-            })
-            .outstanding += 1;
+        // The answer belongs to the entry and not to this call. A poster that
+        // finds the entry already there stands behind the poster that made it and
+        // cannot tell whose mark is standing — a sibling's placeholder and a live
+        // session's record look the same from here — so the entry keeps the
+        // creating poster's answer and every poster counts into it.
+        let loads = posted.entry(item).or_insert_with(|| PostedLoads {
+            outstanding: 0,
+            placeholder,
+            admitted: false,
+        });
+        loads.outstanding += 1;
         drop(posted);
     }
 
     /// Take one posting's count out of [`Self::posted`] (Q841's review FIX 1
-    /// and FIX 2, and the third self-review pass's reclaim rule), where its
-    /// load's completion runs or its queued command is dropped.
+    /// and FIX 2, and the rule the third and fourth self-review passes settled),
+    /// where its load's completion runs or its queued command is dropped.
     ///
     /// `admitted` is whether this posting's load ran: [`PostedAdmission::admitted`]
     /// answers true for a load the thread took up, and the guard's drop answers
     /// false for one the queue refused or the command was dropped with. It is
     /// latched into [`PostedLoads::admitted`], and the last count-out runs
-    /// [`Self::forget`] only where the latch is still false. A load that was
-    /// admitted published a session, so the mark under [`Self::marks`] is that
-    /// session's own record and no count-out takes it back however many
-    /// posters stand behind the item or whatever order they leave in.
+    /// [`Self::forget`] only where the latch is still false **and**
+    /// [`PostedLoads::placeholder`] still says the mark is these postings' own.
     ///
-    /// The latch is what the third self-review pass settled, and reading
-    /// *which* poster put the mark in instead is what left the growth it names.
-    /// Two refused loads for one item: the first records the mark and the
-    /// second records nothing, so under the old rule the last count-out — the
-    /// second one's, which recorded nothing — returned without reclaiming, and
-    /// the first poster had already left with `last` false. The mark then stood
-    /// with no session and no posting behind it; a sweep could take the
-    /// retirement entry but not the mark, because [`Self::let_go_unloaded`]
-    /// clears the entry and [`Self::forget`] is the only call that removes the
-    /// mark and nothing was left that would make it for this item.
-    /// [`Self::marks`] grew by one entry per such event, which is the growth
-    /// FIX 1 bounded for [`Self::retired`] and not bounded here.
+    /// Both halves are needed, and each pass that added one is named here
+    /// because reading the other alone is what it found. The latch is the third
+    /// pass's, and reading *which* poster put the mark in instead left the growth
+    /// it names: two refused loads for one item, the first recording the mark and
+    /// the second recording nothing, so the last count-out was the second one's
+    /// and returned without reclaiming while the first poster had already left
+    /// with `last` false. The mark then stood with no session and no posting
+    /// behind it; a sweep could take the retirement entry but not the mark,
+    /// because [`Self::let_go_unloaded`] clears the entry and
+    /// [`Self::forget`] is the only call that removes the mark and nothing was
+    /// left that would make it for this item, so [`Self::marks`] grew by one
+    /// entry per such event — the growth FIX 1 bounded for [`Self::retired`] and
+    /// not bounded here.
+    ///
+    /// The placeholder is the fourth pass's, and the latch alone is what it
+    /// retires. A poster that finds the mark standing for a **live** session
+    /// records nothing and latches nothing, so under the latch alone it is the
+    /// last count-out of an entry whose latch is false and `forget` runs on a
+    /// session the thread still holds — taking back its run-time mark, its sleep
+    /// depth, its detect records, its damage handoff and any retirement entry its
+    /// departure owed. The synchronous start that holds the item publishes no
+    /// posting of its own, so the shape needs no race between two posters: one
+    /// refused or failed load for an item the thread already holds is enough.
     ///
     /// Where another posting for the same item still stands, nothing is taken
     /// back either way: that posting may be the one the mark now belongs to,
@@ -569,7 +600,7 @@ impl SharedRuntime {
         let reclaim = {
             let mut posted = self.lock_posted();
             let mut last = false;
-            let mut session = false;
+            let mut reclaimable = false;
             // A count that is already gone is not this posting's to take back,
             // and forgetting on its account would retire an id another posting
             // still stands behind, so the `None` case runs nothing here and
@@ -580,13 +611,20 @@ impl SharedRuntime {
                     loads.outstanding -= 1;
                 } else {
                     last = true;
-                    session = loads.admitted;
+                    // Both halves are needed and neither implies the other: the
+                    // placeholder says the mark standing is these postings' own
+                    // doing, and the latch says none of them became a session.
+                    // Reading either alone retires a record that stands — the
+                    // placeholder alone takes back an admitted load's session,
+                    // and the latch alone takes back a live session's record
+                    // from the poster that stood behind it and recorded nothing.
+                    reclaimable = loads.placeholder && !loads.admitted;
                 }
             }
             if last {
                 posted.remove(&item);
             }
-            last && !session
+            reclaimable
         };
         if !reclaim {
             return;
