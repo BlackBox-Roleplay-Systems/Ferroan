@@ -1,0 +1,578 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+point chest 1
+point lhand 5
+point last-valid 55
+point bad 56
+drop-at <31.25, 12.5, 24.75> <1, 0, 0, 0>
+atype lsltext 10
+itype lsl 10
+perm attach 32
+wearer 00000000-0000-0000-0000-000051200002 at 12.5 46 23
+other 00000000-0000-0000-0000-000051200003 at 18.5 46 23
+missing 00000000-0000-0000-0000-000051200004
+section shipped-force-attach-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script b2ce95a466426166a1e5d9169bd6426cd39a95b1c4b339827a1c887724d48e28
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303020656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f726365417474616368546f417661746172207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceAttachToAvatar permission denied
+on-run-queue false
+queue 0
+section shipped-force-attach-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script b2ce95a466426166a1e5d9169bd6426cd39a95b1c4b339827a1c887724d48e28
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303120656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f726365417474616368546f417661746172207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceAttachToAvatar permission denied
+on-run-queue false
+queue 0
+section shipped-force-detach-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 1a01dd47d23708629181eda7f09074cde969417c8c65d154c248ca144a28099c
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303220656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544657461636846726f6d4176617461722064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDetachFromAvatar disabled in region configuration
+on-run-queue false
+queue 0
+section shipped-force-detach-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 1a01dd47d23708629181eda7f09074cde969417c8c65d154c248ca144a28099c
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303320656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544657461636846726f6d4176617461722064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDetachFromAvatar disabled in region configuration
+on-run-queue false
+queue 0
+section shipped-force-drop-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script c95ad2317ce1b8a52efbe495324286591e22370476bb5b577a4f761c4bc00bc4
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303420656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544726f704174746163686d656e74207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDropAttachment permission denied
+on-run-queue false
+queue 0
+section shipped-force-drop-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script c95ad2317ce1b8a52efbe495324286591e22370476bb5b577a4f761c4bc00bc4
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303520656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544726f704174746163686d656e74207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDropAttachment permission denied
+on-run-queue false
+queue 0
+section shipped-force-drop-at-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 76f8840682457da895f966f8469256457b8c63390928831f805e2ba25df68ba2
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544726f704174746163686d656e744174207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDropAttachmentAt permission denied
+on-run-queue false
+queue 0
+section shipped-force-drop-at-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 76f8840682457da895f966f8469256457b8c63390928831f805e2ba25df68ba2
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303720656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544726f704174746163686d656e744174207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDropAttachmentAt permission denied
+on-run-queue false
+queue 0
+section shipped-drop-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script ef0104a7008fad1c00f4a1e71086d92a086c35933cb65e7a366d61bd11d5ea65
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303820656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7344726f704174746163686d656e74207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osDropAttachment permission denied
+on-run-queue false
+queue 0
+section shipped-drop-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script ef0104a7008fad1c00f4a1e71086d92a086c35933cb65e7a366d61bd11d5ea65
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032303920656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7344726f704174746163686d656e74207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osDropAttachment permission denied
+on-run-queue false
+queue 0
+section shipped-drop-at-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 3d7f5cb98227d33ea523ae2a8fc434a4175fb92adcdc100e97aa4e788c358018
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306120656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7344726f704174746163686d656e744174207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osDropAttachmentAt permission denied
+on-run-queue false
+queue 0
+section shipped-drop-at-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script 3d7f5cb98227d33ea523ae2a8fc434a4175fb92adcdc100e97aa4e788c358018
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306220656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f7344726f704174746163686d656e744174207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osDropAttachmentAt permission denied
+on-run-queue false
+queue 0
+section shipped-count-absent
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script dfa33ccf3fe392fde10ca5f72a9792f4f6e43a84da90eab61a99d96807636f3d
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306320656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734765744e756d6265724f664174746163686d656e7473207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osGetNumberOfAttachments permission denied
+on-run-queue false
+queue 0
+section shipped-count-worn
+engine InWorldz.Phlox
+ossl AllowOSFunctions = true
+ossl PermissionErrorToOwner = false
+ossl OSFunctionThreatLevel = VeryLow
+ossl Allow_osDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osGetNumberOfAttachments = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachment = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDropAttachmentAt = ESTATE_MANAGER,ESTATE_OWNER
+ossl Allow_osForceDetachFromAvatar = false
+script dfa33ccf3fe392fde10ca5f72a9792f4f6e43a84da90eab61a99d96807636f3d
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear temp
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306420656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734765744e756d6265724f664174746163686d656e7473207065726d697373696f6e2064656e696564
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osGetNumberOfAttachments permission denied
+on-run-queue false
+queue 0
+section stance-estate-token
+engine InWorldz.Phlox
+ossl Allow_osForceAttachToAvatar = ESTATE_MANAGER,ESTATE_OWNER
+script b2ce95a466426166a1e5d9169bd6426cd39a95b1c4b339827a1c887724d48e28
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306520656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f726365417474616368546f417661746172207065726d697373696f6e2064656e696564
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceAttachToAvatar permission denied
+on-run-queue false
+queue 0
+section stance-disabled
+engine InWorldz.Phlox
+ossl Allow_osForceDetachFromAvatar = false
+script 1a01dd47d23708629181eda7f09074cde969417c8c65d154c248ca144a28099c
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000000000000 0
+pre-wear none
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030353132303032306620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f73466f72636544657461636846726f6d4176617461722064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osForceDetachFromAvatar disabled in region configuration
+on-run-queue false
+queue 0
+section allow-attach
+engine InWorldz.Phlox
+ossl Allow_osForceAttachToAvatar = true
+script a24156112bcaeabcb2fc70e3680ef4cb17c67207aeb3a4fe57b66a6747cdff41
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear none
+said 0 73302030
+said 0 73312035
+said 0 73322035
+said 0 73332035
+said 0 646f6e65
+said 0 65762030303030303030302d303030302d303030302d303030302d303030303531323030303032
+worn 1
+group att 5 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 5 fromitem set
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-drop-ground
+engine InWorldz.Phlox
+ossl Allow_osForceAttachToAvatar = true
+ossl Allow_osForceDropAttachment = true
+script 966745cd4cbee7dd3f62f23a239667853b495430a302a653a91286fbabb88b73
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear none
+said 0 73302030
+said 0 73312031
+said 0 73322030
+said 0 646f6e65
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 14.997753 46.105965 23 rot 00000000 00000000 00000000 3f800000 last 1 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-drop-at
+engine InWorldz.Phlox
+ossl Allow_osForceAttachToAvatar = true
+ossl Allow_osDropAttachmentAt = true
+script d0f6e6a794038865d67304628ca11f551cefc2c48f22de7814ce8876ae3bff05
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 32
+pre-wear none
+said 0 646f6e65
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 31.25 12.5 24.75 rot 3f800000 00000000 00000000 00000000 last 1 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-drop-noperm
+engine InWorldz.Phlox
+ossl Allow_osForceAttachToAvatar = true
+ossl Allow_osDropAttachment = true
+ossl Allow_osDropAttachmentAt = true
+script b33955d85a8802d0e4086456b29375b0544e5d8d5827aa1e83a6b4430ce91862
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear none
+said 2147483647 536372697074206572726f723a2043616e6e6f742064726f70206174746163686d656e742e205065726d697373696f6e73206e6f74206772616e7465642e
+said 0 73312031
+said 2147483647 536372697074206572726f723a2043616e6e6f742064726f70206174746163686d656e742e205065726d697373696f6e73206e6f74206772616e7465642e
+said 0 73322031
+said 0 646f6e65
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 1 fromitem set
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-drop-temp
+engine InWorldz.Phlox
+ossl Allow_osForceDropAttachment = true
+script 31d9aae7c615797bb2267c8b19c69966322225234c7ebde01ac33249e5a5a77b
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear temp
+said 0 73302031
+said 0 73312031
+said 0 646f6e65
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-drop-absent
+engine InWorldz.Phlox
+ossl Allow_osDropAttachment = true
+ossl Allow_osDropAttachmentAt = true
+script 0708bddbab44d90b9f7c6041c6668cd3b798fdb6f00fa830d3dad1f5e91b75b9
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 32
+pre-wear none
+said 0 73302030
+said 0 73312030
+said 0 73322030
+said 0 646f6e65
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-detach-absent
+engine InWorldz.Phlox
+ossl Allow_osForceDetachFromAvatar = true
+script 0137d94d23bbd6448ff4bb03da7a45f6830b089d28adc1e32c122646da6fb515
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear none
+said 0 73302030
+said 0 646f6e65
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-detach-present
+engine InWorldz.Phlox
+ossl Allow_osForceDetachFromAvatar = true
+script d9158eb49566feafa621ccbcf3f27b436008a6a7826ed9e7d76d7cb1ef7c1c73
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear temp
+said 0 61667465722031
+worn 0
+group gone
+script gone
+section allow-count
+engine InWorldz.Phlox
+ossl Allow_osGetNumberOfAttachments = true
+script dfa33ccf3fe392fde10ca5f72a9792f4f6e43a84da90eab61a99d96807636f3d
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear none
+said 0 6331206e203130
+said 0 63312065302074312031
+said 0 63312065312074312030
+said 0 63312065322074312031
+said 0 63312065332074312030
+said 0 63312065342074312035
+said 0 63312065352074312030
+said 0 63312065362074312030
+said 0 63312065372074312030
+said 0 6331206538207431202d31
+said 0 63312065392074312030
+said 0 6332206e2032
+said 0 63322065302074312031
+said 0 63322065312074312030
+said 0 6333206e2030
+said 0 6334206e2030
+said 0 6335206e2034
+said 0 63352065302074312031
+said 0 63352065312074312030
+said 0 6335206532207431202d32
+said 0 63352065332074312030
+said 0 6336206e2036
+said 0 6336206530207431203432
+said 0 63362065312074312030
+said 0 63362065322074312030
+said 0 63362065332074312030
+said 0 6336206534207431203136
+said 0 63362065352074312030
+said 0 646f6e65
+worn 0
+group att 0 avatar 00000000-0000-0000-0000-000000000000 pos 20.5 40 23 rot 00000000 00000000 00000000 3f800000 last 0 fromitem zero
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section allow-count-worn
+engine InWorldz.Phlox
+ossl Allow_osGetNumberOfAttachments = true
+script dfa33ccf3fe392fde10ca5f72a9792f4f6e43a84da90eab61a99d96807636f3d
+part 00000000-0000-0000-0000-000051200001 owner 00000000-0000-0000-0000-000051200002 at 20.5 40 23 name Q512Prim
+grant 00000000-0000-0000-0000-000051200002 0
+pre-wear inventory
+said 0 6331206e203130
+said 0 63312065302074312031
+said 0 63312065312074312031
+said 0 63312065322074312031
+said 0 63312065332074312031
+said 0 63312065342074312035
+said 0 63312065352074312030
+said 0 63312065362074312030
+said 0 63312065372074312030
+said 0 6331206538207431202d31
+said 0 63312065392074312030
+said 0 6332206e2032
+said 0 63322065302074312031
+said 0 63322065312074312030
+said 0 6333206e2030
+said 0 6334206e2030
+said 0 6335206e2034
+said 0 63352065302074312031
+said 0 63352065312074312031
+said 0 6335206532207431202d32
+said 0 63352065332074312030
+said 0 6336206e2036
+said 0 6336206530207431203432
+said 0 63362065312074312030
+said 0 63362065322074312030
+said 0 63362065332074312030
+said 0 6336206534207431203136
+said 0 63362065352074312030
+said 0 646f6e65
+worn 1
+group att 1 avatar 00000000-0000-0000-0000-000051200002 pos 12.5 46 23 rot 00000000 00000000 00000000 3f800000 last 1 fromitem set
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
