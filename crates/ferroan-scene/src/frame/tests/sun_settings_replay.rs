@@ -11,8 +11,9 @@
 //! at the C# types, and no recording of the pin's answers stands here yet.
 //! [docs/found/Q520.md] records the readings and what no recording can reach.
 //!
-//! * **Three of the seven carry their gate in the handler and four do not**,
-//!   and the split is the markers' `gate=` key. The five that carry
+//! * **Five of the seven carry their gate in the handler and two do not** —
+//!   the five handler-gated names and the two master-switch names — and the
+//!   split is the markers' `gate=` key. The five that carry
 //!   `gate=handler` run the pin's own `OsslCheck(Tl…, name)` here, so the
 //!   `switch-off` test below kills all five. The two with no `gate=` key —
 //!   `osGetCurrentSunHour` and `osGetSunParam`, whose bodies open with the

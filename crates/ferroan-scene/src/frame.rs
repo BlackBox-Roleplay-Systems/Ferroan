@@ -24081,7 +24081,7 @@ impl Scene {
             // module, `frame/scene_sun_settings.rs`, and no body of one lives
             // here. The row's edit to this file is this comment, the seven
             // arms, the `mod` line above and the `mod tests` line beside it.
-            // The three whose body opens with the full check carry
+            // The five whose body opens with the full check carry
             // `gate=handler` on their markers and run it in the handler; the
             // two bare `OsslCheck()` names carry no `gate=` key and the
             // generator's master-switch test (Q530's shape) is the one that
