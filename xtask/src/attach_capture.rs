@@ -109,10 +109,27 @@
 //! or different stays red. The division is a known difference between the two
 //! servers, named here rather than fixed on either side.
 //!
-//! `ObjectUpdateCompressed` (13) would be taken apart the same way, but its
-//! blocks carry no local id of their own — `message_template.msg` gives them as
-//! `{UpdateFlags U32}{Data Variable 2}` — so there is nothing to name an entry
-//! by, and it stays refused below. None of the runs measured produced one.
+//! **Nor is the order across objects.** The same batcher rule puts two objects'
+//! blocks in whichever datagram had room, so which of two objects' entries comes
+//! first in the stream is a fact about the run and not about either server; the
+//! review of this row swapped the adjacent blocks of two objects in the
+//! committed fixture and the comparison went red on a run that had sent every
+//! byte of both. [`compared`] therefore regroups each received list by the
+//! object it names ([`object_order`]) and compares each object's own sequence in
+//! the order the run sent it. What stays red is a block that is missing, doubled
+//! beyond the repeats below, different in a byte, or out of order *within* its
+//! object.
+//!
+//! `ObjectUpdateCompressed` (13) is taken apart the same way. `message_template.msg`
+//! gives its blocks as `{UpdateFlags U32}{Data Variable 2}` and so names no field
+//! of their own, but the pin writes the object into the data block it carries:
+//! `CreateCompressedUpdateBlockZC` adds the part uuid and then the local id ahead
+//! of every other field, in the trees-and-grass branch at `LLClientView.cs`
+//! 8167–8168 and in the general branch at 8329–8330, at Pin10 `7dbaf74dd6`. So a
+//! compressed block names its object exactly as a full one does, is published one
+//! entry per block under the same masked region data, and joins the per-object
+//! comparison above. None of the runs measured produced one, which is why the
+//! reader below is checked against a synthetic run and not against a capture.
 //!
 //! **The comparison leaves exact repeats out, and only of two types.** The
 //! published document carries every entry the window held, and the fixture is
@@ -125,27 +142,47 @@
 //! circuit retransmission but the batcher's drain running a second time over
 //! blocks it had already sent. [`compared`] therefore drops an entry of those two
 //! types that is identical to an earlier entry of the same group of the same
-//! run, on both sides, and compares what is left. The other five received types
+//! run, on both sides, and compares what is left. The other six received types
 //! are one per action, never differed across the runs measured, and are read with
 //! their multiplicity: a repeat of a `267` or a `270` is a difference and is
-//! reported as one.
+//! reported as one. `13` is one of the six and no measured run produced one, so
+//! its multiplicity is a claim this rule has not measured rather than one it has;
+//! the strict reading is the one that cannot hide a difference, and it is the one
+//! taken until a run produces one to measure.
 //!
 //! **What the two rules together measure.** Every run directory this machine
-//! holds was re-derived from its own capture under the rule as it stands: 21
-//! directories, 19 with a readable capture, **15 green and 4 red**. Both runs
-//! made on this row's merged tip are among the green — the C# one `20480-4144110`
-//! and the Ferroan one `20480-4173289` — and so is the fixture's own run
-//! `20480-3621763`. The four red are all older than the fixture and than this
-//! row's fixes, and [docs/found/Q571g.md](../../docs/found/Q571g.md) carries
-//! each: one is an earlier shape of the scenario whose own walk reported three
-//! worn attachments where the current one reports one, so its capture carries six
-//! more entries than the window reads; three are Ferroan runs of 26 and 27
-//! December whose last `12` entry differs because the `112` step's
-//! `AttachItemID` named an id this side's copy had not published — the object's
-//! own `full_id` in one, and in the other two a uuid the token maps never
-//! registered, which the masking publishes as it stands because it registers an
-//! id only where a datagram announces it as a structured field. Neither the
+//! holds was re-derived from its own `capture-udp.cap` and compared with the
+//! committed fixture under the rule as it stands. There are 21. Two the
+//! comparison cannot read: `20480-2170292` holds nothing but a state lock, its
+//! run having been stopped before the grid came up, and `20480-1185697` has a
+//! capture that reads and a window it cannot yield, that run having sent three of
+//! the module's six packets. Of the **19** left, **15 are green and 4 red**.
+//! Both runs made on this row's merged tip are among the green — the C# one
+//! `20480-4144110` and the Ferroan one `20480-4173289` — and so is the fixture's
+//! own run `20480-3621763`.
+//!
+//! The four red are all older than the fixture and than this row's fixes, and
+//! [docs/found/Q571g.md](../../docs/found/Q571g.md) carries each. One is an
+//! earlier shape of the scenario, `20480-1240791` of 26 December, whose own walk
+//! reported three worn attachments where the current one reports one: its capture
+//! holds 23 received entries against the fixture's 18, and it parts at line 19,
+//! which is in the **sent** list and not in a received group at all. Three are
+//! Ferroan runs of 26 and 27 December whose last `12` entry differs because the
+//! `112` step's `AttachItemID` named an id this side's copy had not published —
+//! the object's own `full_id` in one, and in the other two a uuid the token maps
+//! never registered, which the masking publishes as it stands because it registers
+//! an id only where a datagram announces it as a structured field. Neither the
 //! committed fixture nor any run of this row's tip carries a raw uuid.
+//!
+//! Neither rule is why any of those four stands. [`object_order`] moves entries
+//! between objects and nothing else, so it cannot reach a difference in the sent
+//! list, which [`compared`] carries through untouched; and re-derived with that
+//! call turned off the split is the same 15 and 4 with the same four first
+//! differences. What the sort buys is not a green on this set but the removal of
+//! a class of red the set never happened to contain: the review of this row
+//! swapped the adjacent blocks of two objects in the committed fixture, every
+//! block keeping its bytes and each object keeping its own sequence, and the
+//! comparison went red on a run that had sent every byte of both.
 //!
 //! **The rule's own limit is the kill count.** Lowering the fixture's two
 //! identical kills of one object to one means the comparison does not witness how
@@ -156,16 +193,16 @@
 //! side's delete sends the pin's pair, so what the rule hides is a regression on
 //! this side and not a difference between the servers.
 //!
-//! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
-//! rather than skipped, because neither carries a block layout this comparator
-//! decodes and a run that produced one is not a run this comparison read. That
-//! is a guard on the run and not a description of a setting: the pin defaults
-//! `SupportViewerObjectsCache` to true (`LLUDPServer.cs` 361, read from
-//! `[ClientStack.LindenUDP]` at 424), and `region_server_ini` in
-//! `xtask/src/grid.rs` writes a key only for a stored scene or a prim capture,
-//! which `attach` is neither —
-//! its home store is `Standard` — so the run carries the pin's default. None of
-//! the 19 runs measured produced one, so the guard has never fired.
+//! `ObjectUpdateCached` (14) is refused rather than skipped, because it carries
+//! no block layout this comparator decodes — `{ID U32}{CRC U32}{UpdateFlags
+//! U32}`, so there is no block to name an object by — and a run that produced one
+//! is not a run this comparison read. That is a guard on the run and not a
+//! description of a setting: the pin defaults `SupportViewerObjectsCache` to true
+//! (`LLUDPServer.cs` 361, read from `[ClientStack.LindenUDP]` at 424), and
+//! `region_server_ini` in `xtask/src/grid.rs` writes a key only for a stored
+//! scene or a prim capture, which `attach` is neither — its home store is
+//! `Standard` — so the run carries the pin's default. None of the 19 runs the
+//! comparison read produced one, so the guard has never fired.
 //!
 //! The capture is read whole through `records`, which bounds it at
 //! `MAX_CAPTURE` (64 MiB) and takes its complete prefix; no field of a decoded
@@ -212,6 +249,24 @@ const PUBLISHED: u8 = PacketFlags::RELIABLE;
 /// Where a terse block's local id sits: the first four bytes, little endian
 /// (`crates/ferroan-scene/src/terse.rs`'s `avatar_block` and `prim_block`).
 const LOCAL_AT: usize = 4;
+/// Where an `ObjectUpdateCompressed` block's part uuid sits: the first sixteen
+/// bytes of its data. The pin writes it ahead of every other field in both of
+/// its `CreateCompressedUpdateBlockZC` branches — trees and grass at
+/// `LLClientView.cs` 8167 and the general branch at 8329, at Pin10
+/// `7dbaf74dd6` — so a compressed block names its object as a full one does.
+const COMPRESSED_UUID_AT: usize = 0;
+/// Where that block's local id sits: the u32 the pin writes second, at 8168 and
+/// 8330, little endian.
+const COMPRESSED_LOCAL_AT: usize = 16;
+/// Where that block's `PseudoCRC` sits: a u32 after the pcode and state bytes
+/// the pin writes between the local id and the CRC (8169–8171, 8331–8333). It
+/// is seeded from `DateTime.UtcNow.Ticks` and incremented on every mutation
+/// (`SceneObjectPart.cs` 463, 3248), so it leaves with the ids as a full
+/// block's `crc` does.
+const COMPRESSED_CRC_AT: usize = 22;
+/// The fewest bytes a compressed block's data can hold and still carry every
+/// field above. A block shorter than this is not one this comparator reads.
+const COMPRESSED_HEAD: usize = COMPRESSED_CRC_AT + 4;
 /// The packet the scenario sends to put its objects away. The first one behind
 /// the module's six closes the window: what follows is cleanup, not the module.
 const CLEANUP: MsgId = DeRezObject::ID;
@@ -236,8 +291,9 @@ const SENT: [MsgId; 6] = [
 ];
 
 /// What an attachment path sends back, and what this comparison reads of it.
-const RECEIVED: [MsgId; 7] = [
+const RECEIVED: [MsgId; 8] = [
     ObjectUpdate::ID,
+    ObjectUpdateCompressed::ID,
     ImprovedTerseObjectUpdate::ID,
     KillObject::ID,
     AgentAlertMessage::ID,
@@ -246,11 +302,12 @@ const RECEIVED: [MsgId; 7] = [
     RemoveInventoryItem::ID,
 ];
 
-/// The two whose blocks this comparator does not decode, so a run that produced
-/// one is refused rather than compared without it. See the module doc: the pin
-/// defaults the viewer object cache on and this row's region writes no key to
-/// turn it off, so a run can produce one.
-const FORBIDDEN: [MsgId; 2] = [ObjectUpdateCompressed::ID, ObjectUpdateCached::ID];
+/// The one whose blocks this comparator does not decode, so a run that produced
+/// one is refused rather than compared without it. `ObjectUpdateCached` (14) is
+/// `{ID U32}{CRC U32}{UpdateFlags U32}` and carries no block to name an object
+/// by. See the module doc: the pin defaults the viewer object cache on and this
+/// row's region writes no key to turn it off, so a run can produce one.
+const FORBIDDEN: [MsgId; 1] = [ObjectUpdateCached::ID];
 
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
     let udp = records(&root.join("capture-udp.cap"))?;
@@ -315,7 +372,8 @@ fn repeatable(name: &str) -> bool {
 
 /// The document as the comparison reads it: `sent` untouched, and `received`
 /// with an entry of a [`repeatable`] type dropped when an earlier entry of the
-/// same group of the same run is identical to it.
+/// same group of the same run is identical to it, and with every group's entries
+/// then [ordered by the object](object_order) they name.
 ///
 /// `counts` is not part of what comes back. It is a readout of the traffic the
 /// run carried, this side's own document carries it unlowered beside the error,
@@ -350,9 +408,26 @@ fn compared(document: &Value) -> Result<Value, String> {
                 kept.push(entry.clone());
             }
         }
+        object_order(&mut kept);
         lists.insert(name.clone(), Value::Array(kept));
     }
     Ok(json!({ "sent": sent, "received": lists }))
+}
+
+/// Regroup one received list by the object its entries name, each object's own
+/// entries keeping the order the run sent them in and the objects themselves
+/// ordered by their token. The sort is stable, so this is the whole of the
+/// change: an entry that names no object keeps its place among the others that
+/// name none, and a list where every entry names one object is untouched.
+///
+/// The order *across* objects is not a fact about either server. Two blocks
+/// belonging to different objects travel in whichever datagram the sender's
+/// batcher had room for, and the review of this row swapped the adjacent blocks
+/// of two objects in the committed fixture and the comparison went red on a run
+/// that had sent every byte of both. Each object's own sequence is a fact, so
+/// it stays compared: reversing two blocks of one object is still a difference.
+fn object_order(entries: &mut [Value]) {
+    entries.sort_by_key(|entry| entry.get("object").and_then(Value::as_u64));
 }
 
 fn fixture_dir() -> PathBuf {
@@ -628,6 +703,67 @@ impl Walk {
         Ok(blocks)
     }
 
+    /// One `ObjectUpdateCompressed` datagram, apart into the blocks it carries.
+    ///
+    /// The pin's `CreateCompressedUpdateBlockZC` writes the part uuid and the
+    /// local id into the block's data ahead of every other field — trees and
+    /// grass at `LLClientView.cs` 8167–8168 and the general branch at
+    /// 8329–8330, at Pin10 `7dbaf74dd6` — so a compressed block names its object
+    /// exactly as a full one does and is published one entry per block under the
+    /// same rule: re-encoded as the only block of a message under the same masked
+    /// region data, which is the whole of that block's bytes plus a constant
+    /// header. Everything the block carries past those fields is the pin's own
+    /// packed form and is read as bytes; only the ids it names and its
+    /// `PseudoCRC` are masked, as they are in a full block.
+    ///
+    /// No avatar filter runs here. The pin's compressed path iterates
+    /// `compressedUpdates`, a list of `SceneObjectPart` entities
+    /// (`LLClientView.cs` 5461–5472), and an avatar is not a `SceneObjectPart`,
+    /// so a compressed block never carries one and [`Walk::avatar_locals`], which
+    /// reads only full updates, has nothing to have registered for it.
+    fn compressed_blocks(
+        &mut self,
+        packet: &IncomingPacket,
+        record: &Record,
+    ) -> Result<Vec<Published>, String> {
+        let mut update = decode_original::<ObjectUpdateCompressed>(packet, &record.bytes)?;
+        update.region_data.region_handle = 0;
+        update.region_data.time_dilation = u16::MAX;
+        if update.object_data.is_empty() {
+            return Ok(Vec::new());
+        }
+        let region_data = update.region_data.clone();
+        let mut blocks = Vec::with_capacity(update.object_data.len());
+        for mut block in update.object_data {
+            // Every field below is read out of the block's data, which a capture
+            // sizes, so the length is checked before any of it is sliced.
+            let (uuid, local) = compressed_head(&block.data)?;
+            let token = self.tokens.uuid(uuid);
+            let object = self.tokens.local(local);
+            block.data[..COMPRESSED_LOCAL_AT].copy_from_slice(token.as_bytes());
+            block.data[COMPRESSED_LOCAL_AT..COMPRESSED_LOCAL_AT + 4]
+                .copy_from_slice(&object.to_le_bytes());
+            block.data[COMPRESSED_CRC_AT..COMPRESSED_HEAD].fill(0);
+            scan(&mut block.data, &self.tokens);
+            blocks.push(Published {
+                r#type: number(packet.id),
+                flags: packet.flags & PUBLISHED,
+                object: Some(object),
+                body: body(&ObjectUpdateCompressed {
+                    region_data: region_data.clone(),
+                    object_data: vec![block],
+                    // As in [`Walk::object_update_blocks`]: the count describes
+                    // the datagram the sender wrote and not this re-encoding of
+                    // one block, and the generated encoder writes no omitted
+                    // count for a message that carries blocks, so 0 is both the
+                    // honest value here and the one that re-encodes.
+                    omitted_trailing_blocks: 0,
+                }),
+            });
+        }
+        Ok(blocks)
+    }
+
     fn sent(&mut self, packet: &IncomingPacket, record: &Record) -> Result<Published, String> {
         let body = if packet.id == RezSingleAttachmentFromInv::ID {
             let mut message = decode_original::<RezSingleAttachmentFromInv>(packet, &record.bytes)?;
@@ -693,6 +829,9 @@ impl Walk {
     ) -> Result<Vec<Published>, String> {
         if packet.id == ObjectUpdate::ID {
             return self.object_update_blocks(packet, record);
+        }
+        if packet.id == ObjectUpdateCompressed::ID {
+            return self.compressed_blocks(packet, record);
         }
         let body = if packet.id == ImprovedTerseObjectUpdate::ID {
             let mut update = decode_original::<ImprovedTerseObjectUpdate>(packet, &record.bytes)?;
@@ -781,6 +920,36 @@ fn local_at(data: &[u8]) -> u32 {
         return 0;
     }
     u32::from_le_bytes([data[0], data[1], data[2], data[3]])
+}
+
+/// The part uuid and the local id at the head of a compressed block's data, in
+/// the order the pin writes them (`LLClientView.cs` 8167–8168 and 8329–8330).
+///
+/// A capture is external input, so the length is checked before anything is
+/// sliced: [`COMPRESSED_HEAD`] covers the uuid, the local id, the pcode, the
+/// state and the `PseudoCRC`, which is every field the masking in
+/// [`Walk::compressed_blocks`] writes into the block. A block too short is
+/// refused by name rather than read past.
+fn compressed_head(data: &[u8]) -> Result<(Uuid, u32), String> {
+    if data.len() < COMPRESSED_HEAD {
+        return Err(format!(
+            "a compressed block carries {} bytes, below the {} its uuid, local id, pcode, \
+             state and PseudoCRC need",
+            data.len(),
+            COMPRESSED_HEAD
+        ));
+    }
+    let uuid =
+        Uuid::from_slice(&data[COMPRESSED_UUID_AT..COMPRESSED_LOCAL_AT]).map_err(|error| {
+            format!("a compressed block's first sixteen bytes are not a uuid: {error}")
+        })?;
+    let local = u32::from_le_bytes([
+        data[COMPRESSED_LOCAL_AT],
+        data[COMPRESSED_LOCAL_AT + 1],
+        data[COMPRESSED_LOCAL_AT + 2],
+        data[COMPRESSED_LOCAL_AT + 3],
+    ]);
+    Ok((uuid, local))
 }
 
 fn body<M: Msg>(message: &M) -> Vec<u8> {
@@ -930,11 +1099,12 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use ferroan_capture::write_capture;
+    use ferroan_protocol::Reader;
     use ferroan_protocol::build_packet;
     use ferroan_protocol::msgs::{
         agent_alert_message, clear_follow_cam_properties, de_rez_object,
         detach_attachment_into_inv, improved_terse_object_update, kill_object, object_attach,
-        object_detach, object_drop, object_update, remove_inventory_item,
+        object_detach, object_drop, object_update, object_update_compressed, remove_inventory_item,
         rez_multiple_attachments_from_inv, rez_single_attachment_from_inv,
         update_create_inventory_item,
     };
@@ -1647,33 +1817,263 @@ mod tests {
         );
     }
 
-    /// A run that produced one of the two this comparator does not decode is
+    /// A run that produced one of the types this comparator does not decode is
     /// refused rather than compared without it, and the refusal names the packet.
+    /// `ObjectUpdateCached` (14) is `{ID U32}{CRC U32}{UpdateFlags U32}` and
+    /// carries no block to name an object by; `ObjectUpdateCompressed` (13) does
+    /// and is read, which the test below witnesses.
     #[test]
-    fn a_compressed_or_cached_object_update_is_refused() {
-        for (number, records) in [
-            (
-                13,
-                with_extra(1, |tape, _| {
-                    tape.recv(&ObjectUpdateCompressed::default());
-                }),
-            ),
-            (
-                14,
-                with_extra(1, |tape, _| {
-                    tape.recv(&ObjectUpdateCached::default());
-                }),
-            ),
-        ] {
-            let error = select(&records).expect_err("a 13 or a 14 is refused, not compared");
-            assert!(
-                error.contains(&format!("object update {number} packet")),
-                "{error}"
-            );
-        }
+    fn a_cached_object_update_is_refused() {
+        let records = with_extra(1, |tape, _| {
+            tape.recv(&ObjectUpdateCached::default());
+        });
+        let error = select(&records).expect_err("a 14 is refused, not compared");
+        assert!(
+            error.contains(&format!(
+                "object update {} packet",
+                number(ObjectUpdateCached::ID)
+            )),
+            "{error}"
+        );
         // The same tape without one reads, so the refusal is about the packet
         // and not about the tape.
         assert!(select(&tape(Knobs::default(), 1)).is_ok());
+    }
+
+    /// One `ObjectUpdateCompressed` datagram carrying the block a C# run captured
+    /// into `fixtures/prim-compressed`. The block's bytes are that capture's and
+    /// are not written here; only the message around it — the region data and the
+    /// block count — belongs to this test, and the layout the comparator reads is
+    /// the pin's own: `CreateCompressedUpdateBlockZC` writes the part uuid and
+    /// then the local id into the data ahead of every other field
+    /// (`LLClientView.cs` 8167–8168 for trees and grass and 8329–8330 for the
+    /// general branch, at Pin10 `7dbaf74dd6`).
+    fn compressed(ids: &Ids) -> ObjectUpdateCompressed {
+        let bytes = fs::read(crate::repo_root().join("fixtures/prim-compressed/part-3.bin"))
+            .expect("the captured compressed block reads");
+        let mut reader = Reader::new(&bytes);
+        let block = object_update_compressed::ObjectData::decode(&mut reader)
+            .expect("the captured block decodes as the pin wrote it");
+        assert_eq!(
+            reader.remaining(),
+            0,
+            "the fixture file is exactly one block, so the test reads a whole one"
+        );
+        ObjectUpdateCompressed {
+            region_data: object_update_compressed::RegionData {
+                region_handle: ids.handle,
+                time_dilation: ids.dilation,
+            },
+            object_data: vec![block],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
+    /// A run that produced a `13` is read and not refused, and its block is
+    /// published one entry per block named by the object it belongs to — the thing
+    /// the module doc used to say a compressed block could not do.
+    ///
+    /// No measured run of this scenario produced one, so the run here is
+    /// synthetic and the block inside it is a captured C# one. What the entry
+    /// publishes is read back out of the body the comparator wrote.
+    #[test]
+    fn a_compressed_object_update_is_published_per_block() {
+        let records = with_extra(1, |tape, ids| {
+            tape.recv(&compressed(ids));
+        });
+        let group = number(ObjectUpdateCompressed::ID).to_string();
+        let document = held(&records);
+        let entries = document["received"][group.as_str()]
+            .as_array()
+            .expect("the run's compressed group is a list");
+        assert_eq!(entries.len(), 1, "one block, one entry");
+        assert!(
+            entries[0]["object"].is_number(),
+            "the entry names the object its block belongs to: {entries:?}"
+        );
+        // A second run of the same scenario carries different ids, and the entry
+        // is the same one: the ids left with the run and the object kept its name.
+        let other = with_extra(2, |tape, ids| {
+            tape.recv(&compressed(ids));
+        });
+        let other = held(&other);
+        assert_eq!(
+            other["received"][group.as_str()]
+                .as_array()
+                .expect("a list"),
+            entries,
+            "a second run publishes the same entry"
+        );
+
+        // What the entry publishes, read back out of the body.
+        let record = records
+            .iter()
+            .find(|record| {
+                record.kind == Kind::UdpOut
+                    && parse_packet(&record.bytes)
+                        .is_ok_and(|packet| packet.id == ObjectUpdateCompressed::ID)
+            })
+            .expect("the run carried the compressed datagram");
+        let packet = parse_packet(&record.bytes).expect("it parses");
+        let mut walk = Walk {
+            tokens: Tokens::default(),
+            owner: owner(),
+        };
+        walk.avatar_locals(&records)
+            .expect("the walk reads the capture");
+        let published = walk
+            .received(&packet, record)
+            .expect("a compressed update is read");
+        assert_eq!(published.len(), 1, "one block, one entry");
+        let republished =
+            ObjectUpdateCompressed::decode(&published[0].body).expect("the published body decodes");
+        assert_eq!(
+            republished.region_data.region_handle, 0,
+            "the region handle left, as it does in a full block"
+        );
+        assert_eq!(
+            republished.region_data.time_dilation,
+            u16::MAX,
+            "and so did the dilation"
+        );
+        assert_eq!(
+            republished.omitted_trailing_blocks, 0,
+            "the count describes the datagram the sender wrote, not this one block"
+        );
+        assert_eq!(
+            republished.object_data.len(),
+            1,
+            "the entry carries one block"
+        );
+        let captured = compressed(&ids(1)).object_data;
+        assert_eq!(
+            captured.len(),
+            1,
+            "the captured run carries the same one block"
+        );
+        let captured = &captured[0].data;
+        let published_block = &republished.object_data[0].data;
+        assert!(
+            published_block.len() >= COMPRESSED_HEAD && captured.len() >= COMPRESSED_HEAD,
+            "both blocks carry the head the pin writes"
+        );
+        assert_ne!(
+            &published_block[..COMPRESSED_LOCAL_AT],
+            &captured[..COMPRESSED_LOCAL_AT],
+            "the part uuid left with the ids"
+        );
+        assert_ne!(
+            published_block[COMPRESSED_LOCAL_AT..COMPRESSED_LOCAL_AT + 4],
+            captured[COMPRESSED_LOCAL_AT..COMPRESSED_LOCAL_AT + 4],
+            "and so did the local id"
+        );
+        assert_eq!(
+            &published_block[COMPRESSED_CRC_AT..COMPRESSED_HEAD],
+            &[0, 0, 0, 0],
+            "the PseudoCRC left, as a full block's crc does"
+        );
+        assert_eq!(
+            published_block[20..COMPRESSED_CRC_AT],
+            captured[20..COMPRESSED_CRC_AT],
+            "and the pcode and the state did not: they are the object, not a time"
+        );
+    }
+
+    /// The order across objects is a fact about the run and not about either
+    /// server, and the order inside one object is a fact about the object. The
+    /// review of this row swapped the adjacent blocks of two objects in the
+    /// committed fixture — every block keeping its bytes and each object keeping
+    /// its own sequence — and the comparison went red. It reads green now, and a
+    /// reorder of two blocks of one object still reads red.
+    ///
+    /// The fixture is the witness: it is what one C# run at the pin wrote, so
+    /// both sides start from captured bytes and not from a document this test
+    /// assembled.
+    #[test]
+    fn the_order_across_objects_is_not_a_difference_and_within_one_is() {
+        let stored = fs::read_to_string(fixture_dir().join(FILE)).expect("the fixture reads");
+        let fixture: Value = serde_json::from_str(&stored).expect("the fixture is a document");
+        let group = number(ObjectUpdate::ID).to_string();
+        let entries = fixture["received"][group.as_str()]
+            .as_array()
+            .expect("the fixture's object update group is a list")
+            .clone();
+
+        // Which entry is the first of its bytes in the list, and which is the only
+        // one with those bytes. The discount drops a repeat, so a pair one of
+        // whose entries is a repeat can change place without changing what the
+        // comparison reads, and a test built on that pair would pass with or
+        // without the regrouping.
+        let mut seen: Vec<&Value> = Vec::new();
+        let firsts: Vec<bool> = entries
+            .iter()
+            .map(|entry| {
+                let fresh = !seen.contains(&entry);
+                seen.push(entry);
+                fresh
+            })
+            .collect();
+        let alone: Vec<bool> = entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .all(|(other, value)| other == at || value != entry)
+            })
+            .collect();
+        let named = |index: usize| entries[index]["object"].is_number();
+
+        let across = entries
+            .windows(2)
+            .enumerate()
+            .position(|(at, pair)| {
+                named(at) && pair[0]["object"] != pair[1]["object"] && firsts[at] && firsts[at + 1]
+            })
+            .expect("the fixture carries two objects' blocks next to each other");
+        let mut swapped = fixture.clone();
+        swapped["received"][group.as_str()]
+            .as_array_mut()
+            .expect("a list")
+            .swap(across, across + 1);
+        assert_ne!(
+            swapped["received"][group.as_str()],
+            fixture["received"][group.as_str()],
+            "the reorder is real: the run's own list changed place"
+        );
+        assert_eq!(
+            compared(&swapped).expect("the swapped fixture reads"),
+            compared(&fixture).expect("the fixture reads"),
+            "swapping two objects' blocks is not a difference: which datagram carried \
+             them is a fact about the run and not about either server"
+        );
+
+        let within = entries
+            .windows(2)
+            .enumerate()
+            .position(|(at, pair)| {
+                named(at)
+                    && pair[0]["object"] == pair[1]["object"]
+                    && pair[0] != pair[1]
+                    && alone[at]
+                    && alone[at + 1]
+            })
+            .expect(
+                "the fixture carries two different blocks of one object next to \
+                     each other",
+            );
+        let mut reversed = fixture.clone();
+        reversed["received"][group.as_str()]
+            .as_array_mut()
+            .expect("a list")
+            .swap(within, within + 1);
+        assert_ne!(
+            compared(&reversed).expect("the reordered fixture reads"),
+            compared(&fixture).expect("the fixture reads"),
+            "reversing two blocks of one object is a difference: that order is a fact \
+             about the object"
+        );
     }
 
     /// The two packet types the C# recording at the pin never produced, so the
