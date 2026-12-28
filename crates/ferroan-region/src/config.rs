@@ -255,6 +255,23 @@ pub struct RegionConfig {
     /// `RegionServerDefaults.ini` 2969-2971 carries the section with
     /// `DwellModule = DefaultDwellModule`, so a stock region answers.
     pub dwell_module: bool,
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its `RegionLoaded`
+    /// leg (74-96): the `[Messaging]` section's `LureModule` key, and whether
+    /// a message transfer module is there to carry the lure's grid IM. Without
+    /// the section the module keeps its `m_Enabled` field initializer false
+    /// (46) and subscribes no client. With it the key reads through
+    /// `GetString("LureModule", "LureModule")`, so an absent or equal key
+    /// selects the local module and `HGLureModule` — what `GridHypergrid.ini`
+    /// 82 ships — or any other value does not. The selection alone is not
+    /// enough: `RegionLoaded` clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what happens once `MessageTransferModule` names a module
+    /// other than the two that register the interface
+    /// (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+    /// 65-77). The shipped `RegionServerDefaults.ini` 1052-1063 carries the
+    /// section and neither key, so a stock region answers. The hypergrid
+    /// handler is Q37e's.
+    pub lure_module: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -1037,6 +1054,7 @@ impl RegionConfig {
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
+        let lure_module = lure_module_enabled(server);
         let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1119,6 +1137,7 @@ impl RegionConfig {
             estate_ignore_anonymous,
             allow_region_restart_from_client,
             dwell_module,
+            lure_module,
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
@@ -3320,6 +3339,44 @@ fn dwell_module_enabled(config: &Config) -> bool {
     }
 }
 
+/// `[Messaging] MessageTransferModule`'s two selecting values: the `Name` of
+/// each module that implements `IMessageTransferModule`, read by their own
+/// `Initialise` and each disabling itself when the key names the other or a
+/// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
+/// gate, which is narrower — it needs the grid send, not merely a registered
+/// interface — so the two are not shared.
+const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] LureModule`'s selecting value for the local module:
+/// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
+/// same key with an empty default, so the two never select together.
+const LURE_MODULE: &str = "LureModule";
+
+/// The `[Messaging]` section's two keys, as `LureModule` reads them: the
+/// section must exist, `LureModule` must be absent or `LureModule`
+/// (`LureModule.cs` 50-56, whose `GetString` default is the module's own
+/// name), and `MessageTransferModule` must be absent or name one of the two
+/// modules that register `IMessageTransferModule`, because `RegionLoaded`
+/// (74-96) disables the lure module and unsubscribes it (89-93) when the
+/// request at 82 answers null. All three comparisons are strings, so no key
+/// value can fail the parse. The section is read under its own name only, as
+/// the pin's `config.Configs["Messaging"]` does.
+fn lure_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return false;
+    }
+    if !matches!(
+        config.get("Messaging", "LureModule"),
+        None | Some(LURE_MODULE)
+    ) {
+        return false;
+    }
+    match config.get("Messaging", "MessageTransferModule") {
+        None => true,
+        Some(text) => TRANSFER_MODULES.contains(&text),
+    }
+}
+
 /// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
 /// (`RegionModulesControllerPlugin.cs` 155, 260, 353): the module is enabled
 /// when its name is in `permissionmodules` **and** `[Modules]` has not disabled
@@ -5004,6 +5061,78 @@ mod tests {
         // copy does not answer for it, as `m_Config.Configs["Dwell"]` reads.
         assert!(!read("[Startup]\n    DwellModule = DefaultDwellModule\n"));
         assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
+    }
+
+    /// Q863: the `[Messaging]` verdict `LureModule` reaches — off without the
+    /// section, on with it and the key `LureModule` or absent
+    /// (`LureModule.cs` 48-58, whose `GetString` default is the module's own
+    /// name at 125-128), and off with `HGLureModule` or any other value — and
+    /// then off a second way when `[Messaging] MessageTransferModule` names a
+    /// module neither transfer module accepts, because `RegionLoaded` (74-96)
+    /// clears `m_Enabled` (89) and unsubscribes (91-93) when the request at 82
+    /// answers null. Both comparisons are string ones, so no key value stops
+    /// startup, as a module's own `Initialise` cannot.
+    #[test]
+    fn the_lure_module_follows_the_messaging_section() {
+        let read = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .lure_module
+        };
+        // No section: the module's field initializer, false (LureModule.cs 46).
+        assert!(!read(""));
+        // The shipped `RegionServerDefaults.ini` 1052-1063 carries the section
+        // with `InstantMessageModule` set and neither lure key, so a stock
+        // region answers.
+        assert!(read(
+            "[Messaging]\n    InstantMessageModule = InstantMessageModule\n"
+        ));
+        // The section with the key absent reads the `GetString` default.
+        assert!(read("[Messaging]\n"));
+        assert!(read("[Messaging]\n    ;; nothing set\n"));
+        // The key present and equal selects the local module.
+        assert!(read("[Messaging]\n    LureModule = LureModule\n"));
+        // `GridHypergrid.ini` 81-82 selects the hypergrid handler, whose ids
+        // are pending invitations; Q37e owns that one.
+        assert!(!read("[Messaging]\n    LureModule = HGLureModule\n"));
+        // An empty value is the empty string, not the `GetString` default.
+        assert!(!read("[Messaging]\n    LureModule =\n"));
+        // Any other value selects neither handler.
+        assert!(!read("[Messaging]\n    LureModule = SampleLureModule\n"));
+        // Either transfer module registers `IMessageTransferModule` and keeps
+        // the selection alive (`MessageTransferModule.cs` 74-77,
+        // `HGMessageTransferModule.cs` 65-77).
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = HGMessageTransferModule\n"
+        ));
+        // A third module leaves the request at `LureModule.cs` 82 answering
+        // null, so the module disables itself and unsubscribes even though the
+        // selection above is the local one.
+        assert!(!read(
+            "[Messaging]\n    MessageTransferModule = SampleTransferModule\n"
+        ));
+        assert!(!read(
+            "[Messaging]\n    LureModule = LureModule\n\
+             MessageTransferModule = SampleTransferModule\n"
+        ));
+        // Both keys live in their own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for them, as `config.Configs["Messaging"]` reads.
+        assert!(!read("[Startup]\n    LureModule = LureModule\n"));
+        assert!(!read("[Modules]\n    LureModule = LureModule\n"));
+        assert!(!read(
+            "[Startup]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
     }
 
     /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
