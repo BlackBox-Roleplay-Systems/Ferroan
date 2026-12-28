@@ -53,10 +53,12 @@
 //! leaves it loaded: `RegionModulesControllerPlugin.cs` 104 asks
 //! `CheckModuleEnabled` (256-284) about every shared module it discovered,
 //! which reads `[Modules] Setup_PresenceModule` (259-260) and skips the module
-//! on the one word `disabled`, and
+//! on the one word `disabled` (267) or on a class that is not the module's own
+//! full type name (271-280), and
 //! `Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60 registers the
-//! module under that id. Ferroan reads the same key, as
-//! `RegionConfig::presence_module`, and the circuit's guard in
+//! module under that id and names that type. Ferroan reads the same key and
+//! answers it the same way, as `RegionConfig::presence_module` does through
+//! `setup_module_enabled`, and the circuit's guard in
 //! `request_generic` sends the packet to its `_` arm when the module is not
 //! loaded — `HandleGenericMessage` returning at `LLClientView.cs` 8985-8986 with
 //! nothing registered, so the service is asked nothing and nothing is sent.

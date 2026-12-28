@@ -7061,10 +7061,10 @@ mod tests {
         // The same guard the other three readers of this recording make, each
         // covering one test of its own: the two walks in `presence_bridge`, the
         // circuit's replay in `circuit_tests` and the uuid constructor test in
-        // `presence_module_uuid`. With the three tests that call this helper,
-        // six tests read the recording and all six carry the guard. The item's
-        // seventh test reads no fixture, so the oracle note's sentence names
-        // six and not seven.
+        // `presence_module_uuid`. With the four tests that call this helper,
+        // seven tests read the recording and all seven carry the guard. The item's
+        // eighth test reads no fixture, so the oracle note's sentence names
+        // seven and not eight.
         assert_eq!(
             fixture["env"]["openmetaverse"].as_str(),
             Some("1.2.0.0"),
@@ -7570,12 +7570,47 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// One region whose `[Modules]` section carries `Setup_PresenceModule =
+    /// <selector>`, one admitted viewer, and the recording's `two-of-three`
+    /// packet posted on that viewer's circuit: the agent queries the presence
+    /// stub saw, the notification datagrams the socket received and every form
+    /// the stub was posted.
+    ///
+    /// The two callers differ in the selector alone, which is what makes the
+    /// pair a gate and not a region that answers nothing.
+    async fn presence_module_selector_gate(selector: &str) -> (Vec<String>, usize, Vec<String>) {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let stub = PresenceStub::start(PresenceFraming::Declared(presence_rows(&case))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_presence_service(
+            Some(frame),
+            stub.uri.clone(),
+            format!("[Modules]\nSetup_PresenceModule={selector}\n"),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+        let notices = notification_datagrams_quiet(&socket).await;
+        // A short wait beside the socket's window, so a post that landed just
+        // after it is still counted.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let posted = stub.bodies();
+        let queries = stub.agent_queries();
+        harness.finish().await.unwrap();
+        (queries, notices, posted)
+    }
+
     /// `[Modules] Setup_PresenceModule = disabled` and the packet the pin's
     /// recording carries: zero service calls and zero notices.
     ///
     /// `RegionModulesControllerPlugin.cs` 104 asks `CheckModuleEnabled`
     /// (256-284) about every shared module it discovered, which reads that key at
-    /// 259-260 and skips the module on the one word `disabled`;
+    /// 259-260 and skips the module on the one word `disabled` at 267;
     /// `PresenceModule.OnNewClient` (111-114) registers
     /// `requestonlinenotification` only from a loaded module, and
     /// `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 when the
@@ -7588,38 +7623,53 @@ mod tests {
     /// nothing at all.
     #[tokio::test]
     async fn a_disabled_presence_module_asks_the_service_nothing_and_sends_nothing() {
-        let case = presence_case(&presence_fixture(), "two-of-three");
-        let stub = PresenceStub::start(PresenceFraming::Declared(presence_rows(&case))).await;
-        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        let mut harness = Harness::with_presence_service(
-            Some(frame),
-            stub.uri.clone(),
-            "[Modules]\nSetup_PresenceModule=disabled\n".to_string(),
-        )
-        .await;
-        let owner = harness.admit(false, false).await;
-        let socket = open(&harness, owner).await;
-        movement(&socket, owner, 2).await;
-        wait_arrival(&socket).await;
-
-        let datagram = recorded_generic_datagram(&case, &owner, 4);
-        socket.send(&datagram).await.unwrap();
+        let (queries, notices, posted) = presence_module_selector_gate("disabled").await;
         assert_eq!(
-            notification_datagrams_quiet(&socket).await,
-            0,
+            notices, 0,
             "a region that never loaded the module has the method unregistered, \
              so HandleGenericMessage returns at 8985-8986 and sends nothing"
         );
-        // A short wait beside the socket's window, so a post that landed just
-        // after it is still counted.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let posted = stub.bodies();
         assert!(
-            stub.agent_queries().is_empty(),
+            queries.is_empty(),
             "the presence service was asked for agents by a region whose module \
              configuration says disabled: {posted:?}"
         );
-        harness.finish().await.unwrap();
+    }
+
+    /// A selector whose class is not the module's, and the same packet: zero
+    /// service calls and zero notices, on the region's own route and not only in
+    /// the config pass.
+    ///
+    /// `CheckModuleEnabled` 271-277 takes the class after the first slash, or the
+    /// whole value when there is none, and 278-280 loads the module only on an
+    /// empty class or on `node.Type.ToString()`, the full type name
+    /// `PluginRegistration.cs` 60 registers. The review of 27 December 2026 found
+    /// this crate carrying neither branch, so any value that was not the one word
+    /// left the module loaded here and unregistered at the pin — the region
+    /// asking the presence service and sending the (322) and (323) for a module
+    /// the pin would not have loaded.
+    ///
+    /// The selector below is the module's own simple name under the namespace
+    /// OpenSim carried before the reorganisation the pin's tree records, which is
+    /// the mistake an operator's older ini makes; the config pass's own table is
+    /// `the_presence_module_gate_carries_the_pins_class_branch`, and the control
+    /// for a region that does load the module is the first of the four
+    /// production-route tests.
+    #[tokio::test]
+    async fn a_presence_module_selector_naming_another_class_asks_the_service_nothing() {
+        let (queries, notices, posted) =
+            presence_module_selector_gate("OpenSim.Region.OptionalModules.Presence.PresenceModule")
+                .await;
+        assert_eq!(
+            notices, 0,
+            "a selector whose class is not the module's leaves the method \
+             unregistered, so HandleGenericMessage returns at 8985-8986"
+        );
+        assert!(
+            queries.is_empty(),
+            "the presence service was asked for agents by a region whose module \
+             selector names another class: {posted:?}"
+        );
     }
 
     /// The (260) `simulatormessage`'s production routing (Q664): a blue-box
