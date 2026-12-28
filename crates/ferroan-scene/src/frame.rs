@@ -90450,7 +90450,12 @@ mod tests {
         let owner = Uuid::from_u128(95);
         let mut root = link_part(41, owner, [120.0, 128.0, 30.0]);
         root.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
-        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let mut child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        // The earlier period is one the bit earned, so the edit below is a real
+        // 1→0 and not a bit that was never on: `note_temporary_expiry` keys on the
+        // transition, and an entry under a bit that is off is a state no writer
+        // leaves behind (the sweep retires it, 10974 and 11028).
+        child.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
         let frame = link_test_frame(
             link_parcels(owner),
             vec![
@@ -90472,9 +90477,16 @@ mod tests {
         let child_id = frame.stored_groups()[1].parts[0].local_id;
         let _ = wire_fulls_and_kills(&owner_feed);
 
-        // The earlier period: the bit on and a deadline 15 s out.
+        // The earlier period: the bit on and a deadline 15 s out, the helper
+        // standing in for the minute the admission path stamped and moving it into
+        // the past so a pass would act on it.
         let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
         frame.objects.set_temp_expiry_for_test(child_id, stale);
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(stale),
+            "the prim is a candidate before the flag comes off"
+        );
 
         // The flag comes off. The pin leaves the stamp; Ferroan retires it, so the
         // table cannot hold a deadline the bit no longer earns.

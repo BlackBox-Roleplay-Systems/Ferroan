@@ -13155,13 +13155,16 @@ mod flag_tests {
 
     /// A bit that comes **off** and on again starts a fresh minute, even with no
     /// sweep between the two. `RemFlag` writes nothing but the mask
-    /// (`SceneObjectPart.cs` 3207-3210), so the stale deadline survives the clear
-    /// and would delete the group on the first pass had the flag gate not
-    /// refused it; on the way back in `AddFlag` sees a clear bit and re-stamps
-    /// (2158-2170). The crossing path is what relies on the pair — `Scene.cs`
-    /// 3266 adds the bit for a group it is about to attach and 3295 removes it
-    /// again when the attach is refused — and so is a viewer clearing and
-    /// re-setting the bit through `prim_flags.rs::update_prim_flags`.
+    /// (`SceneObjectPart.cs` 3207-3210), so the pin still holds the stale deadline
+    /// when the next pass reads it — harmless there only because the flag gate
+    /// (6022) reads first — and Ferroan does not carry it: the edit that takes the
+    /// bit off drops the entry (`StoredScene::note_temporary_expiry`), so the group
+    /// is no candidate whether or not the gate runs, and on the way back in
+    /// `AddFlag` sees a clear bit and re-stamps (2158-2170). The crossing path is
+    /// what relies on the pair — `Scene.cs` 3266 adds the bit for a group it is
+    /// about to attach and 3295 removes it again when the attach is refused — and
+    /// so is a viewer clearing and re-setting the bit through
+    /// `prim_flags.rs::update_prim_flags`.
     #[test]
     fn a_temporary_bit_cleared_and_set_again_starts_a_fresh_minute() {
         let (scene, root_id, _child_id) = owned_linkset();
@@ -13176,7 +13179,7 @@ mod flag_tests {
         let first = scene.temp_expiry_ticks(root_id).expect("the stamp");
 
         // The deadline moved into the past, the way a minute running out would,
-        // so a stale figure is one the sweep would act on.
+        // so this is the stale figure a pass would delete the group on.
         let stale = first - 2 * crate::persist::TICKS_PER_MINUTE;
         scene.set_temp_expiry_for_test(root_id, stale);
 
@@ -13188,8 +13191,9 @@ mod flag_tests {
         );
         assert_eq!(
             scene.temp_expiry_ticks(root_id),
-            Some(stale),
-            "RemFlag writes nothing, so the stale deadline stays until the sweep drops it"
+            None,
+            "the edit that took the bit off retired the entry, so the stale \
+             figure is gone and not waiting on a sweep to drop it"
         );
 
         let before = crate::viewer_cache::utc_ticks();
