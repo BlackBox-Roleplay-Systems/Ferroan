@@ -1067,13 +1067,22 @@ impl GroupChat {
     }
 
     /// 309-310: the cache read. [`OnlineCache::prune`] ran on the last insert and
-    /// runs again here, so an entry past
-    /// [`PRESENCE_CACHE_SECONDS`] is already gone and a miss is the pin's own.
+    /// runs again here, so an entry past [`PRESENCE_CACHE_SECONDS`] is gone before
+    /// it is read and the line asks again. The prune on a read is what makes the
+    /// twenty seconds mean what 306-308 says they mean: a room that keeps talking
+    /// hits this branch every line and never reaches [`Self::online_store`], so an
+    /// entry nothing expires is served forever and the wait 307 names never
+    /// elapses. No line of the cache itself is cited here — `ExpiringCache`, the
+    /// type 309 reads and 313 fills, is declared nowhere in the pin's source tree
+    /// and the token is in the `OpenMetaverse.Types` assembly the pin references —
+    /// so the witness is 76's twenty and 313's request for it, and not an inside.
+    /// `Mutex::lock` takes `&self`, so the read can rewrite through it.
     fn online_lookup(&self, group: Uuid) -> Option<Vec<PresenceRow>> {
-        let online = self
+        let mut online = self
             .online
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        online.prune();
         online.entries.get(&group).map(|(_, rows)| rows.clone())
     }
 

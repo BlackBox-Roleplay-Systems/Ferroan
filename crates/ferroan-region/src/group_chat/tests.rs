@@ -40,6 +40,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use ferroan_client::{
@@ -54,8 +55,8 @@ use uuid::Uuid;
 
 use super::{
     Delivery, DeliveryError, Gate, GroupChat, Identity, MAX_FANOUT, MAX_PRESENCE_CACHE,
-    MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, Presence,
-    agent_list_updates, start_reply,
+    MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS,
+    Presence, agent_list_updates, start_reply,
 };
 
 use crate::grid::PresenceRow;
@@ -1925,6 +1926,91 @@ async fn two_lines_ask_presence_once() {
     // The second line still reaches both, which is what the cache decides and
     // what it does not.
     assert_eq!(book.delivered().len(), 4, "the second line reached fewer");
+    region.finish().await;
+}
+
+/// 309-310's expiry, the half of the cache [`two_lines_ask_presence_once`] does
+/// not reach. A room that keeps talking hits the cached branch every line and
+/// never reaches 313's `Add`, so an entry nothing expires is served forever and
+/// the cost 306-308 names — "members coming online will not see all group
+/// members until after `m_usersOnlineCacheExpirySeconds` has elapsed" — never
+/// elapses, which is the price the pin's own comment names for having a cache at
+/// all. The read therefore prunes, and an old entry is a miss like any other;
+/// what the cache 309 reads does inside is not cited, because `ExpiringCache` is
+/// declared nowhere in the pin's tree. The entry is back-dated and not waited out,
+/// because the bound is twenty seconds and no test may sleep it.
+#[tokio::test]
+async fn an_entry_past_its_twenty_seconds_asks_presence_again() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    // The two starts are [`two_lines_ask_presence_once`]'s, kept so that the aged
+    // entry is the only difference between the two tests: without them 579-582
+    // takes the recipient on the first line and 583-584 delivers to them on the
+    // second, which would put one delivery in the first line and two in the
+    // second and measure the invitation rather than the cache.
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(book.asks(), 1, "the first line did not ask presence");
+
+    // Age the cached entry past the twenty seconds, keeping the rows 312
+    // answered: an entry carrying nobody online would make the ask count below
+    // rise for the wrong reason, and the delivery count after it would fall.
+    let aged = Instant::now()
+        .checked_sub(Duration::from_secs(PRESENCE_CACHE_SECONDS + 1))
+        .expect("a monotonic clock older than twenty-one seconds");
+    let rows = {
+        let online = chat
+            .online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        online
+            .entries
+            .get(&east())
+            .map(|(_, rows)| rows.clone())
+            .expect("the first line cached an answer")
+    };
+    assert!(
+        !rows.is_empty(),
+        "the presence stand-in answered nobody, so this test measures nothing"
+    );
+    {
+        let mut online = chat
+            .online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        online.entries.insert(east(), (aged, rows));
+    }
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.asks(),
+        2,
+        "an entry past PRESENCE_CACHE_SECONDS was served instead of asked again"
+    );
+    assert_eq!(
+        book.delivered().len(),
+        4,
+        "the line after the re-ask reached fewer than the one before it"
+    );
     region.finish().await;
 }
 
