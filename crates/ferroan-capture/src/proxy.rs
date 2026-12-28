@@ -1466,16 +1466,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!finish.is_finished());
         release_tx.send(()).unwrap();
-        assert!(client.await.unwrap().starts_with(b"HTTP/1.1 200 OK"));
         // Every result is collected before any of them is reported. `finish`
         // answers with the aggregate — "HTTP proxy recorded N failure(s)" — and
         // names neither exchange nor reason, so unwrapping it on one line and
         // reaching the serving task's own error on the next left that error
-        // unseen exactly when it was the one worth reading. Each handle is
-        // waited on under its own bound: a `finish` that ran out of time may
-        // leave the serving task running, and an unbounded await behind it would
-        // hang this binary instead of reporting what stopped it.
+        // unseen exactly when it was the one worth reading. The exchange is
+        // collected the same way and no longer asserted on the spot: an upstream
+        // that closes after the release without answering reddens the reply the
+        // client got *and* the serving task's own `UnexpectedEof`, and asserting
+        // the reply first reported only the former. Each handle is waited on
+        // under its own bound: a `finish` that ran out of time may leave the
+        // serving task running, and an unbounded await behind it would hang this
+        // binary instead of reporting what stopped it.
         let mut reported: Vec<String> = Vec::new();
+        match timeout(IO_WAIT, client).await {
+            Err(_) => reported.push(format!(
+                "the client's exchange did not finish within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the client task did not join: {error}")),
+            Ok(Ok(reply)) if reply.starts_with(b"HTTP/1.1 200 OK") => {}
+            Ok(Ok(reply)) => reported.push(format!(
+                "the exchange was answered with {} byte(s) that are not the 200 this test \
+                 asked for, beginning {:?}",
+                reply.len(),
+                String::from_utf8_lossy(&reply[..reply.len().min(64)])
+            )),
+        }
         match timeout(IO_WAIT, finish).await {
             Err(_) => reported.push(format!(
                 "finish() did not return within {}s",
@@ -1507,7 +1524,7 @@ mod tests {
         }
         assert!(
             reported.is_empty(),
-            "the proxy served the exchange and then failed anyway, with \
+            "the exchange this test set up did not come back as asked, with \
              {} recorded failure(s): {}",
             status.failures(),
             reported.join("; ")
