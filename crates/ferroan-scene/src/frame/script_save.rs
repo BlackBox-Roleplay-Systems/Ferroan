@@ -210,10 +210,14 @@ impl TerrainFrame {
 ///
 /// The re-read runs as the fresh start's does (Q450b's live layers): a gone
 /// item is not restored, and an empty source is the pin's missing asset. The
-/// item's stored Running flag is not read here at all, as the pin's restore
-/// arm does not read it (`PhloxExecutionScheduler.cs` 414-491 at Pin10): the
-/// payload's own lifecycle figure decides what runs, and a row that comes back
-/// stopped has its flag written off to agree (`thread.rs`'s restore, Q878).
+/// thread's restore reads no Running flag, as the pin's restore arm reads
+/// none (`PhloxExecutionScheduler.cs` 414-491 at Pin10): the payload's own
+/// lifecycle figure decides what runs, and a row that comes back stopped has
+/// its flag written off to agree (`thread.rs`'s restore, Q878). The
+/// fresh-start fallthrough is the one path here that reads it, passing
+/// `!stored.running` down as the hold (397) — it starts a script from scratch
+/// rather than restoring one, and the restore arm's silence covers restored
+/// rows and not that path.
 /// The engine decision then runs as the restart's own: an item only
 /// YEngine can compile is not restored — its payload can only have come from a
 /// start whose engine choice has since moved — and the fresh start machinery
