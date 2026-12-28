@@ -12431,8 +12431,11 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
     assert!(matches!(drained[1], SceneCall::InTransit(true)));
     assert!(matches!(drained[2], SceneCall::AlwaysRun(true)));
     assert!(
-        matches!(&drained[3], SceneCall::AgentUpdate(update) if update.sequence == 5),
-        "and the update lands behind the always-run it was held for"
+        matches!(
+            &drained[3],
+            SceneCall::AgentUpdate(update) if update.sequence == 5 && update.in_transit
+        ),
+        "and the update lands behind the always-run it was held for, carrying the word the hop raised and not the one its packet was stamped with"
     );
 }
 

@@ -1089,9 +1089,10 @@ pub(super) struct Avatar {
     /// transitions here — raised when the hop starts, cleared when it settles
     /// whichever way the hop ends — as [`Inbound::InTransit`] and not as a
     /// viewer's packet (Q511c). A forwarded `AgentUpdate` carries the same word
-    /// as well, and the circuit posts a transition behind any update it is still
-    /// holding, so the region's own transition is the later of the two and
-    /// neither direction waits on a packet the viewer may never send. The
+    /// as well, read off the circuit when it posts and not when the packet
+    /// arrived, and the circuit posts a transition behind any update it is still
+    /// holding, so the two agree and the region's own transition is the later of
+    /// them; neither direction waits on a packet the viewer may never send. The
     /// update's copy is written on **every** update and not only when true,
     /// which is what keeps a transfer that ends without a settle from
     /// outliving itself. Q511c.
@@ -1276,9 +1277,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 // reads the same flag the next time the frame sees this agent.
                 // Written on every update, true or not. The region's own
                 // transition arrives beside it as `Inbound::InTransit`, posted
-                // behind any update the circuit is still holding, so that word
-                // is the later of the two and the flag does not wait on an
-                // update the viewer may never send (Q511c).
+                // behind any update the circuit is still holding and carrying
+                // the same word read at post time, so the two agree, the
+                // region's own is the later of them, and the flag does not wait
+                // on an update the viewer may never send (Q511c).
                 avatar.in_transit = update.in_transit;
                 avatar.body.apply(&update, ignored, &mut avatar.pose)
             });

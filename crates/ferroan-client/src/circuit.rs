@@ -2120,13 +2120,17 @@ struct State {
     /// Sent again before the next `AgentUpdate` and on each maintenance pass.
     always_run: Option<(Uuid, bool)>,
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
-    /// a refused `SetAlwaysRun`, so it is never applied with the old value.
+    /// a refused `SetAlwaysRun`, so it is never applied with the old value, and
+    /// its crossing word is read off this circuit when it posts and not when the
+    /// packet arrived, so an update held across a hop never carries the word
+    /// from before it.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
     /// The latest crossing state the frame has not taken yet, raised when the
     /// hop starts and cleared when it settles (Q511c). Only the newest is worth
     /// keeping, as with [`Self::always_run`] and [`Self::pending_update`], and
     /// it is posted behind any update the circuit is still holding, so the
-    /// region's own transition is the later of the two words.
+    /// region's own transition is the later of the two words; the held update
+    /// carries this same state when it drains, so the two cannot disagree.
     pending_transit: Option<(Uuid, bool)>,
     /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
     /// sends it once per bake and does not resend, so a refused post would
@@ -5989,11 +5993,21 @@ impl State {
                 self.always_run = None;
             }
         }
-        if !always_run_held
-            && let Some((agent, update)) = self.pending_update
-            && !scene(agent, SceneCall::AgentUpdate(update)).refused()
-        {
-            self.pending_update = None;
+        if !always_run_held && let Some((agent, mut update)) = self.pending_update {
+            // The crossing word is read here and not when the packet arrived. An
+            // update this hold keeps can be posted a hop later than the packet
+            // that carried it, and a word sampled at receipt would then land
+            // after the region's own raise and clear the flag it set. The pin
+            // takes the same drop off the presence and not off the packet:
+            // `HandleAgentUpdate` returns on `SceneAgent.IsInTransit` at the
+            // moment it handles the update (`LLClientView.cs` 8833-8835 at Pin10
+            // `7dbaf74dd6`), and `Body::apply` returns on the word the same way,
+            // so the movement waits for the next update instead of landing behind
+            // the crossing it belongs to (Q511c).
+            update.in_transit = self.in_transit;
+            if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
+                self.pending_update = None;
+            }
         }
         if let Some((agent, transit)) = self.pending_transit
             && !scene(agent, SceneCall::InTransit(transit)).refused()
