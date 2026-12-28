@@ -3752,9 +3752,17 @@ mod tests {
 
     #[tokio::test]
     async fn presence_getagents_matches_csharp_checked_status() {
-        // Ferroan has no GetAgents caller. The shared client is the checked
-        // helper that method uses. C# catches the status failure and returns
-        // an empty array; a status error here is that failure, not success.
+        // `PresenceClient::get_agents` (317) is the caller, and this drives the
+        // shared checked helper it comes through rather than the connector
+        // itself: the fixture's recorded body is parsed and posted again, and
+        // what is asserted is the status rule and the one row's shape. C# catches
+        // the status failure and returns an empty array; a status error here is
+        // that failure, not success. The connector's own query string is
+        // asserted end to end in `main.rs`'s
+        // `a_recorded_presence_packet_reaches_the_service_and_comes_back_as_the_recorded_notices`,
+        // which sends a captured packet to a stub endpoint and reads the form
+        // back — the mutation that turned `getagents` into `getagent` and left
+        // this test green.
         each_status("presence-getagents", async |caller, status, fixture| {
             let (base, _seen, serving) = serve_injected(fixture).await;
             let fields =
