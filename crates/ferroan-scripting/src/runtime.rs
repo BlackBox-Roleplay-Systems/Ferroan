@@ -473,26 +473,23 @@ impl SharedRuntime {
     pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) -> bool {
         let id = SessionId::Item(item);
         let mut marks = self.lock_marks();
-        let recorded = if marks.contains_key(&id) {
-            false
-        } else {
-            marks.insert(
-                id,
+        let recorded = if let std::collections::hash_map::Entry::Vacant(slot) = marks.entry(id) {
+            slot.insert(RuntimeMark {
                 // The same fresh record [`Self::mark`] publishes, the two Q509b
                 // profiler figures at their fresh-session zero: a posted admission
                 // is a session that has not run, so it neither profiles nor has a
                 // peak, and the thread's own publication replaces all six fields
                 // when it takes the load up.
-                RuntimeMark {
-                    start_ms,
-                    other_s: 0.0,
-                    exec_ms: 0.0,
-                    memory_used: 0,
-                    profiling: false,
-                    peak_memory: 0,
-                },
-            );
+                start_ms,
+                other_s: 0.0,
+                exec_ms: 0.0,
+                memory_used: 0,
+                profiling: false,
+                peak_memory: 0,
+            });
             true
+        } else {
+            false
         };
         drop(marks);
         let mut posted = self.lock_posted();
