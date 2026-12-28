@@ -53,17 +53,24 @@ public static class ItemCases
     /// (2044), so a fixed id keeps the recording reproducible.
     static UUID Agent => new("07440000-0000-0000-0000-000000000000");
 
-    /// `GridItemType.AgentLocations` (6): the green dots.
-    const uint AgentLocations = 6;
+    // The four types the cases ask for are the enum's own members cast to the
+    // `uint` `SendMapItemReply` takes, and not numbers written out here. A
+    // literal would be a number nothing witnesses: each case's own `item_type`
+    // is handed back to the writer and recorded with its datagrams, so a mistyped
+    // one leaves the recording self-consistent and every check green while the
+    // case's name names a type it never asked for. `grid_item_type` carries all
+    // nine numbers the assembly answers, and the crate compares its own
+    // constants against that list.
+    const uint AgentLocations = (uint)GridItemType.AgentLocations;
 
-    /// `GridItemType.Telehub` (1).
-    const uint Telehub = 1;
+    /// `GridItemType.Telehub`: a hub, which the pin's row carries with a zero id.
+    const uint Telehub = (uint)GridItemType.Telehub;
 
-    /// `GridItemType.LandForSale` (7).
-    const uint LandForSale = 7;
+    /// `GridItemType.LandForSale`: the type at maturity below 2.
+    const uint LandForSale = (uint)GridItemType.LandForSale;
 
-    /// `GridItemType.AdultLandForSale` (10).
-    const uint AdultLandForSale = 10;
+    /// `GridItemType.AdultLandForSale`: the same at maturity 2.
+    const uint AdultLandForSale = (uint)GridItemType.AdultLandForSale;
 
     /// Every case, in the order the recording reads, prefixed by the numbers the
     /// cases name.

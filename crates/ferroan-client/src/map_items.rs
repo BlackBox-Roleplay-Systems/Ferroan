@@ -40,6 +40,8 @@
 // the pin links. The splitter below follows the C# line for
 // line; the packet itself is the generated `MapItemReply`, whose body writes
 // the same bytes the pin's hand-rolled writer does.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
 
 //! World-map items on the wire (Q744, P5.56): [`MapItemRequest`] (410) in and
 //! [`MapItemReply`] (411) out.
