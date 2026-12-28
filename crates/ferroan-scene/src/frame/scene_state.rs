@@ -137,6 +137,16 @@ pub(super) struct Scene {
     /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
     /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
     pub(super) dwell_module: bool,
+    /// `PrimLimitsModule.m_enabled` (`PrimLimitsModule.cs` 49, 56-68), as the
+    /// region's config resolved the `permissionmodules` key: on only when the
+    /// list names `PrimLimitsModule` and `[Modules]` does not set
+    /// `Setup_PrimLimitsModule` to `disabled`. False until the region installs
+    /// it before logins, as the pin's `Initialise` runs before the first
+    /// client; while it is false `AddRegion` (74-76) returns before it
+    /// subscribes `CanRezObject` (80), so the parcel bound
+    /// `Scene::parcel_capacity_allows` reads is not read and a ground rez is
+    /// held to the region's own object count alone (Q851).
+    pub(super) prim_limits_module: bool,
     /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
     /// packs it with the parcel's last marked cell
     /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`), and

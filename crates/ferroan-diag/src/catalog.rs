@@ -793,6 +793,20 @@ pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 /// never duplicate the text, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+/// The sim-wide prim count one parcel's land allows
+/// (`region.simwide-prims`, Q851). The bound is
+/// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at Pin10):
+/// the parcel's `SimwideArea` over the region's area, times
+/// `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`, then clamped
+/// to the region capacity. `PrimLimitsModule.DoCommonChecks` (197-198) refuses
+/// a ground rez whose part count plus the parcel owner's sim-wide tally is
+/// greater than it, while `PrimLimitsModule` is listed in the region's
+/// `permissionmodules` (56-68, 74-86). The pin sends this same number as the
+/// `SimWideMaxPrims` element (`LLClientView.cs` 6830) and Ferroan already
+/// computes it in `ParcelMap::parcel_properties`; this is the second reader,
+/// and a refusal here reports the capacity as configured and the wanted count
+/// as observed.
+pub const REGION_SIMWIDE_PRIMS: &str = "region.simwide-prims";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory

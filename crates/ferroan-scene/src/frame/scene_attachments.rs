@@ -804,10 +804,10 @@ impl Scene {
             }
 
             // `AddSceneObject`'s scale clamp (SceneGraph.cs 470–487) and the
-            // attach clamp pair, as every runtime add path.
-            for part in parts.iter_mut() {
-                self.objects.clamp_new_part(part);
-            }
+            // attach clamp pair, as every runtime add path: the group's root
+            // flags and the group's own attachment state decide the bound of
+            // every member, not each part's.
+            self.objects.clamp_new_group(&mut parts, None);
 
             // Local ids: 3260–3262 forces them to 0 and `AttachToScene`
             // (SceneObjectGroup.cs 2377–2408) allocates — the root first,
@@ -841,7 +841,10 @@ impl Scene {
             // nothing, as the pin schedules no full update here.
             let schedules = link::plan_arrival(&parts, false);
             let meta = (group.from_item_id, group.rez_parameter.clone());
-            self.commit_new_group(&parts, &schedules, meta);
+            // No `CreateSelected`: `RezObject` sets it inside `if (!attachment)`
+            // (`InventoryAccessModule.cs` 1082–1088), so a worn group never
+            // carries it.
+            self.commit_new_group(&parts, &schedules, meta, false);
 
             // 3290–3304: the attach through the one door. The point is 0 —
             // "wear wherever the object says" — and the receiver's
