@@ -1184,7 +1184,13 @@ internal static class ChildRun
                 watch.Stop();
                 anyError = true;
                 Console.Error.WriteLine($"script oracle: child {child}: the set {stem} failed: {e}");
-                WorkQueue.Fail(runRoot, child, entry, "error", e.Message);
+
+                // A declared loss keeps its counts here too (the review's NIT): the first
+                // attempt's line has them and the failure record is what the operator reads
+                // last, so the second loss — the one that answers the run red — carries the
+                // same description the retry logged rather than the bare message.
+                string detail = e is LostEventException lost ? lost.Describe(stem) : e.Message;
+                WorkQueue.Fail(runRoot, child, entry, "error", detail);
             }
         }
 
