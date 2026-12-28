@@ -1,0 +1,1 @@
+gate-master-music	osSetParcelMusicURL("http://oracle.invalid/q521-gate"); llSay(0, "gate-master-music");
