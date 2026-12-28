@@ -1038,27 +1038,13 @@ impl Scene {
             return false;
         }
 
-        // 725–726: the inventory add, skipped for an NPC presence. Its answer
-        // holds the seat below. When the copy this wear needs cannot be admitted
-        // — the attachment-copy hold is full, or the take queue is closed — the
-        // group would be worn with the nil item id it arrived with and no
-        // appearance row, which is the pin's temp-attach shape; 930–932 reads
-        // that nil as temporary, so a detach removes the group and destroys the
-        // resident's only copy (Q571g). The wear is refused before it changes the
-        // scene past the 716–723 lift, as the pin's copy-then-seat order does:
-        // the item is admitted at `InventoryAccessModule.cs` 631 and its id
-        // written at `AttachmentsModule.cs` 1205 before the seat at 728. The
-        // lift above has already run by then on this path, and it leaves those
-        // groups stored and unworn exactly as 716–723's own gap leaves them.
+        // 725–726: the inventory add, skipped for an NPC presence.
         let is_npc = self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
-        if add_to_inventory
-            && !is_npc
-            && !self.update_user_inventory_with_attachment(agent, root, point, append)
-        {
-            return false;
+        if add_to_inventory && !is_npc {
+            self.update_user_inventory_with_attachment(agent, root, point, append);
         }
 
         // 728: `AttachToAgent`. Its answer is this one's: the caller queues the
@@ -1189,25 +1175,13 @@ impl Scene {
     /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
     /// record. That half is Q571c's and stays recorded in
     /// `docs/found/Q571c.md`.
-    ///
-    /// The answer is whether the copy this wear needs was admitted. Both halves
-    /// of that can refuse on this thread — the hold is full and the take queue
-    /// is closed — and a refusal carries to the caller, which refuses the seat
-    /// on it (Q571g). The pin has no such window: its copy is synchronous and
-    /// `AddSceneObjectAsNewAttachmentInInv` returns the item whose id 1205
-    /// writes before 728 seats, so the only way the pin reaches the seat with a
-    /// nil `FromItemID` is a copy that ran and made no item, and a refusal here
-    /// has no counterpart there to copy. What Ferroan would otherwise ship is
-    /// the pin's temp-attach shape — the group worn with no item id and no
-    /// appearance row — and 930–932 reads that nil as temporary, so a detach
-    /// removes the group and the resident's only copy goes with it.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
         root: u32,
         point: u8,
         append: bool,
-    ) -> bool {
+    ) {
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             // 1198–1202: `CopyToInventory(DeRezAction.TakeCopy, the Object
@@ -1245,7 +1219,7 @@ impl Scene {
                     route: "attachment-copy-waits",
                     agent_id: Some(&who),
                 });
-                return false;
+                return;
             }
             if !self.derez_objects(
                 agent,
@@ -1260,17 +1234,16 @@ impl Scene {
                 // leaves the prims. The queue's own bound already reported the
                 // refusal, and the guard above reported a full hold.
                 self.attach_copy_waits.remove(&named);
-                return false;
+                return;
             }
             self.objects.set_from_item(root, named);
             // 755 sits behind 752's `if` and not inside an `else`: the pin shows
             // the attachment in the wearer's inventory for the copied id as it
             // does for one the group arrived with.
             self.show_attach_in_user_inventory(agent, point, named, append);
-            return true;
+            return;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
-        true
     }
 
     /// Take the hold a scripted wear's ground drop waits on (Q512), keyed by the

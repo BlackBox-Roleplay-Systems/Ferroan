@@ -116,9 +116,7 @@ fn deliver(scene: &mut Scene, request: Request) {
 /// `a_full_take_queue_refuses_before_any_kill` fills it on a running frame —
 /// and the wear's own copy then refuses at the reservation. What the pin owes
 /// for that refusal is the zero the group arrived with: no id for 842 to read,
-/// so 844–846 refuses the drop of it, and no row for 1414 to write. The refused
-/// arm also refuses the wear itself (Q571g): 728's seat does not run, so the
-/// group stays on the ground unworn rather than wearing with no item id.
+/// so 844–846 refuses the drop of it, and no row for 1414 to write.
 #[test]
 fn a_copy_the_queue_refused_publishes_no_id_and_one_it_admitted_publishes_its_own() {
     // The full-queue arm drives one `region.take-jobs` refusal of its own, and
@@ -166,11 +164,9 @@ fn a_copy_the_queue_refused_publishes_no_id_and_one_it_admitted_publishes_its_ow
 
         attach_post(&mut scene, wearer(), asked_local, 1);
 
-        assert_eq!(
+        assert!(
             scene.objects.is_attachment(asked_local),
-            expects_id,
-            "the seat follows the copy's answer, {label}: a refusal reaches 728's caller \
-             and the group stays on the ground unworn"
+            "the wear is admitted either way, {label}: 728's seat runs after 725–726"
         );
 
         let jobs: Vec<crate::take::TakeJob> = {
@@ -297,35 +293,13 @@ fn a_hold_past_the_bound_admits_no_copy_and_reports() {
         "no job rode, so no id was published"
     );
     assert!(
-        !scene.objects.is_attachment(local),
-        "the wear is refused on the hold's refusal, so 728's seat never ran and the group \
-         stays on the ground unworn"
+        scene.objects.is_attachment(local),
+        "the wear is seated either way, as 728's placement puts it"
     );
     assert_eq!(
         scene.attach_copy_waits.len(),
         ATTACH_COPY_WAITS,
         "the refusal added no entry of its own"
-    );
-    // Q571g: the refused seat is what keeps the resident's only copy. Packet 113
-    // on a group that wears with no item id takes 930–932's temp branch and
-    // removes the group, so a seated refusal destroys it here; a wear that was
-    // refused never wore, 918's `holds` is false and the door returns without
-    // touching it. The group must still be the one the scene holds.
-    apply(
-        Inbound::ObjectDetach {
-            agent: wearer(),
-            local_id: local,
-        },
-        &mut scene,
-    );
-    assert!(
-        scene.objects.view(local).is_some(),
-        "the group survives the detach: nothing wore it, so 918 refuses and no removal \
-         ran, and the resident's only copy of it is still on the ground"
-    );
-    assert!(
-        !scene.objects.is_attachment(local),
-        "and the refused wear is still refused, {local}"
     );
 }
 
