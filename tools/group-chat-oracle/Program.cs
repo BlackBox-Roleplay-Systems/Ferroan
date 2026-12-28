@@ -46,6 +46,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -70,8 +71,27 @@ public static class Program
     // this recording is minted, so two generations agree byte for byte.
     static readonly UUID AgentA = UUID.Parse("75300001-0000-4000-8000-000000000001");
     static readonly UUID AgentB = UUID.Parse("75300001-0000-4000-8000-000000000002");
+    static readonly UUID AgentC = UUID.Parse("75300001-0000-4000-8000-000000000003");
     static readonly UUID GroupX = UUID.Parse("75300002-0000-4000-8000-000000000001");
     static readonly UUID RegionId = UUID.Parse("75300003-0000-4000-8000-000000000001");
+
+    // The powers bit 372 reads off GetGroupMembers' answer, and the two names
+    // of the same bit. The rig never writes a mask of its own choosing: the
+    // fan-out rows give a member JoinChat or 0, and 372's test decides.
+    static readonly ulong JoinChatBit = (ulong)GroupPowers.JoinChat;
+
+    // The viewer's own values on the line Q754's fan-out rows drive. None of
+    // them is minted per run: 326-344 and the delivery at 584 pass every one
+    // of them through untouched, so a row records what the pin left on the
+    // message rather than what the clock or the rig happened to produce. The
+    // timestamp is the one a viewer's own line carries — GridInstantMessage's
+    // copy constructor (55-72) stamps it only when asked to, and neither 326-344
+    // nor 584 asks.
+    const string LineMessage = "hello";
+    const string LineSenderName = "Test Sender";
+    const uint LineTimestamp = 1234567890;
+    const uint LineParentEstateId = 1;
+    const byte LineOffline = 0;
 
     // The name the rig's connector answers for every group, and the name the
     // recorded start reply carries as session_name.
@@ -90,7 +110,11 @@ public static class Program
         + "ProcessMessageFromGroupSession were driven by reflection over one module, "
         + "scene and EventQueueGetModule instance, in the order the cases are listed; "
         + "the avatar's queue was primed through the event queue module's private "
-        + "TryGetQueue";
+        + "TryGetQueue; the fanout rows each run on their own module, scene, "
+        + "connector, presence service and seated presences, because the pin's "
+        + "tracking dictionaries and its m_usersOnlineCache outlive one line and "
+        + "a row that inherited the last row's state would record a fan-out the "
+        + "pin did not perform";
 
     // ------------------------------------------------------------- pin members
 
@@ -123,6 +147,14 @@ public static class Program
     static readonly MethodInfo OnInstantMessage =
         typeof(GroupsMessagingModule).GetMethod("OnInstantMessage", BindingFlags.Instance | BindingFlags.NonPublic)
         ?? throw new InvalidOperationException("GroupsMessagingModule has no private OnInstantMessage");
+
+    // The scene graph's presence map, the one dictionary Scene.GetScenePresence
+    // (5725-5728) reads and GetActiveClient (774-809) reaches through it. The
+    // rig seats a presence by putting one in it, because the map's only writer
+    // is protected internal and needs a physics scene behind it.
+    static readonly FieldInfo PresenceMapField =
+        typeof(SceneGraph).GetField("m_scenePresenceMap", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("SceneGraph has no m_scenePresenceMap");
 
     // The grid-path handler that carries SessionAdd and SessionDrop; the
     // private start path above reads neither dialog.
@@ -181,12 +213,15 @@ public static class Program
         string text = document.ToJsonString(Json).ReplaceLineEndings("\n") + "\n";
         int gateCount = document["gate"]?.AsArray().Count ?? 0;
         int caseCount = document["cases"]?.AsArray().Count ?? 0;
+        int fanoutCount = document["fanout"]?.AsArray().Count ?? 0;
         string path = Path.Combine(directory, Fixture);
 
         if (args[0] == "generate")
         {
             File.WriteAllText(path, text);
-            Console.WriteLine($"group-chat: {gateCount} gate rows, {caseCount} case rows, {text.Length} bytes");
+            Console.WriteLine(
+                $"group-chat: {gateCount} gate rows, {caseCount} case rows, {fanoutCount} fan-out rows, "
+                + $"{text.Length} bytes");
             return 0;
         }
 
@@ -200,7 +235,9 @@ public static class Program
             Console.Error.WriteLine("group-chat: fixture differs from the pinned observation");
             return 1;
         }
-        Console.WriteLine($"group-chat: {gateCount} gate rows and {caseCount} case rows match at {args[3]}");
+        Console.WriteLine(
+            $"group-chat: {gateCount} gate rows, {caseCount} case rows and {fanoutCount} fan-out rows "
+            + $"match at {args[3]}");
         return 0;
     }
 
@@ -296,6 +333,7 @@ public static class Program
             ["rig"] = Rig,
             ["gate"] = Gate(moduleName),
             ["cases"] = RunCases(moduleName),
+            ["fanout"] = RunFanout(moduleName),
         };
     }
 
@@ -522,8 +560,11 @@ public static class Program
     /// dictionaries only — so the row's queued list and connector_calls are
     /// whatever the run left, and <c>tracked</c> is the observation. The
     /// message's toAgentID is recorded as the row's to_agent; the pin's
-    /// SessionAdd and SessionDrop branches never use it — only the
-    /// SessionSend branch, which no row drives, reads it.
+    /// SessionAdd and SessionDrop branches never use it — only the SessionSend
+    /// branch reads it, and no case row drives that branch. Q754's fan-out rows
+    /// do, but through SendMessageToGroup's own call at 418 and not through this
+    /// row, so a row's to_agent stays what the rig passed and not what the
+    /// fan-out last wrote at 386.
     /// </summary>
     static JsonObject Grid(int index, string label, GroupsMessagingModule module,
         Queue<byte[]> queue, GroupDataRig rig, UUID agent, UUID group, InstantMessageDialog dialog)
@@ -628,6 +669,351 @@ public static class Program
         return map;
     }
 
+    // ------------------------------------------------- the fan-out, Q754 (P5.23g)
+
+    /// <summary>
+    /// One member of the fan-out rows' group, and the four facts the pin decides
+    /// about them separately. <c>Powers</c> is what 372 reads off
+    /// <c>GetGroupMembers</c>' answer; <c>Online</c> is what 312's presence ask
+    /// says and 316-319 filters on; <c>Seated</c> is whether 388's
+    /// <c>GetActiveClient</c> finds them in this region at all; <c>Dropped</c>
+    /// is 377-384's. Online and Seated are different facts on a grid —
+    /// 389-411 exists for the members the presence service says are online and
+    /// this scene does not have — so the rows keep them apart, and no row marks
+    /// a member online and unseated: that member never reaches 388, because 319
+    /// has already dropped them, and seating one would record a rig fact the pin
+    /// cannot read on this row.
+    /// </summary>
+    sealed record FanoutMember(UUID Agent, ulong Powers, bool Online, bool Seated, bool Invited, bool Dropped);
+
+    /// <summary>
+    /// One fan-out row. <c>SenderMayChat</c> is 713-718's <c>MayChat</c> over
+    /// the sender — the gate the pin's own
+    /// <c>ASessionSendFromANonMemberIsDropped</c> and
+    /// <c>ASessionSendFromAMemberWithoutJoinChatIsDropped</c> assert. Every row
+    /// sends from <c>AgentA</c>, who is <c>Members[0]</c>.
+    /// </summary>
+    sealed record FanoutSpec(string Label, bool SenderMayChat, FanoutMember[] Members);
+
+    static readonly FanoutSpec[] FanoutSpecs =
+    {
+        new(
+            "every online member is reached and the sender first",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+            }),
+        new(
+            "a member whose roles lack JoinChat is skipped",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentB, 0UL, true, true, true, false),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+            }),
+        new(
+            "a member who dropped the session is skipped",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, true),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+            }),
+        new(
+            "an offline member is not sent",
+            true,
+            new[]
+            {
+                new FanoutMember(AgentA, JoinChatBit, true, true, true, false),
+                new FanoutMember(AgentB, JoinChatBit, false, false, true, false),
+                new FanoutMember(AgentC, JoinChatBit, true, true, true, false),
+            }),
+        // The sender holds no JoinChat in 298's list either, and is not invited:
+        // 713-718 refuses before 721 runs, so the row records a sender the store
+        // gave no right to and this line did not put into the session. The
+        // agreement check in `Fanout` holds the two reads to each other, because
+        // one store answers both and a rig whose two answers disagree records a
+        // fan-out no store could produce.
+        new(
+            "a sender who may not chat delivers nothing",
+            false,
+            new[]
+            {
+                new FanoutMember(AgentA, 0UL, true, true, false, false),
+                new FanoutMember(AgentB, JoinChatBit, true, true, true, false),
+            }),
+    };
+
+    /// <summary>
+    /// The fan-out rows: <c>OnInstantMessage</c> over a <c>SessionSend</c> (17)
+    /// message whose <c>imSessionID</c> carries the group, which 713-718 gates on
+    /// the sender's own membership and 723 hands to <c>SendMessageToGroup</c>
+    /// (289-427). Each row runs on its own scene, module, connector, presence
+    /// service and seated presences, so no row inherits the last row's tracking
+    /// dictionaries or its <c>m_usersOnlineCache</c> entry.
+    /// </summary>
+    static JsonArray RunFanout(string moduleName)
+    {
+        var rows = new JsonArray();
+        int index = 0;
+        foreach (FanoutSpec spec in FanoutSpecs)
+            rows.Add(Fanout(index++, spec, moduleName));
+        return rows;
+    }
+
+    static JsonObject Fanout(int index, FanoutSpec spec, string moduleName)
+    {
+        string label = spec.Label;
+
+        // Qualified because System.Globalization also names a RegionInfo, as
+        // RunCases notes.
+        var info = new OpenSim.Framework.RegionInfo
+        {
+            RegionName = "Fixture",
+            RegionID = RegionId
+        };
+        var scene = new FixtureScene(info, new IniConfigSource());
+
+        var queue = new EventQueueGetModule();
+        scene.RegisterModuleInterface<IEventQueue>(queue);
+
+        // The connector answers the three reads the fan-out makes: 298's member
+        // list, 336's group record for the bucket, and 263's membership for the
+        // sender's MayChat. No row's path reaches the event queue, so the queue
+        // instance is registered only because RegionLoaded's shape asks the
+        // scene for its interfaces.
+        var groupData = new GroupDataRig();
+        foreach (FanoutMember member in spec.Members)
+        {
+            groupData.Members.Add(new GroupMembersData
+            {
+                AgentID = member.Agent,
+                AgentPowers = member.Powers,
+            });
+        }
+        if (!spec.SenderMayChat)
+            groupData.NoMembership = spec.Members[0].Agent;
+        // 298's member list and 263's membership for the sender are two reads of
+        // one store, and the two gates read a different one of them each: 713-718
+        // asks the sender's membership, and 372 asks every member's powers from
+        // the list. A row whose sender holds JoinChat in one read and not the
+        // other records a fan-out no store could answer, so the rig refuses it
+        // here rather than recording it.
+        bool senderListed = (spec.Members[0].Powers & JoinChatBit) != 0;
+        if (senderListed != spec.SenderMayChat)
+            throw new InvalidOperationException(
+                $"row {index} ({label}): 298's list gives the sender JoinChat {senderListed} and "
+                + $"713-718 answers {spec.SenderMayChat}, so the two reads of one store disagree");
+        scene.RegisterModuleInterface<IGroupsServicesConnector>(groupData.Proxy());
+
+        // The transfer module 410 would grid-forward through. RegionLoaded
+        // (169-172) refuses the region without one, and no row seats a member
+        // the presence service says is online and this scene does not have, so
+        // it records nothing on every row — which is the row's answer, and is
+        // recorded as grid_forwards rather than left implied by a proxy that
+        // throws.
+        var transfer = new TransferRig();
+        scene.RegisterModuleInterface<IMessageTransferModule>(transfer.Proxy());
+
+        // The presence service 312 asks. RegionLoaded (189-190) reads
+        // scene.PresenceService, which resolves through
+        // RequestModuleInterface<IPresenceService>, so registering it here is
+        // what makes m_presenceService the rig and not null — and a null there
+        // would throw at 312 rather than record a fan-out without one.
+        var presence = new PresenceRig();
+        foreach (FanoutMember member in spec.Members.Where(member => member.Online))
+            presence.Online.Add(member.Agent.ToString());
+        scene.RegisterModuleInterface<IPresenceService>(presence.Proxy());
+
+        scene.RegisterModuleInterface<IUserManagement>(InputProxy.For<IUserManagement>(
+            (method, _) => throw new InvalidOperationException($"unexpected IUserManagement.{method}")));
+
+        // Every seated agent gets one recording client, seated as their
+        // presence's ControllingClient. The sender is seated too: 328-332 stamps
+        // im.RegionID from GetActiveClient(fromAgentID).Scene.RegionInfo, and a
+        // sender this scene does not have leaves the viewer's own RegionID on
+        // the line every recipient receives.
+        var delivered = new List<JsonObject>();
+        var clients = new Dictionary<UUID, DeliveryRig>();
+        foreach (FanoutMember member in spec.Members)
+        {
+            if (!member.Seated)
+                continue;
+            DeliveryRig client = new(member.Agent, scene, delivered);
+            clients[member.Agent] = client;
+            Seat(scene, member.Agent, client.Client);
+        }
+        if (!clients.TryGetValue(spec.Members[0].Agent, out DeliveryRig sender))
+            throw new InvalidOperationException(
+                $"row {index} ({label}): the sender is not seated, so 341-344 has nobody to deliver to");
+
+        var module = new GroupsMessagingModule();
+        var config = new IniConfigSource();
+        IConfig groups = config.AddConfig("Groups");
+        groups.Set("Enabled", "true");
+        groups.Set("MessagingModule", moduleName);
+        groups.Set("MessagingEnabled", "true");
+        module.Initialise(config);
+        module.AddRegion(scene);
+        module.RegionLoaded(scene);
+
+        if (scene.RequestModuleInterface<IGroupsMessagingModule>() != module)
+            throw new InvalidOperationException(
+                $"row {index} ({label}): GroupsMessagingModule did not survive RegionLoaded on the "
+                + "fixture scene, so the rig is missing an interface RegionLoaded asks for");
+        if (GroupDataField.GetValue(module) == null)
+            throw new InvalidOperationException(
+                $"row {index} ({label}): GroupsMessagingModule.m_groupData is null after RegionLoaded");
+
+        // The session state the pin's own SessionAdd (13) and SessionDrop (18)
+        // branches leave, set through the two public methods those branches call
+        // (851-865 and 839-849). Q753's rows record those two dialogs already;
+        // driving them again here would record the same fact twice and would
+        // make a fan-out row's starting state depend on the row above it.
+        foreach (FanoutMember member in spec.Members)
+        {
+            if (member.Invited)
+                module.AgentInvitedToGroupChatSession(member.Agent.ToString(), GroupX);
+            if (member.Dropped)
+                module.AgentDroppedFromGroupChatSession(member.Agent.ToString(), GroupX);
+        }
+
+        groupData.Calls.Clear();
+        delivered.Clear();
+
+        var im = new GridInstantMessage
+        {
+            dialog = (byte)InstantMessageDialog.SessionSend,
+            fromAgentID = spec.Members[0].Agent.Guid,
+            fromAgentName = LineSenderName,
+            // The viewer's own toAgentID: the pin's test sends the session id
+            // here, and 344 overwrites it with the sender's own id before the
+            // first delivery, which is what makes the row witness 341-344 rather
+            // than assume it.
+            toAgentID = GroupX.Guid,
+            imSessionID = GroupX.Guid,
+            fromGroup = false,
+            message = LineMessage,
+            offline = LineOffline,
+            Position = new Vector3(96, 128, 20),
+            binaryBucket = Array.Empty<byte>(),
+            ParentEstateID = LineParentEstateId,
+            RegionID = Guid.Empty,
+            timestamp = LineTimestamp,
+        };
+        Invoke(OnInstantMessage, module, sender.Client, im);
+
+        // The rig's sanity checks, not assertions about the pin. 341-344 hands
+        // the sender's own line to ProcessMessageFromGroupSession before the
+        // member loop runs and the sender is seated, so a row whose sender may
+        // chat always delivers at least once and always asks presence exactly
+        // once (312, on a module whose cache is empty). A sender 713-718
+        // refuses never reaches 723, so nothing is delivered and presence is
+        // never asked.
+        if (spec.SenderMayChat)
+        {
+            if (delivered.Count == 0)
+                throw new InvalidOperationException(
+                    $"row {index} ({label}): the pin delivered nothing to a seated sender — the rig's "
+                    + "seating or its recording failed");
+            if (presence.Asks.Count != 1)
+                throw new InvalidOperationException(
+                    $"row {index} ({label}): 312 asked presence {presence.Asks.Count} time(s), not once");
+        }
+        else if (delivered.Count != 0 || presence.Asks.Count != 0)
+        {
+            throw new InvalidOperationException(
+                $"row {index} ({label}): 713-718 refused the sender, yet the pin delivered "
+                + $"{delivered.Count} line(s) and asked presence {presence.Asks.Count} time(s)");
+        }
+        if (transfer.Forwards.Count != 0)
+            throw new InvalidOperationException(
+                $"row {index} ({label}): the pin grid-forwarded {transfer.Forwards.Count} line(s) at "
+                + "389-411, to a member this scene does not have seated");
+
+        var members = new JsonArray();
+        foreach (FanoutMember member in spec.Members)
+        {
+            members.Add(new JsonObject
+            {
+                ["agent"] = member.Agent.ToString(),
+                ["powers"] = (long)member.Powers,
+                ["online"] = member.Online,
+                ["seated"] = member.Seated,
+                ["invited"] = member.Invited,
+                ["dropped"] = member.Dropped,
+            });
+        }
+
+        var asks = new JsonArray();
+        foreach (string[] ask in presence.Asks)
+        {
+            var ids = new JsonArray();
+            foreach (string id in ask)
+                ids.Add(JsonValue.Create(id));
+            asks.Add(ids);
+        }
+
+        var calls = new JsonArray();
+        foreach (string call in groupData.Calls)
+            calls.Add(JsonValue.Create(call));
+
+        var forwards = new JsonArray();
+        foreach (string forward in transfer.Forwards)
+            forwards.Add(JsonValue.Create(forward));
+
+        var lines = new JsonArray();
+        foreach (JsonObject line in delivered)
+            lines.Add(line);
+
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["dialog"] = (byte)InstantMessageDialog.SessionSend,
+            ["sender"] = spec.Members[0].Agent.ToString(),
+            ["group"] = GroupX.ToString(),
+            ["group_name"] = GroupName,
+            ["sender_may_chat"] = spec.SenderMayChat,
+            ["members"] = members,
+            ["presence_asks"] = asks,
+            ["connector_calls"] = calls,
+            ["grid_forwards"] = forwards,
+            ["delivered"] = lines,
+            ["tracked"] = Tracked(module),
+        };
+    }
+
+    /// <summary>
+    /// One delivery, snapshotted at the call. The pin hands every recipient the
+    /// same mutable <see cref="GridInstantMessage"/> and overwrites
+    /// <c>toAgentID</c> at 386 on each turn of the loop, so a row that kept the
+    /// reference would record the last recipient's id against every delivery.
+    /// Every field below is one the pin either stamped (326-339, 343-344, 386)
+    /// or passed through from the viewer's own line untouched.
+    /// </summary>
+    static JsonObject Delivery(GridInstantMessage im) => new()
+    {
+        ["to_agent"] = im.toAgentID.ToString(),
+        ["from_agent"] = im.fromAgentID.ToString(),
+        ["from_agent_name"] = im.fromAgentName,
+        ["dialog"] = im.dialog,
+        ["im_session_id"] = im.imSessionID.ToString(),
+        ["from_group"] = im.fromGroup,
+        ["message"] = im.message,
+        ["offline"] = im.offline,
+        ["position"] = JsonSerializer.SerializeToNode(
+            new[] { im.Position.X, im.Position.Y, im.Position.Z }),
+        ["binary_bucket_base64"] = Convert.ToBase64String(im.binaryBucket),
+        ["parent_estate_id"] = (long)im.ParentEstateID,
+        ["region_id"] = im.RegionID.ToString(),
+        ["timestamp"] = (long)im.timestamp,
+    };
+
     static void Invoke(MethodInfo method, object instance, params object[] args)
     {
         try
@@ -673,17 +1059,33 @@ public static class Program
 
     /// <summary>
     /// The rig's IGroupsServicesConnector: it records every method the pin's
-    /// module actually asked for, in call order, and answers the start
-    /// path's two reads — GetGroupRecord with the group, and
+    /// module actually asked for, in call order, and answers the reads the two
+    /// narratives make — GetGroupRecord with the group,
     /// GetAgentGroupMembership with or without the JoinChat power the case
-    /// sets. Every other member throws by name: no row's path reaches one,
-    /// and a pin move that made the start path ask for a third read would
+    /// sets, and, for the fan-out rows only, GetGroupMembers with the case's
+    /// member list. Every other member throws by name: no row's path reaches
+    /// one, and a pin move that made either path ask for another read would
     /// fail the run rather than answer a default.
     /// </summary>
     sealed class GroupDataRig
     {
         public readonly List<string> Calls = new();
         public bool JoinChat = true;
+
+        /// <summary>
+        /// 298's answer for the fan-out rows, in the order the store gave it:
+        /// 311's ConvertAll and 350's loop both walk it as it stands, so the
+        /// order a row records is the order this list holds. The Q753 rows leave
+        /// it empty and never ask.
+        /// </summary>
+        public readonly List<GroupMembersData> Members = new();
+
+        /// <summary>
+        /// The one agent 263's GetAgentGroupMembership answers nothing for,
+        /// which is 713-718's and 668's refusal. UUID.Zero — the default —
+        /// refuses nobody, so a row that means to refuse sets it.
+        /// </summary>
+        public UUID NoMembership = UUID.Zero;
 
         public IGroupsServicesConnector Proxy() => InputProxy.For<IGroupsServicesConnector>((method, args) =>
         {
@@ -696,7 +1098,11 @@ public static class Program
                         GroupID = (UUID)args[1],
                         GroupName = GroupName,
                     };
+                case "GetGroupMembers":
+                    return Members;
                 case "GetAgentGroupMembership":
+                    if ((string)args[1] == NoMembership.ToString())
+                        return null;
                     return new ExtendedGroupMembershipData
                     {
                         GroupID = (UUID)args[2],
@@ -707,5 +1113,121 @@ public static class Program
                     throw new InvalidOperationException($"unexpected IGroupsServicesConnector.{method}");
             }
         });
+    }
+
+    /// <summary>
+    /// The rig's IPresenceService: 312's GetAgents and nothing else, since no
+    /// other path on either narrative reaches it. It records the ids 311's
+    /// ConvertAll produced — the whole of the ask, in order — and answers one
+    /// PresenceInfo per id the case marked online, keyed the way 315-316 reads
+    /// it (UserID) and carrying the rig's region id, which is what 393-401's
+    /// per-region dedup would read. Every other member throws by name.
+    /// </summary>
+    sealed class PresenceRig
+    {
+        public readonly List<string[]> Asks = new();
+        public readonly HashSet<string> Online = new();
+
+        public IPresenceService Proxy() => InputProxy.For<IPresenceService>((method, args) =>
+        {
+            if (method != "GetAgents")
+                throw new InvalidOperationException($"unexpected IPresenceService.{method}");
+            string[] ids = (string[])args[0];
+            Asks.Add(ids);
+            var online = new List<OpenSim.Services.Interfaces.PresenceInfo>();
+            foreach (string id in ids)
+            {
+                if (Online.Contains(id))
+                    online.Add(new OpenSim.Services.Interfaces.PresenceInfo { UserID = id, RegionID = RegionId });
+            }
+            return online.ToArray();
+        });
+    }
+
+    /// <summary>
+    /// The rig's IMessageTransferModule: 410's grid forward and nothing else.
+    /// RegionLoaded (169-172) refuses the region without one, and the fan-out
+    /// rows seat every member the presence service says is online, so it records
+    /// nothing — which is the row's answer, and is written into
+    /// <c>grid_forwards</c> rather than left implied.
+    /// </summary>
+    sealed class TransferRig
+    {
+        public readonly List<string> Forwards = new();
+
+        public IMessageTransferModule Proxy() => InputProxy.For<IMessageTransferModule>((method, args) =>
+        {
+            if (method != "SendInstantMessage")
+                throw new InvalidOperationException($"unexpected IMessageTransferModule.{method}");
+            Forwards.Add(((GridInstantMessage)args[0]).toAgentID.ToString());
+            return null;
+        });
+    }
+
+    /// <summary>
+    /// One seated agent's client. GetActiveClient (774-809) hands the presence's
+    /// ControllingClient to ProcessMessageFromGroupSession, whose SessionSend
+    /// branch calls SendInstantMessage on it at 584 — the one delivery a local
+    /// fan-out makes — so the rig records that call and answers nothing else.
+    /// Every GridInstantMessage is snapshotted at the call, because the pin
+    /// overwrites toAgentID at 386 on each turn of the loop and hands every
+    /// recipient the same object.
+    /// </summary>
+    sealed class DeliveryRig
+    {
+        readonly List<JsonObject> delivered;
+
+        public DeliveryRig(UUID agent, FixtureScene scene, List<JsonObject> delivered)
+        {
+            Agent = agent;
+            Scene = scene;
+            this.delivered = delivered;
+            Client = InputProxy.For<IClientAPI>((method, args) =>
+            {
+                switch (method)
+                {
+                    case "get_Scene":
+                        return Scene;
+                    case "get_AgentId":
+                        return Agent;
+                    case "SendInstantMessage":
+                        if (args.Length != 1 || args[0] is not GridInstantMessage line)
+                            throw new InvalidOperationException(
+                                $"IClientAPI.SendInstantMessage arrived with {args.Length} argument(s)");
+                        delivered.Add(Delivery(line));
+                        return null;
+                    default:
+                        throw new InvalidOperationException($"unexpected IClientAPI.{method}");
+                }
+            });
+        }
+
+        public UUID Agent { get; }
+        public FixtureScene Scene { get; }
+        public IClientAPI Client { get; }
+    }
+
+    /// <summary>
+    /// Seat one agent in the fixture scene, the way a login would: a
+    /// ScenePresence whose IsChildAgent is false (1001) and whose
+    /// ControllingClient is the recording client (769), in the map
+    /// Scene.GetScenePresence (5725-5728) reads. Both are public settable
+    /// properties and GetActiveClient reads nothing else off the presence, so
+    /// the object is allocated without running ScenePresence's constructor
+    /// (1180-1210) — which would need a local id, a LegacySitOffsets table, an
+    /// AvatarAppearance and a user account service the bare FixtureScene does
+    /// not have, and which no member of the path between GetActiveClient and the
+    /// delivery at 584 touches. The map is reached by reflection because its
+    /// only writer, SceneGraph.CreateAndAddChildScenePresence (716-753), is
+    /// protected internal and would need a physics scene behind it.
+    /// </summary>
+    static void Seat(FixtureScene scene, UUID agent, IClientAPI client)
+    {
+        ScenePresence presence = (ScenePresence)RuntimeHelpers.GetUninitializedObject(typeof(ScenePresence));
+        presence.IsChildAgent = false;
+        presence.ControllingClient = client;
+        Dictionary<UUID, ScenePresence> map =
+            (Dictionary<UUID, ScenePresence>)PresenceMapField.GetValue(scene.SceneGraph);
+        map[agent] = presence;
     }
 }

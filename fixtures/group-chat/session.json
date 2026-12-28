@@ -1,7 +1,7 @@
 {
   "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "module_name": "Groups Messaging Module V2",
-  "rig": "in-process: the pin\u0027s GroupsMessagingModule over a bare FixtureScene; Initialise, AddRegion and RegionLoaded ran for real, so the pin itself set m_groupData from the scene; the private OnInstantMessage and ProcessMessageFromGroupSession were driven by reflection over one module, scene and EventQueueGetModule instance, in the order the cases are listed; the avatar\u0027s queue was primed through the event queue module\u0027s private TryGetQueue",
+  "rig": "in-process: the pin\u0027s GroupsMessagingModule over a bare FixtureScene; Initialise, AddRegion and RegionLoaded ran for real, so the pin itself set m_groupData from the scene; the private OnInstantMessage and ProcessMessageFromGroupSession were driven by reflection over one module, scene and EventQueueGetModule instance, in the order the cases are listed; the avatar\u0027s queue was primed through the event queue module\u0027s private TryGetQueue; the fanout rows each run on their own module, scene, connector, presence service and seated presences, because the pin\u0027s tracking dictionaries and its m_usersOnlineCache outlive one line and a row that inherited the last row\u0027s state would record a fan-out the pin did not perform",
   "gate": [
     {
       "label": "no section",
@@ -253,6 +253,472 @@
         "GetGroupRecord",
         "GetAgentGroupMembership"
       ]
+    }
+  ],
+  "fanout": [
+    {
+      "label": "every online member is reached and the sender first",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000002",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
+    },
+    {
+      "label": "a member whose roles lack JoinChat is skipped",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 0,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
+    },
+    {
+      "label": "a member who dropped the session is skipped",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": true
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000002"
+          ]
+        }
+      }
+    },
+    {
+      "label": "an offline member is not sent",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": true,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": false,
+          "seated": false,
+          "invited": true,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000003",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        }
+      ],
+      "presence_asks": [
+        [
+          "75300001-0000-4000-8000-000000000001",
+          "75300001-0000-4000-8000-000000000002",
+          "75300001-0000-4000-8000-000000000003"
+        ]
+      ],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership",
+        "GetGroupMembers",
+        "GetGroupRecord"
+      ],
+      "grid_forwards": [],
+      "delivered": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "from_agent": "75300001-0000-4000-8000-000000000001",
+          "from_agent_name": "Test Sender",
+          "dialog": 17,
+          "im_session_id": "75300002-0000-4000-8000-000000000001",
+          "from_group": true,
+          "message": "hello",
+          "offline": 0,
+          "position": [
+            96,
+            128,
+            20
+          ],
+          "binary_bucket_base64": "Q2hhdHRlciBHcm91cCBPbmUA",
+          "parent_estate_id": 1,
+          "region_id": "75300003-0000-4000-8000-000000000001",
+          "timestamp": 1234567890
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
+    },
+    {
+      "label": "a sender who may not chat delivers nothing",
+      "dialog": 17,
+      "sender": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "sender_may_chat": false,
+      "members": [
+        {
+          "agent": "75300001-0000-4000-8000-000000000001",
+          "powers": 0,
+          "online": true,
+          "seated": true,
+          "invited": false,
+          "dropped": false
+        },
+        {
+          "agent": "75300001-0000-4000-8000-000000000002",
+          "powers": 65536,
+          "online": true,
+          "seated": true,
+          "invited": true,
+          "dropped": false
+        }
+      ],
+      "presence_asks": [],
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership"
+      ],
+      "grid_forwards": [],
+      "delivered": [],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000002"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      }
     }
   ]
 }
