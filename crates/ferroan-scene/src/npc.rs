@@ -1180,6 +1180,81 @@ pub enum BotProfileRead {
     Found(BotProfile),
 }
 
+// ── Q638 (P5.47c): the outfit save and the change ────────────────────────────
+
+/// What `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650) answers (Q638):
+/// the pin's `UUID` return with its `out reason` as one value, the shape
+/// [`BotProfileRead`] gives the profile read beside it. The reason strings the
+/// pin's three refusals carry are the variant's docs, and the test beside the
+/// fixture maps them; the production wording stays in the bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotSaveOutfitVerdict {
+    /// 1631: `string.IsNullOrWhiteSpace(outfitName)` — the reason
+    /// "No outfit name" and the zero key. The test runs before the gate, so a
+    /// stranger asking for a blank name is refused on the name and not on the
+    /// permission. Ferroan's `&str` is never null, and `trim().is_empty()` is
+    /// the counterpart of the whitespace half of the pin's test.
+    NoName,
+    /// 1632–1633: `GetBotWithPermission` (276–282) answered null — the reason
+    /// "Bot not found or no permission" and the zero key. The gate is the one
+    /// Q634's through Q637's doors run: the session's record, the module's
+    /// dictionary and [`crate::bot::permits`].
+    Gate,
+    /// 1634–1635: `GetBotSP` (317–321) found no presence — the reason
+    /// "Bot has no presence" and the zero key. The pin asks only that the
+    /// presence exists: no child test runs on the bot, where the owner's save
+    /// (1601–1606) refuses a child owner, and the recording carries the pair
+    /// as `save-outfit-child-presence`.
+    NoPresence,
+    /// Ferroan's own gap with no counterpart at the pin: 1638's `sp.Appearance`
+    /// is a property and never null there, while a Ferroan bot presence carries
+    /// its look on the NPC seat, and a presence holding neither seat nor viewer
+    /// has no look to copy. No production door creates that state — the create
+    /// seats every bot it stores — so the body answers this, leaves a
+    /// `log_boundary` readout under the save route, and the zero key answers,
+    /// the same shape Q515's look-less owner arm takes.
+    NoLook,
+    /// A bound the pin reads no cap for, refused with the zero key and no pin
+    /// reason: the name's bytes at the door's own bound, and in the body the
+    /// owner's entry count and the copied look's bytes, under
+    /// `region.bot-outfit-name-bytes`, `region.bot-outfit-entries` and
+    /// `region.bot-outfit-appearance-bytes` and the route `bot.save-outfit`.
+    /// The name bound runs before the post, so a past-bound name never reaches
+    /// the frame thread.
+    PastBound,
+    /// 1636–1649: the seat's look copied (1638) and both maps written under
+    /// the **caller's** owner argument's entry — 1636 keys on
+    /// `ownerID.ToString()`, the argument and not the record's owner, which
+    /// `save-outfit-nil-caller` separates — under one lock (1639–1647). The
+    /// reason stays null (1630) and the answer is the key 1649 returns.
+    Saved(Uuid),
+}
+
+/// What `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691) answers
+/// (Q638): the pin's void with its `out reason` as one value, and the module's
+/// dropped answer with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotChangeOutfitVerdict {
+    /// 1669–1670: `GetBotWithPermission` (276–282) answered null — the reason
+    /// "Bot not found or no permission", and no lookup runs.
+    Gate,
+    /// 1676–1684: the saved map holds no entry under the folded key, and the
+    /// lookup is keyed on the **caller's** owner argument too (1672–1673), so
+    /// the outfit an owner saved is not found under a nil caller. The variant
+    /// carries the door's own name, and the reason the pin builds at 1684 is
+    /// `"Outfit '" + outfitName + "' not found"` — the name verbatim, unfolded
+    /// and uncapped, as the concatenation carries it.
+    NotFound(String),
+    /// 1688–1690: the module's call ran or refused, and the refusal was
+    /// dropped. 1690 discards `SetNPCAppearance`'s `bool`
+    /// (`NPCModule.cs` 121–149), which answers false for a missing presence, a
+    /// child presence, an id the module does not hold and a look past the
+    /// module's bound, so the reason stays null across all four and the door
+    /// cannot tell them; the recording carries the drop as
+    /// `change-outfit-without-presence` and `change-outfit-child-presence`.
+    Applied,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

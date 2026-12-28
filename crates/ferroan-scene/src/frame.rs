@@ -666,6 +666,13 @@ mod scene_bot_actions;
 // five `Request` variants, the five dispatch arms and the five doors below are
 // the only edits it carries.
 mod scene_bot_give_anim_profile;
+// Q638's outfit and tag row (P5.47c): the nine scene bodies — the pin's
+// `BotManager` outfit save, remove and change doors (1628–1691) and the six
+// tag doors (1708–1776). New methods of this row land in
+// `scene_bot_outfits_tags.rs` and not in this file; the declaration, the nine
+// `Request` variants, the nine dispatch arms, the nine doors below and the
+// replay test's module line are the only edits it carries.
+mod scene_bot_outfits_tags;
 // Q480c's follow-cam row: the two scene calls, the parameter walk with the
 // pin's code-9 mix-up kept and the one-viewer send. New methods of this row
 // land in `scene_camera_params.rs` and not in this file; the declaration and
@@ -2797,6 +2804,19 @@ pub(crate) enum Request {
         accounts: Option<Arc<dyn AccountNames>>,
         reply: oneshot::Sender<()>,
     },
+    /// `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713, Q638): the gate,
+    /// then the record's tag set takes the tag — at most once, as the pin's
+    /// `HashSet` holds it. The answer is whether the door ran and not whether
+    /// the set grew, the pin's method answering void. The tag's bytes are
+    /// charged on the caller's thread (`region.bot-tag-bytes` under
+    /// `bot.tag`); the count is charged in the body
+    /// (`region.bot-tags-per-bot`), and a re-add never refuses.
+    AddBotTag {
+        bot: Uuid,
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -3063,6 +3083,15 @@ pub(crate) enum Request {
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::BotGiveVerdict>,
     },
+    /// `BotManager.BotHasTag` (`BotManager.cs` 1722–1727, Q638): the record's
+    /// tag set, for any caller in the region — 1724 reads `GetBot` (267–274)
+    /// and not the gate the write doors run, as Q637's profile read does. The
+    /// answer is false for an id the session does not hold (1725).
+    BotHasTag {
+        bot: Uuid,
+        tag: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// The outfit names saved under one owner from the session's reverse map
     /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
     BotOutfits {
@@ -3077,6 +3106,15 @@ pub(crate) enum Request {
         bot: Uuid,
         reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
     },
+    /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
+    /// tag set as a list — 1731 reads `GetBot` and not the gate, and sorts:
+    /// the pin's `HashSet.ToList()` has the order .NET does not define, so
+    /// Ferroan's `BTreeSet` answers the recording's ordinal order. The answer
+    /// is empty for an id the session does not hold (1732).
+    BotTags {
+        bot: Uuid,
+        reply: oneshot::Sender<Vec<String>>,
+    },
     /// `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493, Q636): the gate,
     /// then `NPCModule.Touch` (383–392) with no scene lookup, then
     /// `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194). The answer is
@@ -3088,6 +3126,15 @@ pub(crate) enum Request {
         object: Uuid,
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::NpcTouchVerdict>,
+    },
+    /// `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754, Q638): the walk
+    /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
+    /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
+    /// every record and the door has no caller argument at all. The answer is
+    /// the sorted id list.
+    BotsWithTag {
+        tag: String,
+        reply: oneshot::Sender<Vec<Uuid>>,
     },
     /// Every `(root, value)` pair the `llSetBuoyancy` handler (Q466a)
     /// forwarded to the worker's buoyancy seam, in call order. Test-only,
@@ -3132,6 +3179,17 @@ pub(crate) enum Request {
     CameraState {
         agent: Uuid,
         reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
+    },
+    /// `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691, Q638): the
+    /// gate, then the saved map's entry under the **caller's** owner argument
+    /// (1672–1680), then `SetNPCAppearance` (1688–1690), whose bool the pin
+    /// drops at 1690. The answer is [`crate::npc::BotChangeOutfitVerdict`],
+    /// which carries the module's dropped refusal as `Applied`.
+    ChangeBotOutfit {
+        bot: Uuid,
+        outfit_name: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::BotChangeOutfitVerdict>,
     },
     /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
     /// the frame reads the region's two stored terraforming limits and runs the
@@ -4310,6 +4368,35 @@ pub(crate) enum Request {
         caller: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
+    /// Q638): the two sibling removals under the owner's entry, no gate and no
+    /// reason, the pin's method answering void. The name is folded and hashed
+    /// and kept nowhere, so no bound is charged, as the pin reads none.
+    RemoveBotOutfit {
+        owner: Uuid,
+        outfit_name: String,
+        reply: oneshot::Sender<()>,
+    },
+    /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
+    /// gate, then the record's tag set drops the tag. The answer is whether the
+    /// door ran, for the reason Q637's animation doors answer it: the pin
+    /// answers void. Nothing grows, so no bound is charged.
+    RemoveBotTag {
+        bot: Uuid,
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776, Q638): the
+    /// owner-filtered walk with the literal `Contains` (1763, 1767) — **no**
+    /// empty-tag branch, unlike `GetBotsWithTag` (1740) — then `RemoveBot` per
+    /// id (1774–1775). The answer is the ids the pass removed, in removal
+    /// order; the pin's method answers void.
+    RemoveBotsWithTag {
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<Vec<Uuid>>,
+    },
     /// `AvatarAppearance.RemoveAttachment(point, item)`
     /// (`AvatarAppearance.cs` 747–768) as one row of an arrival walk's
     /// appearance (Q571e1): `RezAttachments` 505 and 511 lift the row of an
@@ -4462,6 +4549,21 @@ pub(crate) enum Request {
     #[cfg(test)]
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the bot's
+    /// own appearance into the owner's entry of the two outfit maps — the name
+    /// test (1631), the gate (1632–1633), the presence read (1634–1635, no
+    /// child test), the seat's look copied (1638), both maps written under the
+    /// **caller's** owner argument's entry (1636, 1639–1647). The answer is
+    /// [`crate::npc::BotSaveOutfitVerdict`], the pin's `UUID` return with its
+    /// `out reason` as one value. The name is charged on the caller's thread
+    /// (`region.bot-outfit-name-bytes` under `bot.save-outfit`); the entries
+    /// and the look's bytes are charged in the body, under the same route.
+    SaveBotOutfit {
+        bot: Uuid,
+        outfit_name: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::BotSaveOutfitVerdict>,
     },
     /// One script-driven `RegionSettings.Save()` admitted on the frame thread
     /// (Q803). The job rides the frame's own bounded queue to the region's
@@ -9829,6 +9931,186 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the outfit
+    /// save. The name is charged here, on the caller's thread, before the frame
+    /// runs — `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_SAVE_OUTFIT_ROUTE`] — and a past-bound name refuses
+    /// the whole door with [`crate::npc::BotSaveOutfitVerdict::PastBound`], the
+    /// zero key and no pin reason, the pin reading no cap. The entries cap and
+    /// the look's bytes are charged in the body, under the same route. The name
+    /// is folded to the key by the body (1637, Q631's fold), and the caller's
+    /// `owner` argument keys both stores (1636) — it is not the record's owner.
+    pub fn save_bot_outfit(
+        &self,
+        bot: Uuid,
+        outfit_name: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::BotSaveOutfitVerdict>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_SAVE_OUTFIT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::BotSaveOutfitVerdict::PastBound);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::SaveBotOutfit {
+            bot,
+            outfit_name: outfit_name.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
+    /// Q638): the two sibling removals under the owner's entry, one lock, no
+    /// gate and no reason — the pin's method answers void, so this does too.
+    /// The name is folded and hashed and kept nowhere, so no bound is charged,
+    /// as the pin reads none.
+    pub fn remove_bot_outfit(
+        &self,
+        owner: Uuid,
+        outfit_name: &str,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotOutfit {
+            owner,
+            outfit_name: outfit_name.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691, Q638): the
+    /// gate, then the saved map's entry under the caller's owner argument
+    /// (1672–1680), then `SetNPCAppearance` (1688–1690) — whose bool the pin
+    /// drops at 1690, so the answer is [`crate::npc::BotChangeOutfitVerdict`],
+    /// never a failure past the gate and the lookup. The name is looked up and
+    /// kept nowhere, so no bound is charged, as the pin reads none.
+    pub fn change_bot_outfit(
+        &self,
+        bot: Uuid,
+        outfit_name: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::BotChangeOutfitVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ChangeBotOutfit {
+            bot,
+            outfit_name: outfit_name.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713, Q638): the gate,
+    /// then the record's tag set takes the tag — at most once, as the pin's
+    /// `HashSet` holds it. The answer is whether the door ran and not whether
+    /// the set grew, the pin's method answering void, the shape Q637's
+    /// animation doors set.
+    ///
+    /// The tag's bytes are charged here, on the caller's thread —
+    /// `region.bot-tag-bytes` under [`crate::bot::BOT_TAG_ROUTE`] — and a
+    /// past-bound tag refuses the door with false, the pin reading no cap; the
+    /// set's count is charged in the body under `region.bot-tags-per-bot`.
+    pub fn add_bot_tag(
+        &self,
+        bot: Uuid,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::AddBotTag {
+            bot,
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
+    /// gate, then the record's tag set drops the tag if it holds it. The answer
+    /// is whether the door ran, for the reason the add door answers it; nothing
+    /// grows, so no bound is charged.
+    pub fn remove_bot_tag(
+        &self,
+        bot: Uuid,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotTag {
+            bot,
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.BotHasTag` (`BotManager.cs` 1722–1727, Q638): the record's
+    /// tag set, for any caller in the region — 1724 reads `GetBot` (267–274)
+    /// and not the gate the write doors run, as Q637's profile read does. The
+    /// answer is false for an id the session does not hold (1725).
+    pub fn bot_has_tag(&self, bot: Uuid, tag: &str) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotHasTag {
+            bot,
+            tag: tag.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
+    /// tag set as a list — 1731 reads `GetBot` and not the gate, and the pin's
+    /// `HashSet.ToList()` has the order .NET does not define, so the recording
+    /// sorts it; Ferroan's `BTreeSet` answers the recording's ordinal order.
+    /// The answer is empty for an id the session does not hold (1732).
+    pub fn bot_tags(&self, bot: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotTags { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754, Q638): the walk
+    /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
+    /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
+    /// every record and the door has no caller argument at all. The answer is
+    /// the sorted id list, the recording's order.
+    pub fn bots_with_tag(&self, tag: &str) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotsWithTag {
+            tag: tag.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776, Q638): the
+    /// owner-filtered walk with the literal `Contains` (1763, 1767) — **no**
+    /// empty-tag branch, unlike the read beside it (1740) — then `RemoveBot`
+    /// (558–574) per doomed id (1774–1775). The answer is the ids the pass
+    /// removed, in removal order; the pin's method answers void.
+    pub fn remove_bots_with_tag(
+        &self,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotsWithTag {
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Seat a neighbour view child at `pose` before `CreateAgent` returns.
     /// The child flag is set and the physics actor is not. `SendInitialData`
     /// is not suppressed.
@@ -11564,6 +11846,17 @@ fn answer(
             scene.account_names = accounts;
             let _ = reply.send(());
         }
+        Request::AddBotTag {
+            bot,
+            tag,
+            owner,
+            reply,
+        } => {
+            // `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713) (Q638): the
+            // gate, then the record's tag set under the count bound.
+            let answer = scene.add_bot_tag(bot, &tag, owner);
+            let _ = reply.send(answer);
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -11917,6 +12210,12 @@ fn answer(
             let answer = scene.bot_give_money(bot, target, amount, owner);
             let _ = reply.send(answer);
         }
+        Request::BotHasTag { bot, tag, reply } => {
+            // `BotManager.BotHasTag` (`BotManager.cs` 1722–1727) (Q638): no
+            // gate — 1724 reads `GetBot`, as Q637's profile read does.
+            let answer = scene.bot_has_tag(bot, &tag);
+            let _ = reply.send(answer);
+        }
         Request::BotOutfits { owner, reply } => {
             // The reverse map's names for one owner (Q631), sorted.
             let answer = scene.bot_outfit_names(owner);
@@ -11925,6 +12224,12 @@ fn answer(
         Request::BotState { bot, reply } => {
             // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
             let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BotTags { bot, reply } => {
+            // `BotManager.GetBotTags` (`BotManager.cs` 1729–1734) (Q638): no
+            // gate, and the set answers sorted, as the recording orders it.
+            let answer = scene.bot_tags(bot);
             let _ = reply.send(answer);
         }
         Request::BotTouchObject {
@@ -11936,6 +12241,12 @@ fn answer(
             // `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493) over
             // `NPCAvatar.Touch` (168–194) (Q636).
             let answer = scene.bot_touch_object(bot, object, owner);
+            let _ = reply.send(answer);
+        }
+        Request::BotsWithTag { tag, reply } => {
+            // `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754) (Q638):
+            // the walk — the empty tag is every record (1740).
+            let answer = scene.bots_with_tag(&tag);
             let _ = reply.send(answer);
         }
         #[cfg(test)]
@@ -11986,6 +12297,17 @@ fn answer(
                 }
             });
             let _ = reply.send(state);
+        }
+        Request::ChangeBotOutfit {
+            bot,
+            outfit_name,
+            owner,
+            reply,
+        } => {
+            // `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691) (Q638),
+            // the module's dropped bool and all.
+            let answer = scene.change_bot_outfit(bot, &outfit_name, owner);
+            let _ = reply.send(answer);
         }
         Request::ChangeWaterHeight { height, reply } => {
             // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
@@ -13352,6 +13674,32 @@ fn answer(
             let answer = scene.remove_bot(bot, caller);
             let _ = reply.send(answer);
         }
+        Request::RemoveBotOutfit {
+            owner,
+            outfit_name,
+            reply,
+        } => {
+            // `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664)
+            // (Q638): the two sibling guards under one lock, no gate.
+            scene.remove_bot_outfit(owner, &outfit_name);
+            let _ = reply.send(());
+        }
+        Request::RemoveBotTag {
+            bot,
+            tag,
+            owner,
+            reply,
+        } => {
+            // `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720) (Q638).
+            let answer = scene.remove_bot_tag(bot, &tag, owner);
+            let _ = reply.send(answer);
+        }
+        Request::RemoveBotsWithTag { tag, owner, reply } => {
+            // `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776) (Q638):
+            // the walk, then `RemoveBot` (558–574) per doomed record.
+            let answer = scene.remove_bots_with_tag(&tag, owner);
+            let _ = reply.send(answer);
+        }
         Request::RemoveStoredAttachment {
             agent,
             point,
@@ -13488,6 +13836,17 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        Request::SaveBotOutfit {
+            bot,
+            outfit_name,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650) (Q638):
+            // the caller's owner argument keys both stores (1636–1637).
+            let answer = scene.save_bot_outfit(bot, &outfit_name, owner);
+            let _ = reply.send(answer);
         }
         Request::SaveRegionSettings {
             use_estate_sun,
@@ -40290,6 +40649,7 @@ mod tests {
     mod bot_actions_replay;
     mod bot_create_remove_identity_replay;
     mod bot_give_anim_profile_replay;
+    mod bot_outfits_tags_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
@@ -53800,6 +54160,8 @@ mod tests {
             [3] => "spring-look".to_owned(),
             [4] => "first-look".to_owned(),
             [5] => "second-look".to_owned(),
+            [6] => "bot-look".to_owned(),
+            [7] => "other-look".to_owned(),
             [] => "<untagged>".to_owned(),
             other => panic!("the seat's look carries the untagged marker {other:?}"),
         }

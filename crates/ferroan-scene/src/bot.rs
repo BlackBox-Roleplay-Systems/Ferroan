@@ -60,6 +60,13 @@
 //      `RegisterConsoleCommands` 1821–1834, `HandleListPersistentBots`
 //      1836–1867 and `HandleClearPersistentBots` 1869–1887, ported as the
 //      three render functions beside the create door)
+//     (Q638 adds the outfit writes the create's read belonged to and the tag set
+//      the same record carries: `BotData.Tags` 67, `SaveBotOutfit` 1628–1650,
+//      `RemoveOutfitFromDatabase` 1652–1664, `GetBotOutfitsByOwner` 1693–1702,
+//      `AddTagToBot` 1708–1713, `RemoveTagFromBot` 1715–1720, `BotHasTag`
+//      1722–1727, `GetBotTags` 1729–1734, `GetBotsWithTag` 1736–1754 and
+//      `RemoveBotsWithTag` 1756–1776; the doors themselves are the frame's,
+//      cited in `frame/scene_bot_outfits_tags.rs`)
 //   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
 //     (the `IBotManager` surface 77–251, `TravelMode` 63–70, and Q634 adds
 //      `BotMovementResult` 51–57)
@@ -98,12 +105,12 @@
 //!
 //! The two outfit maps (`BotManager.cs` 145–151) are keyed by the owner's id as
 //! a string and then by [`outfit_key`], the deterministic UUID the pin derives
-//! from the owner and the lower-cased outfit name (323–327). The row puts the
-//! writes — `SaveOutfitToDatabase` 1594–1625, `SaveBotOutfit` 1628–1650 and
-//! `RemoveOutfitFromDatabase` 1652–1664 — on P5.47c, and the persistence of a
-//! bot on P5.45a, so this row ports the maps and the create's read of them;
-//! until P5.47c lands no production caller writes them and
-//! [`BotSession::store_outfit`] is the door that will.
+//! from the owner and the lower-cased outfit name (323–327). The pin's three
+//! writes are `SaveOutfitToDatabase` 1594–1625, `SaveBotOutfit` 1628–1650 and
+//! `RemoveOutfitFromDatabase` 1652–1664: Q515 gave the first its production
+//! callers, the four `os*SaveAppearance` forms, and Q638 (P5.47c) ports the
+//! other two, the listing `GetBotOutfitsByOwner` 1693–1702 reads and the tag set
+//! [`BotRecord::tags`] (67) the five tag doors (1708–1776) read and write.
 //!
 //! Nothing here is persisted. The pin's `CreateBotIn` and `RemoveBot` contain
 //! no persistence call either: the remove's one persistence statement
@@ -126,8 +133,20 @@
 //! elapsed stamps and teleport fallback (761, 781–802) are the frame's scene
 //! methods, which cite their pin lines there. The collision and path-event
 //! fields (101–103, 123–134) are P5.47b's and are not here.
+//!
+//! Q638 (P5.47c) adds the outfit writes the create's read belonged to and the
+//! tag set the same record carries: [`OutfitStore::remove_outfit`] for
+//! `RemoveOutfitFromDatabase` (1652–1664), [`BotRecord::tags`] (67) with the
+//! two walks [`BotSession::with_tag`] and [`BotSession::with_tag_owned`] behind
+//! `GetBotsWithTag` (1736–1754) and `RemoveBotsWithTag` (1756–1776), and the
+//! three bounds the save and tag doors charge where the pin reads no cap. The
+//! doors themselves — the save, the remove, the change and the six tag doors —
+//! are the frame's scene methods in `frame/scene_bot_outfits_tags.rs`, which
+//! cite their pin lines there; the listing door the four list scenarios ride is
+//! Q631's and is not re-ported here. The recording that witnesses them is
+//! `fixtures/npc/bot-outfits-tags.txt`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use md5::{Digest, Md5};
 use uuid::Uuid;
@@ -145,6 +164,17 @@ pub(crate) const CREATE_ROUTE: &str = "bot.create";
 /// report a region carries is the first one it sees; the two names tell the
 /// doors apart in the readout.
 pub(crate) const SAVE_ROUTE: &str = "bot.save-appearance";
+
+/// The route the save door Q638 adds reports the same bounds' refusals under,
+/// beside the two above: the pin's `SaveBotOutfit` (`BotManager.cs` 1628–1650)
+/// is a third writer of the two maps, and the three route names tell the doors
+/// apart in the readout.
+pub(crate) const BOT_SAVE_OUTFIT_ROUTE: &str = "bot.save-outfit";
+
+/// The route the tag doors report the two tag bounds' refusals under (Q638):
+/// the pin's `AddTagToBot` (`BotManager.cs` 1708–1713) reads no cap, and the
+/// route names the door in the readout.
+pub(crate) const BOT_TAG_ROUTE: &str = "bot.tag";
 
 /// Bytes one outfit name may carry at the bot create door and at the two
 /// `os*SaveAppearance` doors (Q631 and Q515,
@@ -183,6 +213,28 @@ pub(crate) const OUTFIT_ENTRIES_CAP: usize = 1024;
 /// on stored appearance rows — and the bound is charged on the copied look
 /// before the write keeps another copy, under [`SAVE_ROUTE`].
 pub(crate) const OUTFIT_APPEARANCE_BYTES: usize = 1024 * 1024;
+
+/// Bytes one tag may carry at the tag doors (Q638, `region.bot-tag-bytes`). The
+/// pin reads no cap: `BotManager.cs` 1708–1713 stores the tag the door was given
+/// in the record's `HashSet<string>` (67) and nothing bounds its length, so a
+/// script that varies the tag grows the set's text with every distinct one and
+/// the two walks (1736–1776) read every tag every record holds. 255 is the class
+/// [`OUTFIT_NAME_BYTES`] keeps — the pin writes the strings beside it through
+/// `Util.StringToBytes256`, which truncates at 255 (`LLClientView.cs`
+/// 3174–3178, `Util.cs` 2880–2883) — and the bound is charged before the set
+/// keeps the tag, under [`BOT_TAG_ROUTE`].
+pub(crate) const BOT_TAG_BYTES: usize = 255;
+
+/// Tags one bot may hold (Q638, `region.bot-tags-per-bot`). The byte bound above
+/// bounds each tag's text and not their number, and the pin reads no count cap
+/// either: every distinct tag `AddTagToBot` (1708–1713) is given grows the
+/// record's set. 1024 is the class [`OUTFIT_ENTRIES_CAP`] keeps — far past any
+/// avatar's wardrobe — and it bounds the set at a number the pin's own listing
+/// (`GetBotTags` 1729–1734) would still carry whole. Charged before the add
+/// grows the set, under [`BOT_TAG_ROUTE`]; a re-add of a tag the set already
+/// holds never refuses, as the pin's `HashSet.Add` answers the duplicate without
+/// growth (1712).
+pub(crate) const BOT_TAGS_PER_BOT: usize = 1024;
 
 /// `string.ToLowerInvariant()`, written as a per-code-point simple mapping:
 /// lower one `char` at a time and keep the character when its lowercase is not
@@ -251,11 +303,11 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 }
 
 /// The bot record: `BotData`'s session fields (`BotManager.cs` 63–66) as the
-/// create stores them (541–547), the navigation and follow state Q634 adds
-/// (76–91, 108–121), and the wander, pause, speed and teleport-fallback state
-/// Q635 adds (68, 75, 92–99, 111–114) and the four profile fields Q637 adds
-/// (69–72). The tag and the collision-host fields the same class carries (67,
-/// 103, 123–134) belong to P5.47b and are not here.
+/// create stores them (541–547), the tag set Q638 adds (67), the navigation and
+/// follow state Q634 adds (76–91, 108–121), and the wander, pause, speed and
+/// teleport-fallback state Q635 adds (68, 75, 92–99, 111–114) and the four
+/// profile fields Q637 adds (69–72). The collision-host fields the same class
+/// carries (103, 123–134) belong to P5.47b and are not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -269,6 +321,18 @@ pub struct BotRecord {
     /// `BotData.ScriptItemID` (545): the script item the door was given, the
     /// zero id when the `osNpcCreate` door passes none.
     pub script_item: Uuid,
+    /// `BotData.Tags` (67): the tag set `AddTagToBot` (1708–1713) and
+    /// `RemoveTagFromBot` (1715–1720) write and `BotHasTag` (1722–1727),
+    /// `GetBotTags` (1729–1734), `GetBotsWithTag` (1736–1754) and
+    /// `RemoveBotsWithTag` (1756–1776) read. The pin's is a `HashSet<string>`
+    /// under per-record `lock`s (1712, 1719, 1726, 1733, 1746–1748, 1765–1767)
+    /// whose iteration order .NET does not define, so the recordings sort
+    /// ordinal and Ferroan's is a `BTreeSet`, which answers `GetBotTags`' sorted
+    /// list (1733) directly; a tag is held at most once, as the pin's set holds
+    /// it and the duplicate add answers without growth (1712). The two bounds
+    /// the pin reads no cap for — [`BOT_TAG_BYTES`] and [`BOT_TAGS_PER_BOT`] —
+    /// are charged at the add door, under [`BOT_TAG_ROUTE`].
+    pub tags: BTreeSet<String>,
     /// `BotData.PathEventScripts` (102): the scripts the `bot*` door registered
     /// for `bot_update` (427–429, 1782–1791), each at most once. The event
     /// itself is P5.47b; nothing reads this list until then.
@@ -417,7 +481,8 @@ pub struct BotRecord {
 
 impl BotRecord {
     /// A record the create stores (541–550): the three session fields the door
-    /// gives and the empty path-event list, with the navigation, follow, wander,
+    /// gives, the empty tag set (67) and the empty path-event list, with the
+    /// navigation, follow, wander,
     /// pause, speed, teleport-fallback and profile fields at the pin's field
     /// initials (68–72, 75–91, 94–99, 108–121, 113–114) — the four profile fields
     /// at the pin's three empty strings and zero id (69–72), the waypoint list at
@@ -431,6 +496,7 @@ impl BotRecord {
             bot_id,
             owner,
             script_item,
+            tags: BTreeSet::new(),
             path_scripts: Vec::new(),
             nav_points: None,
             nav_modes: Vec::new(),
@@ -849,6 +915,26 @@ impl OutfitStore {
         names
     }
 
+    /// `BotManager.cs` 1652–1664's write: `RemoveOutfitFromDatabase` drops the
+    /// key from both maps under the owner's entry. The pin's one `lock` block
+    /// (1657–1663) holds **two sibling guards** — the saved map's
+    /// `TryGetValue` (1659–1660) and the names map's (1661–1662) — and the
+    /// second runs whether or not the first found anything, so this writes the
+    /// two removals the same way, and a name the store does not hold answers the
+    /// same (`remove-outfit-unknown-name` records it). The owner's outer entry
+    /// stays, empty or not, as the pin's does: the door removes keys and not
+    /// entries, and `save-outfit-after-remove` then reads the entry a `RemoveBot`
+    /// (558–574, which touches the maps not at all) left behind.
+    pub fn remove_outfit(&mut self, owner: Uuid, outfit_name: &str) {
+        let key = outfit_key(owner, outfit_name);
+        if let Some(outfits) = self.appearances.get_mut(&owner) {
+            outfits.remove(&key);
+        }
+        if let Some(names) = self.names.get_mut(&owner) {
+            names.remove(&key);
+        }
+    }
+
     /// The write P5.47c's `SaveOutfitToDatabase` (1594–1625) and
     /// `SaveBotOutfit` (1628–1650) make: the appearance and the name under the
     /// owner's entry for the key, replacing either an earlier save of the same
@@ -908,6 +994,42 @@ impl OutfitStore {
             return false;
         }
         true
+    }
+
+    /// Whether the owner has an entry in the saved map at all (Q638) — the pin's
+    /// `m_savedOutfits.ContainsKey(ownerKey)` shape the save door's
+    /// `owner_has_store` verdicts read. An emptied entry still answers true, as
+    /// the pin's remove (1657–1663) leaves the outer entry behind.
+    #[cfg(test)]
+    pub(crate) fn has_owner_store(&self, owner: Uuid) -> bool {
+        self.appearances.contains_key(&owner)
+    }
+
+    /// How many entries the owner holds in the saved map (Q638), 0 for no entry
+    /// — the fixture's `saved_entries` verdicts.
+    #[cfg(test)]
+    pub(crate) fn saved_entries(&self, owner: Uuid) -> usize {
+        self.appearances.get(&owner).map_or(0, |map| map.len())
+    }
+
+    /// How many entries the owner holds in the names map (Q638), 0 for no entry
+    /// — the fixture's `name_entries` verdicts.
+    #[cfg(test)]
+    pub(crate) fn name_entries(&self, owner: Uuid) -> usize {
+        self.names.get(&owner).map_or(0, |map| map.len())
+    }
+
+    /// Whether the names map holds this owner's entry for the key (Q638) — the
+    /// pin's `OutfitMapHas(m_outfitNames, owner, key)` the save door's
+    /// `names_has_the_key` verdict and the remove's `names_lost_the_key` read.
+    /// The sorted [`Self::names`] list cannot witness it: the list answers
+    /// values, and the verdict asks about the key, so a port that wrote the
+    /// name under another key would answer the list and fail here.
+    #[cfg(test)]
+    pub(crate) fn name_has(&self, owner: Uuid, key: Uuid) -> bool {
+        self.names
+            .get(&owner)
+            .is_some_and(|map| map.contains_key(&key))
     }
 }
 
@@ -977,6 +1099,46 @@ impl BotSession {
     /// own state when its turn comes, as it is at the pin.
     pub(crate) fn ids(&self) -> Vec<Uuid> {
         self.bots.keys().copied().collect()
+    }
+
+    /// `BotManager.cs` 1736–1754's walk: the bots whose record holds this tag, as
+    /// a sorted snapshot. The empty tag is the pin's (1740): `GetAllBots()`,
+    /// every record, sorted for the recording's ordinal order — the comment at
+    /// 1738–1739 gives the reason, and `tag-bots-with-empty-tag` records the
+    /// branch when no record carries "" and when one does. A non-empty tag is the
+    /// literal `Tags.Contains(tag)` (1748), which the empty string also reaches
+    /// when a record does hold it.
+    pub(crate) fn with_tag(&self, tag: &str) -> Vec<Uuid> {
+        let mut found: Vec<Uuid> = if tag.is_empty() {
+            self.bots.keys().copied().collect()
+        } else {
+            self.bots
+                .iter()
+                .filter(|(_, record)| record.tags.contains(tag))
+                .map(|(bot, _)| *bot)
+                .collect()
+        };
+        found.sort_unstable();
+        found
+    }
+
+    /// `BotManager.cs` 1756–1776's walk: the bots the owner's remove pass takes —
+    /// the records whose `OwnerID` equals the door's (1763) **and** whose tags
+    /// hold the literal tag (1767). The empty-tag branch `GetBotsWithTag` runs
+    /// (1740) is not here: the remove's literal `Contains` has no "every bot"
+    /// form, and `tag-remove-bots-with-empty-tag` records the difference — a
+    /// record holding "" is taken, the others are not. The ids come back sorted;
+    /// the door removes them in that order, each through `RemoveBot` (558–574,
+    /// called at 1774–1775).
+    pub(crate) fn with_tag_owned(&self, tag: &str, owner: Uuid) -> Vec<Uuid> {
+        let mut found: Vec<Uuid> = self
+            .bots
+            .iter()
+            .filter(|(_, record)| record.owner == owner && record.tags.contains(tag))
+            .map(|(bot, _)| *bot)
+            .collect();
+        found.sort_unstable();
+        found
     }
 
     /// The outfit store the create reads (497–504).
@@ -1061,6 +1223,44 @@ pub(crate) fn outfit_look_within_bound(look: &NpcAppearance, route: &str) -> boo
             ferroan_diag::Kind::Hard,
             OUTFIT_APPEARANCE_BYTES as u64,
             total as u64,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// Charge the tag bound before the set keeps the tag (`BotManager.cs`
+/// 1708–1713 reads no cap), reporting `region.bot-tag-bytes` under `route` and
+/// answering false past it (Q638).
+pub(crate) fn tag_within_bound(tag: &str, route: &str) -> bool {
+    if tag.len() > BOT_TAG_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_TAG_BYTES,
+            ferroan_diag::Kind::Hard,
+            BOT_TAG_BYTES as u64,
+            tag.len() as u64,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// Charge the per-bot tag count before an add grows the set (`BotManager.cs`
+/// 1708–1713 reads no cap), reporting `region.bot-tags-per-bot` under `route`
+/// and answering false past it (Q638). A tag the set already holds adds nothing
+/// — `HashSet.Add` answers the duplicate without growth (1712) — so the cap
+/// never refuses a re-add, as [`OutfitStore::outfit_entries_within_bound`]
+/// never refuses a re-save. The count reported is the tags held, as the entries
+/// bound reports the entries that breached.
+pub(crate) fn tags_within_bound(tags: &BTreeSet<String>, tag: &str, route: &str) -> bool {
+    if !tags.contains(tag) && tags.len() >= BOT_TAGS_PER_BOT {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_TAGS_PER_BOT,
+            ferroan_diag::Kind::Hard,
+            BOT_TAGS_PER_BOT as u64,
+            tags.len() as u64,
             route,
         );
         return false;
