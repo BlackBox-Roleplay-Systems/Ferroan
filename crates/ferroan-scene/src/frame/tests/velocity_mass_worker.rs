@@ -91,6 +91,10 @@
 //!   answer a failure.
 //! - `a_child_reads_the_whole_group_and_the_root_s_spin`: the scope rule
 //!   `MassScopeTests.cs` pins at the harness, on a real linkset.
+//! - `a_child_with_a_clear_bit_reads_the_body_its_root_made`: the source rule
+//!   behind that scope rule — which part's bit decides whether `motion` reads
+//!   the worker at all, on a member whose own bit is clear while its root's is
+//!   not.
 //! - `the_groups_mass_is_the_sum_of_unequal_parts`: the sum rule itself
 //!   (`SceneObjectGroup.cs` 6504-6512), on a linkset whose two parts carry
 //!   masses a wide margin apart, so counting the root once per member or taking
@@ -399,6 +403,33 @@ fn velocity_mass_linkset(root_at: [f32; 4], child_at: [f32; 4]) -> crate::Object
 fn velocity_mass_linkset_unequal() -> crate::ObjectGroup {
     let mut group = velocity_mass_linkset([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
     group.parts[1].shape.scale = [2.0, 1.0, 1.0];
+    group
+}
+
+/// The child's stored velocity in [`velocity_mass_linkset_child_bit_clear`]: a
+/// figure the body that child sits in does not have, so a read answering the
+/// cache is caught by the figure the worker reports and not by a comparison of
+/// two Rust outputs.
+const VELOCITY_MASS_STALE: [f32; 3] = [3.0, -1.0, 0.0];
+
+/// The linkset the review measured: a physical root, a child whose **own**
+/// `Physics` bit is clear, and that child's stored velocity cache set to
+/// [`VELOCITY_MASS_STALE`].
+///
+/// Clearing the child's bit does not take its actor away. `ApplyPhysics` derives
+/// `isPhysical` and `isPhantom` from the flags it is handed, and for every member
+/// of a linkset those are the root's effective flags (`SceneObjectGroup.cs`
+/// 3163-3178 over `GetEffectiveObjectFlags` at `SceneObjectPart.cs`
+/// 2645-2651); Ferroan's admission reads them the same way
+/// (`actor_clamps_scale`'s `root_flags`, `stored_scene.rs` 476-478). So the child
+/// is placed as a dynamic member of the root's compound — `scene_prim`'s
+/// `physical` comes from the root at 556 — and the worker holds a body for it.
+/// What the child's own record then carries is a bit its actor was not made with
+/// and a velocity its actor has not been asked for.
+fn velocity_mass_linkset_child_bit_clear() -> crate::ObjectGroup {
+    let mut group = velocity_mass_linkset([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    group.parts[1].flags &= !crate::prim_flags::PHYSICS;
+    group.parts[1].velocity = VELOCITY_MASS_STALE;
     group
 }
 
@@ -1118,6 +1149,78 @@ fn a_child_reads_the_whole_group_and_the_root_s_spin() {
         [0.0, 0.0, 0.0],
         "the welded child answers a spin of its own"
     );
+}
+
+/// `SceneObjectPart.Velocity`'s actor test on a linkset member whose own bit is
+/// clear. The getter refreshes `m_velocity` from the actor only inside
+/// `actor != null && actor.IsPhysical` (1050-1058) and answers the field
+/// otherwise (1059), and a member's `IsPhysical` is the **root's** bit:
+/// `ApplyPhysics` is handed the root's effective flags for every member
+/// (`SceneObjectGroup.cs` 3163-3178, over `GetEffectiveObjectFlags` at
+/// `SceneObjectPart.cs` 2645-2651) and derives `isPhysical` from them (2350).
+///
+/// The review measured this state on a physical root whose child carried a clear
+/// bit and a stored velocity of `<3, -1, 0>`: after one step the welded child's
+/// actor reported `<0, 0, 0>` and its script received `<3, -1, 0>`, because
+/// `Scene::motion` asked the addressed part's own stored bit while
+/// [`crate::StoredScene::physics_prims`] had placed that part from the root's.
+///
+/// The expected figure is the worker's own readout of that body —
+/// `ScenePrimState::velocity`, refilled from `JPH_BodyInterface_GetLinearVelocity`
+/// on every drain, which is the pin's `actor.Velocity` and not a number this file
+/// chose — and the stale cache is asserted to differ from it, so the comparison
+/// has something wrong to refuse. The cache is the review's literal.
+#[test]
+fn a_child_with_a_clear_bit_reads_the_body_its_root_made() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_linkset_child_bit_clear()]);
+    let child = rig.child();
+    assert_ne!(child, rig.root, "the child resolved to the root");
+    settle(&rig);
+
+    // The five facts this test turns on, asserted rather than assumed: the group
+    // is physical, the child's own bit is not, the child still holds an actor,
+    // its cache is the review's literal, and the body's velocity is not that
+    // cache — without the last one a read that answered the cache would pass.
+    assert!(
+        rig.scene
+            .objects
+            .root_uses_physics(child)
+            .expect("the child resolves to its group's root"),
+        "the group is not physical, so the guard under test decides nothing"
+    );
+    assert_eq!(
+        rig.scene
+            .objects
+            .script_part(child)
+            .expect("the child")
+            .flags
+            & crate::prim_flags::PHYSICS,
+        0,
+        "the child carries the Physics bit, so this is not the review's state"
+    );
+    assert!(
+        rig.scene.objects.holds_actor(child),
+        "the child holds no actor, so a handler that never reached the worker \
+         would answer the cache and pass this test too"
+    );
+    let stale = rig.stored(child);
+    assert_eq!(
+        stale.0, VELOCITY_MASS_STALE,
+        "the child's stored velocity is not the figure the review set"
+    );
+    let (linear, _) = rig.motion(child);
+    assert_ne!(
+        linear.map(f32::to_bits),
+        stale.0.map(f32::to_bits),
+        "the body and the cache agree at {linear:?}, so the read below proves \
+         nothing about which of the two sources the handler took"
+    );
+
+    let vel = assert_vector(
+        "llGetVel on the child",
+        &rig.ask(&rig.read(SCENE_GET_VEL, child, &[])),
+    );
+    assert_turned("llGetVel on the child", vel, linear);
 }
 
 /// `SceneObjectGroup.GetMass`'s sum rule (`SceneObjectGroup.cs` 6504-6512) on a

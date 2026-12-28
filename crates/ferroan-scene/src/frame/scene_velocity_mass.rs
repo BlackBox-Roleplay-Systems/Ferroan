@@ -39,12 +39,14 @@
 //! The pin's two motion getters read the part's `m_velocity` and
 //! `m_angularVelocity` caches and refresh each from its actor only while
 //! `actor.IsPhysical` (`SceneObjectPart.cs` 1050-1058 and 1101-1106).
-//! Ferroan's actor is the physics worker's body and its physical bit is the
-//! stored `PrimFlags.Physics`, so [`Scene::motion`] reads the worker only while
-//! one holds the part **and** the part carries that bit, and answers the stored
-//! cache otherwise — the same two sources the pin's two halves read, in the same
-//! order, and the reason a static prim's scripted spin survives a read instead
-//! of answering the rest of a body that never moved.
+//! Ferroan's actor is the physics worker's body; its existence is the addressed
+//! part's own admission and its physical bit the **group root's** stored
+//! `PrimFlags.Physics`, the number `ApplyPhysics` hands every member of a
+//! linkset (`SceneObjectGroup.cs` 3163-3178). [`Scene::motion`] therefore reads
+//! the worker only while one holds the part **and** the group is physical, and
+//! answers the stored cache otherwise — the same two sources the pin's two halves
+//! read, in the same order, and the reason a static prim's scripted spin survives
+//! a read instead of answering the rest of a body that never moved.
 //!
 //! The worker's two silences are not the same thing and every read of this
 //! module keeps them apart. A worker holding no body for a part is the pin's
@@ -554,12 +556,28 @@ impl Scene {
         // only copy of the spin that exists. Ferroan's worker holds a body for a
         // static part too, at rest, and preferring that body would answer zero
         // over a spin the script set. The pair this tests is the pair the write's
-        // actor guard tests (2256, 2281): the stored `PrimFlags.Physics` bit for
-        // the actor's `IsPhysical`, and [`StoredScene::holds_actor`] for the
-        // actor's existence.
-        let physical = stored.as_ref().is_some_and(|part| {
-            part.flags & crate::prim_flags::PHYSICS != 0 && self.objects.holds_actor(local)
-        });
+        // actor guard tests (2256, 2281), with one correction the write does not
+        // need and this read does. The actor's **existence** is the addressed
+        // part's own, [`StoredScene::holds_actor`], while `IsPhysical` is the
+        // **group root's** `PrimFlags.Physics` bit,
+        // [`StoredScene::root_uses_physics`]: `ApplyPhysics` hands every member
+        // of a linkset the root's effective flags (`SceneObjectGroup.cs`
+        // 3163-3178, over `GetEffectiveObjectFlags` at `SceneObjectPart.cs`
+        // 2645-2651) and derives `isPhysical` from them (2350), so a child's own
+        // stored bit is not the number its actor was created with — and
+        // [`StoredScene::physics_prims`] places every member from the root's,
+        // `scene_prim`'s `physical` at 556. A child whose own bit is clear inside
+        // a physical root therefore holds a dynamic welded body, and asking that
+        // child's own bit would answer its stale cache over the body the group is
+        // already stepping. The write at 423 needs no such correction:
+        // `llSetVelocity` and `llSetAngularVelocity` both redirect to
+        // `ParentGroup.RootPart` (`LSLSystemAPI.cs` 2672, 2678), so the part its
+        // guard reads **is** the root.
+        let physical = self
+            .objects
+            .root_uses_physics(local)
+            .unwrap_or(false)
+            && self.objects.holds_actor(local);
         if physical
             && let Some(physics) = physics
             && let Some(state) = physics.scene_prim_state(local)?
