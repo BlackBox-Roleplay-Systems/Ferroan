@@ -95,6 +95,15 @@ const RAMP_PITCH_DEGREES: f32 = 15.0;
 /// for; such a sample lands in whichever family its tilt is nearer and the row
 /// the table attaches to that family is the one it is judged against.
 const RAMP_SPLIT_DEGREES: f32 = RAMP_PITCH_DEGREES / 2.0;
+/// The band, in degrees, inside which a walkable support's tilt *is* the pitch
+/// the course rezzes its ramp at. This is the table's own number applied to the
+/// ramp's face and not to up - "the normal within 1 degree of the face the
+/// geometry puts there" - and it is a different question from
+/// [`RAMP_SPLIT_DEGREES`], which is the boundary between the two families the
+/// course makes and decides which row a sample is judged against. A support
+/// inside the ramp class and outside this band is a contact with a face the
+/// course did not rez, and the report names it with its number.
+const RAMP_FACE_DEGREES: f32 = 1.0;
 /// The same table's standing row: "at most 1 mm of depth against an isolated flat
 /// face". The plane row's "height term within 1 mm of the surface it rests on" is
 /// the same millimetre, so one number carries both.
@@ -746,6 +755,39 @@ unjudged here and not passed",
             );
         }
     }
+    // The course rezzes one tilted face and every other piece at pitch zero, so
+    // a walkable support nearer the ramp's pitch than to up is called the ramp.
+    // When its tilt is not the pitch the course rezzes, the name would carry a
+    // contact with a face nobody built, and the report says so with the number.
+    let mut off_pitch = Vec::new();
+    for (which, recording) in [("a", a), ("b", b)] {
+        for (index, sample) in recording.samples.iter().enumerate() {
+            if sample.face() != Face::Ramp {
+                continue;
+            }
+            let Some(tilt) = sample.plane.tilt_degrees() else {
+                continue;
+            };
+            if (tilt - RAMP_PITCH_DEGREES).abs() > RAMP_FACE_DEGREES {
+                off_pitch.push(format!(
+                    "side {which} sample {} at {tilt:.3} degrees",
+                    index + 1
+                ));
+            }
+        }
+    }
+    if !off_pitch.is_empty() {
+        report.push(
+            Verdict::Print,
+            "coverage",
+            format!(
+                "the ramp class holds {} walkable support(s) at no pitch the course rezzes: \
+{}; the course's only tilted face is its ramp at {RAMP_PITCH_DEGREES} degrees",
+                off_pitch.len(),
+                off_pitch.join(", ")
+            ),
+        );
+    }
 }
 
 /// The rows of Q153d's table a surface class reaches.
@@ -1136,6 +1178,10 @@ mod tests {
     /// The ramp's face at the pitch `physics_course.rs` rezzes it at, taken from
     /// the Ferroan side of the same run.
     const RAMP_FACE: &str = "726584bee9bc33bceb46773f5a962ec1";
+    /// A walkable support at 40.118 degrees, the Ferroan side's own sample 10.
+    /// The course rezzes no face at that pitch: its one tilted face is the ramp
+    /// at 15, and the step, the wall and the landing are all at pitch zero.
+    const OFF_PITCH_FACE: &str = "4acf243fe2bddf3c72c4433fb824d742";
     /// A vertical face: a normal along the walk line, 130.0 m down it, and the
     /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
     const WALL_FACE: &str = "0000803f000000000000000000000242";
@@ -1408,6 +1454,44 @@ carried, in hex, unnormalised\n\
                 .iter()
                 .any(|line| line.contains("the contact moment on a ramp has no envelope")),
             "the ramp moment was not printed as unjudged:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// A walkable support at a pitch the course did not rez. The class puts it
+    /// with the ramp, because its tilt is nearer the ramp's pitch than to up, and
+    /// the report then says with its number that the course rezzes no such face.
+    /// That is what makes the finding in `docs/found/Q834.md` readable off a run
+    /// and not only off the file: a run that carried a 40 degree contact would
+    /// otherwise print "the ramp" and leave the reader to decode the plane to see
+    /// that nothing on the course is tilted 40 degrees.
+    #[test]
+    fn a_tilt_the_course_did_not_rez_is_named_with_its_number() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-off-pitch");
+        let rows = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.5942 128.0960 26.2487 {OFF_PITCH_FACE}\n"
+        );
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
+        );
+        let lines = selected(&report, "PRINT", "coverage");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("side a sample 9 at 40.118 degrees")
+                    && line.contains("side b sample 9 at 40.118 degrees")),
+            "the off-pitch support was not named with its tilt:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("no pitch the course rezzes")),
+            "the line does not say the course rezzes no such face:\n{}",
             transcript(&report)
         );
         dir.assert_removed();
