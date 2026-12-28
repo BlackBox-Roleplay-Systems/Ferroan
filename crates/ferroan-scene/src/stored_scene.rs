@@ -18615,7 +18615,7 @@ mod item_running_tests {
         assert_eq!(
             scene.take_physics_dirty(),
             vec![(root, PhysicsDirty::Flags)],
-            "the kill's write stamped nothing"
+            "the kill's write did not stamp the root"
         );
 
         // The same act twice. The guard reads the value standing and refuses
@@ -18734,7 +18734,7 @@ mod item_running_tests {
         assert_eq!(
             scene.take_physics_dirty(),
             vec![(root, PhysicsDirty::Flags)],
-            "the worn write stamped nothing"
+            "the worn write did not stamp the root"
         );
     }
 }
