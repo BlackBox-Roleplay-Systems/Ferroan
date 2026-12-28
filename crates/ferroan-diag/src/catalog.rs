@@ -512,6 +512,26 @@ pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// far past any patrolled route and bounds the teleport chain's recursion
 /// (713–720) at the same number. Charged under the route `bot.navigation`.
 pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
+/// Bytes one profile text field may carry at the two bot profile doors (Q637).
+/// The pin reads no cap on any of the three: `BotManager.cs` 1547-1550 stores
+/// `aboutText`, `email` and `profileURL` as given, and only `NPCAvatar`'s own
+/// `profileAbout` setter cuts, to the first 255 characters (101-111), which is
+/// at most 765 UTF-8 bytes and is a cap on the copy the NPC keeps and not on
+/// the `BotData` field beside it. Nothing sends any of the three from Ferroan's
+/// side: the fields are written only here, read only by `GetBotProfile`
+/// (1573-1576), and Ferroan answers no avatar-properties request. At the pin the
+/// bot's own client sends nothing either — `NPCAvatar.SendAvatarProperties`
+/// (1001-1005) is empty — but the recipient of a viewer's request is not the bot:
+/// `UserProfileModule` (1650-1652) writes the about text and the image into a
+/// reply addressed to the client that asked, and the builder cuts the text on
+/// the way (`Util.StringToBytes1024` at `LLClientView.cs` 3387), so no packet
+/// field is sized from the stored copy. 1024 is therefore a bound on a stored
+/// string and it is the class the packet builder writes profile text in
+/// (`LLClientView.cs` 3380-3397, `Util.cs` 2905-2916) — above the pin's own
+/// 255-character cut, so a text the pin keeps whole this keeps whole too.
+/// Charged before any of the three is copied or kept, under the route
+/// `bot.profile`.
+pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
