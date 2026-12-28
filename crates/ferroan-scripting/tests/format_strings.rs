@@ -696,11 +696,18 @@ fn last_drive(worker: &ScriptThread, item: Uuid) -> RegionStart {
 /// reads the recording's `run-state Waiting`. Each of the three parks is
 /// exactly the chat pause, and the fourth reads no wake at all. With it off
 /// the same script finishes in one drive with no sleep at all. Both halves
-/// are needed: the on half is the one that proves the binding reads the
-/// switch, a binding that ignored it carrying the second and third says in
-/// the first unparked drive, and the off half proves the switch is read on
-/// the way off, a binding that never read it holding the pin's default and
-/// parking.
+/// are needed, and they do not witness the same thing. On the way on the
+/// pause at the shout is written twice over and the two writes coincide: the
+/// shout is delivered as an `llSay` (`executor.cpp` 5240-5266), whose own
+/// `t_chat_throttle` park (`executor.cpp` 12116-12119) and the binding's
+/// `ChatSleep` answer are each the chat pause. So an over-limit arm that
+/// answered the walk's sleep whatever the switch says leaves this run green,
+/// measured, and the on half is the witness for the switch reaching the
+/// thread's say path rather than for the binding's read. The off half is
+/// that witness: a binding holding the pin's default regardless of the
+/// switch writes the pause at the shout with the switch off, is interrupted
+/// there and never finishes, so the run is red on `the chat-throttle-off
+/// start parked`, measured at `left: 0.015` against `right: 0.0`.
 ///
 /// The drive runs that section's shape with its two build loops replaced by
 /// literals ([`over_limit_source`]): 33 `{0}` holes against one 1023-unit
@@ -886,7 +893,11 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     // call writes no sleep, and the same script finishes with all three
     // recorded says. A binding that never read the switch holds the pin's
     // default, writes the pause at the shout and is interrupted there, so it
-    // never finishes and this half fails on the park it did not write.
+    // never finishes and this half fails on the park it did not write,
+    // measured at `left: 0.015` against `right: 0.0` on the sleep assertion
+    // below. This half and not the one above is the witness for the binding's
+    // read: with the switch on the shout's own `llSay` parks regardless, so a
+    // binding ignoring the switch in that direction reddens nothing here.
     let mut worker = ScriptThread::start().unwrap();
     worker
         .set_engine_throttles(EngineThrottles {
