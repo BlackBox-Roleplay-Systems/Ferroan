@@ -129,8 +129,7 @@ use ferroan_protocol::msgs::{
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
     UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
     force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
