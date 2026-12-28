@@ -461,13 +461,20 @@ pub enum RanEvent {
     NotAtRotTarget,
 }
 
-/// The ran-event codes of the two stimuli the region posts (P4.10), equal to
-/// `FERROAN_RAN_TOUCH_START` and `FERROAN_RAN_CHANGED` in
-/// `ferroan_executor.h`: the post entry's `kind` and the drive report's
-/// handler starts name their events with the ran-event vocabulary, so the
-/// Rust side never reads the engine's own event numbers.
+/// The ran-event codes the Rust side names by number, equal to
+/// `FERROAN_RAN_TOUCH_START`, `FERROAN_RAN_CHANGED` and
+/// `FERROAN_RAN_LINK_MESSAGE` in `ferroan_executor.h`: the post entry's
+/// `kind` and the drive report's handler starts name their events with the
+/// ran-event vocabulary, so the Rust side never reads the engine's own event
+/// numbers.
+///
+/// The first two are the stimuli the region posts (P4.10). The third is the
+/// fan-out's own (Q275): it asks [`region_handles`] whether a receiver's
+/// script would take a link message at all, so that a message the pin's
+/// queue drops before it takes one is not retained here either.
 pub const RAN_TOUCH_START: i32 = 7;
 pub const RAN_CHANGED: i32 = 3;
+pub const RAN_LINK_MESSAGE: i32 = 19;
 
 impl RanEvent {
     /// The object event this ran event is, when it is one of the nine the

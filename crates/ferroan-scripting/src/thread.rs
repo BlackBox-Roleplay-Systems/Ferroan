@@ -3204,22 +3204,24 @@ fn drive_held(
     // events to, which the bridge carries so a handler can name the script
     // that called (Q443). A restored session has no owner yet and runs
     // without one.
-    // The queue-depth publication the frame's `llHTTPRequest` handler reads
-    // for its pressure sleep (Q372): what the drive was handed less the head
-    // the drive delivers — the pin's queue has taken the delivered event out
-    // when its handler runs (`ProcessEventQueue` pops before dispatch), and a
-    // post with no handler never queues at all (`PhloxExecutionScheduler.cs`
+    // The queue-depth publication the frame's handlers read for their
+    // pressure sleeps (Q372's `llHTTPRequest`, Q275's `llMessageLinked`):
+    // the queue as it is now, less the head this drive was handed to
+    // deliver — the pin's queue has taken the delivered event out when its
+    // handler runs (`ProcessEventQueue` pops before dispatch), and a post
+    // with no handler never queues at all (`PhloxExecutionScheduler.cs`
     // 1810-1813). The lane and URL events Ferroan keeps beside the posted
     // queue are in the pin's one queue, so a handler that posts one of those
     // and then requests reads a depth the pin would count higher; the
     // recording's pressure cases drive none between the post and the call,
     // and `docs/found/Q372.md` records the divergence.
-    runtime.note_queue_depth(
-        SessionId::Item(item),
-        held.posted
-            .len()
-            .saturating_sub(usize::from(held.posted.front().is_some())),
-    );
+    //
+    // This is the drive's own figure and not the queue's live one: the posts
+    // that fill a sleeping receiver's queue while it sleeps never drive it, so
+    // a publication made only here reads the depth the receiver had before them
+    // (`publish_depth` records where the live figure is published, Q275).
+    held.posted.begin_drive();
+    publish_depth(runtime, item, held);
     // Q509b's event-boundary sample is not taken here. The pin folds it in
     // `StartEvent`, immediately before it runs the handler
     // (`PhloxExecutionScheduler.cs` 3138-3144 at Pin10 `7dbaf74dd6`, the call
@@ -4072,6 +4074,41 @@ fn pop_deliverable(started: &mut HashMap<Uuid, RegionHeld>, item: &Uuid) -> Opti
     }
 }
 
+/// Publish one held session's live event-queue occupancy (Q275).
+///
+/// The pin's readers ask its one queue directly:
+/// `GetEventQueueFreeSpacePercentage` takes `EventQueue.Count` under the
+/// `EventQueueLock` at the moment the call is made (`PhloxEngine.cs` 240 at
+/// Pin10), so a figure published once at the drive's start is the queue as
+/// it was then and not as it is now. A sleeping receiver makes that gap
+/// visible — the touches that fill it never drive it, so nothing republishes
+/// and a sender's back-pressure reads the depth the receiver had before them,
+/// which is the empty queue the recording's `link` section counts sixty-three
+/// events past.
+///
+/// Ferroan holds two queues where the pin holds one: the region stimuli the
+/// minimum-event-delay window governs wait in [`DelayState::held`] and every
+/// other post waits in [`RegionHeld::posted`] (P4.6, and the note at
+/// [`min_delay_wake`]'s tail records the same split). The pin's count is
+/// both of them, so this is too — and each is capped at
+/// [`EVENT_QUEUE_DEPTH`], which leaves the sum able to read up to twice the
+/// pin's figure. Both readers clamp at the cap and answer the sleep, so the
+/// divergence cannot hide a back-pressure the pin raises; it can only raise
+/// one the pin would raise at a lower depth. `docs/found/Q275.md` records it.
+///
+/// `occupancy` takes the head a drive is delivering out of the posted queue,
+/// as the pin's queue has already taken it out when its handler runs
+/// (`ProcessEventQueue` pops before dispatch,
+/// `PhloxExecutionScheduler.cs` 1810-1813). The window's own events are all
+/// waiting: its drain pops one and delivers it, so a delivered event is out
+/// of the count before the next reader asks.
+fn publish_depth(runtime: &SharedRuntime, item: Uuid, held: &RegionHeld) {
+    runtime.note_queue_depth(
+        SessionId::Item(item),
+        held.posted.occupancy() + held.delay.held.len(),
+    );
+}
+
 /// One event the region posts to a held session (P4.10): the pin's
 /// `ProcessEventQueue` delivery decision (`PhloxExecutionScheduler.cs`
 /// 1760-1868 at Pin10 `7dbaf74dd6`) runs here, on the script thread —
@@ -4118,6 +4155,12 @@ fn post_region_event(
         // post, and the queue reports the drop with its own readout.
         if !held.delay.held.admits() {
             let _ = held.delay.held.push(event.kind(), event.arg());
+            // The pin's readers ask its queue itself, so a post the
+            // stimulus path makes is published here and not left to a pass
+            // that may never come: a sleeping session is not made runnable
+            // by a post, and the figure a sender's back-pressure reads has
+            // to be the queue as it is now (Q275).
+            publish_depth(runtime, item, held);
             return Ok(());
         }
         let idle = held.state.finished;
@@ -4126,6 +4169,7 @@ fn post_region_event(
             // idle drive delivers it (the pin's else branch,
             // 1862-1864).
             held.delay.held.push(event.kind(), event.arg());
+            publish_depth(runtime, item, held);
             return Ok(());
         }
         if held.delay.holds(now) {
@@ -4140,6 +4184,7 @@ fn post_region_event(
             {
                 let _ = host.enqueue(held_id);
             }
+            publish_depth(runtime, item, held);
             return Ok(());
         }
         // The idle session outside the window delivers now (StartEvent,
@@ -4165,6 +4210,12 @@ fn post_region_event(
         )
     {
         drain_held(lane, started, host, account, bridge, item, runtime);
+    }
+    // The delivery and the drain behind it both moved the window, so the
+    // figure a scene call reads after this post is the queue as the drain
+    // left it (Q275).
+    if let Some(held) = started.get(&item) {
+        publish_depth(runtime, item, held);
     }
     Ok(())
 }
@@ -4304,6 +4355,16 @@ fn region_work(
     let drives = runnable.len();
     for held_id in runnable {
         drive_held(lane, started, host, account, bridge, runtime, held_id);
+    }
+    // The pass's last word on every held session's depth (Q275): the drives
+    // above moved the posted queues and the window's drain moved its own, and
+    // a post a command queued makes its session runnable, so the pass this
+    // function is running publishes it. The pin's readers ask its one queue
+    // directly and need no pass to do it; at `REGION_HELD` sessions the sweep
+    // is sixty-four map inserts, which is what the fired-wake loops above
+    // already cost per wake they consume.
+    for (item, held) in started.iter() {
+        publish_depth(runtime, *item, held);
     }
     drives
 }
@@ -8741,10 +8802,40 @@ fn script_main(
                 // event makes the session runnable for its next drive, and a
                 // session the lane holds is not woken, for the reason
                 // `Command::PostListen` states (P4.21).
+                //
+                // A receiver with no `link_message` handler drops the message
+                // where the pin drops it, before its queue takes it (Q275).
+                // `FindEventHandler` answers null for an event the state
+                // declares no handler for and `ProcessEventQueue` returns
+                // without queueing (`PhloxExecutionScheduler.cs` 1810-1813),
+                // so the recording's `link` section — a fan-out to a prim whose
+                // receiver sleeps in `llSleep(600.0)` behind an empty
+                // `touch_start` — counts the sixty-three touches alone. The
+                // fan-out walks every script in the prim, so a handler-less
+                // receiver is the common case and not the exception, and
+                // retaining the message would publish one event more than the
+                // pin holds: the depth the sender's back-pressure reads. The
+                // query is the session's own handler bit, as
+                // `Command::PostTarget`'s is (Q466), and an answer the engine
+                // cannot give — the session's script is gone — loses the
+                // message for the reason `PostScriptEvent` answering false
+                // does, with no readout either.
                 if let Some(held) = started.get_mut(&item) {
-                    let queued = held.posted.push(SessionPost::LinkMessage(post));
-                    if queued && !held.state.lane_parked {
-                        let _ = region_host.enqueue(held.held_id);
+                    let handles = matches!(
+                        executor::region_handles(&held.session, executor::RAN_LINK_MESSAGE),
+                        Ok(true)
+                    );
+                    if handles {
+                        let queued = held.posted.push(SessionPost::LinkMessage(post));
+                        // The pin's readers ask its queue itself, so a post is
+                        // published here and not left to the drive that
+                        // follows: a sleeping receiver is not driven until its
+                        // wake, and a sender's back-pressure reads the depth in
+                        // between (Q275).
+                        publish_depth(&runtime, item, held);
+                        if queued && !held.state.lane_parked {
+                            let _ = region_host.enqueue(held.held_id);
+                        }
                     }
                 }
             }

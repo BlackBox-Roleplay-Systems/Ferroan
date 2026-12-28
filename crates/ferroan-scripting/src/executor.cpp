@@ -11542,16 +11542,24 @@ int ran_code(int event) {
     }
 }
 
-// The engine event a posted kind names (P4.10), or 0 for a kind the post
-// entry does not carry. The two stimuli the region posts are the touch and
-// the changed; the ran codes of every other event are refused here rather
-// than run.
+// The engine event a posted kind names, or 0 for a kind neither caller
+// carries. This mapper serves two entries and they do not agree on what
+// they accept: the post entry refuses every kind but the two stimuli the
+// region posts — the touch and the changed — and answers "unknown posted
+// event kind" rather than running one (P4.10), while the handler query
+// takes any kind the ran-event codes name, because the question it is
+// asked is whether a script would take the event and not whether the
+// region posts it. The link message is the second of the two (Q275): the
+// fan-out asks it per receiver to drop the message a handler-less script
+// would refuse, as the pin's queue does before it takes one.
 int region_event_for_code(int32_t code) {
     switch (code) {
     case FERROAN_RAN_TOUCH_START:
         return Luau::LSLEvent::TouchStart;
     case FERROAN_RAN_CHANGED:
         return Luau::LSLEvent::Changed;
+    case FERROAN_RAN_LINK_MESSAGE:
+        return Luau::LSLEvent::LinkMessage;
     default:
         return 0;
     }

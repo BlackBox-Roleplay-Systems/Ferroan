@@ -1347,6 +1347,10 @@ pub enum PostRef<'a> {
 pub struct PostedQueue {
     kinds: EventQueue,
     payloads: VecDeque<Option<PostPayload>>,
+    /// Whether a drive has taken the head out to deliver it (Q275). The
+    /// head stays queued until the drive reports its outcome, so a scene
+    /// call inside that drive reads one event less than the queue holds.
+    delivering: bool,
 }
 
 impl PostedQueue {
@@ -1355,12 +1359,34 @@ impl PostedQueue {
         Self {
             kinds: EventQueue::new(),
             payloads: VecDeque::new(),
+            delivering: false,
         }
     }
 
     /// How many events are waiting.
     pub fn len(&self) -> usize {
         self.payloads.len()
+    }
+
+    /// The part of this queue the pin's single event queue contributes to the
+    /// published depth (Q275): the events waiting less the head a drive has
+    /// taken out to deliver. The pin's queue has already taken the delivered
+    /// event out when its handler runs (`ProcessEventQueue` pops before
+    /// dispatch, and a post with no handler never queues at all,
+    /// `PhloxExecutionScheduler.cs` 1810-1813), and a queue no drive is
+    /// delivering from contributes its whole length — the figure the
+    /// recording's `link` section reads at its sixty-three.
+    pub fn occupancy(&self) -> usize {
+        self.len().saturating_sub(usize::from(self.delivering))
+    }
+
+    /// Hand the queue's head to a drive (Q275). The drive delivers it, so the
+    /// figure a handler inside the drive reads is the queue less this head; an
+    /// empty queue hands nothing. The thread calls this at the drive's start,
+    /// where the pin's scheduler has already popped the event it is about to
+    /// run, and publishes the session's depth after it.
+    pub fn begin_drive(&mut self) {
+        self.delivering = !self.is_empty();
     }
 
     /// No event is waiting.
@@ -1441,7 +1467,11 @@ impl PostedQueue {
     /// move together, so one pop takes both.
     pub fn pop(&mut self) -> Option<SessionPost> {
         self.kinds.pop()?;
-        match self.payloads.pop_front()? {
+        let payload = self.payloads.pop_front()?;
+        // Whatever drive was delivering has now had its head taken out, so
+        // the queue contributes its whole length from here (Q275).
+        self.delivering = false;
+        match payload {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
@@ -1524,6 +1554,9 @@ impl PostedQueue {
         match self.kinds.remove_timer() {
             Some(at) => {
                 self.payloads.remove(at);
+                // A timer the drive's own handler asked for left with it, so
+                // nothing is in delivery from here (Q275).
+                self.delivering = false;
                 true
             }
             None => false,

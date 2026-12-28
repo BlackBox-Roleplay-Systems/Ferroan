@@ -16,9 +16,10 @@
 //! section's `owner-say` pair is the 15 ms `ChatSleep` leaves, the one readout
 //! of that section a Ferroan run can match. `link` is the 50 ms back-pressure,
 //! and what runs of it is the handler's own side of its seam: the recording's
-//! two drives, with the section's sixty-three published through the runtime's
-//! public seam from the test side, since filling a receiver's queue with
-//! sixty-three real posts is the proposed split `docs/found/Q275.md` lists.
+//! two drives, with the receiver's queue filled by sixty-three real
+//! `touch_start` posts the thread publishes as each lands and the published
+//! figure read back after the fan-out, so no number on the test side is the
+//! depth the run measures.
 //! Three of the recording's other sections are measured by a run beside this
 //! one already — `http-capped` by `http_throttle.rs`, `http-pressure` by
 //! `http_pressure.rs` and `http_queue_pressure.rs`, the eight refusal pauses by
@@ -55,7 +56,7 @@
 //! own last statement rather than the recording's.
 
 use super::*;
-use ferroan_scripting::{RegionNote, RunState, SceneArgs, SessionState};
+use ferroan_scripting::{RegionEvent, RegionNote, RunState, SceneArgs, SessionState};
 use std::time::Instant;
 
 const SLEEPS_TXT: &str = include_str!("../../../../../fixtures/script-oracle/sleeps.txt");
@@ -559,12 +560,13 @@ fn the_chat_throttle_off_leaves_the_owner_say_where_it_was() {
 /// section's scripts, the sender first as `Sleeps.cs` rezzes them, the engine's
 /// link switch as the case sets it, and the clock frozen.
 ///
-/// The freeze carries more weight here than in the runs above. Those read a
-/// wake the drive they just ran left; this one publishes a depth from the test
-/// side and reads what the handler's own depth read makes of it, so no session
-/// may be driven between the two — the thread republishes at every drive's
-/// start (`crates/ferroan-scripting/src/thread.rs`), and a frozen clock is what
-/// keeps the published figure the one under test.
+/// The freeze carries its usual weight — a wake a drive leaves is read against
+/// the clock it was set on — and nothing else is published from this side. The
+/// receiver's depth is the thread's own: the run fills its queue with real
+/// [`RegionEvent::TouchStart`] posts and each one is published as it lands
+/// (`crates/ferroan-scripting/src/thread.rs`'s `publish_depth`), so the figure
+/// the handler's depth read answers from is the one the section's touches left
+/// and not a number this file wrote into the seam.
 struct LinkWiring {
     frame: TerrainFrame,
     thread: Arc<ScriptThread>,
@@ -697,14 +699,42 @@ impl LinkWiring {
         }
     }
 
-    /// One item's depth published through the runtime the region start installs
-    /// — the seam the thread itself publishes through at every drive's start,
-    /// and the one `http_queue_pressure.rs` opens the same way for the same
-    /// figure.
-    fn publish(&self, item: Uuid, depth: usize) {
+    /// The section's touches on the receiver, posted the way the region posts a
+    /// stimulus. [`ScriptThread::region_post`] is a round-trip and the thread
+    /// publishes the depth as it queues each one, so when the last returns the
+    /// receiver's queue holds all of them and the figure is live rather than the
+    /// one its last drive left.
+    ///
+    /// The receiver is asleep in `llSleep(600.0)` behind an empty `touch_start`,
+    /// so every post queues in the minimum-event-delay window and none is
+    /// delivered: the pin's receiver is the same, which is why its queue at the
+    /// section's second drive holds the touches alone (`Sleeps.cs`
+    /// `RunLinkSection`).
+    fn fill(&self, count: usize) {
+        for _ in 0..count {
+            self.thread
+                .region_post(self.receiver, RegionEvent::TouchStart)
+                .expect("the region holds the receiver's session");
+        }
+    }
+
+    /// What the thread publishes for one item's event queue: the live figure
+    /// the handler's depth read answers from.
+    fn depth(&self, item: Uuid) -> Option<usize> {
         self.thread
             .shared_runtime()
-            .note_queue_depth(SessionId::Item(item), depth);
+            .queue_depth(SessionId::Item(item))
+    }
+
+    /// Let the thread finish the commands already submitted for one item. The
+    /// command channel is in order and this is a round-trip on it, so every
+    /// post a caller made before this — the fan-out's, which `post_link_message`
+    /// submits without waiting — has been handled and published by the time it
+    /// returns. It reads the session and drives nothing.
+    fn settle(&self, item: Uuid) {
+        self.thread
+            .session_state(item)
+            .expect("the region holds the session");
     }
 
     /// The section's own call on the frame's request channel — the bridge's
@@ -735,29 +765,37 @@ impl LinkWiring {
     }
 }
 
-/// The link section's wiring: the recording's two drives read through the
-/// handler's own depth read, with the section's sixty-three published from the
-/// test side because filling a receiver's queue with sixty-three real posts is
-/// the proposed split `docs/found/Q275.md` lists. What the run witnesses is the
-/// handler's side of that seam — the switch, the receiver list the pin's
-/// `ScriptItemsIn` builds, and the depth read behind it — so a handler that
-/// dropped any of the three answers the void where the recording says the
-/// sender sleeps. The sender's own item is on that list with nothing published
-/// for it, which is what tells a handler reading the caller's own session from
-/// one walking the receivers.
+/// The link section's two drives, read through the handler's own depth read with
+/// the receiver's queue filled by real event posts.
 ///
-/// Both figures are the recording's: `drive 2`'s 50 is the call beside the
-/// sixty-three the section leaves the receiver, and `drive 1`'s `none` is the
-/// call before it, read here as the same call with nothing published — the
-/// reading the thread answers for an item it holds no depth for, and the pin's
-/// 1.0 for a script the engine does not run. The states the section records are
-/// the session's own and not this run's, which reads the answer and drives the
-/// session no further. The switch's off control carries no recorded line, the
-/// recording running every throttle on, and is the pin's own first test:
-/// `LinkMessageBackPressure` returns before the walk without
-/// `LinkMessageThrottle` (`LSLSystemAPI.cs` 312 at Pin10).
+/// The pressed drive is the section's second: sixty-three touches on a receiver
+/// asleep behind an empty `touch_start` leave its queue at the recording's
+/// `receiver-queue 63`, and the sender's `llMessageLinked` leaves the recording's
+/// 50 ms. What the run witnesses is the handler's side of that seam — the switch,
+/// the receiver list the pin's `ScriptItemsIn` builds under a bound of Ferroan's
+/// own, and the depth read behind it — so a handler that dropped any of the three
+/// answers the void where the recording says the sender sleeps.
+///
+/// The control is the section's first, read here as the same call before anything
+/// is posted: the receiver's queue is the thread's published 0, whose free space
+/// is the pin's 1.0 for an empty queue, so the walk finds no low receiver and
+/// answers the void — the recording's `drive 1 wake none`.
+///
+/// The run reads the figure back as well. The fan-out posts a `LINK_MESSAGE` to
+/// every script in the prim and this receiver declares no `link_message` handler,
+/// so the pin's queue drops it before it takes one (`FindEventHandler` null,
+/// `PhloxExecutionScheduler.cs` 1810-1813) and its sixty-three are the touches
+/// alone. [`LinkWiring::settle`] makes that reading exact rather than a race: the
+/// depth is 63 with the drop and 64 without it, the window's own `admits` having
+/// let the sixty-fourth in.
+///
+/// The states the section records are the session's own and not this run's, which
+/// reads the answer and drives the session no further. The switch's off control
+/// carries no recorded line, the recording running every throttle on, and is the
+/// pin's own first test: `LinkMessageBackPressure` returns before the walk
+/// without `LinkMessageThrottle` (`LSLSystemAPI.cs` 312 at Pin10).
 #[test]
-fn the_link_back_pressure_wires_the_published_depth_to_the_answer() {
+fn the_link_back_pressure_reads_the_receiver_s_live_queue_depth() {
     let depth: usize = sleeps_figure("link", "receiver-queue ")
         .parse()
         .unwrap_or_else(|error| panic!("the recording's receiver queue is not a count: {error}"));
@@ -769,11 +807,23 @@ fn the_link_back_pressure_wires_the_published_depth_to_the_answer() {
         "the recording's control drive sleeps, so this run's control would witness nothing"
     );
 
-    // The pressed drive: the section's sixty-three on the receiver, the sender's
-    // own item beside it with nothing published.
+    // The pressed drive: the section's sixty-three on the receiver, filled
+    // through event posts, with the sender's own item beside it at the empty
+    // queue its own drive published.
     let mut run = LinkWiring::open(true);
     run.start();
-    run.publish(run.receiver, depth);
+    assert_eq!(
+        run.depth(run.receiver),
+        Some(0),
+        "the receiver's queue was not empty before the section posted to it"
+    );
+    run.fill(depth);
+    assert_eq!(
+        run.depth(run.receiver),
+        Some(depth),
+        "the receiver's queue did not hold the {} touches the section posted",
+        depth
+    );
     match run.call() {
         SceneAnswer::ValueDelayed {
             value,
@@ -796,8 +846,18 @@ fn the_link_back_pressure_wires_the_published_depth_to_the_answer() {
              recording's {want_ms} ms of sleep"
         ),
     }
+    // The fan-out's own message has been handled by now, and the queue is still
+    // the touches' count: the pin drops a `LINK_MESSAGE` a receiver declares no
+    // handler for, and so does this.
+    run.settle(run.receiver);
+    assert_eq!(
+        run.depth(run.receiver),
+        Some(depth),
+        "the receiver kept the fan-out's unhandled LINK_MESSAGE beside its {depth} \
+         touches, which the pin's queue drops before it takes one"
+    );
 
-    // The control: the same call with nothing published for the receiver, the
+    // The control: the same call with the receiver's queue empty, the
     // recording's `drive 1`.
     let mut run = LinkWiring::open(true);
     run.start();
@@ -811,7 +871,7 @@ fn the_link_back_pressure_wires_the_published_depth_to_the_answer() {
     // off, where the pin returns before the walk.
     let mut run = LinkWiring::open(false);
     run.start();
-    run.publish(run.receiver, depth);
+    run.fill(depth);
     assert_eq!(
         run.call(),
         SceneAnswer::Value(SceneValue::Void),

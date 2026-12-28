@@ -105,14 +105,14 @@
 //!
 //! All three are witnessed. `frame/tests/sleeps_run.rs` drives the recording's
 //! `moves` section whole and the `owner-say` pair of its `say` section on the
-//! frame's injected clock, and wires the back-pressure to the handler's own
-//! depth read on the `link` section's two figures — publishing the section's
-//! sixty-three of the scheduler's sixty-four through the runtime's own seam
-//! from the test side, since filling a real queue with sixty-three posts is the
-//! proposed split `docs/found/Q275.md` lists. The test at the foot of this file
-//! holds the number's arithmetic beside that run: it reads the section's own
-//! two drives off `sleeps.txt` rather than off a literal, and walks the
-//! threshold's edges, the cap and the walk's one sleep per call.
+//! frame's injected clock, and reads the back-pressure through the handler's own
+//! depth read on the `link` section's two figures — filling the receiver with the
+//! section's sixty-three real event posts and reading the published figure back,
+//! so no number on the test side is the depth the run is about to measure. The
+//! test at the foot of this file holds the number's arithmetic beside that run:
+//! it reads the section's own two drives off `sleeps.txt` rather than off a
+//! literal, and walks the threshold's edges, the cap and the walk's one sleep per
+//! call.
 //!
 //! The origin of these numbers, the two licences this file carries and the two
 //! pin forms it reads without porting are recorded in
@@ -183,8 +183,11 @@ fn event_queue_free_space(queued: Option<usize>) -> f32 {
 /// `Some(50)` at the first receiver whose queue has 20% or less free — the
 /// first depth at 52 of the 64 — and `None` when every receiver has more free
 /// than that or the engine publishes no depth for any of them. `queued` is one
-/// receiver's published depth — the count the script thread published at its
-/// drive's start, or `None` for an item the thread holds no session for.
+/// receiver's published depth: the count the script thread publishes as its
+/// event queues move — at a drive's start, and again as each post lands, so a
+/// receiver asleep across the posts a sender is about to read is read at the
+/// queue they left it and not at the one it had when it last ran — or `None` for
+/// an item the thread holds no session for.
 pub fn link_back_pressure_sleep(mut queued: impl Iterator<Item = Option<usize>>) -> Option<u32> {
     queued
         .any(|depth| event_queue_free_space(depth) <= LINK_LOW_SPACE_THRESHOLD)
