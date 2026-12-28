@@ -224,6 +224,14 @@ pub(super) async fn serve(
     // in this file uses, and an unset `asset_server_uri` answers `None`, which
     // is the pin's null service and leaves the day-asset arm's 501 to say so.
     environment_caps.bind_gate(simulation.staff_gate());
+    // The script arm of a saved item (Q857) asks
+    // `PermissionsModule.IsAdministrator` (617-631) twice — 1426 for the
+    // configured editor set and 2089 for the override — and it takes the
+    // region's own gate, cloned here on the precedent above: the estate owner
+    // and the manager list it answers from live behind the gate's own locks and
+    // the estate load below writes through them, while the flags it copies come
+    // from the config and nothing at runtime changes one.
+    fetch.bind_staff(simulation.staff_gate());
     let environment_assets = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
@@ -1186,6 +1194,12 @@ async fn stage_caps(
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
     fetch.bind_local_assets(Arc::clone(&bakes));
+    // The two saves read the agent's presence off the frame before they write
+    // anything (`Scene.Inventory.cs` 745), through the same handle the parcel
+    // caps and the dynamic-texture cache hold.
+    if let Some(terrain) = terrain {
+        fetch.bind_frame(Arc::clone(terrain));
+    }
     // The region's local dynamic-texture assets (Q604), bound through the
     // helper the wiring's own test drives.
     wire_dynamic_assets(&fetch, &terrain);
