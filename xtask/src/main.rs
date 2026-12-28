@@ -550,6 +550,7 @@ mod personal_paths;
 mod pin3_oracle;
 mod ports;
 mod profiles_compare;
+mod proxy_bypass;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -768,6 +769,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask proxy-bypass-oracle generate|verify
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
@@ -951,6 +953,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["proxy-bypass-oracle", "generate"] => proxy_bypass::run(true),
+        ["proxy-bypass-oracle", "verify"] => proxy_bypass::run(false),
         ["object-media", "generate"] => {
             access_oracle::run("object-media", "ObjectMediaOracle", true)
         }

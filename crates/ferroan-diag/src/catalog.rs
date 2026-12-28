@@ -1404,6 +1404,22 @@ pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
 
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
+/// One name lookup the two outbound script doors make (Q843): the host's
+/// resolver is given a bounded wait and no more, on either of the two paths
+/// `ferroan-region`'s `system_resolver` is attached to — the region start, which
+/// resolves the hostnames the operator's `[Network]` lists carry, and the HTTP
+/// wire's worker, which resolves each request's own host. A lookup that runs
+/// past the wait answers the pin's lookup failure and reports here.
+pub const SCRIPT_OUTBOUND_DNS: &str = "region.script-outbound-dns";
+/// How many outbound name lookups the resolver's queue holds (Q843): the wait on
+/// one lookup bounds its own caller and nothing else, so while the one resolver
+/// thread is stuck in a `getaddrinfo` that cannot be cancelled, the questions put
+/// behind it would otherwise grow with script traffic and be answered to callers
+/// that already left. Admission past the bound answers the pin's lookup failure
+/// and reports here; a question whose caller's moment has passed is dropped
+/// instead of run, so the thread works on a question somebody is still waiting
+/// for.
+pub const SCRIPT_OUTBOUND_DNS_QUEUE: &str = "region.script-outbound-dns-queue";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
@@ -1879,6 +1895,25 @@ pub const SCRIPT_HTTP_PENDING: &str = "script-http.pending";
 pub const SCRIPT_HTTP_THROTTLE_KEYS: &str = "script-http.throttle-keys";
 pub const SCRIPT_HTTP_FILTER_ENTRIES: &str = "script-http.filter-entries";
 pub const SCRIPT_HTTP_HOST_BYTES: &str = "script-http.host-bytes";
+/// How many bytes either `[Startup]` proxy key may carry (Q843). The pin hands
+/// both texts to `WebProxy` whole (`HttpRequestModule.cs` 101, 106) and lets its
+/// parser refuse what it cannot read, so the only bound the pin has is the one
+/// its parser puts. Ferroan refuses a value past this at the region's start and
+/// reports here, because the alternative readings are worse than the refusal:
+/// carrying the text would put an unbounded operator string on every request, and
+/// dropping the route would send script traffic past the proxy the operator
+/// configured and straight at the internet. The refusal is the install's own
+/// failure, which `startup.rs` answers with a warning and a region that starts
+/// without the two doors.
+pub const SCRIPT_HTTP_PROXY_BYTES: &str = "script-http.proxy-bytes";
+/// How many entries the `[Startup] HttpProxyExceptions` key may carry (Q843).
+/// The pin splits it on `;` and keeps every element (`HttpRequestModule.cs`
+/// 108-112), then compiles each one as a .NET regex in the `WebProxy`
+/// constructor, so an operator's list is bounded by neither a count nor a size
+/// and a long list is a long compile at every region start. Ferroan refuses past
+/// this many entries under the same install failure as
+/// [`SCRIPT_HTTP_PROXY_BYTES`](Self::SCRIPT_HTTP_PROXY_BYTES), and reports here.
+pub const SCRIPT_HTTP_PROXY_EXCEPTIONS: &str = "script-http.proxy-exceptions";
 pub const LSL_HTTP_URLS: &str = "lsl-http.urls";
 pub const LSL_HTTP_REQUESTS: &str = "lsl-http.requests";
 pub const LSL_HTTP_HEADER_COUNT: &str = "lsl-http.header-count";
