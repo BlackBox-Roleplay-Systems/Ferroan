@@ -112,6 +112,8 @@ static class Program
             ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
+            ["saved_item_asset"] = SavedItemAsset(),
+            ["user_set_parse"] = UserSetParse(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
     }
@@ -1512,5 +1514,1101 @@ static class Program
         public string UriPath { get; }
         public string UserAgent { get; } = "viewer-bakes-oracle";
         public double ArrivalTS => 0;
+    }
+
+    // -----------------------------------------------------------------------
+    // Q857: the saved-item-asset caps
+    // -----------------------------------------------------------------------
+
+    static readonly UUID SaveRegion = new UUID("00000000-0000-4000-8000-000000000902");
+    static readonly UUID Stranger = new UUID("00000000-0000-0000-0000-000000000003");
+    static readonly UUID SavedItem = new UUID("00000000-0000-0000-0000-000000000857");
+    static readonly UUID MissingItem = new UUID("00000000-0000-0000-0000-000000000858");
+    static readonly UUID SavedObject = new UUID("00000000-0000-0000-0000-0000000007e5");
+
+    /// The two random ids of one run, named here so the recorded document is
+    /// the same on every run. The item's own id is fixed and recorded as it is.
+    const string Uploader = "UPLOADER";
+    const string NewAsset = "NEW-ASSET";
+    const string OldAsset = "OLD-ASSET";
+
+    /// <summary>
+    /// Every name <c>RegisterInventoryServiceHandlers</c> (240-300) binds, in
+    /// the order the file binds them. The first is a request handler rather
+    /// than a simple one, and the last three sit behind a script-engine setting
+    /// or are copied verbatim from the file so the census is the file's own.
+    /// </summary>
+    static readonly string[] SavedCapNames =
+    {
+        "NewFileAgentInventory",
+        "UpdateNotecardAgentInventory",
+        "UpdateNotecardTaskInventory",
+        "UpdateAnimSetAgentInventory",
+        "UpdateScriptAgent",
+        "UpdateScriptAgentInventory",
+        "UpdateSettingsAgentInventory",
+        "UpdateSettingsTaskInventory",
+        "UpdateMaterialAgentInventory",
+        "UpdateMaterialTaskInventory",
+        "UpdateGestureAgentInventory",
+        "UpdateGestureTaskInventory",
+        "UpdateScriptTask",
+        "UpdateScriptTaskInventory",
+        "SetScriptEngine",
+        "CopyInventoryFromNotecard",
+        "CreateInventoryCategory"
+    };
+
+    /// <summary>
+    /// The two-phase save of Q857. <c>UpdateInventoryItemAsset</c>
+    /// (`UpdateItemAsset.cs` 51-140) offers an uploader path and
+    /// <c>ItemUpdater.process</c> (416-465) takes the bytes, behind
+    /// <c>Scene.CapsUpdateItemAsset</c> (`Scene.Inventory.cs` 736-800) and
+    /// <c>BasicInventoryAccessModule.CapsUpdateInventoryItemAsset</c>
+    /// (`InventoryAccessModule.cs` 322-420), on scenes built by
+    /// <c>SceneHelpers</c> with their in-memory inventory and asset services
+    /// and a real <c>DefaultPermissionsModule</c>. Every status, body, alert and
+    /// stored asset below is the pinned code's own.
+    /// </summary>
+    static JsonObject SavedItemAsset()
+    {
+        SaveRig seated = SaveRig.Open(true, false, 0x857_1000);
+        SaveRig unseated = SaveRig.Open(false, false, 0x857_2000);
+        SaveRig bypassed = SaveRig.Open(true, true, 0x857_3000);
+        // The two rigs the script arm's other two reads need: one whose
+        // `allowed_script_editors` admits no one but an administrator and whose
+        // agent is not one, and one whose agent's account level is a god's. Both
+        // run with permissions enforced, so neither decision can come from the
+        // bypass flag the `bypassed` rig carries.
+        SaveRig editors = SaveRig.Open(true, false, 0x857_4000, "Administrators", 0);
+        SaveRig administrator = SaveRig.Open(true, false, 0x857_5000, "Administrators", 200);
+        // The three configurations the remaining reads turn on. The first writes
+        // `allowed_script_editors` as the number 1, which `Enum.Parse` (598) reads
+        // as `Administrators` exactly as the name does, so 1426-1427 refuses the
+        // script whatever the bits say. The second turns `[Startup]
+        // ScriptEngineChoice` off, which closes `SaveTargetHere` (Scene.Inventory.cs
+        // 314-315) and `ScriptEngineCodeFor` (295-296) on a save, so an engine
+        // target reaches 726 with nothing in it. The third carries the Hypergrid
+        // module name the pin's own shipped configurations use (GridHypergrid.ini 28,
+        // StandaloneHypergrid.ini 26): that module enables itself on its own name
+        // (81-118), registers the interface through the base (120-125) and runs its
+        // save through it (291).
+        SaveRig numericEditors = SaveRig.Open(true, false, 0x857_6000, "1", 0);
+        SaveRig noEngineChoice = SaveRig.Open(true, false, 0x857_7000, engineChoice: false);
+        SaveRig hypergrid = SaveRig.Open(true, false, 0x857_8000, inventoryModule: "HGInventoryAccessModule");
+        var cases = new JsonArray
+        {
+            SaveCase(seated, new() { Name = "notecard" }),
+            SaveCase(seated, new()
+            {
+                Name = "script", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText, Target = "mono"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "script-without-a-target", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-notecard-at-the-script-cap", Cap = "UpdateScriptAgent"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-script-at-the-notecard-cap",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-texture-at-the-notecard-cap",
+                InvType = InventoryType.Texture, Asset = AssetType.Texture
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-inconsistent-item", InvType = InventoryType.Object
+            }),
+            SaveCase(seated, new() { Name = "another-agents-item", Owner = Stranger }),
+            SaveCase(seated, new() { Name = "no-such-item", ItemId = MissingItem }),
+            SaveCase(seated, new() { Name = "no-item-id", ItemId = UUID.Zero }),
+            SaveCase(seated, new() { Name = "a-task-item", TaskId = SavedObject }),
+            SaveCase(seated, new()
+            {
+                Name = "an-item-without-modify-or-copy",
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-item-without-copy",
+                Permissions = (uint)(OpenSim.Framework.PermissionMask.Modify
+                    | OpenSim.Framework.PermissionMask.Transfer)
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-script-without-modify-or-copy", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The four cases that separate the two arms beyond the item's own
+            // bits. The first two run on a region whose `allowed_script_editors`
+            // is `Administrators` and whose agent is not one: 1426-1427 refuses
+            // the script whatever its bits say, and 1443-1518 never reads the
+            // setting, so the notecard on the same region and with the same bits
+            // is saved. The last two run on a region whose agent's account level
+            // is 200 under `allow_grid_gods`, so `IsAdministrator` (617-631)
+            // answers true: 2089-2090 admits the script the bits refuse, and the
+            // notecard arm has no such read and refuses it.
+            SaveCase(editors, new()
+            {
+                Name = "a-script-the-configured-editor-set-refuses", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(editors, new()
+            {
+                Name = "a-notecard-the-configured-editor-set-does-not-refuse"
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-script-an-administrator-saves-what-the-bits-refuse",
+                Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-notecard-an-administrator-cannot-save-what-the-bits-refuse",
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "bypassed-region",
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The numeric form of the editor set the named pair above uses.
+            // `ParseUserSetConfigSetting` (583-612) folds only the whole string
+            // "gods" (592-593) and hands the rest to `Enum.Parse` (598), which
+            // reads 1 as `Administrators` exactly as the name does, so 1426
+            // refuses the script on this region too and the notecard beside it —
+            // whose arm (1443-1518) never reads the setting — is saved.
+            SaveCase(numericEditors, new()
+            {
+                Name = "a-script-the-numeric-editor-set-refuses", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(numericEditors, new()
+            {
+                Name = "a-notecard-the-numeric-editor-set-does-not-refuse"
+            }),
+            // The engine-choice switch, on and off, over the one target that moves
+            // a bit only where choices are kept. "engine:YEngine" is in
+            // `ScriptEngineChoices`'s table (208-212) on every region, so with
+            // `[Startup] ScriptEngineChoice` true the save resolves code 1 and 726
+            // sets bits 25 to 27, which makes 730 a second write. With it false,
+            // `SaveTargetHere` (314-315) hands 726 no target and
+            // `ScriptEngineCodeFor` (294-308, guard 296-297) would answer `None`
+            // for the same name, so the item keeps the flags it had and the save
+            // writes once.
+            SaveCase(seated, new()
+            {
+                Name = "an-engine-target-on-a-region-that-keeps-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "engine:YEngine"
+            }),
+            SaveCase(noEngineChoice, new()
+            {
+                Name = "an-engine-target-on-a-region-that-keeps-no-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "engine:YEngine"
+            }),
+            // The control beside it: "luau" is a compile target and not an engine
+            // name, so `SaveTargetHere` leaves it alone and `ApplySaveTarget`
+            // (115-119) keeps it without ever asking the region. The switch
+            // narrows an engine target only, which is what makes the pair above a
+            // witness of the switch rather than of every target.
+            SaveCase(noEngineChoice, new()
+            {
+                Name = "a-luau-target-on-a-region-that-keeps-no-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "luau"
+            }),
+            // The Hypergrid configuration the pin's own shipped setups carry
+            // (GridHypergrid.ini 28, StandaloneHypergrid.ini 26). That module
+            // enables itself on its own name (81-118, comparison 87), `AddRegion`
+            // registers the interface through the base (120-125 over 115) and only
+            // then turns itself off for a region with no Hypergrid config (126-129),
+            // so a local resident's save is admitted and runs the base first (291).
+            // The post that follows (304) finds a local user and does nothing
+            // (216-228 over 444-447), so what this records is the basic module's
+            // own outcome under the other name.
+            SaveCase(hypergrid, new()
+            {
+                Name = "a-local-resident-saves-on-the-hypergrid-configuration"
+            }),
+            // The two outcomes of a store that did not take the asset. The first is
+            // the refusal `AssetService.Store` answers itself (177-180): 414
+            // returns, 416 runs, the item is repointed at an asset nothing stored
+            // and the viewer is told the save completed with the new id. The second
+            // is the fault the same method raises when `m_Database` cannot answer
+            // (172, 177): 416 and 756 are never reached, the item keeps the
+            // reference it had and the transport answers a bare 500 with no body
+            // (`SimpleBinaryHandler.cs` 147-150), the uploader path already
+            // consumed by `Stop()` (418).
+            SaveCase(seated, new()
+            {
+                Name = "an-asset-store-that-refuses", AssetStore = "refuses"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-asset-store-that-throws", AssetStore = "throws"
+            }),
+            // The third shape of a write that did not take: the document stored
+            // (414 admitted), then the item's own write at 416 raising the fault
+            // `InventoryService.UpdateItem` leaves its caller when
+            // `m_Database.StoreItem` (709) cannot answer. The throw passes through
+            // 419 and through the module's unguarded call (`Scene.Inventory.cs`
+            // 754), so 755-756 never runs: a script saved under a target that
+            // moves a bit keeps no compile target, the item keeps the reference it
+            // had, and the transport answers a bare 500. `inventory_write_calls`
+            // is one — 416's write alone — the witness that the throw took
+            // 755-756 with it rather than the target being stored a second time.
+            SaveCase(seated, new()
+            {
+                Name = "an-inventory-write-that-throws",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL,
+                Asset = AssetType.LSLText, Target = "luau", InventoryWrite = "throws"
+            }),
+            SaveCase(unseated, new() { Name = "absent-presence" }),
+            SaveCase(seated, new() { Name = "another-address", UploadFrom = "127.0.0.2" }),
+            SaveCase(seated, new()
+            {
+                Name = "mapped-address", UploadFrom = "::ffff:127.0.0.1"
+            }),
+            SaveCase(seated, new() { Name = "get-on-the-cap", OfferMethod = "GET" }),
+            SaveCase(seated, new() { Name = "get-on-the-uploader", UploadMethod = "GET" }),
+            SaveCase(seated, new() { Name = "a-body-that-will-not-parse", Raw = "not llsd at all" }),
+            SaveCase(seated, new()
+            {
+                Name = "a-body-that-is-no-map",
+                Raw = "<llsd><array><integer>1</integer></array></llsd>"
+            }),
+            SaveCase(seated, new() { Name = "an-empty-body", Body = Array.Empty<byte>() }),
+            SaveCase(seated, new() { Name = "one-byte-over-the-bound", Body = new byte[10000001] }),
+            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] })
+        };
+        return new JsonObject
+        {
+            ["max_data_size"] = 10000000,
+            ["constants"] = new JsonObject
+            {
+                ["asset_type_notecard"] = (int)AssetType.Notecard,
+                ["asset_type_lsl_text"] = (int)AssetType.LSLText,
+                ["asset_type_texture"] = (int)AssetType.Texture,
+                ["inventory_type_notecard"] = (int)InventoryType.Notecard,
+                ["inventory_type_lsl"] = (int)InventoryType.LSL,
+                ["inventory_type_object"] = (int)InventoryType.Object,
+                ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["permission_mask_modify"] = (int)OpenSim.Framework.PermissionMask.Modify,
+                ["permission_mask_copy"] = (int)OpenSim.Framework.PermissionMask.Copy,
+                ["permission_mask_transfer"] = (int)OpenSim.Framework.PermissionMask.Transfer
+            },
+            ["registration"] = SavedCapRegistration(seated),
+            ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// What <c>DefaultPermissionsModule.ParseUserSetConfigSetting</c>
+    /// (<c>PermissionsModule.cs</c> 583-610) makes of the
+    /// <c>allowed_script_editors</c> value, and which section it reads. The
+    /// method and the <c>UserSet</c> enum it returns (70-74) are both private, so
+    /// this reaches them by reflection rather than by writing the grammar out
+    /// again: the decision the save reads is
+    /// <c>m_allowedScriptEditors == UserSet.Administrators</c> at 1426, and every
+    /// value the parse at 598 throws on leaves the default the field carries
+    /// (102, kept by the catch at 600-607).
+    ///
+    /// <c>administrators</c> is that decision and <c>parsed</c> the member's own
+    /// name, so a value that parses to no member (<c>2</c>, <c>-1</c>) is told
+    /// from one that does not parse at all. <c>sections</c> is the read the
+    /// helper makes at 587-588 through <c>Util.GetConfigVarFromSections</c> over
+    /// the two sections it names, which is what decides between a value in
+    /// <c>[Permissions]</c> and one in <c>[Startup]</c>; row 0 is the answer for
+    /// a region whose configuration names no such section at all, and the rows
+    /// whose <c>permissions</c> is empty or blank are the answer for one that
+    /// names the section and leaves the key with nothing to read.
+    /// </summary>
+    static JsonObject UserSetParse()
+    {
+        MethodInfo parse = typeof(OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule)
+            .GetMethod("ParseUserSetConfigSetting", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("no ParseUserSetConfigSetting");
+        Type userSet = typeof(OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule)
+            .GetNestedType("UserSet", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("no nested UserSet");
+        object administrators = Enum.Parse(userSet, "Administrators");
+        object everybody = Enum.Parse(userSet, "All");
+
+        JsonObject Outcome(string startup, string permissions)
+        {
+            var config = new IniConfigSource();
+            if (startup is not null)
+                config.AddConfig("Startup").Set("allowed_script_editors", startup);
+            if (permissions is not null)
+                config.AddConfig("Permissions").Set("allowed_script_editors", permissions);
+            object parsed = parse.Invoke(null, new object[]
+            {
+                config, "allowed_script_editors", everybody
+            });
+            return new JsonObject
+            {
+                ["startup"] = startup,
+                ["permissions"] = permissions,
+                ["parsed"] = parsed.ToString(),
+                ["administrators"] = parsed.Equals(administrators)
+            };
+        }
+
+        var values = new JsonArray();
+        foreach (string raw in new[]
+        {
+            // Nothing at all, and the words a YAML-or-JSON habit would put here.
+            "", " ", "null", "true", "false",
+            // The two names the enum declares, in the cases the parse compares.
+            "All", "Administrators", "all", "administrators", "ADMINISTRATORS",
+            "AdMiNiStRaToRs",
+            // The whitespace the parse trims, and the fold it does not trim for.
+            " Administrators", "Administrators ", " Administrators ", "\tAdministrators",
+            "gods", "Gods", "GODS", " gods ", "GODS\n",
+            // A number naming a value by its own, up to the underlying type's
+            // range, and the forms that are neither a name nor a decimal.
+            "0", "1", "01", "+1", "-1", "-0", "2", "2147483647", "2147483648",
+            "4294967296", "9999999999999999999999", " 1", "1 ", " 1 ",
+            "1.0", "0x1", "1e0", "1_0",
+            // A list of names, which the parse combines, and a list carrying a
+            // number or a name the enum does not declare, which it refuses.
+            "All,All", "Administrators,Administrators", "All,Administrators",
+            "Administrators,All", "all,administrators", "ADMINISTRATORS,all",
+            "All, Administrators", "All , Administrators",
+            "1,1", "Administrators,1", "1,Administrators", "0,1", "1,0",
+            "YEngine,All", "All,YEngine", "one,All", "All,one",
+            ",", "All,", ",All", "All,,Administrators", "All, ,Administrators",
+            // Digits and letters no ASCII comparison reaches.
+            "１", "ａｌｌ", "Ⅰ", "YEngine",
+        })
+        {
+            // No `[Startup]` section here, so the walk at `Util.cs` 2156-2172 has
+            // one section to carry and the parse is handed `raw` and nothing else.
+            // A blank therefore reaches the parse rather than falling through to a
+            // value underneath, which is the shape the rows below the sections
+            // array are built to tell apart.
+            values.Add(Outcome(null, raw));
+        }
+
+        // The two sections 587-588 names, in the order `GetConfigVarFromSections`
+        // walks them. The first row holds neither, which is the case the shipped
+        // ini is in: no section exists to read, so the parse is handed the
+        // default's own name and answers the default. A row whose `permissions`
+        // is empty holds the section with the key set to nothing, which Nini
+        // 0.9.2.16 keeps as an empty value rather than dropping -- measured with
+        // the pinned package, where `Configs["Permissions"].GetString(key, "All")`
+        // answers `""` for both `key =` in a file and `Set(key, "")` -- so the
+        // section wins the walk, the parse throws on the empty string, and the
+        // default is left. That is what makes `gods` in `[Startup]` unable to
+        // answer under an empty `[Permissions]` key, which the `("gods", "")` and
+        // `("gods", "   ")` rows record.
+        var sections = new JsonArray
+        {
+            Outcome(null, null),
+            Outcome(null, "Administrators"),
+            Outcome("Administrators", null),
+            Outcome("Administrators", "Administrators"),
+            Outcome("All", "Administrators"),
+            Outcome("Administrators", "All"),
+            Outcome("1", "All"),
+            Outcome("All", "1"),
+            Outcome("gods", "All"),
+            Outcome("All", "gods"),
+            Outcome("Administrators", "not a value"),
+            Outcome("gods", ""),
+            Outcome("gods", "   "),
+            Outcome("", "Administrators"),
+            Outcome(null, ""),
+            Outcome(null, " "),
+        };
+        return new JsonObject
+        {
+            ["setting"] = "allowed_script_editors",
+            ["enum"] = "UserSet",
+            ["values"] = values,
+            ["sections"] = sections
+        };
+    }
+
+    /// <summary>
+    /// Which of the names the pin registers, the random local path it minted,
+    /// and whether that path is in the listener's simple-stream dictionary,
+    /// which is where <c>BaseHttpServer.AddSimpleStreamHandler</c> puts a cap
+    /// and where <c>Find</c> reads. <c>CapsHandlers.AddSimpleHandler</c> adds
+    /// the handler to the cap dictionary and, only when <c>addToListener</c> is
+    /// set, to the listener. A pair's two names share one handler and so one
+    /// path, one handler being built per asset type and registered under both
+    /// names, and the name registered with <c>true</c> has already put that
+    /// path there, so all sixteen answer on it, the second reaching the same
+    /// handler through it even though its own <c>addToListener</c> was false.
+    /// <c>NewFileAgentInventory</c> goes through <c>Caps.RegisterHandler</c>,
+    /// whose indexer adds an ordinary stream handler rather than a simple one,
+    /// so its path is not in the dictionary this reads.
+    /// </summary>
+    static JsonArray SavedCapRegistration(SaveRig rig)
+    {
+        var rows = new JsonArray();
+        Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
+        foreach (string name in SavedCapNames)
+        {
+            bool known = paths.TryGetValue(name, out string path);
+            rows.Add(new JsonObject
+            {
+                ["name"] = name,
+                ["local"] = known,
+                ["local_path_is_uuid"] = known && path.Length == 37 && path[0] == '/'
+                    && UUID.TryParse(path.Substring(1), out _),
+                ["listener_has_path"] = known && rig.Server.Find(path) != null,
+                ["external"] = rig.Caps.ExternalCapsHandlers.TryGetValue(name, out string url)
+                    ? url
+                    : null
+            });
+        }
+        return rows;
+    }
+
+    /// <summary>What one case changes about the rig, the offer and the upload.</summary>
+    sealed class SaveSettings
+    {
+        public string Name = "case";
+        public string Cap = "UpdateNotecardAgentInventory";
+        public InventoryType InvType = InventoryType.Notecard;
+        public AssetType Asset = AssetType.Notecard;
+        public UUID Owner = Agent;
+        public uint Permissions = uint.MaxValue;
+        public UUID ItemId = SavedItem;
+        public UUID TaskId = UUID.Zero;
+        public string Target;
+        public string OfferMethod = "POST";
+        public string OfferFrom = "127.0.0.1";
+        public string UploadMethod = "POST";
+        public string UploadFrom = "127.0.0.1";
+        public byte[] Body = Encoding.UTF8.GetBytes("the saved bytes");
+
+        /// Replaces the LLSD body the settings would build, for the two cases
+        /// that send a body the pin's own parser refuses.
+        public string Raw;
+
+        /// <summary>
+        /// The asset service the upload's 414 reaches, in place of the one the
+        /// rig loaded: <c>null</c> leaves it alone, <c>"refuses"</c> installs the
+        /// refusal <c>AssetService.Store</c> itself answers and <c>"throws"</c>
+        /// installs the fault the same method raises. The two are the pin's only
+        /// two outcomes for a store that did not take the asset, and they differ
+        /// in whether 416 runs.
+        /// </summary>
+        public string AssetStore;
+
+        /// <summary>
+        /// The inventory service the upload's 416 reaches, in place of the one the
+        /// rig loaded: <c>null</c> leaves it alone and <c>"throws"</c> installs the
+        /// fault <c>InventoryService.UpdateItem</c> raises when its
+        /// <c>m_Database.StoreItem</c> (709) cannot answer. The reads the save
+        /// makes still go to the rig's own service, so only the write fails, and
+        /// the throw leaves 419 and 755-756 unreached the way a fault at 414 does.
+        /// </summary>
+        public string InventoryWrite;
+    }
+
+    /// <summary>
+    /// Sets the scene's asset service, the protected field <c>Scene.AssetService</c>
+    /// (613-623) reads and caches, which is the only door a case has onto the
+    /// service the save's 414 reaches.
+    /// </summary>
+    static void SetAssetService(Scene scene, IAssetService service)
+    {
+        FieldInfo field = typeof(Scene).GetField(
+            "m_AssetService", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field is null)
+            throw new InvalidOperationException("Scene carries no m_AssetService field");
+        field.SetValue(scene, service);
+    }
+
+    /// <summary>
+    /// Sets the scene's inventory service, the protected field
+    /// <c>Scene.m_InventoryService</c> (337) that the <c>InventoryService</c>
+    /// property (636-650) caches and returns, which is the only door a case has
+    /// onto the service the save's 416 reaches.
+    /// </summary>
+    static void SetInventoryService(Scene scene, IInventoryService service)
+    {
+        FieldInfo field = typeof(Scene).GetField(
+            "m_InventoryService", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field is null)
+            throw new InvalidOperationException("Scene carries no m_InventoryService field");
+        field.SetValue(scene, service);
+    }
+
+    /// <summary>
+    /// An asset service standing in for the one the save's 414 reaches, in the
+    /// two ways a real service differs from the one a rig loads.
+    ///
+    /// `refuses` is the refusal <c>AssetService.Store</c> answers itself
+    /// (`AssetService.cs` 170-189): <c>m_Database.StoreAsset</c> returned false,
+    /// so <c>Store</c> answers <c>UUID.Zero.ToString()</c> (177-180) and nothing
+    /// was stored. `throws` is the other outcome the same method has, when
+    /// <c>m_Database</c> (172, 177) cannot answer at all: the exception leaves 414
+    /// before 416 and reaches the bare 500 at `SimpleBinaryHandler.cs` 147-150.
+    ///
+    /// Every other member raises in both modes. A case that installs one reads
+    /// nothing back through it — <c>CreateAsset</c> (412) is a local builder and
+    /// the item service is the rig's own — and the real service goes back before
+    /// the recording looks anything up.
+    /// </summary>
+    sealed class StubAssetService : IAssetService
+    {
+        /// <summary>How many times 414 reached this service.</summary>
+        public int Stores;
+
+        readonly bool _throws;
+
+        public StubAssetService(bool throws) => _throws = throws;
+
+        public AssetBase Get(string id) => throw new NotSupportedException(id);
+
+        public AssetBase Get(string id, string foreignAssetService, bool storeOnLocalGrid)
+            => throw new NotSupportedException(id);
+
+        public AssetMetadata GetMetadata(string id) => throw new NotSupportedException(id);
+
+        public byte[] GetData(string id) => throw new NotSupportedException(id);
+
+        public AssetBase GetCached(string id) => throw new NotSupportedException(id);
+
+        public bool Get(string id, object sender, AssetRetrieved handler)
+            => throw new NotSupportedException(id);
+
+        public void Get(string id, string foreignAssetService, bool storeOnLocalGrid,
+            SimpleAssetRetrieved callBack) => throw new NotSupportedException(id);
+
+        public bool[] AssetsExist(string[] ids) => throw new NotSupportedException();
+
+        public string Store(AssetBase asset)
+        {
+            Stores++;
+            if (_throws)
+                throw new InvalidOperationException("the asset database could not take the asset");
+            return UUID.Zero.ToString();
+        }
+
+        public bool UpdateContent(string id, byte[] data) => throw new NotSupportedException(id);
+
+        public bool Delete(string id) => throw new NotSupportedException(id);
+    }
+
+    /// <summary>
+    /// An inventory service standing in for the one the save's 416 reaches, in
+    /// the one way a real service differs from the one a rig loads: the write
+    /// fails. <c>GetItem</c> hands every read to the service the rig loaded, so
+    /// the offer's read and the module's 324 re-read both find the seeded item,
+    /// and only <c>UpdateItem</c> — 416 — raises, the fault
+    /// <c>XInventoryService.UpdateItem</c> leaves its caller when
+    /// <c>m_Database.StoreItem</c> (709) cannot answer. The throw passes through
+    /// 419 and through <c>Scene.CapsUpdateItemAsset</c>'s unguarded module call
+    /// (<c>Scene.Inventory.cs</c> 754), so 755-756 never runs and the item keeps
+    /// the reference it had.
+    ///
+    /// Every other member raises: a case that installs one writes nothing else
+    /// through it, and the real service goes back before the recording looks
+    /// anything up.
+    /// </summary>
+    sealed class StubInventoryService : IInventoryService
+    {
+        /// <summary>How many times 416 reached this service.</summary>
+        public int Updates;
+
+        readonly IInventoryService _real;
+
+        public StubInventoryService(IInventoryService real) => _real = real;
+
+        public bool CreateUserInventory(UUID user) => throw new NotSupportedException();
+
+        public List<InventoryFolderBase> GetInventorySkeleton(UUID userId)
+            => throw new NotSupportedException();
+
+        public InventoryFolderBase GetRootFolder(UUID userID) => throw new NotSupportedException();
+
+        public InventoryFolderBase GetFolderForType(UUID userID, FolderType type)
+            => throw new NotSupportedException();
+
+        public InventoryCollection GetFolderContent(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public InventoryCollection[] GetMultipleFoldersContent(UUID userID, UUID[] folderIDs)
+            => throw new NotSupportedException();
+
+        public List<InventoryItemBase> GetFolderItems(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public bool AddFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool UpdateFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool MoveFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool DeleteFolders(UUID userID, List<UUID> folderIDs)
+            => throw new NotSupportedException();
+
+        public bool DeleteFolders(UUID userID, List<UUID> folderIDs, bool onlyIfTrash)
+            => throw new NotSupportedException();
+
+        public bool PurgeFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool AddItem(InventoryItemBase item) => throw new NotSupportedException();
+
+        public bool UpdateItem(InventoryItemBase item)
+        {
+            Updates++;
+            throw new InvalidOperationException("the inventory database could not store the item");
+        }
+
+        public bool MoveItems(UUID ownerID, List<InventoryItemBase> items)
+            => throw new NotSupportedException();
+
+        public bool DeleteItems(UUID userID, List<UUID> itemIDs)
+            => throw new NotSupportedException();
+
+        public InventoryItemBase GetItem(UUID userID, UUID itemID) => _real.GetItem(userID, itemID);
+
+        public InventoryItemBase[] GetMultipleItems(UUID userID, UUID[] ids)
+            => throw new NotSupportedException();
+
+        public InventoryFolderBase GetFolder(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public bool HasInventoryForUser(UUID userID) => throw new NotSupportedException();
+
+        public List<InventoryItemBase> GetActiveGestures(UUID userId)
+            => throw new NotSupportedException();
+
+        public int GetAssetPermissions(UUID userID, UUID assetID)
+            => throw new NotSupportedException();
+    }
+
+    static JsonObject SaveCase(SaveRig rig, SaveSettings s)
+    {
+        rig.Seed(s);
+        Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
+        if (!paths.TryGetValue(s.Cap, out string capPath))
+            throw new InvalidOperationException(s.Name + ": " + s.Cap + " is not registered");
+        ISimpleStreamHandler offerHandler = rig.Server.Find(capPath)
+            ?? throw new InvalidOperationException(s.Name + ": the cap path is not on the listener");
+        byte[] request = s.Raw == null ? LlsdOffer(s) : Encoding.UTF8.GetBytes(s.Raw);
+        int before = rig.Server.Count;
+        var offerReply = new TestOSHttpResponse();
+        offerHandler.Handle(
+            new PostedBody(s.OfferMethod, capPath, IPAddress.Parse(s.OfferFrom),
+                new MemoryStream(request)),
+            offerReply);
+        var result = new JsonObject
+        {
+            ["name"] = s.Name,
+            ["cap"] = s.Cap,
+            ["seated"] = rig.Seated,
+            ["bypass"] = rig.Bypass,
+            // The configuration facts the rig was built with, so a replay can
+            // run the case on a region that reads the same editor set, the same
+            // account level, the same inventory module and the same engine-choice
+            // switch. `null` is the shipped default, `UserSet.All` (102).
+            ["script_editors"] = rig.ScriptEditors,
+            ["account_level"] = rig.AccountLevel,
+            ["inventory_access_module"] = rig.InventoryModule,
+            ["script_engine_choice"] = rig.ScriptEngineChoice,
+            ["asset_store"] = s.AssetStore,
+            ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
+            ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
+            ["offer_method"] = s.OfferMethod,
+            ["offer_from"] = s.OfferFrom,
+            ["upload_method"] = s.UploadMethod,
+            ["upload_from"] = s.UploadFrom,
+            ["body_len"] = s.Body.Length,
+            ["body_sha256"] = Convert.ToHexString(SHA256.HashData(s.Body)).ToLowerInvariant(),
+            ["offer_status"] = offerReply.StatusCode,
+            ["offer_content_type"] = offerReply.ContentType,
+            ["uploaders_added"] = rig.Server.Count - before,
+            ["offer_alerts"] = rig.AlertFacts()
+        };
+        if (offerReply.RawBuffer == null)
+        {
+            result["offer_body"] = null;
+            return result;
+        }
+        string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
+        const string open = "<key>uploader</key><string>";
+        int at = offer.IndexOf(open, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            result["offer_body"] = offer;
+            return result;
+        }
+        at += open.Length;
+        string uploader = offer.Substring(
+            at, offer.IndexOf("</string>", at, StringComparison.Ordinal) - at);
+        const string prefix = "http://127.0.0.1:9000";
+        if (!uploader.StartsWith(prefix + "/", StringComparison.Ordinal)
+            || !UUID.TryParse(uploader.Substring(prefix.Length + 1), out _))
+            throw new InvalidOperationException(s.Name + ": uploader URL has another shape: " + uploader);
+        string uploaderPath = uploader.Substring(prefix.Length);
+        result["offer_body"] = offer.Replace(uploader, prefix + "/" + Uploader);
+        ISimpleStreamHandler binary = rig.Server.Find(uploaderPath);
+        result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
+        if (binary == null)
+            return result;
+        // `s.AssetStore` installs the service 414 reaches. `Scene.AssetService`
+        // (613-623) caches the module's service into `m_AssetService` on its first
+        // read, so the real one is read here first and put back below: the seed
+        // ran before this and needed it, and `Stored` reads it after. A refusal
+        // leaves 416 to run and the item to be repointed at an asset nothing
+        // stored; a throw leaves 416 and 756 unwritten and reaches the bare 500 at
+        // `SimpleBinaryHandler.cs` 147-150.
+        IAssetService kept = rig.Scene.AssetService;
+        StubAssetService stub = null;
+        if (s.AssetStore is not null)
+        {
+            stub = new StubAssetService(s.AssetStore == "throws");
+            SetAssetService(rig.Scene, stub);
+        }
+        // `s.InventoryWrite` installs the service 416 reaches, for the case whose
+        // write fails rather than the document's. `Scene.InventoryService`
+        // (636-650) caches the module's service into `m_InventoryService` on its
+        // first read, so the real one is read here first and put back below: the
+        // seed ran before this and needed it, and the read-back after the upload
+        // needs it. The stub's `GetItem` hands every read to it, so the offer's
+        // read and the module's 324 re-read still find the seeded item and only
+        // the 416 write raises — which leaves 419 and 755-756 unreached and the
+        // item pointing at the reference it had.
+        IInventoryService keptInventory = rig.Scene.InventoryService;
+        StubInventoryService inventoryStub = null;
+        if (s.InventoryWrite is not null)
+        {
+            inventoryStub = new StubInventoryService(keptInventory);
+            SetInventoryService(rig.Scene, inventoryStub);
+        }
+        var uploadReply = new TestOSHttpResponse();
+        binary.Handle(
+            new PostedBody(s.UploadMethod, uploaderPath, IPAddress.Parse(s.UploadFrom),
+                new MemoryStream(s.Body)),
+            uploadReply);
+        if (stub is not null)
+        {
+            SetAssetService(rig.Scene, kept);
+            result["asset_store_calls"] = stub.Stores;
+        }
+        if (inventoryStub is not null)
+        {
+            SetInventoryService(rig.Scene, keptInventory);
+            // One call is 416's own write, which raised. A compile target the
+            // throw had not taken 755-756 with it would be a second call here, so
+            // the count witnesses the skip and not only the fault.
+            result["inventory_write_calls"] = inventoryStub.Updates;
+        }
+        result["upload_status"] = uploadReply.StatusCode;
+        result["upload_content_type"] = uploadReply.ContentType;
+        // `Stop()` is `process`'s first act, so the path is gone whether the
+        // upload was admitted or refused; the transport's own 400 and 413 are
+        // answered before it and leave the path where it was.
+        result["uploader_kept"] = rig.Server.Find(uploaderPath) != null;
+        // Read back under the item's own owner, not the cap's agent: for
+        // `another-agents-item` the agent lookup finds nothing, which is the
+        // pin's own reason for answering `item not found`, and this is the only
+        // way to record that the stranger's item was left alone.
+        InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
+        bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
+        string complete = uploadReply.RawBuffer == null
+            ? null
+            : Encoding.UTF8.GetString(uploadReply.RawBuffer)
+                .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                    saved ? NewAsset : OldAsset);
+        if (complete != null
+            && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
+            && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
+            throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
+        result["upload_body"] = complete;
+        result["item_after"] = after is null ? null : rig.Describe(after);
+        result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
+        result["alerts"] = rig.AlertFacts();
+        return result;
+    }
+
+    static byte[] LlsdOffer(SaveSettings s)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        if (s.ItemId != UUID.Zero)
+            map["item_id"] = OpenMetaverse.StructuredData.OSD.FromUUID(s.ItemId);
+        if (s.TaskId != UUID.Zero)
+            map["task_id"] = OpenMetaverse.StructuredData.OSD.FromUUID(s.TaskId);
+        if (s.Target != null)
+            map["target"] = OpenMetaverse.StructuredData.OSD.FromString(s.Target);
+        return Encoding.UTF8.GetBytes(
+            OpenMetaverse.StructuredData.OSDParser.SerializeLLSDXmlString(map));
+    }
+
+    /// <summary>
+    /// One scene with its presence, its own listener and the items the cases
+    /// save. `bypass` is a `DefaultPermissionsModule.Initialise` reading, so a
+    /// region that bypasses needs a scene of its own. `scriptEditors` names the
+    /// `allowed_script_editors` value `PermissionsModule.Initialise` (177-178)
+    /// reads and `CanEditScript` (1426) applies, and `accountLevel` is the
+    /// saving agent's account level, which `ScenePresence` (1209-1212) carries
+    /// into the presence's `GodController` and `IsGridAdministrator` (648-652)
+    /// compares against 200 under `allow_grid_gods`; both are the two reads the
+    /// script arm makes that the item's own bits do not answer, so a rig that
+    /// needs one of them needs a scene of its own.
+    /// </summary>
+    sealed class SaveRig
+    {
+        public Scene Scene;
+        public OracleServer Server;
+        public OpenSim.Framework.Capabilities.Caps Caps;
+        public OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps Bunch;
+        public InventoryItemBase Item;
+        public UUID OldAssetId;
+        public UUID Folder;
+        public bool Seated;
+        public bool Bypass;
+        public long Base;
+        public string ScriptEditors;
+        public int AccountLevel;
+        /// <summary>The `[Modules] InventoryAccessModule` name the rig was built with.</summary>
+        public string InventoryModule = "BasicInventoryAccessModule";
+        /// <summary>The rig's `[Startup] ScriptEngineChoice`, whose code default is true.</summary>
+        public bool ScriptEngineChoice = true;
+        int Serial = 1;
+        readonly List<string> Alerts = new();
+        readonly List<(string Message, bool Modal)> AgentAlerts = new();
+
+        public static SaveRig Open(
+            bool seated, bool bypass, long itemBase, string scriptEditors = null, int accountLevel = 0,
+            string inventoryModule = "BasicInventoryAccessModule", bool engineChoice = true)
+        {
+            var config = new IniConfigSource();
+            IConfig startup = config.AddConfig("Startup");
+            startup.Set("serverside_object_permissions", bypass ? "false" : "true");
+            // `[Startup] ScriptEngineChoice` (Scene.cs 1079, field default true at
+            // 433) is the switch `SaveTargetHere` (Scene.Inventory.cs 314-315) and
+            // `ScriptEngineCodeFor` (295-296) close on a save, and the shipped
+            // region sets it true (RegionServerDefaults.ini 336), so only the
+            // region that keeps no choices is worth a key of its own.
+            if (!engineChoice)
+                startup.Set("ScriptEngineChoice", "false");
+            // `BasicInventoryAccessModule.Initialise` (76-91) and
+            // `HGInventoryAccessModule.Initialise` (81-118) each turn their module
+            // on only when the [Modules] section names it, and `AddRegion` returns
+            // before `RegisterModuleInterface<IInventoryAccessModule>` while it is
+            // off, so without this the agent arm of `Scene.CapsUpdateItemAsset`
+            // finds no module and every save answers the transport's failure
+            // untouched. The Hypergrid name is what the pin's own shipped
+            // configurations carry (GridHypergrid.ini 28,
+            // StandaloneHypergrid.ini 26); that module derives from the basic one
+            // (43) and runs its save through it (291).
+            config.AddConfig("Modules")
+                .Set("InventoryAccessModule", inventoryModule);
+            // Both keys are read through `Util.GetConfigVarFromSections` over the
+            // sections 155 names, `[Startup]` and `[Permissions]`, and
+            // `[Permissions]` is the one the shipped ini documents, so one section
+            // is added once and carries both.
+            if (scriptEditors is not null || accountLevel >= 200)
+            {
+                IConfig permissions = config.AddConfig("Permissions");
+                if (scriptEditors is not null)
+                    permissions.Set("allowed_script_editors", scriptEditors);
+                // `IsGridAdministrator` (648-652) reads the presence's level only
+                // while `allow_grid_gods` is on (157), and `IsAdministrator`
+                // (617-631) is the read `CanEditScript` (1426) and `CanViewScript`
+                // (2089) make.
+                if (accountLevel >= 200)
+                    permissions.Set("allow_grid_gods", "true");
+            }
+            Scene scene = new SceneHelpers().SetupScene("save-asset", SaveRegion, 1000, 1000, config);
+            SceneHelpers.SetupSceneModules(
+                new[] { scene }, config,
+                new OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule(),
+                OpenInventoryModule(inventoryModule));
+            // `UserAccountHelpers.CreateUserWithInventory`'s own account, the
+            // chain 123-137 reaches into 150-155, with the level a rig names: the
+            // store keeps it (`UserAccountService.cs` 332-348) and `ScenePresence`
+            // reads it back into the `GodController` (1209-1212) when the presence
+            // is added below.
+            UserAccount account = new UserAccount(Agent)
+            {
+                FirstName = "Bill", LastName = "Bailey", UserLevel = accountLevel
+            };
+            UserAccountHelpers.CreateUserWithInventory(scene, account, "troll");
+            var server = new OracleServer();
+            var caps = new OpenSim.Framework.Capabilities.Caps(
+                server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+            var rig = new SaveRig
+            {
+                Scene = scene,
+                Server = server,
+                Caps = caps,
+                Seated = seated,
+                Bypass = bypass,
+                Base = itemBase,
+                ScriptEditors = scriptEditors,
+                AccountLevel = accountLevel,
+                InventoryModule = inventoryModule,
+                ScriptEngineChoice = engineChoice
+            };
+            rig.Bunch = new OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps(
+                scene, Agent, caps, new OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsConfigOptions());
+            if (seated)
+            {
+                var client = (TestClient)SceneHelpers.AddScenePresence(scene, Agent).ControllingClient;
+                client.OnReceivedAlertMessage += message => rig.Alerts.Add(message);
+                client.OnReceivedAgentAlertMessage +=
+                    (message, modal) => rig.AgentAlerts.Add((message, modal));
+            }
+            return rig;
+        }
+
+        /// <summary>
+        /// The module a rig's `[Modules]` key names. The key and the instance have
+        /// to agree, or `Initialise` (76-91, 81-118) leaves the module off and
+        /// `AddRegion` registers no `IInventoryAccessModule`.
+        /// </summary>
+        public static object OpenInventoryModule(string name) => name switch
+        {
+            "BasicInventoryAccessModule" =>
+                new OpenSim.Region.CoreModules.Framework.InventoryAccess.BasicInventoryAccessModule(),
+            "HGInventoryAccessModule" =>
+                new OpenSim.Region.CoreModules.Framework.InventoryAccess.HGInventoryAccessModule(),
+            _ => throw new InvalidOperationException("no inventory module named " + name),
+        };
+
+        /// <summary>
+        /// Stores the item this case saves and returns the id the offer must
+        /// name. Each case gets an item of its own, because
+        /// <c>XInventoryService.UpdateItem</c> (657-710) restores
+        /// <c>InvType</c>, <c>AssetType</c>, <c>Folder</c>,
+        /// <c>CreatorIdentification</c> and <c>Owner</c> from what is already
+        /// stored under the "do not allow invariants to change" comment, so one
+        /// item cannot be re-typed between cases. The two cases that name no
+        /// item, or one the inventory does not have, store nothing.
+        /// </summary>
+        public UUID Seed(SaveSettings s)
+        {
+            if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
+            {
+                Item = null;
+                return s.ItemId;
+            }
+            if (Folder == UUID.Zero)
+            {
+                // The one item `UserInventoryHelpers` can build, asked for only
+                // to learn the folder a real item of this agent goes in.
+                Folder = UserInventoryHelpers.CreateInventoryItem(
+                    Scene, "the notecard", SavedItem, UUID.Random(), Agent, InventoryType.Notecard).Folder;
+            }
+            s.ItemId = ItemIdAt(Serial++);
+            AssetBase asset = new(UUID.Random(), "the notecard", (sbyte)s.Asset, Agent.ToString())
+            {
+                Data = Encoding.UTF8.GetBytes("what it says")
+            };
+            Scene.AssetService.Store(asset);
+            Item = new InventoryItemBase
+            {
+                ID = s.ItemId,
+                Name = "the notecard",
+                Description = "what it says",
+                AssetID = asset.FullID,
+                Owner = s.Owner,
+                AssetType = (int)asset.Type,
+                InvType = (int)s.InvType,
+                CurrentPermissions = s.Permissions,
+                BasePermissions = (uint)OpenMetaverse.PermissionMask.All,
+                Folder = Folder
+            };
+            // Without the event: a seeding upload must not be heard as a save.
+            Scene.AddInventoryItem(Item, false);
+            OldAssetId = Item.AssetID;
+            return s.ItemId;
+        }
+
+        /// <summary>
+        /// A fixed id per case, so the recorded document is the same on every
+        /// run and no two cases share an item. The base is the rig's, because
+        /// the three rigs hold three inventories and the same id in two of them
+        /// would read as one item.
+        /// </summary>
+        UUID ItemIdAt(int serial)
+        {
+            string text = string.Format("00000000-0000-0000-0000-{0:X12}", Base + serial);
+            return UUID.TryParse(text, out UUID id)
+                ? id
+                : throw new InvalidOperationException(text);
+        }
+
+        /// <summary>
+        /// What one item looks like to the record. The asset id is a label and
+        /// never the id itself: both are random per run, and a random id in the
+        /// document would make `verify` fail on the next run.
+        /// </summary>
+        public JsonObject Describe(InventoryItemBase item) => new()
+        {
+            ["id"] = item.ID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.AssetType,
+            ["owner"] = item.Owner.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["asset_id"] = item.AssetID == UUID.Zero || item.AssetID == OldAssetId
+                ? OldAsset
+                : NewAsset,
+            ["flags"] = item.Flags
+        };
+
+        /// The two alerts the viewer hears: `SendAlertMessage` for a save that
+        /// went through and `SendAgentAlertMessage` for one a permission
+        /// refused. Ferroan sends neither; `docs/found/Q857.md` records why.
+        public JsonObject AlertFacts()
+        {
+            var alerts = new JsonArray();
+            foreach (string message in Alerts)
+                alerts.Add(message);
+            var agent = new JsonArray();
+            foreach ((string message, bool modal) in AgentAlerts)
+                agent.Add(new JsonObject { ["message"] = message, ["modal"] = modal });
+            Alerts.Clear();
+            AgentAlerts.Clear();
+            return new JsonObject { ["alerts"] = alerts, ["agent_alerts"] = agent };
+        }
+
+        /// The asset `CreateAsset` and `Store` left behind (412-414).
+        public static JsonObject Stored(Scene scene, UUID id)
+        {
+            AssetBase asset = scene.AssetService.Get(id.ToString());
+            if (asset is null)
+                return null;
+            return new JsonObject
+            {
+                ["id"] = NewAsset,
+                ["name"] = asset.Name,
+                ["description"] = asset.Description,
+                ["type"] = (int)asset.Type,
+                ["temporary"] = asset.Temporary,
+                ["local"] = asset.Local,
+                ["flags"] = (int)asset.Flags,
+                ["creator"] = asset.CreatorID,
+                ["data_len"] = asset.Data?.Length ?? 0,
+                ["data_sha256"] = asset.Data is null
+                    ? null
+                    : Convert.ToHexString(SHA256.HashData(asset.Data)).ToLowerInvariant()
+            };
+        }
     }
 }

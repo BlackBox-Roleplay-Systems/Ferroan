@@ -1387,6 +1387,16 @@ fn ran_name(event: RanEvent) -> &'static str {
         RanEvent::NotAtTarget => "NOT_AT_TARGET",
         RanEvent::AtRotTarget => "AT_ROT_TARGET",
         RanEvent::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+        // Q844a's, which this row's own variant left the match non-exhaustive:
+        // the URL ran event is the row's own, and no script of this file calls
+        // `llRequestURL`, so nothing here posts one and the arm carries no
+        // section. It is here for the same reason the rest are, so a variant the
+        // engine grows cannot reach a trace comparison unnamed. The word is the
+        // pin's own — `SupportedEventList.cs` 35 at Pin10 7dbaf74dd6 spells the
+        // event `HTTP_REQUEST`, which is also what `events.rs`'s post-payload
+        // name and `executor.rs`'s `RanEvent` `Display` carry for it, so the
+        // three vocabularies agree, as the attach arm's did.
+        RanEvent::HttpRequest => "HTTP_REQUEST",
     }
 }
 
