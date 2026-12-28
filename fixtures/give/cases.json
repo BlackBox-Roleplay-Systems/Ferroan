@@ -183,8 +183,8 @@
     },
     "element": {
       "mask": "0x07ffffff",
-      "elements": 25,
-      "matched": 25,
+      "elements": 30,
+      "matched": 30,
       "mismatched": []
     }
   },
@@ -7810,5 +7810,267 @@
         "transferred": []
       }
     }
+  ],
+  "moves": [
+    {
+      "input": {
+        "name": "move-two-items",
+        "items": [
+          {
+            "id": "00000000-0000-4000-8000-000000000093",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "name": "First"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000094",
+            "folder": "00000000-0000-4000-8000-000000000092",
+            "name": "Second"
+          }
+        ],
+        "missing": [],
+        "moveRefused": false
+      },
+      "expected": {
+        "calls": [
+          "moveItems",
+          "getItem",
+          "bulkUpdate",
+          "getItem",
+          "bulkUpdate"
+        ],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000093:00000000-0000-4000-8000-000000000091",
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000094:00000000-0000-4000-8000-000000000092"
+        ],
+        "bulkUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-000000000093",
+            "asset_id": "00000000-0000-4000-8000-000000000090",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "First",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          },
+          {
+            "item_id": "00000000-0000-4000-8000-000000000094",
+            "asset_id": "00000000-0000-4000-8000-000000000090",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-000000000092",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Second",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "elements": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000093\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000090\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EFirst\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E",
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000094\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000090\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000092\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003ESecond\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "move-missing-row",
+        "items": [
+          {
+            "id": "00000000-0000-4000-8000-000000000093",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "name": "First"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000094",
+            "folder": "00000000-0000-4000-8000-000000000092",
+            "name": "Second"
+          }
+        ],
+        "missing": [
+          "00000000-0000-4000-8000-000000000094"
+        ],
+        "moveRefused": false
+      },
+      "expected": {
+        "calls": [
+          "moveItems",
+          "getItem",
+          "bulkUpdate",
+          "getItem"
+        ],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000093:00000000-0000-4000-8000-000000000091",
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000094:00000000-0000-4000-8000-000000000092"
+        ],
+        "bulkUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-000000000093",
+            "asset_id": "00000000-0000-4000-8000-000000000090",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "First",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "elements": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000093\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000090\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EFirst\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "move-refused",
+        "items": [
+          {
+            "id": "00000000-0000-4000-8000-000000000093",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "name": "First"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000094",
+            "folder": "00000000-0000-4000-8000-000000000092",
+            "name": "Second"
+          }
+        ],
+        "missing": [],
+        "moveRefused": true
+      },
+      "expected": {
+        "calls": [
+          "moveItems",
+          "getItem",
+          "bulkUpdate",
+          "getItem",
+          "bulkUpdate"
+        ],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000093:00000000-0000-4000-8000-000000000091",
+          "moveItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000094:00000000-0000-4000-8000-000000000092"
+        ],
+        "bulkUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-000000000093",
+            "asset_id": "00000000-0000-4000-8000-000000000090",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-000000000091",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "First",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          },
+          {
+            "item_id": "00000000-0000-4000-8000-000000000094",
+            "asset_id": "00000000-0000-4000-8000-000000000090",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-000000000092",
+            "owner": "00000000-0000-4000-8000-000000000001",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Second",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "elements": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000093\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000090\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000091\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EFirst\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E",
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000094\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000090\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000092\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003ESecond\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000001\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAngAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "move-no-blocks",
+        "items": [],
+        "missing": [],
+        "moveRefused": false
+      },
+      "expected": {
+        "calls": [
+          "moveItems"
+        ],
+        "moved": [],
+        "bulkUpdates": [],
+        "elements": []
+      }
+    }
+  ],
+  "inventorySubscriptions": [
+    "OnCopyInventoryItem",
+    "OnCreateNewInventoryFolder",
+    "OnFetchInventory",
+    "OnFetchInventoryDescendents",
+    "OnLinkInventoryItem",
+    "OnMoveInventoryFolder",
+    "OnMoveInventoryItem",
+    "OnMoveItemsAndLeaveCopy",
+    "OnMoveTaskItem",
+    "OnPurgeInventoryDescendents",
+    "OnRemoveInventoryFolder",
+    "OnRemoveInventoryItem",
+    "OnRemoveTaskItem",
+    "OnRequestTaskInventory",
+    "OnRezScript",
+    "OnUpdateInventoryFolder",
+    "OnUpdateInventoryItem",
+    "OnUpdateTaskInventory"
   ]
 }
