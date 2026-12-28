@@ -12,14 +12,15 @@
 //! the conformance suite and the script-oracle recordings run every binding
 //! through a real script, and those are the pass rule for the behaviour."
 //! Neither of those two reaches these seven. The conformance suite runs pinned
-//! LSL conformance cases and no Ferroan binding, and no recording set exists
-//! for this row yet — the sun-settings replay in `ferroan-scene` posts each
-//! call straight to the frame's dispatch, runs no script, and hand-builds the
-//! argument block, so an `args.floats[0]` that should have been another slot,
-//! a `scene_int(L, 2, args, 1)` that should have read `L, 1`, or a `float_count`
-//! left at zero — the hazard this row's own entry names, because the field
-//! exists on the C++ block and not on the Rust mirror and a marker that leaves
-//! it there "drops the value silently" — would have passed every test there is.
+//! LSL conformance cases and no Ferroan binding, and the row's recording set
+//! `sun-settings` exists but stops at the frame's door: the replay in
+//! `ferroan-scene` posts each call straight to the frame's dispatch, runs no
+//! script, and hand-builds the argument block, so an `args.floats[0]` that
+//! should have been another slot, a `scene_int(L, 2, args, 1)` that should
+//! have read `L, 1`, or a `float_count` left at zero — the hazard this row's
+//! own entry names, because the field exists on the C++ block and not on the
+//! Rust mirror and a marker that leaves it there "drops the value silently" —
+//! would have passed every test there is.
 //! The first test here is the Q542 shape (`sit_range_bindings.rs`) turned on
 //! the seven: the script is Lua and not LSL for the reason that file gives,
 //! one script calls all seven in the markers' id order, each with operands no
