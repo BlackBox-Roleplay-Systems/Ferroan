@@ -8,9 +8,9 @@
 //! a frame that holds no parcel map, and between the two every leg of
 //! `HandleShowCommand` (2737-2768) is served at least once: the summary's table
 //! with a parcel under its header here and its header alone there; the detail
-//! report here, where the id leg resolves; 2751-2757's not-found there, because a
-//! region holding no map holds no id; 2748-2750's ignored extra words after a
-//! missing id there and after one the region does hold here; and 2748-2749's
+//! report here, where the id leg resolves; 2757-2760's not-found there, because a
+//! region holding no map holds no id; 2750's ignored extra words after a
+//! missing id there and after one the region does hold here; and 2750-2751's
 //! complaint in both.
 //!
 //! What this file witnesses that the unit tests at the foot of
@@ -261,12 +261,12 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
         );
         assert!(!text.contains(&capture.parcel.owner_name), "{text}");
 
-        // ---- phase 3: an id the region does not hold answers 2751-2757 ----
+        // ---- phase 3: an id the region does not hold answers 2755-2761 --
         let served = say_and_read(&client, &base, &id, "land%20show%2099").await;
         assert_eq!(served_text(&served), capture.missing);
 
         // ---- phase 4: the words after the id are ignored, as `args[2]` is the only
-        // one 2748-2750 reads ----
+        // one 2750 reads ----
         let served = say_and_read(
             &client,
             &base,
@@ -322,7 +322,7 @@ async fn drain(client: &reqwest::Client, base: &str, id: &str) -> String {
 
 /// The one line a `land show` served, unescaped, as the handler returned it.
 ///
-/// 2766 is one `MainConsole.Instance.Output(report.ToString())` of the whole
+/// 2767 is one `MainConsole.Instance.Output(report.ToString())` of the whole
 /// report and not one call per row, so the report arrives as one `<Line>` and the
 /// newlines inside it are the report's own. The text is xml-escaped on the way out
 /// (`crates/ferroan-log/src/console.rs` 452), and the report's AABB rows carry
@@ -368,7 +368,7 @@ fn xml_unescape(text: &str) -> String {
     out
 }
 
-/// One row's value out of a served report, by the key 2806-2876 spells, at the
+/// One row's value out of a served report, by the key 2806-2878 spells, at the
 /// column `ConsoleDisplayList.GetFormatString` (86-102) puts the divider.
 fn served_value(capture: &Capture, text: &str, key: &str) -> String {
     for line in text.lines() {
@@ -644,7 +644,7 @@ impl Capture {
         (&line[..at], &line[at + DIVIDER.len()..])
     }
 
-    /// One row's value out of the pin's own detail text, by the key 2806-2876
+    /// One row's value out of the pin's own detail text, by the key 2806-2878
     /// spells.
     fn detail_value(&self, key: &str) -> String {
         for line in self.detail.text.lines() {

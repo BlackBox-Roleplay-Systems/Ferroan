@@ -58,10 +58,11 @@ two masks each also broken out bit by bit under the enum member's own name,
 `landConsole` is Q703's. The 24 cases above install a stand-in console, because
 `RegisterCommands` (2700) faults on `MainConsole.Instance` being a null static;
 this group replaces that stand-in with the pin's real
-`CommandConsole("fixture> ")`, so `AddCommand` (290-330), `ProcessTreeLevel`
-(545-589), `RunCommand`'s parser and the argument array `HandleShowCommand`
-reads are all the pin's, and it reads the report back off `System.Console.Out`,
-which is where `ConsoleBase.Output` (82-84) writes. 2766 is one `Output` call of
+`CommandConsole("fixture> ")`, so `AddCommand` (290-292, 325-333),
+`ProcessTreeLevel` (545-589), `RunCommand`'s parser and the argument array
+`HandleShowCommand` reads are all the pin's, and it reads the report back off
+`System.Console.Out`,
+which is where `ConsoleBase.Output` (82-84) writes. 2767 is one `Output` call of
 the whole `StringBuilder` and not one per row, so each recorded text is one
 console line with the report's own newlines inside it.
 
@@ -90,12 +91,12 @@ bonus, `LandObject.cs` 437's `GetParcelMaxPrimCount` and its neighbour
   (`DefaultTableSpacing`, 43), `cells` — the seven values 2798-2799 passed to
   `AddRow` — and `text`, what the pin served.
 - `detail` is `localId` and the 44-row `text` 2806-2878 served.
-- `missing` and `badText` are the two argument legs: 2751-2757's
-  `No parcel found with local ID 99` and 2748-2749's
+- `missing` and `badText` are the two argument legs: 2757-2760's
+  `No parcel found with local ID 99` and 2750-2751's
   `ERROR: not-a-number is not a valid integer`, which carries the raw text and
   not a trimmed one.
 - `enums` are the four OpenMetaverse name tables read off the assembly the pin
-  binds, member and value each: `ParcelFlags` (31 members), `LandingType` (3),
+  binds, member and value each: `ParcelFlags` (32 members), `LandingType` (3),
   `ParcelStatus` (4) and `ParcelCategory` (15). `unnamed` is what each answers
   for a value the assembly does not name, which is where `Enum.ToString()`'s
   third leg shows: `ParcelFlags`' 2^24 is a gap between `LindenHome` 8388608 and

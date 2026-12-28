@@ -13,10 +13,15 @@
 //! [`crate::parcels::clear`], and the commands are
 //! `crates/ferroan-region/src/land_console.rs`.
 //!
-//! `land show` needs no door of its own: its only leg that this item ports asks
-//! whether the map holds a local id, which is [`TerrainFrame::parcel_known`],
-//! and its two report legs need the parcels' start and end points and the
-//! OpenMetaverse enum spellings, which no recording at the pin gives yet
+//! `land show` needs no door of its own: its two argument legs and its two
+//! report legs read the region's parcel map through `TerrainFrame::parcels` and
+//! `TerrainFrame::region_handle`, doors the frame already had, so the row adds no
+//! post here. The detail leg reads the map's own `by_local_id` and not
+//! [`TerrainFrame::parcel_known`] — the parcel-properties cap's door, which Q660
+//! added and which this item's first draft routed the leg through before the two
+//! report legs landed. The builders and the four OpenMetaverse name tables are
+//! `crates/ferroan-region/src/land_console.rs`, and the recording that measures
+//! them is `fixtures/god-land/observations.json`'s `landConsole` group
 //! (docs/found/Q703.md).
 
 use super::*;
@@ -24,7 +29,7 @@ use super::*;
 impl TerrainFrame {
     /// `land clear` (Q703). One door with an answer, because the pin's handler
     /// runs `Clear(true)` (874-897) on the console thread and only then prints
-    /// what it did (`LandManagementModule.cs` 2726-2728): the region's console
+    /// what it did (`LandManagementModule.cs` 2726-2729): the region's console
     /// handler blocks on this and answers with the pin's own line once the
     /// reset has run and its two queues have been offered.
     ///

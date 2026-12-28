@@ -11,7 +11,7 @@
 //! `land clear`'s `Pending::blocking_wait` and `ConsoleHandle::ask` are both
 //! safe — and the asking registration `Guard::register_console_prompt_command`
 //! gives, because the pin's handler runs `MainConsole.Instance.Prompt`
-//! (`LandManagementModule.cs` 2722-2724) and not a plain answer.
+//! (`LandManagementModule.cs` 2723-2724) and not a plain answer.
 //! `crates/ferroan-region/tests/estate_console_dispatch.rs` is the same shape for
 //! the same two reasons: `ferroan_log::install` initialises the process-wide
 //! subscriber once, so this is its own binary, and the scrollback is shared per
@@ -30,10 +30,10 @@
 //! door. What is witnessed here is the wiring and nothing else — that both
 //! commands are registered and served once each, that `land clear` asks the
 //! pin's question over the name the registration captured, that an `n` takes
-//! 2732's leg and a `y` reaches the frame, that a frame holding no parcels
+//! 2733's leg and a `y` reaches the frame, that a frame holding no parcels
 //! refuses instead of claiming a clear, and that `land show`'s legs serve the
 //! summary's header and table header with no parcels under them, the raw-text
-//! complaint, 2751-2757's not-found and the extra words 2748-2750 ignore.
+//! complaint, 2757-2760's not-found and the extra words 2750 leaves unread.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -45,7 +45,7 @@ use ferroan_scene::TerrainFrame;
 const USER: &str = "land-console-test-user";
 const PASS: &str = "land-console-test-pass";
 /// The region's name, which the registration captures and both of `land clear`'s
-/// lines carry (`m_scene.Name`, 2723, 2728, 2732). The frame is started without a
+/// lines carry (`m_scene.Name`, 2723, 2729, 2733). The frame is started without a
 /// region info model, so nothing here but the captured text names the region and
 /// a handler that read the frame's own sim name instead would answer an empty
 /// one.
@@ -174,7 +174,7 @@ async fn the_land_console_commands_answer_through_the_console_router() {
     let opening = drain(&client, &base, &id).await;
     assert_eq!(opening.matches("<Line ").count(), 1, "{opening}");
 
-    // ---- phase 1: `land clear` asks 2723's question and an `n` takes 2732 ----
+    // ---- phase 1: `land clear` asks 2723's question and an `n` takes 2733 ---
     let asking = spawn_clear(&client, &base, &id);
     let question = wait_for_question(&client, &base, &id).await;
     assert!(
@@ -196,7 +196,7 @@ async fn the_land_console_commands_answer_through_the_console_router() {
         served.contains(&format!(
             "Level=\"Info\" Prompt=\"false\" Command=\"false\" Input=\"false\">Aborting clear of all parcels from {REGION}</Line>"
         )),
-        "2732's leg, over the name the registration captured: {served}"
+        "2733's leg, over the name the registration captured: {served}"
     );
 
     // ---- phase 2: a `y` reaches the frame, and a frame holding no parcels
@@ -247,7 +247,7 @@ async fn the_land_console_commands_answer_through_the_console_router() {
     );
 
     // ---- phase 4: a word that will not parse is the complaint, carrying the raw
-    // text 2748-2749 gives. Phase 3's silence and this line are the pair: the
+    // text 2750-2751 gives. Phase 3's silence and this line are the pair: the
     // same drain sees a line when one is written ----
     let bad = say(&client, &base, &id, "land%20show%20abc").await;
     assert!(bad.contains("<Result>OK</Result>"), "{bad}");
@@ -258,7 +258,7 @@ async fn the_land_console_commands_answer_through_the_console_router() {
         "{served}"
     );
 
-    // ---- phase 5: an id the region does not hold answers 2751-2757 ----
+    // ---- phase 5: an id the region does not hold answers 2755-2761 ---
     let missing = say(&client, &base, &id, "land%20show%207").await;
     assert!(missing.contains("<Result>OK</Result>"), "{missing}");
     let served = drain(&client, &base, &id).await;
@@ -269,7 +269,7 @@ async fn the_land_console_commands_answer_through_the_console_router() {
     );
 
     // ---- phase 6: the words after the id are ignored, as `args[2]` is the only
-    // one 2748-2750 reads ----
+    // one 2750 reads ----
     let extra = say(&client, &base, &id, "land%20show%207%20more%20words").await;
     assert!(extra.contains("<Result>OK</Result>"), "{extra}");
     let served = drain(&client, &base, &id).await;

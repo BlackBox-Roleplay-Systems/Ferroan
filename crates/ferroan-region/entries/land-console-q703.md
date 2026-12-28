@@ -7,14 +7,14 @@ registration site is the pin's: `LandManagementModule.RegisterCommands`
 the land module was added to, unconditionally, so a region with no scene registers
 neither command — the same window that leaves the estate words answering
 `Invalid command`. The pin's own guard inside the handlers, `ConsoleScene is null ||
-ConsoleScene == m_scene` (2720, 2740), has no counterpart here: `ferroan-log`'s
+ConsoleScene == m_scene` (2720, 2739), has no counterpart here: `ferroan-log`'s
 console holds no per-session scene, so every session is this region's and the guard
 is always true.
 
 `land clear` is registered through `Guard::register_console_prompt_command`, the
-asking form, because it is the pin's `MainConsole.Instance.Prompt` (2722-2724) and
+asking form, because it is the pin's `MainConsole.Instance.Prompt` (2723-2724) and
 not a plain answer. The question is `ConsoleBase.Prompt`'s (142-151) over the
-region's name, and its default is the `n` 2724 passes, which 148-149 answers an
+region's name, and its default is the `n` 2724 passes, which 147-148 answers an
 empty line with. Every answer but a typed `y` takes the pin's `else` leg: the
 comparison is `response.Equals("y", StringComparison.InvariantCultureIgnoreCase)`
 (2726), which folds ASCII case and nothing else, and the pin's `Prompt` trims
@@ -22,7 +22,7 @@ nothing, so a line with white around it is not `y`. Ferroan's other four answers
 all a line that never arrived, and the pin has no fifth way to fail a prompt.
 
 The handler then blocks. `HandleClearCommand` runs `Clear(true)` on the console's
-own thread and prints `Cleared all parcels from {0}` (2728) only after it, and
+own thread and prints `Cleared all parcels from {0}` (2729) only after it, and
 `ferroan-log` dispatches a registered command on a `spawn_blocking` thread, which is
 not a runtime worker, so `TerrainFrame::land_clear`'s `Pending::blocking_wait` is
 safe there and is what keeps the line honest about a reset that has run and its two
@@ -40,14 +40,14 @@ the pin's module always holds a land list and the window Ferroan leaves is the
 shutdown's.
 
 `land show` ports its two argument legs and both its report legs. `args.Length
-<= 2` (2741) is the summary leg; `ConsoleUtil.TryParseConsoleInt`
+<= 2` (2744) is the summary leg; `ConsoleUtil.TryParseConsoleInt`
 (`ConsoleUtil.cs` 182-193) never throws and its complaint carries the **raw** text,
 not the trimmed one, so `ERROR: {0} is not a valid integer` is printed with what the
-operator typed; and 2751-2757's `m_landList.TryGetValue` answers
-`No parcel found with local ID {0}` for an id the region does not hold. 2766 is one
-`MainConsole.Instance.Output(report.ToString())` of the whole report and not one call
-per row, so a report arrives as one line and the newlines inside it are the report's
-own.
+operator typed; and 2757's `m_landList.TryGetValue` answers `No parcel found with
+local ID {0}` for an id the region does not hold. 2767 is one
+`MainConsole.Instance.Output(report.ToString())` of the whole report and not one
+call per row, so a report arrives as one line and the newlines inside it are the
+report's own.
 
 `AppendParcelsSummaryReport` (2770-2804) writes 2772's `Land information for {0}`
 over the scene's name and then a `ConsoleDisplayTable` of seven columns — parcel
@@ -93,20 +93,22 @@ off the assembly the pin binds and records what each answers for a value it does
 name, and the bit field's unnamed bit is the surprise: 2^24 is a gap the assembly
 leaves between 8388608 and 33554432, so `1 | (1 << 24)` answers `16777217` and not
 the names of the bits beside it. An earlier draft read `ParcelStatus` off
-`LandData.cs` 454's comment, which names three members and puts two of the numbers
-somewhere else — the assembly has `Leased` 0, `LeasePending` 1, `Abandoned` 2 and
-`None` -1, and no `ForSale` at all — printed `UrlWebPage` and `UrlRawHtml` as
-`URLWebPage` and `URLRawHTML`, and printed `ParcelCategory` as a bare number. All
-four tables and all four unnamed legs are pinned by tests that read the recording.
+`LandData.cs` 454's comment, which carries no number at all and names three members
+— `Leased`, `Abandoned` and `For Sale` — while the assembly has four: `Leased` 0,
+`LeasePending` 1, `Abandoned` 2 and `None` -1, with no `ForSale` among them, so the
+comment omits two members and names one that does not exist. The earlier draft also
+printed `UrlWebPage` and `UrlRawHtml` as `URLWebPage` and `URLRawHTML`, and printed
+`ParcelCategory` as a bare number. All four tables and all four unnamed legs are
+pinned by tests that read the recording.
 
 The words each command is registered under are the pin's command strings already
 split the way the pin's console splits a line: `ferroan-log` matches a command by
 prefix and hands the handler the words after them, so `args[0]` here is the pin's
-`args[2]` there, and the extra words 2748-2750 would ignore are ignored here too.
+`args[2]` there, and the extra words 2750 leaves unread are ignored here too.
 The two help trees are the pin's own text in the shape
 `CommandConsole.ProcessTreeLevel` (545-589) writes from `AddCommand`'s arguments
-(290-330) — `Module` the registration's category, `Shared` false, `HelpText` the
-`help` argument, `LongHelp` the `longhelp` one and `Description` the
+(290-292, 325-333) — `Module` the registration's category, `Shared` false,
+`HelpText` the `help` argument, `LongHelp` the `longhelp` one and `Description` the
 `descriptivehelp` one, with the pin's escaped `&lt;local-land-id&gt;` and its own
 newline inside the second's description. They are read and not measured:
 `tools/god-land-oracle` does install the pin's real `CommandConsole`, so `AddCommand`
@@ -131,11 +133,11 @@ and the restart are witnessed in ferroan-scene, where the frame's own door is.
 `ferroan_log::Guard`, an HTTP session and the two commands typed at it. It witnesses
 that each help tree is served exactly once and that the two registrations each carry
 their own, that `land clear` asks the question over the name the registration
-captured, that an `n` takes 2732's leg and a `y` reaches the frame, that a frame
+captured, that an `n` takes 2733's leg and a `y` reaches the frame, that a frame
 holding no parcel map answers the refusal and warns rather than claiming a clear,
 that `land show`'s summary leg serves 2772's header and the table header with no
 parcel under them, and that its bad-text, not-found and extra-word legs serve
-2748-2749, 2751-2757 and the ignored remainder.
+2750-2751, 2755-2761 and the ignored remainder.
 
 `tests/land_console_parcels.rs` is the same wiring over a frame that holds the
 recording's parcel, and it is the one that drives the detail report through
@@ -143,7 +145,7 @@ production: `land show` serves the pin's summary table with a parcel under its
 header, `land show 1` serves the pin's detail list less the eight rows Q656 owns and
 with the Owner cell answered by Ferroan's fallback, `land show 99` serves the
 recording's not-found, and the words after an id the region does hold are ignored the
-way 2748-2750 ignore them. Neither frame is a production one and the two differ on
+way 2750 leaves them. Neither frame is a production one and the two differ on
 purpose: the first holds no parcel map, which is its own witness for the refusal
 above, and the second holds the parcel the pin was handed, under the recording's
 region name and its region handle, so 2772's header and 2813's fake ID are the

@@ -32,12 +32,12 @@
 //     426 and Status 456, the four fields the two report builders print through
 //     an enum and not an int)
 //   Source/OpenSim.Framework.Console/ConsoleBase.cs (Prompt 142-151, Output
-//     82-84, the one call 2766 makes of the whole report)
+//     82-84, the one call 2767 makes of the whole report)
 //   Source/OpenSim.Framework.Console/ConsoleUtil.cs (TryParseConsoleInt
 //     182-193)
 //   Source/OpenSim.Framework.Console/RemoteConsole.cs (ReadLine 260-334)
-//   Source/OpenSim.Framework.Console/CommandConsole.cs (AddCommand 290-330,
-//     ProcessTreeLevel 545-589)
+//   Source/OpenSim.Framework.Console/CommandConsole.cs (AddCommand 290-292 and
+//     its CommandInfo fill 325-333, ProcessTreeLevel 545-589)
 //   Source/OpenSim.Framework.Console/ConsoleDisplayTable.cs (AddColumn 79-82,
 //     AddRow 84-87, AddToStringBuilder 89-100, GetFormatString 105-123,
 //     DefaultTableSpacing 43)
@@ -47,7 +47,7 @@
 //   Source/OpenSim.Framework.Console/ConsoleDisplayUtil.cs (ParcelNameSize 39 and
 //     UserNameSize 41, the summary's first and sixth column widths, and
 //     VectorSize 44, its fourth and fifth. The ID, Area and fakeID widths — 3, 6
-//     and 38 — are the pin's own literals at 2776, 2777 and 2780 and not
+//     and 38 — are the pin's own literals at 2776, 2777 and 2781 and not
 //     constants of this file.)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The help trees are read and not measured. `tools/god-land-oracle` does run the
@@ -96,7 +96,7 @@
 //! table omits Starts and Ends and the detail report omits the prim rows until
 //! that row lands.
 //!
-//! The pin's guard at 2720 and 2740 — `ConsoleScene is null || ConsoleScene ==
+//! The pin's guard at 2720 and 2739 — `ConsoleScene is null || ConsoleScene ==
 //! m_scene` — has no counterpart here: `ferroan-log`'s console holds no
 //! per-session scene, so every session is this region's and the guard is
 //! always true. docs/found/Q703.md records it.
@@ -108,35 +108,35 @@ use ferroan_scene::TerrainFrame;
 use ferroan_scene::land_console::LandCleared;
 use uuid::Uuid;
 
-/// `land clear`'s help tree (2701-2706), the shape
+/// `land clear`'s help tree (2702-2707), the shape
 /// `CommandConsole.ProcessTreeLevel` (545-589) writes: `Module` the
 /// registration's category, `Shared` false, `HelpText` the `help` argument,
 /// `LongHelp` the `longhelp` argument and `Description` the `descriptivehelp`
-/// one (290-330). The angle brackets are the pin's: `CreateTextNode` escapes
+/// one (290-292, 325-333). The angle brackets are the pin's: `CreateTextNode` escapes
 /// them, so an operator's `help` reads `<local-land-id>` and not a tag.
 const CLEAR_HELP: &str = r#"<Level Name="land"><Level Name="clear"><Command><Module>Land</Module><Shared>False</Shared><HelpText>land clear</HelpText><LongHelp>Clear all the parcels from the region.</LongHelp><Description>Command will ask for confirmation before proceeding.</Description></Command></Level></Level>"#;
-/// `land show`'s help tree (2708-2715), with the pin's own newline inside the
+/// `land show`'s help tree (2709-2715), with the pin's own newline inside the
 /// `descriptivehelp` text (2713-2714), which `CreateTextNode` carries into the
 /// text node as it stands.
 const SHOW_HELP: &str = "<Level Name=\"land\"><Level Name=\"show\"><Command><Module>Land</Module><Shared>False</Shared><HelpText>land show [&lt;local-land-id&gt;]</HelpText><LongHelp>Show information about the parcels on the region.</LongHelp><Description>If no local land ID is given, then summary information about all the parcels is shown.\nIf a local land ID is given then full information about that parcel is shown.</Description></Command></Level></Level>";
 
 /// The words each command is registered under. `ferroan-log`'s console matches
 /// a command by prefix and hands the handler the words after them (the
-/// registered-command arm of its dispatch, `console.rs` 903-928), so these are
+/// registered-command arm of its dispatch, `console.rs` 906-928), so these are
 /// the pin's command strings already split the way the pin's console splits a
 /// line, and `args[0]` here is the pin's `args[2]` there.
 const CLEAR_WORDS: &[&str] = &["land", "clear"];
-/// 2709.
+/// 2710.
 const SHOW_WORDS: &[&str] = &["land", "show"];
 
-/// `ConsoleBase.cs` 142-151's default, which 2724 passes and 148-149 answers an
+/// `ConsoleBase.cs` 142-151's default, which 2724 passes and 147-148 answers an
 /// empty line with.
 const CLEAR_DEFAULT: &str = "n";
 
 /// What a console call reads: the region's frame and the name its two messages
 /// carry.
 ///
-/// `region` is `m_scene.Name` (2723, 2728, 2732), captured at registration from
+/// `region` is `m_scene.Name` (2723, 2729, 2733), captured at registration from
 /// the region's own config name — the string `settings::region_info_model_for`
 /// hands `RegionInfoModel::new` as the sim name, so it is the same text the
 /// frame's answer carries and the two are equal on every region.
@@ -171,7 +171,7 @@ impl LandConsole {
 /// `[Network] ConsoleUser` being unset.
 ///
 /// `land clear` is registered through the asking form, because it is the pin's
-/// `MainConsole.Instance.Prompt` (2722-2724) and not a plain answer: the
+/// `MainConsole.Instance.Prompt` (2723-2724) and not a plain answer: the
 /// handler runs on the console's blocking thread and `ConsoleHandle::ask`
 /// blocks there, which is the shape `RemoteConsole.cs` 263-265 requires of
 /// `ReadLine` and the reason `Guard::register_console_prompt_command` exists.
@@ -189,7 +189,7 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
 /// The question goes to the session that asked, and the answer decides. Every
 /// answer but a typed `y` takes the pin's `else` leg, because the pin's `Prompt`
 /// answers with its default whenever it cannot read a line — `CanPrompt` false
-/// (`ConsoleBase.cs` 143-144), or an empty line (148-149) — and Ferroan's other
+/// (`ConsoleBase.cs` 144-145), or an empty line (147-148) — and Ferroan's other
 /// four answers are all a line that never arrived.
 fn clear(console: &LandConsole, handle: &ConsoleHandle) -> String {
     let answer = handle.ask(&clear_question(&console.region), CLEAR_DEFAULT);
@@ -215,7 +215,7 @@ fn clear(console: &LandConsole, handle: &ConsoleHandle) -> String {
 fn show(console: &LandConsole, args: &[&str]) -> String {
     match show_args(args) {
         ShowArgs::Summary => {
-            // 2741-2742: `AppendParcelsSummaryReport` (2770-2804), the
+            // 2744-2746: `AppendParcelsSummaryReport` (2770-2804), the
             // `ConsoleDisplayTable` over every parcel.
             let mut report = String::new();
             match append_parcels_summary_report(console, &mut report) {
@@ -224,14 +224,14 @@ fn show(console: &LandConsole, args: &[&str]) -> String {
             }
         }
         ShowArgs::BadInteger(text) => {
-            // 2748-2749, through `ConsoleUtil.TryParseConsoleInt`
+            // 2750-2751, through `ConsoleUtil.TryParseConsoleInt`
             // (`ConsoleUtil.cs` 182-193): the complaint carries the raw text,
             // not the trimmed one, and the handler returns without reading the
             // region.
             format!("ERROR: {text} is not a valid integer")
         }
         ShowArgs::Id(local_id) => {
-            // 2751-2762: look up the parcel and print its detail report.
+            // 2753-2764: look up the parcel and print its detail report.
             match read_parcel_by_id(console, local_id) {
                 Ok(Some(parcel)) => {
                     let mut report = String::new();
@@ -251,15 +251,15 @@ fn show(console: &LandConsole, args: &[&str]) -> String {
 /// region.
 #[derive(Debug)]
 enum ShowArgs {
-    /// `args.Length <= 2` (2741): no local id was given.
+    /// `args.Length <= 2` (2744): no local id was given.
     Summary,
-    /// `int.TryParse` refused (2748): the raw text the complaint carries.
+    /// `int.TryParse` refused (2750): the raw text the complaint carries.
     BadInteger(String),
     /// A local id was given and it parsed.
     Id(i32),
 }
 
-/// 2741-2750: the pin's `args` are the whole command line and `args[2]` is the
+/// 2744-2750: the pin's `args` are the whole command line and `args[2]` is the
 /// local id, so this reads the first word after the registered two. Extra words
 /// are ignored, as `args[2]` is the only one the handler reads.
 fn show_args(args: &[&str]) -> ShowArgs {
@@ -282,17 +282,17 @@ fn clear_question(region: &str) -> String {
 /// 2726: `response.Equals("y", StringComparison.InvariantCultureIgnoreCase)`.
 /// The comparison folds ASCII case and nothing else, which for `y` and `Y` is
 /// the invariant culture's answer; a line with white around it is not `y`, and
-/// `ConsoleBase.Prompt` trims nothing (147-149 replaces an empty line only).
+/// `ConsoleBase.Prompt` trims nothing (147-148 replaces an empty line only).
 fn confirmed(answer: &Answer) -> bool {
     matches!(answer, Answer::Text(text) if text.eq_ignore_ascii_case("y"))
 }
 
-/// 2728: `Output("Cleared all parcels from {0}", m_scene.Name)`.
+/// 2729: `Output("Cleared all parcels from {0}", m_scene.Name)`.
 fn cleared_line(region: &str) -> String {
     format!("Cleared all parcels from {region}")
 }
 
-/// 2732: `Output("Aborting clear of all parcels from {0}", m_scene.Name)`.
+/// 2733: `Output("Aborting clear of all parcels from {0}", m_scene.Name)`.
 fn aborted_line(region: &str) -> String {
     format!("Aborting clear of all parcels from {region}")
 }
@@ -698,7 +698,7 @@ mod tests {
 
     const REGION: &str = "Ferroan Test";
 
-    /// 2722-2724's interpolated question, byte for byte.
+    /// 2723-2724's interpolated question, byte for byte.
     #[test]
     fn the_question_is_the_pins_own() {
         assert_eq!(
@@ -707,7 +707,7 @@ mod tests {
         );
     }
 
-    /// 2728 and 2732's two format strings, and the default 2724 passes.
+    /// 2729 and 2733's two format strings, and the default 2724 passes.
     #[test]
     fn the_two_output_lines_and_the_default_are_the_pins_own() {
         assert_eq!(
@@ -724,7 +724,7 @@ mod tests {
     /// 2726 takes `y` and nothing else, case-insensitive. Every other answer is
     /// the pin's `else` leg, including the four Ferroan ones, because each is a
     /// line that never arrived and `ConsoleBase.Prompt` answers those with its
-    /// default (143-144, 148-149).
+    /// default (144-145, 147-148).
     #[test]
     fn only_a_typed_y_confirms() {
         for text in ["y", "Y"] {
@@ -744,13 +744,13 @@ mod tests {
         assert!(!confirmed(&Answer::AlreadyOpen));
     }
 
-    /// 2741: `args.Length <= 2` is no local id.
+    /// 2744: `args.Length <= 2` is no local id.
     #[test]
     fn no_word_is_the_summary_leg() {
         assert!(matches!(show_args(&[]), ShowArgs::Summary));
     }
 
-    /// 2748-2749: the complaint carries the raw text, and the grammar is
+    /// 2750-2751: the complaint carries the raw text, and the grammar is
     /// `int.TryParse`'s — `NumberStyles.Integer` under en-US, which is what
     /// `create_region::parse_int32_text` reads and what the `console` fixture
     /// group measures at the pin (`console parse int [1,000] ->
@@ -777,7 +777,7 @@ mod tests {
         }
     }
 
-    /// 2747-2748's `args[2]`, and the white and the sign `NumberStyles.Integer`
+    /// 2750's `args[2]`, and the white and the sign `NumberStyles.Integer`
     /// carries. A run past `i32` is the pin's `OverflowException`, which
     /// `TryParse` answers with false and not with a throw, so it is the
     /// complaint leg and not the id leg.
@@ -800,7 +800,7 @@ mod tests {
         }
     }
 
-    /// 2748 reads `args[2]` and nothing after it, so a fourth word is ignored.
+    /// 2750 reads `args[2]` and nothing after it, so a fourth word is ignored.
     #[test]
     fn words_after_the_local_id_are_ignored() {
         assert!(matches!(show_args(&["7", "extra"]), ShowArgs::Id(7)));
@@ -1181,7 +1181,7 @@ mod capture {
             (&line[..at], &line[at + DIVIDER.len()..])
         }
 
-        /// One row's value out of the pin's detail text, by the key 2806-2876
+        /// One row's value out of the pin's detail text, by the key 2806-2878
         /// spells.
         fn detail_value(&self, key: &str) -> String {
             for line in self.detail.text.lines() {

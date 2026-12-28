@@ -792,11 +792,11 @@ static class Program
     /// <c>Parser</c> and hands the handler the pin's own argument array —
     /// <c>["land", "show", …]</c>, since <c>ResolveCommand</c> sets
     /// <c>result = cmd</c> and rewrites only the matched tokens. That array is what
-    /// makes 2744's <c>args.Length &lt;= 2</c> the summary leg and 2749's
+    /// makes 2744's <c>args.Length &lt;= 2</c> the summary leg and 2750's
     /// <c>args[2]</c> the local id, so neither is assumed here.
     /// <para>
     /// The text is read from <c>System.Console.Out</c> for the length of each call,
-    /// which is where <c>ConsoleBase.Output</c> (82-108) writes, so every byte is
+    /// which is where <c>ConsoleBase.Output</c> (82-110) writes, so every byte is
     /// the pin's own formatting and nothing here reformats it.
     /// </para>
     /// <para>
@@ -849,7 +849,7 @@ static class Program
 
         // The real console, installed for the whole observation: 2700 reads
         // MainConsole.Instance.Commands, and the handlers read ConsoleScene (2739)
-        // and Output (2728, 2732, 2756, 2766), all of which the real
+        // and Output (2729, 2733, 2759, 2767), all of which the real
         // CommandConsole/ConsoleBase answer. ConsoleScene is left null, the first
         // half of 2739's guard.
         var console = new CommandConsole("fixture> ");
