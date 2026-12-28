@@ -15,19 +15,25 @@
 //!
 //! That last reading is the one a unit test of the rule cannot witness:
 //! `Vector3.DistanceSquared` is symmetric, so swapping either argument leaves
-//! the answer unchanged and only the call site can be wrong. The four points
-//! below are therefore placed so the correct reading and each of the three
-//! wrong ones disagree — the sender's camera, the recipient's camera, and the
-//! recipient's body — and one walk settles all three.
+//! the answer unchanged and only the call site can be wrong. The points below
+//! are therefore placed so the correct reading and each of the three wrong
+//! ones disagree — the sender's camera in place of the recipient's, the
+//! recipient's body in place of its camera, and the recipient's body in place
+//! of the sender's — and one walk settles all three. The last is the one a
+//! single shared body pose hides, so one recipient's body is seated away from
+//! the rest: its camera is level with the sender's body and its own body is
+//! fifty metres out, which a walk measuring that body rather than the sender's
+//! loses.
 //!
-//! Every body sits at the same point and only the cameras move. A body that
-//! moved would make the verdict depend on the physics tick, and the position
-//! the pin reads is `SceneAgent.AbsolutePosition`, which here is the login
-//! pose: `post_login` seats it with no actor, so no tick changes it.
+//! No body moves once it is seated. A body that moved would make the verdict
+//! depend on the physics tick, and the position the pin reads is
+//! `SceneAgent.AbsolutePosition`, which here is the login pose: `post_login`
+//! seats it with no actor, so no tick changes it.
 
 use super::*;
 
-/// Where every body sits, and the point each camera is placed against.
+/// Where the bodies sit unless [`OFF_BODY`] says otherwise, and the point the
+/// cameras are placed against.
 const AT: [f32; 3] = [128.0, 128.0, 25.0];
 
 const SENDER: u128 = 210;
@@ -35,6 +41,13 @@ const NEAR: u128 = 211;
 const FAR: u128 = 212;
 const CLOSED: u128 = 213;
 const UNSEATED: u128 = 214;
+const OFFSET: u128 = 215;
+
+/// Where one recipient's body is seated instead of [`AT`]: fifty metres out
+/// along X, still inside the region, and far enough that a walk measuring that
+/// body rather than the sender's loses a viewer whose camera is level with the
+/// sender's.
+const OFF_BODY: [f32; 3] = [178.0, 128.0, 25.0];
 
 /// A type byte that is neither discardable type, the one the pin's recorded
 /// `ViewerEffect` fixture carries.
@@ -56,8 +69,15 @@ fn block(type_: u8) -> crate::viewer_effect::Block {
 /// Attach `agent` and seat it at [`AT`], as a login does. The feed is the
 /// viewer's own, so a packet read from it is a packet that viewer was served.
 fn viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    viewer_at(frame, agent, AT)
+}
+
+/// As [`viewer`], with the body seated at `body` rather than at [`AT`]. The
+/// position the distance test reads for a presence is its login pose, so this
+/// is the only way to give two presences different bodies.
+fn viewer_at(frame: &TerrainFrame, agent: Uuid, body: [f32; 3]) -> Arc<ViewerFeed> {
     let (_, feed, _) = attach(frame, agent);
-    login(frame, agent, pose_at(AT));
+    login(frame, agent, pose_at(body));
     feed
 }
 
@@ -142,40 +162,57 @@ fn the_sender_is_never_served_and_every_other_open_viewer_is() {
 }
 
 /// 531-534 with the arguments the pin passes: the recipient's camera against
-/// the sender's body. The sender's camera is a hundred metres above its body
-/// and the second recipient's camera is level with it, so the three readings a
-/// port could take disagree on at least one of the two recipients:
+/// the sender's body. The sender's camera is a hundred metres above its body,
+/// one recipient's camera is a hundred metres out and another's is level with
+/// it while that recipient's own body sits fifty metres away, so the readings
+/// a port could take disagree:
 ///
 /// - `near` is one metre from the sender's **body** and a hundred and one
 ///   squared metres from the sender's camera. Served, so the sender's camera
 ///   is not what is measured.
-/// - `far` is a hundred metres from its own **body**, which sits where the
-///   sender's body sits, and its camera level with the sender's. Not served,
-///   so neither the recipient's body nor the sender's camera is what is
-///   measured.
+/// - `far`'s camera is a hundred metres from the sender's **body**, and its
+///   own body sits where the sender's does. Not served, so a body of the
+///   recipient's is not the first argument either.
+/// - `offset`'s camera is level with the sender's **body** and its own body is
+///   fifty metres out. Served, so the sender's body is the second argument and
+///   not the recipient's own.
 #[test]
 fn the_distance_test_reads_the_recipient_camera_against_the_sender_body() {
     let frame = TerrainFrame::start_without_map().unwrap();
     let sender = Uuid::from_u128(SENDER);
     let near = Uuid::from_u128(NEAR);
     let far = Uuid::from_u128(FAR);
+    let offset = Uuid::from_u128(OFFSET);
     let sender_feed = viewer(&frame, sender);
     let near_feed = viewer(&frame, near);
     let far_feed = viewer(&frame, far);
+    let offset_feed = viewer_at(&frame, offset, OFF_BODY);
     camera(&frame, sender, [AT[0], AT[1], AT[2] + 100.0]);
     camera(&frame, near, [AT[0] + 1.0, AT[1], AT[2]]);
     camera(&frame, far, [AT[0], AT[1], AT[2] + 100.0]);
+    // Level with the sender's body, so the distance this viewer answers on is
+    // nil and the only thing that can lose it is a body other than the
+    // sender's.
+    camera(&frame, offset, AT);
     let blocks = vec![block(crate::viewer_effect::BEAM)];
-    drain(&[&sender_feed, &near_feed, &far_feed]);
+    drain(&[&sender_feed, &near_feed, &far_feed, &offset_feed]);
 
     frame.viewer_effect(sender, blocks.clone()).unwrap();
     wait_frames(&frame, 2);
 
+    let expected = vec![blocks];
     assert_eq!(
         served(&near_feed),
-        vec![blocks],
+        expected.clone(),
         "a viewer a metre from the sender's body was not served, so the \
          distance test is not reading the sender's body"
+    );
+    assert_eq!(
+        served(&offset_feed),
+        expected,
+        "a viewer whose camera is level with the sender's body was not served \
+         although its own body is fifty metres out, so the distance test is \
+         reading the recipient's body rather than the sender's"
     );
     assert!(
         served(&far_feed).is_empty(),
