@@ -825,6 +825,19 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
+// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
+// parcel id the viewer's lure names, parsed with the pin's non-validating
+// read, and the `ServerTeleport::Region` spec Q482c's far-handle forms already
+// ride. New methods of this row land there and not in this file, which is busy;
+// what this file carries is the `mod` declaration, the two `Request` variants
+// the row adds — `LureModule`, which the region's `[Messaging]` selection posts
+// through `set_lure_module`, and `TeleportLureRequest`, which the door posts
+// and the frame thread answers by parsing — their two dispatch arms in name
+// order, and the field the test module's two `Scene` literals set.
+// `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
+// `TeleportCancel` (72) and `TeleportProgress`.
+mod scene_lure;
 // Q858's god row (P5.105), not a Q795 move: the viewer's own
 // `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
 // handler, the three gates the pin's method has and the two sends are in their
@@ -3877,6 +3890,14 @@ pub(crate) enum Request {
         caller: ThreadId,
         reply: Sender<Option<DamageWait>>,
     },
+    /// The resolved `[Messaging]` lure selection, installed before logins
+    /// (Q863): `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` transfer leg (74-96) read the section before the first
+    /// client, and the region folds both into the one boolean.
+    LureModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
     MakeChild {
@@ -5086,6 +5107,24 @@ pub(crate) enum Request {
         agent: Uuid,
         request: LocalTeleport,
         reply: oneshot::Sender<TeleportStored>,
+    },
+    /// One `TeleportLureRequest` (71) the region's arm posted (Q863), as
+    /// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192-201) runs it on
+    /// the frame thread behind the module's own gate. It carries no reply, as
+    /// [`Request::Wake`] and [`Request::SetViewerAddress`] do not: the pin's
+    /// handler is void and its refusals are packets, so there is nothing for
+    /// the region to carry back.
+    ///
+    /// The variant keeps the packet's name rather than the queue's: the same
+    /// three words name `SceneCall::TeleportLureRequest` in `ferroan-client`
+    /// and `TerrainFrame::teleport_lure_request` beside it, so
+    /// `clippy::enum_variant_names` is allowed here and not answered by
+    /// renaming one layer out of the other two.
+    #[allow(clippy::enum_variant_names)]
+    TeleportLureRequest {
+        agent: Uuid,
+        lure_id: Uuid,
+        flags: u32,
     },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
@@ -6865,6 +6904,24 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` leg (74-96): the `[Messaging]` section's `LureModule`
+    /// key and the message transfer module's own selection of it, as the
+    /// region's config resolved both — on when the section is present, the
+    /// key is `LureModule` or absent, and `[Messaging] MessageTransferModule`
+    /// is absent or names one of the two modules that register
+    /// `IMessageTransferModule`; off without the section, with any other
+    /// `LureModule`, or with a `MessageTransferModule` neither transfer module
+    /// accepts, where the pin's `RegionLoaded` clears `m_Enabled` (89) and
+    /// unsubscribes (91-93). The region calls this once at startup, before
+    /// logins, as the pin's `Initialise` runs before the first client; false
+    /// until then, as `m_Enabled`'s field initializer (46) is false.
+    pub fn set_lure_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LureModule { enabled, reply })?;
         Ok(answer)
     }
 
@@ -12874,6 +12931,10 @@ fn answer(
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
         }
+        Request::LureModule { enabled, reply } => {
+            scene.lure_module = enabled;
+            let _ = reply.send(());
+        }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
@@ -14364,6 +14425,18 @@ fn answer(
                 look_at,
                 flags,
             });
+        }
+
+        Request::TeleportLureRequest {
+            agent,
+            lure_id,
+            flags,
+        } => {
+            // Q863: the pin's `LureModule.OnTeleportLureRequest` (192-201),
+            // which runs on the region's thread behind the module's own
+            // subscription. The body is `frame/scene_lure.rs`, beside the
+            // gate it reads.
+            scene.lure_request(agent, lure_id, flags);
         }
 
         Request::UseTrashOnDelete { use_trash, reply } => {
@@ -40781,6 +40854,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
@@ -65910,6 +65984,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),

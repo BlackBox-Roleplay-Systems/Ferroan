@@ -6417,6 +6417,18 @@ mod tests {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // The same trap `crates/ferroan-region/tests/
+                            // script_outbound_door.rs`'s server had and lost on
+                            // `checks (windows-latest)`: an accepted stream
+                            // inherits the listener's non-blocking mode on
+                            // Windows and not on Linux, and a read timeout does
+                            // nothing to a non-blocking stream, so the read
+                            // below would answer `WouldBlock` and record an
+                            // empty request. Linux does not inherit the mode, so
+                            // this stub -- gated to Linux whole -- cannot reach
+                            // that leg; the line is here so the trap is not
+                            // carried into a gate that widens.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut bytes = [0_u8; 4096];
                             let read = stream.read(&mut bytes).unwrap_or(0);

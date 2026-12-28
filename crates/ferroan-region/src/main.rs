@@ -1013,6 +1013,18 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Messaging]` lure module (Q863): `LureModule.Initialise`
+    // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+    // read the section before the first client, and the region installs the
+    // resolved flag here, so a region that disabled local lures — or that
+    // names no message transfer module — moves no viewer on a
+    // `TeleportLureRequest` (71).
+    frame
+        .set_lure_module(config.lure_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     // The `permissionmodules` key (Q851): `PrimLimitsModule.Initialise`
     // (`PrimLimitsModule.cs` 56-68) reads it before the first client and
     // `AddRegion` (74-86) subscribes the rez check only when the module is
@@ -10752,6 +10764,17 @@ mod tests {
         assert!(
             body.contains("frame\n        .set_dwell_module(config.dwell_module)"),
             "the terrain load must install the resolved [Dwell] flag, argument whole"
+        );
+        // The same for Q863's lure gate (Q863 FIX 1): `LureModule.Initialise`
+        // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+        // resolve the `[Messaging]` section before the first client, and a
+        // frame nothing installs leaves `lure_module` at its false field
+        // initializer — the pin's `m_Enabled` (46) — so a deleted call here
+        // would silently turn every region's local lures off, and the
+        // behavioural test beside it installs its own flag and cannot see that.
+        assert!(
+            body.contains("frame\n        .set_lure_module(config.lure_module)"),
+            "the terrain load must install the resolved [Messaging] lure flag, argument whole"
         );
         assert!(
             body.contains("frame\n        .set_region_handle(config.handle())"),
