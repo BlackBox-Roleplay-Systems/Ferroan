@@ -115,7 +115,7 @@ const PER_SAMPLE_METRES: f32 = 0.001;
 /// "the sample at which the transition happens either side by one heartbeat",
 /// read as one sample of the recording. `docs/found/Q834.md` records the reading
 /// and the measurement behind it: the two C# recordings this row was built on
-/// carry the same positions at samples whose clocks differ by 402 ms, so a
+/// carry the same positions at samples whose clocks differ by 400–403 ms, so a
 /// window narrower than the clock drift would judge the clock and not the
 /// physics.
 const MOMENT_SAMPLES: u64 = 1;
@@ -1173,9 +1173,10 @@ mod tests {
 ";
 
     /// A second C# run of the same course: the same positions to the last digit
-    /// on five of the seven samples, the clock 402 ms behind from sample 3 on,
-    /// and sample 5's plane and position a few tenths of a millimetre and 4 cm
-    /// away. This is the dispatch's green half.
+    /// on five of the seven samples, the clock 400–403 ms behind from sample 3 on,
+    /// and sample 5 whose position is 0.0428 m away in three dimensions and whose
+    /// plane's height term differs by one step of 2^-19 m, 1.9 micrometres. This is
+    /// the dispatch's green half.
     const CSHARP_OTHER_ROWS: &str = "405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
 405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841
 3850 128.1264 128.0040 26.0486 16dbbfbb16d0bdbbc7fd7f3f9c10bc41
@@ -1248,8 +1249,8 @@ carried, in hex, unnormalised\n\
     }
 
     /// The dispatch's green half: the C# recording against a second C# recording,
-    /// one server, one course, two runs whose clocks drift 402 ms while their
-    /// positions stay put. Nothing here is outside its envelope, so the run is
+    /// one server, one course, two runs whose clocks drift 400–403 ms while their
+    /// contacts stay put. Nothing here is outside its envelope, so the run is
     /// green and the exit code is the zero one.
     #[test]
     fn two_csharp_recordings_are_green() {
@@ -1340,8 +1341,8 @@ carried, in hex, unnormalised\n\
     #[test]
     fn two_millimetres_of_plane_height_fails() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-plane");
-        // Sample 3's plane, whose last four bytes are its height term: 2 mm is
-        // 1049 units of the 2^-23 step at that exponent, so 0x3c109c becomes
+        // Sample 3's plane, whose last four bytes are its height term at exponent 4:
+        // 2 mm is 1049 mantissa steps of 2^-19 m there, so 0x3c109c becomes
         // 0x3c14b5 and the bytes read b514bc41.
         let offset = CSHARP_ROWS.replacen(
             "16dbbfbb16d0bdbbc7fd7f3f9c10bc41",
