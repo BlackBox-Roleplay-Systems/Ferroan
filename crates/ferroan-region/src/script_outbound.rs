@@ -831,13 +831,22 @@ impl WireTransport {
     /// exception hostname, and the list is bounded by `ferroan_outbound::FILTER_ENTRY_CAP`
     /// entries rather than by a count this row chooses. Every question is itself
     /// under [`DNS_WAIT`] on the shared resolver thread, so the batch costs at most
-    /// one moment plus the one question that was already running when it passed.
+    /// the request's own question plus one moment: the destination is asked before
+    /// the loop and is bounded by its own wait and not by this one, so a
+    /// destination that runs past the wait spends it before any name is reached.
     ///
-    /// The rotation is what keeps the bound from becoming a starvation: the filter
-    /// advances the refresh deadline whenever the batch answered anything, so a
-    /// batch that ends at the shared moment with names left would meet the same
-    /// first name every time and a later name whose resolution outlasts the wait
-    /// would keep its stale address for as long as the wait outlasts it.
+    /// The rotation is what keeps the bound from becoming a starvation, and it has
+    /// two halves. The filter advances the refresh deadline whenever the batch
+    /// answered anything, so a batch that ends at the shared moment with names
+    /// left would meet the same first name every time and a later name whose
+    /// resolution outlasts the wait would keep its stale address for as long as
+    /// the wait outlasts it; the cursor is the first half. The second half is that
+    /// the rotation's first name is asked whatever the destination spent, because
+    /// the cursor moves only for a name actually asked: a destination whose
+    /// resolution keeps running past the wait would otherwise end every due batch
+    /// at the same place, the cursor would never move, and a healthy exception
+    /// would hold its old address for the life of the region while the filter
+    /// spent its interval on a snapshot carrying none of the list.
     fn snapshot(
         &mut self,
         host: &str,
@@ -861,10 +870,18 @@ impl WireTransport {
         if !due {
             return snapshot;
         }
+        let mut asked_a_name = false;
         for (index, name) in exception_rotation(hosts, self.exception_cursor) {
-            if Instant::now() >= deadline {
+            // The rotation's first name gets its turn whatever the request's own
+            // host spent, so the cursor always advances. Without this the
+            // destination's question — which runs before the loop and is bounded
+            // by its own [`DNS_WAIT`] and not by this moment — could end every
+            // due batch here, and a hostname whose resolution keeps outlasting
+            // the wait would hold its stale address for the life of the region.
+            if asked_a_name && Instant::now() >= deadline {
                 break;
             }
+            asked_a_name = true;
             snapshot.insert(name.clone(), self.dns.lookup(name).unwrap_or_default());
             self.exception_cursor = index + 1;
         }
@@ -1967,6 +1984,13 @@ mod tests {
              so the batch costs the wait per name and the list is bounded by the \
              operator's entry cap rather than by a count this row chooses: {snapshot}"
         );
+        assert!(
+            snapshot.contains("asked_a_name&&Instant::now()>=deadline"),
+            "the snapshot ends the rotation at the moment for its first name too, \
+             so a destination that runs the moment out ends every due batch before \
+             any name is asked, the cursor never moves and a healthy exception \
+             keeps its old address: {snapshot}"
+        );
     }
 
     /// A due batch that the shared moment ended before its end leaves the cursor
@@ -2067,6 +2091,120 @@ mod tests {
             transport.exception_cursor, 1,
             "the rotation wrapped past the list's end and the cursor stopped after \
              the name the batch asked last"
+        );
+    }
+
+    /// A destination whose lookup runs past the shared moment still leaves the
+    /// rotation its first name's turn, so the cursor moves and an exception that
+    /// answers at once is asked instead of being passed over by every batch.
+    ///
+    /// This is the half the cursor above does not cover, and it kills a different
+    /// wrong implementation. The destination is asked before the loop and is
+    /// bounded by its own [`DNS_WAIT`] and not by the moment, so a destination
+    /// that runs the moment out ends the loop at its first check; a cursor that
+    /// moves only for a name actually asked then never moves at all, and the
+    /// filter spends its whole interval on a snapshot carrying none of the
+    /// exception list — `ferroan_outbound`'s `refresh` writes the next deadline
+    /// whenever the `Dns` it is given carries a resolver, answered or not. So the
+    /// three calls below each outlast the moment on the destination and each has
+    /// one immediately answerable exception: an exception is asked in each, once
+    /// per batch, and the cursor runs past the end of the list and back to its
+    /// head. Without the guaranteed first name no call asks an exception and the
+    /// cursor stays at the head, which is the starvation the review found.
+    #[test]
+    fn a_destination_past_the_moment_still_leaves_the_rotation_its_name() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let resolver: Resolver = Arc::new(move |host: &str| {
+            seen.lock().unwrap().push(host.to_owned());
+            if host == "request.test" {
+                // The destination, whose question outlasts the moment in all three
+                // batches below: the moment is a sixth of this sleep in each.
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Vec::new()
+        });
+        let dns = Dns::default().with_resolver(resolver);
+        let module = Arc::new(Mutex::new(
+            ScriptHttp::new(HttpConfig::pin_defaults(0), &dns).expect("builds the module"),
+        ));
+        let mut transport = WireTransport {
+            module,
+            dns,
+            exception_cursor: 0,
+            proxy: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("starts the runtime"),
+        };
+        let hosts: Vec<String> = ["exception-a.test", "exception-b.test"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+
+        // The moment is a sixth of the destination's sleep, so it has run out by
+        // the time the loop is reached and only the guaranteed first name fits.
+        let batch = transport.snapshot_until(
+            "request.test",
+            true,
+            &hosts,
+            Instant::now() + Duration::from_millis(20),
+        );
+        assert!(
+            batch.contains_key("exception-a.test"),
+            "the batch the destination ended asked no exception name at all, so a \
+             healthy exception keeps its old address for as long as the destination \
+             keeps outlasting the moment: {batch:?}"
+        );
+        assert_eq!(
+            transport.exception_cursor, 1,
+            "the cursor did not move past the name the batch asked"
+        );
+
+        asked.lock().unwrap().clear();
+        let batch = transport.snapshot_until(
+            "request.test",
+            true,
+            &hosts,
+            Instant::now() + Duration::from_millis(20),
+        );
+        assert!(
+            batch.contains_key("exception-b.test"),
+            "the second batch did not give the next name its turn: {batch:?}"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec!["request.test".to_owned(), "exception-b.test".to_owned(),],
+            "the second batch did not ask the destination and the name the rotation \
+             reached, in that order"
+        );
+        assert_eq!(
+            transport.exception_cursor, 2,
+            "the cursor did not pass the end of the two-name list"
+        );
+
+        // The third batch is what the two above are for. The cursor now sits past
+        // the end of the list, so `(cursor + 0) % len` is the head again and the
+        // rotation has come full circle with no name passed over on the way.
+        asked.lock().unwrap().clear();
+        let batch = transport.snapshot_until(
+            "request.test",
+            true,
+            &hosts,
+            Instant::now() + Duration::from_millis(20),
+        );
+        assert!(
+            batch.contains_key("exception-a.test"),
+            "the rotation did not come back to the head of the list after the end: \
+             {batch:?}"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec!["request.test".to_owned(), "exception-a.test".to_owned(),],
+            "the third batch did not ask the destination and the head name, in that \
+             order"
         );
     }
 
