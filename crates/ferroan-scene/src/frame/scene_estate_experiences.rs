@@ -153,6 +153,35 @@ impl ExperienceList {
     }
 }
 
+/// How many distinct `(agent, session)` pairs one batch may hold an owed reply
+/// for (Q720), reported as
+/// [`estate.experience-replies`](../../../../docs/limits/estate.experience-replies.md).
+///
+/// One entry is one client owed the flush's `setexperience`, so a client
+/// contributes one and not one per request: the pin's `sendExperienceLists` is
+/// keyed by the client object (`EstateManagementModule.cs` 1319 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and every branch overwrites the
+/// entry it finds (1436, 1457, 1489, 1510, 1545, 1566). Neither the pin nor this
+/// batch bounded it before the bound went in: the batch is cleared only at the
+/// flush, the flush runs at the first frame tick past its 500 ms deadline, and
+/// every admitted request pushes that deadline out (1328–1329), so a frame that
+/// stops answering — or a burst arriving from enough distinct connections —
+/// holds entries for the life of the region.
+///
+/// Four thousand ninety-six, the count `region.experience-permission-cache`
+/// keeps for the region's distinct agents and the figure `estate.list-rows`
+/// gives one stored id list. A region's agents are a hundred by default
+/// (`RegionInfo.cs` 698, the `MaxAgents` the region config replaces) and one
+/// agent holds a second entry only by replacing its session inside one burst, so
+/// no region reaches this and a hit on it reads as a frame that is not answering
+/// rather than as a busy one.
+///
+/// The entry past the bound is refused and not evicted: every entry the list
+/// holds is a live owed reply and none is expired or stale, and the clients
+/// already listed are still answered when the flush runs, so the refusal costs
+/// the newest viewer its reply and not the run's.
+pub(super) const MAX_EXPERIENCE_REPLIES: usize = 4096;
+
 /// What one worker run of the pin's estate Experience delta has owed at its idle
 /// flush and not yet run (Q720), held on the frame between two deltas.
 ///
@@ -197,11 +226,31 @@ pub(super) struct ExperienceBatch {
     /// stored. Ferroan holds no object, so it holds the three lists the branches
     /// edited. `None` is a batch that marked nothing.
     ///
-    /// Each list is bounded by the list it was copied from: the add branches
-    /// refuse past `ESTATE_EXPERIENCE_LIMIT` (the pin's 1409, 1462, 1518), so one
-    /// run's own additions cannot grow them, and a model loaded from the store is
-    /// already the size the store holds. One batch holds one such triple, so the
-    /// retained bytes are three lists' worth and not one per request.
+    /// Each list is bounded where it comes from, at a stated figure and not by
+    /// argument about provenance. The add branches refuse past
+    /// `ESTATE_EXPERIENCE_LIMIT` — 8 ids, the pin's 1409, 1462 and 1518, under
+    /// [`estate.max-experiences`](../../../../docs/limits/estate.max-experiences.md)
+    /// — so one run's own additions cannot grow them. The only path that puts
+    /// more than those 8 into a list is the store's, and
+    /// [`estate.list-rows`](../../../../docs/limits/estate.list-rows.md) bounds
+    /// it at **4096 ids a list** and refuses a longer row rather than truncating
+    /// it: every read fetches `LIST_ROWS + 1` and refuses past the cap
+    /// (`crates/ferroan-scene/src/estate_store.rs`, SQLite, MySQL and PostgreSQL
+    /// alike) and every write runs the same test over all seven lists before it
+    /// reaches the driver. So **4096 is the figure these three lists inherit**
+    /// and the one this copy is bounded by, enforced in that module and not
+    /// here: the retained triple is three lists' worth of at most 4096 ids, and
+    /// nothing else in the tree writes these fields.
+    ///
+    /// One batch holds **one** such triple — this field is an `Option` assigned
+    /// and never appended, so a changed delta refreshes it and drops the one it
+    /// replaced — and the retained bytes are therefore three lists' worth and not
+    /// one per request. The fan-out worker does not enlarge them either: it reads
+    /// and writes stored rows
+    /// (`crates/ferroan-region/src/estate_fanout.rs`) and never the live model,
+    /// and `estate_row_for_write` overlays the model **onto** a row for the
+    /// store (`crates/ferroan-scene/src/estate_write.rs`), never a row back into
+    /// the model.
     retained: Option<(Vec<Uuid>, Vec<Uuid>, Vec<Uuid>)>,
     /// The pin's `sendExperienceLists` dictionary (1319): the invoice each
     /// client last named, in the order the clients first asked. The pin's entry
@@ -218,6 +267,14 @@ pub(super) struct ExperienceBatch {
     /// answer the replacement under the old invoice. The flush re-reads the
     /// session before it sends, so an entry whose session is no longer current
     /// is dropped there rather than answered on whichever feed holds the agent.
+    ///
+    /// The list is bounded at [`MAX_EXPERIENCE_REPLIES`] entries, reported as
+    /// [`estate.experience-replies`](../../../../docs/limits/estate.experience-replies.md)
+    /// (AGENTS.md §6, which asks for a bound on every retained set and a readout
+    /// for every hit): the pin's dictionary caps nothing and is cleared only at
+    /// its flush, and so is this, whose deadline every admitted request pushes
+    /// out. One entry is one client and not one request, so the count is of
+    /// distinct `(agent, session)` pairs.
     replies: Vec<(Uuid, Uuid, Uuid)>,
     /// The pin's `sentAllowedFull` (1323): at most one full-list alert for the
     /// whole run, and gone when the run ends.
@@ -249,15 +306,47 @@ impl ExperienceBatch {
     /// `remote_client` key: a second session of the same agent inside one burst
     /// is a different client there, gets its own entry and is answered with its
     /// own invoice, and overwrites nothing the first session asked for.
+    ///
+    /// A client already listed overwrites and reports nothing: the bound counts
+    /// **entries** and not requests, so the flood this guards against is one
+    /// arriving from enough distinct connections and not one arriving fast from
+    /// one. Past [`MAX_EXPERIENCE_REPLIES`] the fresh entry is refused and
+    /// reported, and the entries already listed stand — the flush still answers
+    /// them, so what the refusal costs is the newest viewer's reply and not the
+    /// run's.
     fn queue_reply(&mut self, agent: Uuid, session: Uuid, invoice: Uuid) {
-        match self
+        if let Some(entry) = self
             .replies
             .iter_mut()
             .find(|(seated, seated_session, _)| *seated == agent && *seated_session == session)
         {
-            Some(entry) => entry.2 = invoice,
-            None => self.replies.push((agent, session, invoice)),
+            entry.2 = invoice;
+            return;
         }
+        if self.replies.len() >= MAX_EXPERIENCE_REPLIES {
+            // AGENTS.md §6: a retained set sized from outside carries a bound and
+            // a readout, and the readout is the only place a refused reply shows.
+            // The observed value is the count the list would have reached, as the
+            // sibling estate caps report theirs.
+            ferroan_diag::refuse(
+                ferroan_diag::ESTATE_EXPERIENCE_REPLIES,
+                ferroan_diag::Kind::Hard,
+                MAX_EXPERIENCE_REPLIES as u64,
+                (MAX_EXPERIENCE_REPLIES + 1) as u64,
+                "estate",
+            );
+            return;
+        }
+        self.replies.push((agent, session, invoice));
+    }
+
+    /// How many replies the batch owes, for the bound's own witness — the same
+    /// shape `ExperienceDoor::in_flight` is in the region, and for the same
+    /// reason: a count nothing else reads cannot be told from a bound that never
+    /// fires.
+    #[cfg(test)]
+    pub(super) fn pending_replies(&self) -> usize {
+        self.replies.len()
     }
 }
 

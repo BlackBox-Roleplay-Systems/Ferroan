@@ -1793,6 +1793,31 @@ pub const ESTATE_MAX_EXPERIENCES: &str = "estate.max-experiences";
 /// the frame's arm on every path out, the two dequeue-time discards included,
 /// and by the call site when the frame refused the post and queued nothing.
 pub const ESTATE_EXPERIENCE_INFLIGHT: &str = "estate.experience-inflight";
+/// Replies one estate Experience batch owes and its idle flush has not answered
+/// yet (`estate.experience-replies`, Q720). One entry is one `(agent, session)`
+/// pair owed the flush's `setexperience`, so a client contributes **one** and
+/// not one per request: the pin's `sendExperienceLists` is keyed by the client
+/// object (`EstateManagementModule.cs` 1319 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and every branch overwrites the
+/// entry it finds (1436, 1457, 1489, 1510, 1545, 1566), which is what the
+/// frame's `queue_reply` reproduces. The pin bounds the dictionary with nothing,
+/// and neither did the batch before this id: it is cleared only at the flush,
+/// the flush runs at the first frame tick past its 500 ms deadline, and every
+/// admitted request pushes that deadline out (1328-1329), so a region whose
+/// frame stops answering - or a burst arriving from enough distinct
+/// connections - holds entries for the life of the region. Four thousand
+/// ninety-six, the count `region.experience-permission-cache` keeps for the
+/// region's distinct agents and the figure `estate.list-rows` gives one stored
+/// id list: a region's agents are a hundred by default (`RegionInfo.cs` 698,
+/// the `MaxAgents` the region config replaces), so no region reaches this and a
+/// hit on it reads as a frame that is not answering. The entry past the bound is
+/// refused and reported here, route `estate`, the observed value the count the
+/// list would have reached; the clients already listed are still answered at the
+/// flush, so the refusal costs the newest viewer its reply and not the run's.
+/// The kind is hard because the reply is refused, as `estate.max-experiences` is
+/// hard for a refused add, and it counts **entries** and not requests: a client
+/// already listed overwrites its own invoice and raises nothing.
+pub const ESTATE_EXPERIENCE_REPLIES: &str = "estate.experience-replies";
 /// Estate fan-out jobs the frame has admitted and the region's estate fan-out
 /// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
 /// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
