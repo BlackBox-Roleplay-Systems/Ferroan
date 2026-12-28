@@ -742,11 +742,17 @@ impl SharedRuntime {
         | (1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1));
 
     /// Publishes one held session's subscription mask (Q859): the thread calls
-    /// it where a session is kept, at every drive's start and at every state
-    /// change inside one — the last at the pin's own point, `StateChange`
-    /// writing the new state's flags as it runs (`XMRInstBackend.cs` 609), so a
-    /// script that changes state and then goes idle leaves the frame on the new
-    /// word and not on the event's. An id with no mark publishes nothing, as
+    /// it where a session is kept, at every drive's start, at every state change
+    /// inside one — that last at the pin's own point, `StateChange` writing the
+    /// new state's flags as it runs (`XMRInstBackend.cs` 609), so a script that
+    /// changes state and then goes idle leaves the frame on the new word and not
+    /// on the event's — and at the two the pin makes at an enable-state change
+    /// and at a restore (`PhloxExecutionScheduler.cs` 2074, 374). The last two
+    /// carry the *effective* word and not the declared one: `LSLSystemAPI.cs`
+    /// 562-569 computes the declared handlers only while the session is enabled
+    /// and not paused, and sends zero otherwise, so a stopped script stops
+    /// advertising the touch trio and a row restored frozen restores no
+    /// subscription either. An id with no mark publishes nothing, as
     /// [`SharedRuntime::note_memory`] does — a session the admission refused or
     /// the thread retired has no subscriptions to carry, and the pin's
     /// `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaves the same nothing
