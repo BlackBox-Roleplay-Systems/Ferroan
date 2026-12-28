@@ -88,8 +88,7 @@ use ferroan_config::Config;
 use ferroan_diag::{self, Kind};
 use ferroan_services::profiles::UserProfilePick;
 use ferroan_services::profiles::wire::{
-    JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, deserialize_members,
-    serialize_json_string,
+    JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, serialize_json_string,
 };
 use uuid::Uuid;
 
@@ -488,11 +487,17 @@ impl ProfilesClient {
     /// `JsonRpcRequest(ref object parameters, method, uri, jsonId)`
     /// (`JsonRpcRequestManager.cs` 65-122) — the model-object overload the notes
     /// and the pick info calls use. `params` is the model's members
-    /// (`OSD.SerializeMembers`), and on success the reply's `result` map is read
-    /// back into a fresh instance of the same model (`OSD.DeserializeMembers`,
-    /// 120). A `result` that is not a map is [`ProfileError::Malformed`], as the
-    /// pin's `is not OSDMap resultmap` test makes it.
-    pub async fn request_members<T: OsdMembers>(
+    /// (`OSD.SerializeMembers`), and on success the reply's `result` map is
+    /// applied back over that same instance
+    /// (`OSD.DeserializeMembers(ref parameters, resultmap)`, 120): a member the
+    /// reply does not carry keeps the value the request put there. That is what
+    /// makes the recorded missing-pick answer keep its identifiers — the reply at
+    /// `fixtures/profiles/service.json` 156 carries `GlobalPos` alone, so the pin
+    /// returns the requested pick and creator IDs with the position filled in,
+    /// where reading the map into a fresh instance would return two zero UUIDs.
+    /// A `result` that is not a map is [`ProfileError::Malformed`], as the pin's
+    /// `is not OSDMap resultmap` test makes it.
+    pub async fn request_members<T: OsdMembers + Clone>(
         &self,
         method: &str,
         params: &T,
@@ -506,7 +511,9 @@ impl ProfilesClient {
         if !matches!(result, Osd::Map(_)) {
             return Err(ProfileError::Malformed);
         }
-        Ok(deserialize_members::<T>(result))
+        let mut record = params.clone();
+        record.apply_osd(result);
+        Ok(record)
     }
 
     /// The transport, the envelope and the three reads both overloads share:
