@@ -125,10 +125,10 @@ use ferroan_protocol::msgs::{
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
     RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
     ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
+    logout_reply, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -490,6 +490,19 @@ pub enum SceneCall {
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
+    /// `TeleportLureRequest`, the arrival half of a lure (Q863). The `LureID`
+    /// is a fake parcel id the luring region packed with
+    /// `Util.BuildFakeParcelID(handle, x, y, z)`
+    /// (`Source/OpenSim.Framework/Util.cs` 2497-2507 at Pin10
+    /// `7dbaf74dd6`); the frame unpacks it with the pin's non-validating
+    /// five-argument read (`Util.cs` 2521-2528) and turns the handle and the
+    /// three coordinates into the region's own server-teleport spec, so this
+    /// post carries the two fields the packet's `Info` block has and nothing
+    /// else. One inbound slot and no answer: `LureModule.OnTeleportLureRequest`
+    /// (`Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs` 192-201)
+    /// returns void and every refusal is a teleport packet the circuit sends
+    /// later.
+    TeleportLureRequest { lure_id: Uuid, flags: u32 },
     /// Hop completion with the returning `UpdateAgent`.
     Complete(crate::return_hop::ReturnPose),
     /// `ScenePresence.Flying` and the pose `CopyTo` sends, for a source hop.
@@ -3901,6 +3914,31 @@ impl State {
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
+            }
+        } else if packet.id == TeleportLureRequest::ID {
+            // HandleTeleportLureRequest (LLClientView.cs 12280-12287) reads the
+            // two ids and the LureID off the `Info` block, raises
+            // OnTeleportLureRequest with the lure id and the teleport flags,
+            // and returns. The general id check does not cover this packet: its
+            // block is named `Info` and not `AgentData`, so
+            // `ferroan_protocol::id_check` finds no offsets for it and the arm
+            // compares the pair itself, as the ParcelPropertiesUpdate arm below
+            // does for the same reason. `LureModule.OnTeleportLureRequest`
+            // (192-201) then parses the lure id and calls
+            // `Scene.RequestTeleportLocation`; both halves are the frame's, so
+            // the post carries the lure id and the flags and no more. The
+            // packet has no variable-length field, so `udp.datagram` is the
+            // only bound and no limit id of its own is needed.
+            if let Ok(request) = packet.decode::<TeleportLureRequest>()
+                && same_agent(request.info.agent_id, request.info.session_id, expect)
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TeleportLureRequest {
+                        lure_id: request.info.lure_id,
+                        flags: request.info.teleport_flags,
+                    },
+                );
             }
         } else if packet.id == ParcelPropertiesUpdate::ID {
             // HandleParcelPropertiesUpdate drops a session or agent mismatch
@@ -9680,6 +9718,7 @@ mod tests {
                         draw_distance: LOGIN_DRAW_DISTANCE,
                     }))
                 }
+                SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {

@@ -14,6 +14,8 @@
 //
 //   pin (arithmetic copied from)
 //     OpenSim.Framework/Util.cs                BuildFakeParcelID        2484-2495
+//     OpenSim.Framework/Util.cs                BuildFakeParcelID (z)    2497-2507
+//     OpenSim.Framework/Util.cs                ParseFakeParcelID (5)    2521-2528
 //     OpenSim.Framework/Util.cs                BytesToUInt64Big         2476-2481
 //     OpenSim.Framework/Util.cs                UIntsToLong              398-401
 //     OpenSim.Framework/Util.cs                RegionHandleToWorldLoc   426-430
@@ -58,6 +60,67 @@ static UUID BuildFakeParcelID(ulong regionHandle, uint x, uint y)
         (byte)x, (byte)(x >> 8), 0, 0,
         (byte)y, (byte)(y >> 8), 0, 0
     };
+    return new UUID(bytes, 0);
+}
+
+// Verbatim from OpenSim.Framework/Util.cs BuildFakeParcelID(ulong, uint, uint,
+// uint), 2497-2507: the four-argument form LureModule.OnStartLure 144-190
+// calls, with the target presence's Z + 2 in bytes 10-11 little-endian where
+// the three-argument form leaves them zero. The comment at LureModule.cs
+// 152-157 is why: rounding Z up rather than casting down stops a tall avatar
+// arriving inside a thin floor.
+static UUID BuildFakeParcelIDWithZ(ulong regionHandle, uint x, uint y, uint z)
+{
+    byte[] bytes =
+    {
+        (byte)regionHandle, (byte)(regionHandle >> 8), (byte)(regionHandle >> 16), (byte)(regionHandle >> 24),
+        (byte)(regionHandle >> 32), (byte)(regionHandle >> 40), (byte)(regionHandle >> 48), (byte)(regionHandle >> 56),
+        (byte)x, (byte)(x >> 8), (byte)z, (byte)(z >> 8),
+        (byte)y, (byte)(y >> 8), 0, 0
+    };
+    return new UUID(bytes, 0);
+}
+
+// Verbatim from OpenSim.Framework/Util.cs ParseFakeParcelID(UUID, out ulong,
+// out uint, out uint, out uint), 2521-2528: the five-argument form
+// LureModule.OnTeleportLureRequest 192-201 calls on the lure id a viewer's
+// TeleportLureRequest carries. It is the non-validating overload - unlike
+// 2509-2519 it has no `return false` at all, so any UUID parses, a real one
+// included - and the x, y and z reads are the pinned assembly's own
+// OpenMetaverse.Utils.BytesToUInt at offsets 8 and 12, with z the high half of
+// the same eight bytes at offset 8.
+static (ulong Handle, uint X, uint Y, uint Z) ParseFakeParcelIDWithZ(UUID parcelID)
+{
+    byte[] bytes = parcelID.GetBytes();
+    ulong regionHandle = Utils.BytesToUInt64(bytes);
+    uint x = Utils.BytesToUInt(bytes, 8) & 0xffff;
+    uint z = (Utils.BytesToUInt(bytes, 8) & 0xffff0000) >> 16;
+    uint y = Utils.BytesToUInt(bytes, 12) & 0xffff;
+    return (regionHandle, x, y, z);
+}
+
+// Verbatim from OpenSim.Framework/Util.cs ParseFakeParcelID(UUID, out ulong,
+// out uint, out uint), 2509-2519: the validating four-argument form the
+// RemoteParcelRequest cap reads with. It is recorded beside the lure's read so
+// a fixture reader can see which ids the two disagree on.
+static bool Util_ParseFakeParcelID_Validating(UUID parcelID, out ulong regionHandle, out uint x, out uint y)
+{
+    byte[] bytes = parcelID.GetBytes();
+    regionHandle = Utils.BytesToUInt64(bytes);
+    x = Utils.BytesToUInt(bytes, 8) & 0xffff;
+    y = Utils.BytesToUInt(bytes, 12) & 0xffff;
+    // validation may fail, just reducing the odds of using a real UUID as encoded parcel
+    return (bytes[0] == 0 && bytes[4] == 0 && // handler x,y multiples of 256
+                 bytes[9] < 64 && bytes[13] < 64 && // positions < 16km
+                 bytes[14] == 0 && bytes[15] == 0);
+}
+
+// One byte of a UUID, replaced. Used to build the ids the validating read
+// refuses without hand-writing sixteen bytes.
+static UUID FlipByte(UUID parcelID, int index, byte value)
+{
+    byte[] bytes = parcelID.GetBytes();
+    bytes[index] = value;
     return new UUID(bytes, 0);
 }
 
@@ -197,6 +260,71 @@ foreach (ulong h in handles)
                 $"bytes={BitConverter.ToString(u.GetBytes()).Replace("-", "").ToLowerInvariant()}\n");
         }
 sb.Append($"zero uuid={new UUID()}\n");
+
+// --- 1b. the four-argument build and the five-argument read (Q863) -----------
+// LureModule.OnStartLure 144-190 packs the lure target's position with
+// BuildFakeParcelID(regionHandle, x, y, z + 2) and
+// LureModule.OnTeleportLureRequest 192-201 unpacks it again with the
+// five-argument ParseFakeParcelID, so the two halves of the lure meet on these
+// two overloads and on nothing else. The z rows fix bytes 10-11 against a port
+// that leaves them zero (the three-argument form), that puts z where y goes
+// (12-13) or that reads it as the low half of the word at offset 8 - which is
+// x, and which is what a reader of `(BytesToUInt(bytes, 8) & 0xffff)` gets.
+// z = 256 and z = 300 are there for the same reason x = 256 is above: a byte
+// mask differs from a sixteen-bit one only past 255, and 300 is not a power of
+// two, so a swapped pair inside the word shows too.
+uint[] zs = { 0, 2, 8, 255, 256, 300 };
+foreach (ulong h in handles)
+    foreach (uint z in zs)
+    {
+        UUID u = BuildFakeParcelIDWithZ(h, 4, 8, z);
+        sb.Append(
+            $"fakez handle={h} x=4 y=8 z={z} uuid={u} " +
+            $"bytes={BitConverter.ToString(u.GetBytes()).Replace("-", "").ToLowerInvariant()}\n");
+    }
+
+// The round trip and the discriminating pairs, both directions. x, y and z are
+// kept apart in every row, so a parse that answers x for z - which is what
+// reading the low half of the word at offset 8 gives - differs on all but the
+// (0, 0, 0) row. 300 and 257 are past a byte mask and 257 is not a power of
+// two, so a port that masks a coordinate to eight bytes or swaps the two halves
+// of a word differs on more than one. (20000, 8, 2) is the row the validating
+// overload at 2509-2519 refuses, its x putting 78 in bytes[9] against the
+// `< 64` test; the lure's read accepts it and answers 20000, which is the
+// difference between the two overloads the row depends on.
+(uint X, uint Y, uint Z)[] lure_points =
+{
+    (4, 8, 2), (2, 8, 4), (4, 2, 8), (8, 4, 2),
+    (0, 0, 0), (255, 255, 257), (300, 8, 2), (4, 300, 2), (20000, 8, 2),
+};
+foreach ((uint x, uint y, uint z) in lure_points)
+{
+    UUID u = BuildFakeParcelIDWithZ(handles[0], x, y, z);
+    var (h, px, py, pz) = ParseFakeParcelIDWithZ(u);
+    bool validating = Util_ParseFakeParcelID_Validating(u, out _, out _, out _);
+    sb.Append(
+        $"lure x={x} y={y} z={z} uuid={u} handle={h} readx={px} ready={py} readz={pz} " +
+        $"validating={validating} " +
+        $"bytes={BitConverter.ToString(u.GetBytes()).Replace("-", "").ToLowerInvariant()}\n");
+}
+
+// The validating overload's refusals, read with the lure's non-validating one.
+// Each id here fails 2509-2519 and still parses at 2521-2528, so the two
+// overloads are witnessed apart rather than assumed.
+UUID[] refused =
+{
+    FlipByte(BuildFakeParcelIDWithZ(handles[0], 4, 8, 2), 0, 1),
+    FlipByte(BuildFakeParcelIDWithZ(handles[0], 4, 8, 2), 4, 2),
+    FlipByte(BuildFakeParcelIDWithZ(handles[0], 4, 8, 2), 14, 1),
+    BuildFakeParcelIDWithZ(handles[0], 20000, 8, 2),
+};
+foreach (UUID u in refused)
+{
+    var (h, px, py, pz) = ParseFakeParcelIDWithZ(u);
+    bool validating = Util_ParseFakeParcelID_Validating(u, out _, out _, out _);
+    sb.Append(
+        $"refused uuid={u} handle={h} readx={px} ready={py} readz={pz} validating={validating}\n");
+}
 
 // --- 2. LLSD reply via the real LLSDxmlEncode2 -------------------------------
 // LandManagementModule.RemoteParcelRequest 2286-2290. A resolved id encodes as

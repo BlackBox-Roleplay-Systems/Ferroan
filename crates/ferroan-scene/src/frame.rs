@@ -792,6 +792,16 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
+// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
+// parcel id the viewer's lure names, parsed with the pin's non-validating
+// read, and the `ServerTeleport::Region` spec Q482c's far-handle forms already
+// ride. New methods of this row land there and not in this file, which is busy;
+// the declaration is the whole of its edit, since the request the method posts
+// is Q482c's and needs no variant of its own. `docs/found/Q863.md` names what
+// the row leaves out — `StartLure` (70), `TeleportCancel` (72) and
+// `TeleportProgress`.
+mod scene_lure;
 // Q758's group-title row (P5.24a, activate): the frame half of
 // `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
 // group title's store on the presence's look and the full-update broadcast

@@ -971,6 +971,108 @@ async fn handle_packet(state: &mut State, io: &FakeIo, expect: &CircuitExpect, r
         .unwrap();
 }
 
+/// A `TeleportLureRequest` (71) on the wire, with the two ids the session check
+/// reads. `lure_id` and `teleport_flags` are the packet's whole payload beside
+/// them, so a caller can name either.
+fn lure_request(agent: Uuid, session: Uuid, lure_id: Uuid, flags: u32, sequence: u32) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::TeleportLureRequest::default();
+    message.info.agent_id = agent;
+    message.info.session_id = session;
+    message.info.lure_id = lure_id;
+    message.info.teleport_flags = flags;
+    wire(&message, sequence, &[])
+}
+
+/// The lure the pin's own oracle builds: `fixtures/parcel-id/cases.txt`
+/// `lure x=4 y=8 z=2`, `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+/// (`Util.cs` 2497-2507) over the fixture's first region handle.
+fn lure_id() -> Uuid {
+    Uuid::parse_str("00000100-0000-0100-0400-020008000000").unwrap()
+}
+
+/// A seated state whose every post is recorded, for the lure's two tests.
+fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<SceneCall>>>) {
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    (state, FakeIo::default(), seen)
+}
+
+/// Q863: the packet reaches the region's post with the lure id and the teleport
+/// flags the viewer sent, and nothing else. The pin's
+/// `HandleTeleportLureRequest` (`LLClientView.cs` 12280-12287) raises
+/// `OnTeleportLureRequest` with those two and returns, and
+/// `LureModule.OnTeleportLureRequest` (192-201) parses the id and calls
+/// `Scene.RequestTeleportLocation`; the frame owns both halves, so the post is
+/// the whole of what the circuit does with the packet.
+///
+/// The lure id is the pin's own fake parcel id — `fixtures/parcel-id/cases.txt`
+/// `lure x=4 y=8 z=2`, built by `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+/// (`Util.cs` 2497-2507) over the fixture's first handle — so the value that
+/// crosses this door is the one the luring region packs, and the frame's read
+/// of it is `land_id.rs`'s five-argument parse.
+#[tokio::test]
+async fn a_teleport_lure_request_posts_the_lure_id_and_its_flags() {
+    let expect = identity(Uuid::from_u128(1));
+    let (mut state, io, seen) = lure_recorder();
+    let request = lure_request(
+        expect.agent_id,
+        expect.session_id,
+        lure_id(),
+        0x0000_020a,
+        7,
+    );
+    handle_packet(&mut state, &io, &expect, &request).await;
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::TeleportLureRequest {
+                lure_id: posted,
+                flags,
+            },
+        ] => {
+            assert_eq!(*posted, lure_id());
+            assert_eq!(*flags, 0x0000_020a);
+        }
+        other => panic!("expected the lure request, got {other:?}"),
+    }
+}
+
+/// The session check the general id rule does not make for this packet: its
+/// block is named `Info` and not `AgentData`, so `ferroan_protocol::id_check`
+/// has no offsets for it and the arm compares the pair itself, as
+/// `HandleTeleportLureRequest` does at `LLClientView.cs` 12280-12287 before it
+/// raises the event. A right agent with a wrong session posts nothing, and so
+/// does a wrong agent.
+#[tokio::test]
+async fn a_teleport_lure_request_from_another_session_or_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let wrong_agent = Uuid::from_u128(2);
+    let wrong_session = Uuid::from_u128(3);
+    for (agent, session) in [
+        (expect.agent_id, wrong_session),
+        (wrong_agent, expect.session_id),
+        (wrong_agent, wrong_session),
+    ] {
+        let (mut state, io, seen) = lure_recorder();
+        let request = lure_request(agent, session, lure_id(), 0, 7);
+        handle_packet(&mut state, &io, &expect, &request).await;
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            seen.is_empty(),
+            "posted {seen:?} for agent {agent}, session {session}"
+        );
+    }
+}
+
 fn stored_pose(position: [f32; 3]) -> LoginPose {
     LoginPose {
         position,
@@ -993,6 +1095,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 poses.insert(agent, position);
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
+            SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Teleport(request) => {
                 poses.insert(agent, request.position);
                 Ok(SceneReply::Moved(SceneMove {

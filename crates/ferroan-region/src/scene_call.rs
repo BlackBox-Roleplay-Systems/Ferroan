@@ -182,6 +182,15 @@ pub(super) fn scene_call_with_address(
                 }))
             },
         ),
+        SceneCall::TeleportLureRequest { lure_id, flags } => {
+            // The lure's arrival half (Q863). The pin's handler is void and its
+            // refusals are packets, so this posts and answers nothing:
+            // `LureModule.OnTeleportLureRequest` 192-201 parses the lure id and
+            // calls `Scene.RequestTeleportLocation`, whose presence leg and
+            // sink the frame already holds for Q482c's server-initiated
+            // teleports.
+            queued(frame.teleport_lure_request(agent, lure_id, flags))
+        }
         SceneCall::Complete(pose) => answered(
             frame.complete_hop(
                 agent,
@@ -894,6 +903,20 @@ pub(super) fn grab_surface_of(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use ferroan_scene::ServerTeleport;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// The lure id `fixtures/parcel-id/cases.txt` records as
+    /// `lure x=4 y=8 z=2`: `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+    /// (`Source/OpenSim.Framework/Util.cs` 2497-2507 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) over the fixture's first
+    /// region handle, which is what `LureModule.OnStartLure` 158-162 packs and
+    /// what the packet a lured viewer sends carries back as its `LureID`.
+    const LURE_ID: &str = "00000100-0000-0100-0400-020008000000";
+    const LURE_HANDLE: u64 = 281474976776192;
+
     /// The converter keeps the six fields apart, each carrying its own value.
     /// Neither of the two suites that reach this path can: the pin library's
     /// grab datagrams fill every vector with `1 2 3`, so a swap of `UVCoord`
@@ -924,5 +947,88 @@ mod tests {
             })
         );
         assert_eq!(super::grab_surface_of(None), None);
+    }
+
+    /// Q863's lure arrival through the region's own arm and into the frame's
+    /// server-teleport door. The circuit's two tests stop at the posted
+    /// `SceneCall` and `scene_lure.rs`'s two stop at the conversion, so
+    /// neither reddens if this arm is deleted or if `teleport_lure_request`
+    /// stops calling `server_teleport`; this one does. The pin's handler is
+    /// void (`LureModule.cs` 192-201) and its refusals are packets, so what is
+    /// asserted is the door's own record and not a reply beyond the circuit's
+    /// `Applied`.
+    #[test]
+    fn the_lure_arm_carries_the_parsed_spec_to_the_server_teleport_door() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(7);
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recording = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |who, spec| {
+                recording
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((who, spec));
+                true
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let answer = super::scene_call(
+            &frame,
+            agent,
+            SceneCall::TeleportLureRequest {
+                lure_id: Uuid::parse_str(LURE_ID).unwrap(),
+                flags: 0x0000_020a,
+            },
+        );
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "a handler the pin leaves void still answers the circuit Applied"
+        );
+
+        // The post is applied on the frame thread and not here, so the door's
+        // record is polled to a deadline and not read after a fixed sleep.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let landed = loop {
+            let guard = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(landed) = guard.first().cloned() {
+                break landed;
+            }
+            drop(guard);
+            assert!(
+                Instant::now() < deadline,
+                "the server-teleport door was never reached"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            landed,
+            (
+                agent,
+                ServerTeleport::Region {
+                    handle: LURE_HANDLE,
+                    position: [4.0, 8.0, 2.0],
+                    look_at: [0.0; 3],
+                    flags: 0x0000_020a,
+                }
+            )
+        );
     }
 }
