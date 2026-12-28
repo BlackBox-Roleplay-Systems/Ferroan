@@ -4187,12 +4187,17 @@ no later one",
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-skew");
         let extra = |at_ms: u64| format!("{at_ms} 130.4236 128.0953 26.1987 {AIRBORNE}\n");
         let side_a = format!("{CSHARP_ROWS}{}{}", approach(), landing());
+        // The extra rows carry the *unshifted* stamps: 51 and 102 ms after side b's own
+        // takeoff at 4867, so 4918 and 4969 before `shifted` adds the 400 ms the review's
+        // skew puts there and 5318 and 5369 in the file it describes. Writing the shifted
+        // numbers here would place them after the landing at 5470 and read a file the
+        // review never wrote.
         let side_b = shifted(
             &format!(
                 "{CSHARP_ROWS}{}{}{}{}",
                 approach(),
-                extra(5318),
-                extra(5369),
+                extra(4918),
+                extra(4969),
                 landing()
             ),
             400,
