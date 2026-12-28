@@ -402,9 +402,102 @@ mod tests {
         body: String,
     }
 
+    /// A service that is there and gives no answer: it takes each connection,
+    /// reads what the client sent and closes without a reply byte, and keeps
+    /// doing so for as long as the test holds it.
+    ///
+    /// Two tests below ask for a service that is not there. The way to ask for
+    /// one used to be a bind of port 0 whose socket was dropped, and that draw
+    /// does not keep tests apart: an operating system offers a dropped number to
+    /// the next bind, and a run of this binary runs its tests at the same time
+    /// (#297's race, and a loaded host makes it common). It went wrong from
+    /// either end — a stub of another test could be given the drawn number, so
+    /// the missing-service face read the stranger's answer instead of the
+    /// transport text of a connect nothing accepted, and a stub of this test
+    /// could be given a number another test had dropped, so the client of that
+    /// test connected here and a stub owed one posted form kept two.
+    ///
+    /// Holding the socket closes both doors, but it asks the host for a promise
+    /// it does not make: a connect to a port the process is holding and does not
+    /// listen on is refused on Linux and Windows and runs to the host's timeout
+    /// on macOS (#311's record, carried in TASKS.md's R41 row). So the service
+    /// is there and silent instead of nowhere. The product gives the two the
+    /// same answer — `HttpError::Transport`, the throw at `WebUtil.cs`
+    /// 1288-1292 — and what the tests assert is that face and what the log
+    /// carries, not the transport text, so nothing here depends on what a host
+    /// promises about a port. The listener stays bound for the whole test, which
+    /// is what keeps another test's stub from being given its number, and
+    /// `Drop` ends it as [`Stub`]'s does.
+    ///
+    /// What it took is counted, so a test can tell a call that was made at a
+    /// service which gave nothing from a call that never left the process. The
+    /// bytes themselves are not asserted on: a request can be read in pieces,
+    /// and a check that depended on the pieces arriving whole would be the
+    /// loaded-host flakiness this row exists to remove.
+    struct SilentService {
+        base: String,
+        /// Connections the service took, one per accept.
+        taken: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        serving: tokio::task::JoinHandle<()>,
+    }
+
+    impl SilentService {
+        async fn start() -> Self {
+            let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = std::sync::Arc::clone(&taken);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            let base = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let serving = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    counted.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    // Take what the client sent, then close without answering.
+                    // The read is best effort and its result is not asserted:
+                    // its only work is to leave the client with an end of
+                    // stream to read rather than a write it lost.
+                    let mut buffer = [0u8; 1024];
+                    let _ = socket.read(&mut buffer).await;
+                    drop(socket);
+                }
+            });
+            Self {
+                base,
+                taken,
+                serving,
+            }
+        }
+
+        /// How many connections the service took.
+        fn connections(&self) -> usize {
+            self.taken.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    /// `Drop` ends the silent service's task, so a test needs no teardown call
+    /// and its port is released when the service goes out of scope.
+    impl Drop for SilentService {
+        fn drop(&mut self) {
+            self.serving.abort();
+        }
+    }
+
     /// A one-path stub that answers what a queue hands it and keeps every
-    /// request it took. Port 0 on every test, so no two lanes and no two tests
-    /// in a run contend for one port.
+    /// request it took. Port 0 on every test, and the listener it bound stays
+    /// with the task that serves it, so the number it drew is not released
+    /// while that task runs.
+    ///
+    /// That does not keep two *draws* apart, and nothing here draws one: a test
+    /// which binds port 0 and drops the socket hands its number to the next
+    /// bind, which is what [`SilentService`] is for on the face that needs no
+    /// answer.
     struct Stub {
         base: String,
         posted: std::sync::Arc<std::sync::Mutex<Vec<Posted>>>,
@@ -717,32 +810,28 @@ mod tests {
         );
     }
 
-    /// A service that is not there, a service that is slow and a service that
+    /// A service that gives no answer, a service that is slow and a service that
     /// answers a non-2xx are the pin's throw, and none of the three puts the
     /// password anywhere but the posted form.
     #[tokio::test]
     async fn a_missing_slow_or_refusing_service_throws_and_logs_no_password() {
-        // A port nothing listens on: the pin's `new Uri` accepts it and the
-        // connect fails, which is the throw at WebUtil.cs 1288-1292.
-        let closed = {
-            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a loopback port");
-            let address = socket.local_addr().expect("the bound address");
-            drop(socket);
-            format!("http://{address}")
-        };
+        // A service that is there and gives nothing back: the pin's `new Uri`
+        // accepts the URL, the call is made, and no reply arrives, which is the
+        // throw at WebUtil.cs 1288-1292. The service is held to the end of the
+        // test, past the call and past the stub started below it, so neither can
+        // be given its number and neither's posted form is owed by the other.
+        let silent = SilentService::start().await;
         let stub = Stub::start(vec![(503, String::new())]).await;
         let client = AuthClient::new(&stub.base);
-        let missing = AuthClient::new(&closed);
+        let missing = AuthClient::new(&silent.base);
 
         let logs = captured_logs(|| async {
             assert!(
                 matches!(
                     missing.authenticate(principal(), SECRET, 30).await,
-                    Err(AuthError::Http(_))
+                    Err(AuthError::Http(HttpError::Transport(_)))
                 ),
-                "a service that is not there throws"
+                "a service that gives no answer throws the transport face"
             );
             assert!(
                 matches!(
@@ -799,6 +888,13 @@ mod tests {
         assert!(
             requests[0].body.contains(SECRET),
             "the password reached the wire and nowhere else"
+        );
+        // The throw came from a call that was made: the service took the
+        // connection and gave nothing back, so the face above is the product's
+        // answer to a service and not to a URL it never left.
+        assert!(
+            silent.connections() >= 1,
+            "the silent service was never reached, so the throw is not about it"
         );
     }
 
@@ -857,22 +953,18 @@ mod tests {
     /// measured and not printed on failure, because printing it would put the
     /// password in the test's own output.
     ///
-    /// The missing-service face is the one with no stub, so nothing records its
-    /// body; what it witnesses is the transport text `ferroan_http`'s `scrub`
-    /// answers from a driver's own error. The log capture is the same one
+    /// The service that gives no answer is the one face with no stub, so nothing
+    /// records its body; what it witnesses is the transport text `ferroan_http`'s
+    /// `scrub` answers from a driver's own error. The log capture is the same one
     /// `a_missing_slow_or_refusing_service_throws_and_logs_no_password` takes,
     /// over all seven faces: a password in no line at `TRACE`, ours or a
     /// dependency's.
     #[tokio::test]
     async fn no_error_text_carries_the_password() {
-        let closed = {
-            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a loopback port");
-            let address = socket.local_addr().expect("the bound address");
-            drop(socket);
-            format!("http://{address}")
-        };
+        // The service that is there and gives nothing back, started before any
+        // stub of this test so that the stubs below cannot be given its number.
+        // It is held to the end of the test.
+        let silent = SilentService::start().await;
         // Seventy levels of nesting against a depth bound of 64, well formed
         // and well inside the reply bound, so the refusal is the parse's own
         // and not the reader's. The nesting is `type="List"` at every level
@@ -930,16 +1022,21 @@ mod tests {
         ];
 
         let logs = captured_logs(|| async {
-            let missing = AuthClient::new(&closed)
+            let missing = AuthClient::new(&silent.base)
                 .authenticate(principal(), SECRET, 30)
                 .await
-                .expect_err("a service that is not there is not an answer");
+                .expect_err("a service that gives no answer is not an answer");
             assert_eq!(
                 face(&missing),
                 "transport",
-                "a service that is not there is the transport face"
+                "a service that gives no answer is the transport face"
             );
-            no_password_in(&missing, "a service that is not there");
+            no_password_in(&missing, "a service that gives no answer");
+            assert!(
+                silent.connections() >= 1,
+                "the silent service was never reached, so the transport face is \
+                 not about a service that gave nothing"
+            );
 
             for (label, reply, expected) in cases {
                 let stub = Stub::start_raw(Duration::ZERO, vec![reply]).await;

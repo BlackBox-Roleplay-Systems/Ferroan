@@ -284,6 +284,23 @@ impl Run {
     /// The section's start: the frozen clock at [`T0`] and the script started,
     /// as the harness rezzes it and pumps until its start runs.
     fn start(source: &str, tag: u128) -> Run {
+        Self::started(source, tag, true)
+    }
+
+    /// The parcel-paused variant: the same frozen clock, notes and pump, with
+    /// the start's `run` flag off. That flag is this thread's one door onto a
+    /// paused session — `RegionHeld` is born `paused: !run` beside
+    /// `general_enable: true`, the pin's parcel hold sitting next to an owner's
+    /// box that stays ticked — so a session started this way answers
+    /// `IsParcelPaused` with `GetScriptRunning` still true, which is the other
+    /// term of the gate
+    /// [`a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start`]
+    /// reaches by hand with the owner's checkbox.
+    fn start_paused(source: &str, tag: u128) -> Run {
+        Self::started(source, tag, false)
+    }
+
+    fn started(source: &str, tag: u128, run: bool) -> Run {
         let thread = ScriptThread::start().unwrap();
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
@@ -299,7 +316,7 @@ impl Run {
                 asset,
                 source.as_bytes(),
                 CHANGED_REGION_START,
-                true,
+                run,
                 sink,
                 routing(),
                 None,
@@ -872,6 +889,164 @@ fn the_throttle_counts_per_second_not_cumulatively() {
         "the second second's resets did not each run a fresh state_entry"
     );
     assert_eq!(run.warned, 0, "a reset storm across two seconds warned");
+}
+
+/// A throttled reset of a script the owner stopped still writes the throttle's
+/// wake, and the start takes it up again.
+///
+/// The pin puts the sleep and the join on different sides of one gate.
+/// `ResetNow`'s `script.Reset()` runs `OnScriptReset`, whose last statement is
+/// `ThrottleScriptResets` (`LSLSystemAPI.cs` 691-697), and the sixth and later
+/// reset of one engine-clock second runs `ScriptSleep(5000)` (867-890) — which
+/// writes `NextWakeup` and `RunState = Sleeping` with no condition on the
+/// script's state (241-250). Only the join is gated: 892-900 takes `TrackSleep`
+/// or `AddToRunQueue` inside `script.ScriptState.Enabled`, the flag conjoined
+/// with the parcel rule (`RuntimeState.cs` 347-353). So a stopped script's
+/// throttled reset leaves it off both lists with the wake written, and
+/// `StartAfterStop`'s `Sleeping` arm (2121-2124) re-tracks that figure when the
+/// owner ticks Running again — which is what carries the throttle's five
+/// seconds past the stop.
+///
+/// No recording section reaches it: the four scripts of `reset.txt` are all
+/// running when they reset, and the pin's own throttle tests
+/// (`ScriptCleanupTests.cs` 1168-1245) flood a running script too. This drives
+/// the case off the pin's lines, as
+/// [`the_throttle_counts_per_second_not_cumulatively`] drives the count.
+#[test]
+fn a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start() {
+    let mut run = Run::start(&script("reset-storm"), 0x0245_000e);
+    run.pump();
+    assert_eq!(run.said_count("entry"), 1, "the start ran nothing");
+
+    // The owner's checkbox off, `ApplyEnableDisable`'s stop arm (2061-2073).
+    assert!(
+        run.thread.region_set_enabled(run.item, false).unwrap(),
+        "the thread held no session for the stop"
+    );
+    run.pump();
+    assert_eq!(run.said_count("entry"), 1, "the stop ran something");
+
+    // Six resets from outside a drive in one frozen second, the route Q850
+    // built: the sixth trips the throttle and warns once.
+    for index in 1..=6 {
+        assert!(
+            run.thread.region_reset(run.item).unwrap(),
+            "the door refused reset {index} of a stopped script"
+        );
+        run.pump();
+    }
+    let state = run.state();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "a throttled reset of a stopped script wrote no wake"
+    );
+    assert_eq!(
+        state.wake,
+        Some(run.now.saturating_add(5000)),
+        "the wake is not the throttle's five seconds"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "a reset of a stopped script ran a state_entry"
+    );
+
+    // The start takes the wake up: the state_entry waits behind the throttle's
+    // five seconds and runs at the full five, as `StartAfterStop`'s `Sleeping`
+    // arm re-tracks the figure the reset wrote.
+    assert!(
+        run.thread.region_set_enabled(run.item, true).unwrap(),
+        "the thread held no session for the start"
+    );
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "the start ran the state_entry inside the throttle's sleep"
+    );
+    run.step_to(4999);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "the script woke before the five seconds were up"
+    );
+    run.step_to(5000);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        2,
+        "the script never woke from the throttle's sleep"
+    );
+}
+
+/// The other term of the same gate: a throttled reset of a script the *parcel*
+/// pauses writes the wake too.
+///
+/// [`a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start`]
+/// stops a session with the owner's checkbox, the pin's `LocalDisable`. The
+/// parcel is the other half of `Enabled` (`RuntimeState.cs` 347-353) and
+/// Ferroan's one hold bit, born `!run` beside an owner's flag that stays on,
+/// so the two terms are separate doors here and the gate has to be right for
+/// both. This drives the second: the session is started not running, the
+/// lifecycle reads name the case — `IsParcelPaused` true beside
+/// `GetScriptRunning` true, the pin's 924-961 — and six resets in one frozen
+/// second leave the wake written and the session's own `state_entry` queued and
+/// unrun as it was from the start.
+///
+/// The join half is the same gate and the same mutation the stopped test
+/// reddens. What this thread does not expose is run-queue membership, so the
+/// witness here is the wake the pre-fix guard returned before writing: a
+/// paused session is not driven whether it is queued or not, and saying so is
+/// stronger than pretending the queue is observable.
+#[test]
+fn a_throttled_reset_of_a_parcel_paused_script_writes_its_wake() {
+    let mut run = Run::start_paused(&script("reset-storm"), 0x0245_000f);
+    run.pump();
+    assert_eq!(run.said_count("entry"), 0, "a paused script ran its start");
+    let lifecycle = run
+        .thread
+        .region_lifecycle(run.item)
+        .unwrap()
+        .expect("the session is held");
+    assert!(
+        lifecycle.parcel_paused,
+        "the session is not the parcel's hold"
+    );
+    assert!(
+        lifecycle.general_enable && lifecycle.running,
+        "the owner's box is not left ticked, so this is the stopped case again"
+    );
+
+    // Six resets from outside a drive in one frozen second, as above.
+    for index in 1..=6 {
+        assert!(
+            run.thread.region_reset(run.item).unwrap(),
+            "the door refused reset {index} of a parcel-paused script"
+        );
+        run.pump();
+    }
+    let state = run.state();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "a throttled reset of a parcel-paused script wrote no wake"
+    );
+    assert_eq!(
+        state.wake,
+        Some(run.now.saturating_add(5000)),
+        "the wake is not the throttle's five seconds"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        0,
+        "a reset of a parcel-paused script ran a state_entry"
+    );
 }
 
 /// A state change into a state with no `state_entry` handler: the pin posts
