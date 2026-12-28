@@ -206,11 +206,11 @@ impl Scene {
 
     /// The memberships one viewer's copy holds, or `None` when it holds none.
     ///
-    /// The read-out of the four doors above, collected into a `BTreeMap` so an
-    /// answer is ordered and printable rather than hashed. The field stays
-    /// private: this is the only reading of it outside this file, and it goes
-    /// out as a copy and not as a borrow, because the answer crosses the frame
-    /// thread's channel.
+    /// The read-out of the copy the four pushes above fill, collected into a
+    /// `BTreeMap` so an answer is ordered and printable rather than hashed. The
+    /// field stays private: this is the only reading of it outside this file,
+    /// and it goes out as a copy and not as a borrow, because the answer
+    /// crosses the frame thread's channel.
     ///
     /// It has one caller and that caller is [`super::Request::GroupPowersSeen`],
     /// which exists to serve it. The copy is the scene's own, the gates that
