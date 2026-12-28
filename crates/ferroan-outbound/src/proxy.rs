@@ -565,6 +565,7 @@ mod tests {
             ("LOCAL", 18),
             ("URL", 10),
             ("PATTERN", 8),
+            ("CONNECT", 3),
         ] {
             let rows = rows_of(&recording, kind);
             assert!(
@@ -583,7 +584,7 @@ mod tests {
             .filter(|row| {
                 matches!(
                     row[0].as_str(),
-                    "BYPASS" | "LIST" | "LOCAL" | "URL" | "PATTERN"
+                    "BYPASS" | "LIST" | "LOCAL" | "URL" | "PATTERN" | "CONNECT"
                 )
             })
             .count();

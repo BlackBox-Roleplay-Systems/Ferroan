@@ -81,4 +81,7 @@ PATTERN	constructed		-
 PATTERN	constructed	 example.com 	-
 PATTERN	constructed	exa{ple.com	-
 PATTERN	constructed	example.com	-
-ROWS	81
+CONNECT	SENTENCE	Connection failed (127.0.0.1:1)	HttpRequestException
+CONNECT	REFUSAL	Request to example.com disallowed by filter	OutboundUrlFilterRefusedException
+CONNECT	MARKER	marker-text (127.0.0.1:1)	InvalidOperationException
+ROWS	84

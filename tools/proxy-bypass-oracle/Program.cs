@@ -1,4 +1,38 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The probe is new Ferroan code except for one class, which it copies rather
+// than re-implements, so that a row reports what the pin's own `Unwrap` reports
+// and not a re-implementation of it: the tool has no reference checkout to call,
+// and the copy is what the row measures. Everything else it follows is cited by
+// file and line and not copied — `HttpRequestModule.cs` 684-693 and
+// `OutboundUrlFilter.cs` 40-42, 48-50, 478-491 and 572-608. The source is
+// recorded in `notice/tools-proxy-bypass-oracle.md`.
+//   Source/OpenSim.Framework/OutboundUrlFilter.cs (44-51)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 // The .NET probe behind `crates/ferroan-outbound/src/proxy.rs`, and the
@@ -17,7 +51,10 @@
 // The probe opens no socket and resolves no name. `IsBypassed` matches the
 // bypass list against the URI's own text and `bypassOnLocal` against literal
 // addresses, so the hosts below are documentation names and loopback literals
-// and the run is the same on a machine with no network.
+// and the run is the same on a machine with no network. The `CONNECT` section
+// opens nothing either: its callback throws before the handler connects, and
+// the endpoint .NET then appends comes out of the request's own URI, which is
+// what lets its rows be literal.
 //
 // # The recording's shape
 //
@@ -33,6 +70,7 @@
 //     LOCAL     <answer> <flag> <url> no bypass list at all
 //     URL       <result> <address> <host> <port> <message> <value>
 //     PATTERN   <result> <entry> <message>
+//     CONNECT   <shape> <reported> <inner>  what HttpRequestModule.cs 687 reports
 //     ROWS      <n>                    the case rows above, excluding the header
 //
 // `<answer>` is `bypass`, `proxy` or `threw:<Type>`; `<result>` is `ok` or
@@ -56,6 +94,17 @@
 // pin's constructor throws — and `PATTERN` is which elements the constructor
 // compiles and which throw `RegexParseException`, with the parser's own text.
 //
+// `CONNECT` is the section the route's own connect arm rests on, and the one no
+// Ferroan test could otherwise check against a literal it typed beside its own
+// claim. The pin installs `ConnectToAllowedAddress` as the handler's
+// `ConnectCallback` — `HttpRequestModule.cs` 167 and 206, and
+// `OutboundUrlFilter.ApplyTo` at 532-534 — so whatever the callback throws
+// becomes what `HttpRequestModule.cs` 687 reports. These rows measure that for
+// the three shapes the callback has: the sentence 607 raises when every
+// permitted answer refused, the refusal 605 raises, and a marker standing for
+// anything else it can throw, the socket error `ConnectProxy` rethrows at
+// 478-491 among them.
+//
 // # The text an element is matched against
 //
 // The text an element is matched against is not the host. `^http://example\.com$`
@@ -75,6 +124,11 @@ using System.Net;
 using System.Text;
 
 const string Proxy = "http://proxy.invalid:3128";
+
+// The `CONNECT` section's target. Nothing listens on port 1 and the callback
+// throws before the handler connects, so the request never leaves the process;
+// the URI is here because .NET builds the endpoint its wrapper names out of it.
+const string ConnectTarget = "http://127.0.0.1:1/status";
 
 if (args.Length != 2 || (args[0] != "generate" && args[0] != "verify"))
 {
@@ -242,6 +296,31 @@ foreach (string entry in new[]
     cases++;
 }
 
+// 6. What `HttpRequestModule.cs` 687 reports when the connect callback throws.
+// The target is a loopback URI on a port nothing listens on and the callback
+// throws before the handler connects, so no socket opens and the endpoint .NET
+// appends is the request's own — which is what makes these rows literal and
+// keeps them the same on every machine.
+foreach ((string shape, Exception thrown) in new (string, Exception)[]
+{
+    // `OutboundUrlFilter.cs` 607's sentence, with the inner the address walk
+    // kept at 598-601 left out: the wrapper's text does not read the inner, so
+    // a socket error's own operating-system wording would only make the row
+    // vary between machines without changing the answer.
+    ("SENTENCE", new HttpRequestException("Connection failed", null)),
+    // 605's refusal, the one `Unwrap` at 49-50 recognises.
+    ("REFUSAL",
+        new OutboundUrlFilterRefusedException(
+            "Request to example.com disallowed by filter")),
+    // Anything else the callback can throw, and `ConnectProxy`'s rethrown socket
+    // error is one; the marker keeps the row's text ASCII.
+    ("MARKER", new InvalidOperationException("marker-text")),
+})
+{
+    rows.Add(ConnectRow(shape, thrown));
+    cases++;
+}
+
 rows.Add($"ROWS\t{cases}");
 string regenerated = string.Join('\n', rows) + "\n";
 
@@ -340,6 +419,37 @@ static string PatternRow(string entry)
     }
 }
 
+/// One `CONNECT` row: the text `HttpRequestModule.cs` 687 reports for a connect
+/// callback that throws `thrown`, and the exception that becomes the wrapper's
+/// inner. 687 reports `Unwrap(e).Message`, so `Unwrap` is the pin's own and is
+/// copied below rather than approximated.
+static string ConnectRow(string shape, Exception thrown)
+{
+    var handler = new SocketsHttpHandler
+    {
+        ConnectCallback = (_, __) => ValueTask.FromException<Stream>(thrown),
+    };
+    using var client = new HttpClient(handler);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    try
+    {
+        using var response =
+            client.GetAsync(new Uri(ConnectTarget)).GetAwaiter().GetResult();
+        return $"CONNECT\t{shape}\tanswered:{(int)response.StatusCode}\t-";
+    }
+    catch (HttpRequestException error)
+    {
+        string inner = error.InnerException?.GetType().Name ?? "-";
+        return $"CONNECT\t{shape}"
+            + $"\t{Esc(FirstLine(OutboundUrlFilterRefusedException.Unwrap(error).Message))}"
+            + $"\t{inner}";
+    }
+    catch (Exception error)
+    {
+        return $"CONNECT\t{shape}\t{Esc(FirstLine(error.Message))}\t-";
+    }
+}
+
 static string FirstLine(string message) => message.Split('\n')[0];
 
 /// TAB is the field separator, so a field carries no raw tab, and a backslash
@@ -351,3 +461,21 @@ static string Esc(string text) => text
     .Replace("\r", "\\r");
 
 static string Truncate(string line) => line.Length <= 160 ? line : line[..160] + "...";
+
+/// Copied verbatim from the pin, `Source/OpenSim.Framework/OutboundUrlFilter.cs`
+/// 44-51 at Pin10 7dbaf74dd6. `HttpRequestModule.cs` 687 reports
+/// `OutboundUrlFilterRefusedException.Unwrap(e).Message`, so a row that reported
+/// the wrapper's own text instead would witness something the pin never shows a
+/// script — and the pin's own doc at 40-42 is what says the wrapper's message is
+/// not the callback's.
+public sealed class OutboundUrlFilterRefusedException : HttpRequestException
+{
+    public OutboundUrlFilterRefusedException(string message)
+        : base(message) { }
+
+    /// <summary>
+    /// The filter's refusal if <paramref name="e"/> wraps one, otherwise `e`.
+    /// </summary>
+    public static HttpRequestException Unwrap(HttpRequestException e)
+        => e.InnerException as OutboundUrlFilterRefusedException ?? e;
+}
