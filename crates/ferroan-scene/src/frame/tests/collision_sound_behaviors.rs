@@ -141,7 +141,11 @@ fn delivery(
     prim: u32,
     colliders: Vec<(u32, ferroan_physics::KeptContact)>,
 ) -> ferroan_physics::Delivery {
-    ferroan_physics::Delivery { prim, colliders }
+    ferroan_physics::Delivery {
+        prim,
+        colliders,
+        avatar: false,
+    }
 }
 
 /// `sounds_in` drains the feed, so a staged test accumulates the count it
