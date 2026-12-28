@@ -90,7 +90,7 @@
 //! row's work (P5.16e), while the walk writes only the owner's others.
 
 use ferroan_db::Pool;
-use ferroan_diag::{ESTATE_FANOUT_JOBS, Kind, refuse};
+use ferroan_diag::{ESTATE_FANOUT_JOBS, ESTATE_MAX_EXPERIENCES, Kind, refuse};
 use ferroan_scene::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_EXPERIENCE_LIMIT, ESTATE_GROUP_LIMIT, EstateBan,
     EstateDeltaVerdict, EstateExperienceVerdict, EstateFanOut, MAX_ESTATE_MANAGERS, Pending,
@@ -433,10 +433,17 @@ fn apply_experience_fanout(
     // (`Constants.EstateAccessLimits.KeyExperiences`, 106) and a full list
     // skips silently (1425-1426) — the pin's cap alerts are per delta against
     // this estate's own list, which the gate and the frame already answered
-    // for (Q720), and none is sent per walked estate.
-    if verdict.key_add && stored.key_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
-        add_entry(&mut stored.key_experiences, facts.target);
-        touched = true;
+    // for (Q720), and none is sent per walked estate. The skip stays silent to
+    // the viewer and reports under `estate.max-experiences` for the operator
+    // ([`refuse_walked_cap`]), as docs/LIMITS.md requires of a bound that drops
+    // outside input.
+    if verdict.key_add {
+        if stored.key_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+            add_entry(&mut stored.key_experiences, facts.target);
+            touched = true;
+        } else {
+            refuse_walked_cap(&stored.key_experiences);
+        }
     }
     // Key remove (1442-1451): no cap, no target read, a miss silent.
     if verdict.key_remove {
@@ -446,9 +453,13 @@ fn apply_experience_fanout(
     // Allowed add (1472-1483): the cap is the same 8 against
     // `AllowedExperiences` (105), silent skip (1478-1479), and no ban row goes
     // with it — an Experience is not an access entry.
-    if verdict.allowed_add && stored.allowed_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
-        add_entry(&mut stored.allowed_experiences, facts.target);
-        touched = true;
+    if verdict.allowed_add {
+        if stored.allowed_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+            add_entry(&mut stored.allowed_experiences, facts.target);
+            touched = true;
+        } else {
+            refuse_walked_cap(&stored.allowed_experiences);
+        }
     }
     // Allowed remove (1495-1504).
     if verdict.allowed_remove {
@@ -460,9 +471,13 @@ fn apply_experience_fanout(
     // `EstateSettings.AddBlockedExperience` does at 526-529), which is the
     // same number — one constant for all three lists, so `estate.max-experiences`
     // reads this arm too.
-    if verdict.blocked_add && stored.blocked_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
-        add_entry(&mut stored.blocked_experiences, facts.target);
-        touched = true;
+    if verdict.blocked_add {
+        if stored.blocked_experiences.len() < ESTATE_EXPERIENCE_LIMIT {
+            add_entry(&mut stored.blocked_experiences, facts.target);
+            touched = true;
+        } else {
+            refuse_walked_cap(&stored.blocked_experiences);
+        }
     }
     // Blocked remove (1551-1560).
     if verdict.blocked_remove {
@@ -489,6 +504,32 @@ fn remove_entry(list: &mut Vec<Uuid>, target: Uuid) {
     if let Some(at) = list.iter().position(|entry| *entry == target) {
         list.remove(at);
     }
+}
+
+/// The walked estate's cap refusal (1425-1426, 1478-1479 and 1534-1535), under
+/// the same id the frame's own three add branches report under
+/// ([`crate`]'s `scene_estate_experiences.rs`), so an operator inspecting
+/// `estate.max-experiences` sees the refused additions of an all-estates edit
+/// and not only the requesting estate's.
+///
+/// The pin has no readout here — its `continue` sends nothing per walked estate,
+/// and the one alert the three add branches raise is against the *requesting*
+/// estate's list under `sentAllowedFull` (1411, 1464, 1520) — so this is a
+/// Ferroan addition and not a ported one: the skip stays silent to the viewer
+/// exactly as 1425-1426 leaves it, and only the counter and the warning line are
+/// new. The configured value is the one cap all three lists share and the
+/// observed value the count the list would have reached, the two the frame's
+/// own call gives for the same bound.
+fn refuse_walked_cap(list: &[Uuid]) {
+    refuse(
+        ESTATE_MAX_EXPERIENCES,
+        Kind::Hard,
+        ESTATE_EXPERIENCE_LIMIT as u64,
+        // INFALLIBLE: the cap bound is 8 and the list cannot hold more, so the
+        // count the add would have reached cannot overflow.
+        (list.len() + 1) as u64,
+        "estate fan-out",
+    );
 }
 
 // The expectations below are the pin's, read off EstateManagementModule.cs
@@ -1195,6 +1236,10 @@ mod tests {
         );
         verdict.estate_id = own;
         verdict.owner = owner;
+        // The walk's one cap refusal, counted before it runs: the full estate at
+        // `made[2]` is the only one of the four the cap can reach, so the delta
+        // below is this test's and not another's.
+        let refusals_before = limit_hits(ESTATE_MAX_EXPERIENCES);
         fan_out_experiences(&verdict, &pool).await;
 
         // 1391-1392 and 1388: neither the frame's own estate nor a stranger's
@@ -1223,6 +1268,15 @@ mod tests {
             !stored.key_experiences.contains(&target),
             "the cap skips silently and the add does not ride past it"
         );
+        // The skip is silent to the viewer and not to the operator: the refused
+        // addition of an all-estates edit counts under the same id the
+        // requesting estate's own cap reports under, so `estate.max-experiences`
+        // does not miss it (docs/LIMITS.md). One refusal, the one full estate.
+        assert_eq!(
+            limit_hits(ESTATE_MAX_EXPERIENCES) - refusals_before,
+            1,
+            "the walked estate's cap refusal reports under estate.max-experiences"
+        );
         // The touched estate takes the add, as the arm's loop does (1419-1430).
         let stored = load_estate_by_id(&pool, touched)
             .await
@@ -1240,8 +1294,9 @@ mod tests {
     /// How many times a limit id has refused in this process, read from
     /// `ferroan_diag::metrics()` — the same helper the region's other bound
     /// tests take (`crates/ferroan-region/src/groups.rs`), and process-global
-    /// for the same reason: only this test fires `estate.fanout-jobs`, so the
-    /// count below is this test's.
+    /// for the same reason: within this crate only the queue bound's own test
+    /// fires `estate.fanout-jobs` and only the experience walk's fires
+    /// `estate.max-experiences`, so each count below is that test's.
     fn limit_hits(id: &str) -> u64 {
         ferroan_diag::metrics()
             .lines()
