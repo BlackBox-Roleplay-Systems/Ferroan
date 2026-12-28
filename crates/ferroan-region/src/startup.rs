@@ -3958,6 +3958,90 @@ mod tests {
         );
     }
 
+    /// Q854's independent review, the finding that an ordinary shutdown omits the
+    /// inventory worker's handle: `stage_workers` spawns the worker and returns
+    /// the handle, `serve` carries it to `stage_shutdown`, and the stage cancels
+    /// and joins it as it does the account worker's. The mutations this reddens
+    /// are the stage's own — a shutdown that leaves the task running — and the
+    /// driver's, a `serve` that hands the stage another handle instead of this
+    /// one (the shape D240 records for the instant-message route).
+    ///
+    /// What a leaked task holds is not one allocation. This task owns the frame
+    /// while it waits for the next job and the frame owns the sender the queue
+    /// comes from, and `main.rs` shares one runtime across the starts
+    /// `region_restart::run_starts` loops over, so each restart retained the
+    /// generation before it. It also holds the inbox receiver, so the start after
+    /// a leak finds `inventory_op_inbox` taken and every move logs the closed
+    /// queue instead of running.
+    #[test]
+    fn stage_shutdown_cancels_and_joins_the_inventory_worker() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage spawns the worker and hands its handle back in the tuple. The
+        // needle is the tuple's own neighbourhood and not the bare field name, so
+        // a comment naming the worker cannot satisfy it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        assert!(
+            stage
+                .contains("inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn("),
+            "the stage does not spawn the inventory operations worker, so no move \
+             ever runs"
+        );
+        assert!(
+            squash(stage).contains("response_drive,inventory_ops_drive,notecard_drive,"),
+            "the stage does not hand the worker's handle back, so the driver \
+             holds `None` for the whole run and the shutdown stage has nothing to \
+             cancel"
+        );
+
+        // The driver: the handle it received is the one the shutdown stage is
+        // given, and not another `None`.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let call = driver
+            .find("stage_shutdown(")
+            .expect("the driver calls the shutdown stage");
+        let after = &driver[call..];
+        let end = after
+            .find(".await")
+            .expect("the driver's call has no await");
+        assert!(
+            squash(&after[..end]).contains("&mutinventory_ops_drive,"),
+            "the driver does not carry the worker's handle to the shutdown stage, \
+             so the task outlives the region and every restart on the shared \
+             runtime retains the generation before it"
+        );
+
+        // And the stage cancels and joins it. The registration failure aborts the
+        // same handle further up the file; this is the ordinary shutdown's own
+        // text, from the stage's signature to its close, so the two cannot stand
+        // in for each other.
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3]).contains(
+                "ifletSome(task)=inventory_ops_drive.as_mut(){task.abort();let_=task.await;}"
+            ),
+            "the shutdown stage does not cancel and join the inventory worker, so \
+             a restart retains the task, the frame it owns and the inbox receiver \
+             it holds for the life of the runtime"
+        );
+    }
+
     /// Answers the one host these cases configure, so the gate's DNS half needs no
     /// resolver on the host — the shape `config.rs`'s own fixture uses.
     struct LoopbackDns;
