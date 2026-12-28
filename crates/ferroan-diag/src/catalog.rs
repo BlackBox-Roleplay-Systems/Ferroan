@@ -2111,8 +2111,10 @@ pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 /// the lockout it arms as the configured value and the milliseconds of it
 /// still running when the call was refused as the observed one.
 pub const SCRIPT_TELEPORT_THROTTLE_LOCKOUT: &str = "script.teleport-throttle-lockout";
-/// Writes the two local-teleport doors may make of a clamped velocity holding a
-/// non-finite component (Q511c). The bound is **zero** and the id is not a
+/// Refused clamped velocities per minute the two local-teleport doors may drop a
+/// clamped velocity for holding a non-finite component, counted once per call
+/// and not once per component, since the guard tests the three components and
+/// refuses the vector once (Q511c). The bound is **zero** and the id is not a
 /// capacity, in the family of [`SCRIPT_TARGETS_NONFINITE_POST`]:
 /// `ScenePresence.LocalTeleport` clamps the caller's velocity at the region edge
 /// (`ScenePresence.cs` 1914-1938 at Pin10 `7dbaf74dd6`) and that clamp does not
@@ -2130,7 +2132,7 @@ pub const SCRIPT_TELEPORT_THROTTLE_LOCKOUT: &str = "script.teleport-throttle-loc
 /// route the call names: `os-local-teleport-agent`, which a script can reach
 /// through the call's own velocity vector, and `teleport-local`, the viewer's
 /// door whose one production caller still hardcodes `[0.0; 3]`
-/// (`crates/ferroan-region/src/scene_call.rs` 134) and so cannot reach it today.
+/// (`crates/ferroan-region/src/scene_call.rs` 172) and so cannot reach it today.
 pub const SCRIPT_TELEPORT_NONFINITE_VELOCITY: &str = "script.teleport-nonfinite-velocity";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
