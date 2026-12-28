@@ -1,4 +1,47 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (osLocalTeleportAgent 13122-13130, its four guards 13125-13128 and the
+//       call 13129; OsslAgentTeleportAllowed 4500-4503 over OsslLandOwnerAllows
+//       12606-12617)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (LocalTeleport 1909-2000 — the narrowing 1914-1938, the land rule
+//       1940-1941, the Z raise 1949-1953, the send gate 1955, the flying legs
+//       1957-1960, tpflags 1962-1964, the look legs 1966-1985, the absolute
+//       position and the packet 1987-1991, the momentum 1993-1997 and the
+//       terse update 1999 — with Flying 328-336, its getter at 330 and its
+//       actor-gated setter at 331-335, as the flight state the packet reads)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (RequestLocalTeleport 5365-5369, and TestLandRestrictions 4593-4647,
+//       which this file reaches through Scene::test_land_restrictions in
+//       scene_ban_enforcement.rs rather than carrying)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
 // `osLocalTeleportAgent` (Q511c, P4.G14.1c): the seventh name of the
@@ -436,6 +479,10 @@ impl Scene {
             .get(&agent)
             .filter(|seat| seat.placed())
             .map(|seat| seat.handle);
+        // 1957-1960 read `Flying` through its getter and write it through its
+        //    setter, both inside the 1955 gate; the local is read here and the
+        //    legs below set it under that same gate, as they did before this
+        //    correction moved the write.
         let mut flying = self
             .presences
             .get(&agent)
@@ -445,17 +492,45 @@ impl Scene {
         let mut sent = None;
         if request.flags & LOCAL_TP_SEND_GATE != 0 {
             // 1957-1960: `Flying`, set or cleared and left alone otherwise.
+            //    The legs write through [`Body::set_flying`], which is the
+            //    pin's property and not the local, so that 1963 below reads
+            //    back a state the body holds. The write at the pose stays where
+            //    it was and, for a gate that opened, writes the same value a
+            //    second time; for a gate that stayed shut nothing here moves and
+            //    the pose's write is the whole of it, as it was.
             if request.flags & LOCAL_TP_FLYING_ON != 0 {
                 flying = true;
             } else if request.flags & LOCAL_TP_FLYING_OFF != 0 {
                 flying = false;
             }
+            if let Some(avatar) = self.presences.get_mut(&agent) {
+                avatar.body.set_flying(flying);
+            }
             // 1962-1964: `tpflags`, `ViaLocation` plus `IsFlying` when the
-            //    avatar flies after the two legs above. No `Godlike` fold, which
-            //    the viewer's door gets from `EntityTransferModule.Teleport`
-            //    (628-633) and this one never reaches.
+            //    avatar flies. No `Godlike` fold, which the viewer's door gets
+            //    from `EntityTransferModule.Teleport` (628-633) and this one
+            //    never reaches.
+            //
+            //    1963 reads `Flying` — the **getter** at 330,
+            //    `PhysicsActor != null && PhysicsActor.Flying` — and not the
+            //    bit the call asked for, because the setter at 331-335 is
+            //    `if (PhysicsActor != null) PhysicsActor.Flying = value` and
+            //    writes nothing at all when there is no actor. So the two are
+            //    different words and the packet carries the second: a force-fly
+            //    on a presence with no physics actor asks for flight, gets
+            //    nothing written, and sends `ViaLocation` alone. [`Body::flying`]
+            //    is that getter (motion.rs 991-993, whose own comment says
+            //    "true only with a physics actor that flies"), so the flag is
+            //    read back off the body after the legs wrote it and not taken
+            //    from the request. The review measured the difference: 8208
+            //    here against 16 on Pin10 for the same admitted force-fly with
+            //    the actor removed.
+            let effective = self
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.flying());
             let mut tp_flags = TELEPORT_VIA_LOCATION;
-            if flying {
+            if effective {
                 tp_flags |= TELEPORT_IS_FLYING;
             }
             // 1966-1985: the look. 1966's `Lookat` is the presence's own camera
@@ -513,11 +588,36 @@ impl Scene {
             //    the stand-in take the survivor, for the reason
             //    [`finite_teleport_velocity`] gives.
             avatar.pose.velocity = velocity;
-            // `halt_command` zeroes both of the body's velocity fields, so the
-            //    momentum is written after it and not before.
-            avatar.body.halt_command();
+            // The step velocity, `JoltCharacter._velocity` (392), and the carry
+            //    the backend takes at 397-398 below.
             avatar.body.set_step_velocity(velocity);
             avatar.body.clear_contact();
+            //    **And what 1993-1997 does not do is clear the movement
+            //    request.** `SetMomentum` (378) reaches `CarryOn` (390-400),
+            //    which writes `_velocity`, hands the momentum to the backend as
+            //    a carry, and then calls `PushMovement()` (399) — and
+            //    `PushMovement` (239-248) sends `ToS(DesiredVelocity())` (245),
+            //    `DesiredVelocity` (254-265) scaling the **still-held**
+            //    `_targetVelocity`. An avatar holding forward keeps holding
+            //    forward across a momentum write; the pin's own comment at
+            //    393-396 says why the carry gives way to the controls rather
+            //    than the other way round.
+            //
+            //    Ferroan's `_targetVelocity` is `motion.target_velocity`, the
+            //    field [`Body::request_velocity`] reads and Q153c's character
+            //    owner feeds to `SetCharacterMovement` (motion.rs 1380-1388).
+            //    The call this leg used to make, [`Body::halt_command`], is the
+            //    port of the **viewer's** door — `sp.Velocity = Vector3.Zero`
+            //    at `EntityTransferModule.cs` 764 with a new actor at rest —
+            //    and it zeroes that field (motion.rs 953-956). Calling it here
+            //    turned a held forward request of (2.4576, 0, 0) into
+            //    (0, 0, 0), the measurement the review took, and left the
+            //    stand-in stepping from nothing while the pin re-sent the
+            //    request. It is dropped. The two fields it zeroed are answered
+            //    elsewhere: `physics_velocity` by `set_step_velocity` above,
+            //    and `target_velocity` by nothing at all, which is the pin's
+            //    own answer. The viewer's door keeps its own `halt_command`,
+            //    where 764 really does write zero.
             if let (Some(physics), Some(handle)) = (physics, carry) {
                 let _ = physics.set_scene_character_carry(handle, raw_velocity);
             }
