@@ -8395,6 +8395,96 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
     }
 }
 
+/// The real serving loop over `io`, stopped once a datagram carrying `want` has
+/// left it, and answering with every datagram it sent.
+///
+/// `serve_socket_reporting` returns on any error `maintain` answers
+/// (`circuit.rs:8934`), so this is how a batch of avatar packets is watched
+/// through the loop a region actually runs: a refusal that escapes the batch
+/// ends the loop here, and the packets queued behind it never reach the socket.
+/// Waiting for a datagram of the wanted message and never for a second
+/// `maintain` call is the point — production does not make that call, and a test
+/// that does proves nothing about the loop.
+///
+/// The wait is bounded and the loop is stopped with `CircuitStop::Shutdown`, so
+/// the test ends whether the message arrives or not: a loop that ended early
+/// fails on the bound naming what it was waiting for, rather than hanging.
+async fn serve_until_datagram(
+    io: Arc<FakeIo>,
+    expect: CircuitExpect,
+    arrival: ArrivalConfig,
+    want: ferroan_protocol::MsgId,
+    name: &str,
+) -> Vec<Vec<u8>> {
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let serving_io = Arc::clone(&io);
+    let serving = tokio::spawn(async move {
+        serve_socket_reporting(
+            serving_io.as_ref(),
+            expect,
+            captured_config(),
+            arrival,
+            CircuitTiming::default(),
+            None,
+            SceneThrottle::stock(),
+            ServeExtra {
+                root_arrival: None,
+                connected: None,
+                pending: None,
+                stop: Some(stop_rx),
+                chat: None,
+                login_scene: None,
+                names: None,
+                world_map: None,
+                groups_module: false,
+                caps: None,
+                teleport_hub: None,
+                home: None,
+                name: None,
+                landmark: None,
+                throttles: None,
+                peers: None,
+                seated: None,
+            },
+        )
+        .await
+    });
+    // The feed only runs once a peer is mapped, and mapping one takes the
+    // viewer's `UseCircuitCode`, so the serve starts with that already in the
+    // inbox and the packets under test behind it.
+    io.incoming
+        .lock()
+        .unwrap()
+        .push_back(Ok(use_circuit(expect)));
+    let started = std::time::Instant::now();
+    loop {
+        let seen = io
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == want));
+        if seen {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the serving loop ended before the {name} reached the peer"
+        );
+        tokio::task::yield_now().await;
+    }
+    stop_tx.send(CircuitStop::Shutdown).unwrap();
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(5), serving)
+        .await
+        .expect("the stop did not end the serving loop");
+    let result = finished.expect("the serving loop panicked");
+    assert!(
+        matches!(result, Ok(()) | Err(CircuitError::Closed)),
+        "the serving loop ended on {result:?}"
+    );
+    io.sent.lock().unwrap().clone()
+}
+
 /// A variable list past the one-byte count on a message the pin does not split,
 /// driven through the circuit's own send path. `SimStats` (Low 140) keeps the
 /// default splitter — its `PidStat` Single follows the first `Variable`, the
@@ -8407,11 +8497,15 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
 /// `split_refusal`, which reports `udp.count-byte` with the list's own length
 /// against `split::COUNT_MAX` before the circuit drops the message.
 ///
-/// What the refusal costs is the message and not the circuit: `State.peer`
-/// survives it, the limit is counted once, nothing of the refused message
-/// reaches the socket, and the next `maintain` still carries the feed — the
-/// 255-stat list leaving whole behind it.
-#[tokio::test(start_paused = true)]
+/// What the refusal costs is the message and not the circuit, and the batch it
+/// came in is the witness. The 256-stat list and the 255-stat list are one
+/// waiting batch, the loop takes both in a single pass, and the second still
+/// reaches the same peer: the limit is counted once, nothing of the refused
+/// message reaches the socket, and the serving loop does not end on the
+/// refusal. A refusal that escaped the batch would return from
+/// `serve_socket_reporting` at the first message and the 255-stat list behind it
+/// would never leave.
+#[tokio::test]
 async fn a_list_past_the_count_byte_reports_the_count_byte_and_keeps_the_circuit() {
     use ferroan_protocol::msgs::{SimStats, sim_stats};
 
@@ -8447,13 +8541,15 @@ async fn a_list_past_the_count_byte_reports_the_count_byte_and_keeps_the_circuit
         "the default splitter refuses the list instead of writing the wrapped count"
     );
 
+    // One waiting batch, in the order the feed holds them: the list the count
+    // byte cannot carry, then the one it can.
     let source = Arc::new(BlockFeed::default());
-    source
-        .packets
-        .lock()
-        .unwrap()
-        .push(crate::AvatarPacket::SimStats(Box::new(fed(256))));
-    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::SimStats(Box::new(fed(256))));
+        packets.push(crate::AvatarPacket::SimStats(Box::new(fed(255))));
+    }
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source;
     let arrival = ArrivalConfig {
         updates: Some(crate::EntityFeed {
             updates: shared,
@@ -8461,57 +8557,26 @@ async fn a_list_past_the_count_byte_reports_the_count_byte_and_keeps_the_circuit
         }),
         ..ArrivalConfig::default()
     };
-    let mut state = State::new(captured_config(), arrival);
-    state.peer = Some(peer());
-    let blob = ferroan_bot::throttle::initial_throttle_bytes();
-    state.throttle.set_throttles(&blob, 1.0);
-    let io = FakeIo::default();
+    let expect = identity(Uuid::from_u128(1));
+    let io = Arc::new(FakeIo::default());
 
     let before = limit_hits(UDP_COUNT_BYTE, "refuse");
-    let error = state
-        .maintain(&io)
-        .await
-        .expect_err("the refusal reaches the caller");
-    assert!(
-        matches!(
-            error,
-            CircuitError::Split(split::SplitError::ListTooLong { count: 256, .. })
-        ),
-        "the circuit carries the splitter's own refusal: {error:?}"
-    );
+    let sent = serve_until_datagram(io, expect, arrival, SimStats::ID, "255-stat list").await;
     assert_eq!(
         limit_hits(UDP_COUNT_BYTE, "refuse"),
         before + 1,
         "the refusal reported udp.count-byte once"
     );
-    let refused: Vec<Vec<u8>> = io
-        .sent
-        .lock()
-        .unwrap()
+    let left: Vec<Vec<u8>> = sent
         .iter()
         .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == SimStats::ID))
         .cloned()
         .collect();
-    assert!(refused.is_empty(), "the refused message left no datagram");
-    assert!(state.peer.is_some(), "the circuit is still seated");
-
-    // The circuit keeps serving: the list the count byte carries leaves whole.
-    source
-        .packets
-        .lock()
-        .unwrap()
-        .push(crate::AvatarPacket::SimStats(Box::new(fed(255))));
-    state.maintain(&io).await.unwrap();
-    release_throttled(&mut state, &io).await;
-    let left: Vec<Vec<u8>> = io
-        .sent
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == SimStats::ID))
-        .cloned()
-        .collect();
-    assert_eq!(left.len(), 1, "the 255-stat list left as one datagram");
+    assert_eq!(
+        left.len(),
+        1,
+        "the refused list left no datagram and the whole list left as one"
+    );
     assert_eq!(
         parse_packet(&left[0])
             .unwrap()
@@ -8542,7 +8607,12 @@ async fn a_list_past_the_count_byte_reports_the_count_byte_and_keeps_the_circuit
 /// and one count byte per `Variable` section. The dialog one message shorter
 /// stays under `SendPacket`'s trigger and leaves as the one datagram, so the
 /// refusal is the fixed part and not the message being large.
-#[tokio::test(start_paused = true)]
+///
+/// As with the count byte, the witness is the batch: the refused dialog and the
+/// control are one waiting batch, and the control still reaches the same peer
+/// through the serving loop, the limit counted once and nothing of the refused
+/// dialog on the wire.
+#[tokio::test]
 async fn a_fixed_part_at_the_split_size_reports_the_split_prefix_and_keeps_the_circuit() {
     use ferroan_protocol::msgs::{ScriptDialog, script_dialog};
 
@@ -8577,13 +8647,17 @@ async fn a_fixed_part_at_the_split_size_reports_the_split_prefix_and_keeps_the_c
         "6-byte header + 4-byte number + the 1466-byte Data Single + 2 count bytes"
     );
 
+    // One waiting batch: the dialog whose fixed part reaches the split size,
+    // then the control one message shorter.
     let source = Arc::new(BlockFeed::default());
-    source
-        .packets
-        .lock()
-        .unwrap()
-        .push(crate::AvatarPacket::ScriptDialog(Box::new(refused)));
-    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ScriptDialog(Box::new(refused)));
+        packets.push(crate::AvatarPacket::ScriptDialog(Box::new(dialog(
+            ferroan_protocol::str_field("Press a button"),
+        ))));
+    }
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source;
     let arrival = ArrivalConfig {
         updates: Some(crate::EntityFeed {
             updates: shared,
@@ -8591,62 +8665,26 @@ async fn a_fixed_part_at_the_split_size_reports_the_split_prefix_and_keeps_the_c
         }),
         ..ArrivalConfig::default()
     };
-    let mut state = State::new(captured_config(), arrival);
-    state.peer = Some(peer());
-    let blob = ferroan_bot::throttle::initial_throttle_bytes();
-    state.throttle.set_throttles(&blob, 1.0);
-    let io = FakeIo::default();
+    let expect = identity(Uuid::from_u128(1));
+    let io = Arc::new(FakeIo::default());
 
     let before = limit_hits(UDP_SPLIT_PREFIX, "refuse");
-    let error = state
-        .maintain(&io)
-        .await
-        .expect_err("the refusal reaches the caller");
-    assert!(
-        matches!(
-            error,
-            CircuitError::Split(split::SplitError::PrefixTooLarge { fixed: 1478 })
-        ),
-        "the circuit carries the splitter's own refusal: {error:?}"
-    );
+    let sent = serve_until_datagram(io, expect, arrival, ScriptDialog::ID, "control dialog").await;
     assert_eq!(
         limit_hits(UDP_SPLIT_PREFIX, "refuse"),
         before + 1,
         "the refusal reported udp.split-prefix once"
     );
-    let refused_datagrams: Vec<Vec<u8>> = io
-        .sent
-        .lock()
-        .unwrap()
+    let dialogs: Vec<Vec<u8>> = sent
         .iter()
         .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == ScriptDialog::ID))
         .cloned()
         .collect();
-    assert!(
-        refused_datagrams.is_empty(),
-        "the refused dialog left no datagram"
+    assert_eq!(
+        dialogs.len(),
+        1,
+        "the refused dialog left no datagram and the control left as one"
     );
-    assert!(state.peer.is_some(), "the circuit is still seated");
-
-    // The circuit keeps serving: the control dialog leaves as one 190.
-    source
-        .packets
-        .lock()
-        .unwrap()
-        .push(crate::AvatarPacket::ScriptDialog(Box::new(dialog(
-            ferroan_protocol::str_field("Press a button"),
-        ))));
-    state.maintain(&io).await.unwrap();
-    release_throttled(&mut state, &io).await;
-    let dialogs: Vec<Vec<u8>> = io
-        .sent
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == ScriptDialog::ID))
-        .cloned()
-        .collect();
-    assert_eq!(dialogs.len(), 1, "the control dialog left as one datagram");
     assert_eq!(
         parse_packet(&dialogs[0])
             .unwrap()
