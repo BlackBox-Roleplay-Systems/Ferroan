@@ -1598,27 +1598,72 @@ carried, in hex, unnormalised\n\
 
     /// The bound on the bytes one recording holds, reported through
     /// `ferroan_diag` under its own id before the read refuses. The reader stops
-    /// at the bound plus one byte, so this is the smallest file it refuses.
+    /// at the bound plus one byte and refuses past it, so the two files below are
+    /// the whole of the boundary and not one side of it: one at the bound is read
+    /// and judged, and one byte over it — the smallest file the reader refuses —
+    /// names the id and leaves one readout behind. Both are the honest recording
+    /// plus blank lines, which the reader skips, so the only thing that differs
+    /// between them is one byte of length and neither is a shape the course run
+    /// could not have written.
     #[test]
     fn an_oversized_recording_is_refused_under_its_limit() {
-        let dir = ferroan_testkit::TempDir::new("ferroan-q834-bound");
-        let mut text = recording("csharp", CSHARP_ROWS);
-        while (text.len() as u64) <= SAMPLES_LIMIT {
-            text.push('\n');
+        /// One refusal under this id, read back as a delta and not an absolute:
+        /// the counter is process-global and libtest runs a crate's tests on
+        /// several threads, so a test here may share the process with one there.
+        fn refusals() -> u64 {
+            let row = concat!(
+                "ferroan_limit_hits_total{limit=\"live.course-samples-bytes\",",
+                "action=\"refuse\"} ",
+            );
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| line.strip_prefix(row))
+                .and_then(|count| count.trim().parse().ok())
+                .unwrap_or(0)
         }
-        text.push('x');
-        assert!(
-            text.len() as u64 > SAMPLES_LIMIT,
-            "the fixture is inside the bound"
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-bound");
+        let honest = recording("csharp", CSHARP_ROWS);
+        let mut at_bound = honest.clone();
+        while (at_bound.len() as u64) + 1 < SAMPLES_LIMIT {
+            at_bound.push('\n');
+        }
+        at_bound.push('\n');
+        assert_eq!(
+            at_bound.len() as u64,
+            SAMPLES_LIMIT,
+            "the inside fixture is not at the bound"
         );
-        let first = write(dir.path(), "a.txt", &text);
-        let second = write(dir.path(), "b.txt", &recording("csharp", CSHARP_ROWS));
-        let error = compare(&first, &second)
+        let second = write(dir.path(), "b.txt", &honest);
+        let inside = write(dir.path(), "a.txt", &at_bound);
+        let report = compare(&inside, &second).unwrap_or_else(|error| {
+            panic!("a recording at the bound was refused for its length: {error}")
+        });
+        assert_eq!(
+            report.failures,
+            0,
+            "a recording at the bound went red:\n{}",
+            transcript(&report)
+        );
+
+        let over = format!("{at_bound}\n");
+        assert_eq!(
+            over.len() as u64,
+            SAMPLES_LIMIT + 1,
+            "the outside fixture is not one byte over the bound"
+        );
+        let outside = write(dir.path(), "c.txt", &over);
+        let before = refusals();
+        let error = compare(&outside, &second)
             .err()
             .unwrap_or_else(|| panic!("an oversized recording was accepted"));
         assert!(
             error.contains(ferroan_diag::LIVE_COURSE_SAMPLES_BYTES),
             "the refusal does not name its limit id: {error}"
+        );
+        assert!(
+            refusals() > before,
+            "the refusal left no readout under its id: {error}"
         );
         dir.assert_removed();
     }
