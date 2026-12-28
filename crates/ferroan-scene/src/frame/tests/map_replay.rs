@@ -487,9 +487,10 @@ impl DialogDoor for SpyDoor {
     fn send_dialog(&self, _request: &crate::dialog::DialogRequest) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
-    fn send_text_box_to_user(
+    fn send_text_box_request(
         &self,
         _request: &crate::dialog::TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
     ) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
@@ -520,9 +521,10 @@ impl DialogDoor for BoundDoor {
     fn send_dialog(&self, _request: &crate::dialog::DialogRequest) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
-    fn send_text_box_to_user(
+    fn send_text_box_request(
         &self,
         _request: &crate::dialog::TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
     ) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
@@ -542,7 +544,8 @@ impl DialogDoor for BoundDoor {
 
 /// A frame holding the section's prim on the shipped layout, with the scene
 /// the section's own `scene` line records installed and the door the section
-/// ran behind.
+/// ran behind — `None` for the moduleless sections, which Q368's production
+/// door would otherwise answer for.
 fn map_frame(section: &MapSection, door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
     let mut part = crate::xml::blank_part();
     part.uuid = section.prim;
@@ -573,13 +576,14 @@ fn map_frame(section: &MapSection, door: Option<Arc<dyn DialogDoor>>) -> Terrain
     )
     .unwrap();
 
-    if let Some(door) = door {
-        frame
-            .set_dialog_door(Some(door))
-            .unwrap()
-            .blocking_wait()
-            .unwrap();
-    }
+    // Q368 installs the production door at scene open, so `None` here is the
+    // test asking for the pin's moduleless stance and has to say so: the setter
+    // runs unconditionally, on every section.
+    frame
+        .set_dialog_door(door)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
     frame
 }
 
