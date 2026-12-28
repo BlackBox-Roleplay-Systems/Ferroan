@@ -122,10 +122,14 @@ pub fn within_10_metres_squared(recipient_camera: [f32; 3], sender_position: [f3
 ///
 /// The pin takes the packet from `PacketPool.Instance.GetPacket` and leaves the
 /// two `AgentData` assignments commented out (3371-3372), so nothing of the
-/// sender's identity goes out and the circuit stamps no session either. A
-/// recycled pool packet can hold a previous sender's ids there; Ferroan builds
-/// a fresh one and always sends zeros, which is what the pin means and the one
-/// field a viewer does not read.
+/// sender's identity goes out and the circuit stamps no session either. The pool
+/// cannot hand back a stale one for this type: `ReturnPacket` (195-229) names
+/// four types and returns immediately for every other, `ViewerEffect` among
+/// them, so nothing of this type ever enters the pool and `GetPacket` (112-142)
+/// always takes its `!pool.ContainsKey(type)` branch and builds fresh (123,
+/// 128). Ferroan builds a fresh packet too, so the zeros both sides send are the
+/// pin's own answer and not a divergence — and they are the one field no viewer
+/// reads.
 pub fn reply(effects: &[Block]) -> ferroan_protocol::msgs::ViewerEffect {
     ferroan_protocol::msgs::ViewerEffect {
         effect: effects.to_vec(),
