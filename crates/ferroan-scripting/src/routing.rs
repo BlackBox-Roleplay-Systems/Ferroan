@@ -33,10 +33,11 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//   (ResolveScriptEngine, lines 108-202)
+//   (ResolveScriptEngine, lines 108-202; ScriptEngineCodeFor 294-308,
+//    SaveTargetHere 314-315 and StoreScriptCompileTarget 721-731)
 //   and
 //   Source/OpenSim.Framework/ScriptCompileTarget.cs
-//   (ScriptEngineChoices, lines 187-262)
+//   (ScriptEngineChoices, lines 187-262, and ScriptCompileTargets 39-166)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // The routing decision remains available under BSD-3-Clause. The engine-choice
 // flag decode remains available under MPL-2.0. Both form part of Ferroan's
@@ -72,6 +73,14 @@
 //! object on a C# region until it is ported. Any other compile failure is an
 //! ordinary error and this leaves it alone.
 //!
+//! The write side of the same two flag fields is [`apply_save_target`],
+//! `ScriptCompileTargets.ApplySaveTarget` (`ScriptCompileTarget.cs` 99-120) as
+//! the region reaches it through `Scene.StoreScriptCompileTarget`
+//! (`Scene.Inventory.cs` 721-731): the flags a successful script save leaves an
+//! agent's item with, from the compile target the viewer's editor named. A save
+//! is where an item's subtype and engine bits change, so the rule that writes
+//! them sits beside the rule that reads them.
+//!
 //! The route is not a catalog id: [`ferroan_diag::refuse`] and
 //! [`ferroan_diag::drop_bound`] take counts, and a catalog id needs a
 //! [LIMITS.md](../../../docs/LIMITS.md) entry. The report goes through
@@ -99,6 +108,31 @@ const CHOICE_PHLOX: u32 = 2;
 /// (`PhloxEngineHeader.PhloxAlias`). YEngine implements no alias: it does not
 /// implement `IScriptEngineSelection`.
 const PHLOX_HEADER_ALIAS: &str = "Phlox";
+/// The bits of an item's flags that hold its subtype
+/// (`ScriptCompileTargets.SubtypeMask`). "Lua" is kept in the low byte, where
+/// Second Life keeps a script item's subtype (`llinventorydefines.h`
+/// `II_FLAGS_SUBTYPE_MASK`, `llinventorytype.h` `SST_LUA`).
+const SUBTYPE_MASK: u32 = 0xff;
+/// `ScriptCompileTarget.Luau`, the subtype value the low byte takes for a Lua
+/// script.
+const SUBTYPE_LUAU: u32 = 1;
+/// The bit that marks a script as "LSL on Lua"
+/// (`ScriptCompileTargets.LslOnLuauFlag`). It is not a subtype Second Life's
+/// viewer defines, so the subtype byte stays that of an LSL script, and the
+/// region never tells a viewer the bit is set (`ForViewer`, 58).
+const LSL_ON_LUAU: u32 = 0x0100_0000;
+/// `ScriptEngineChoices.None`: the engine number an item carries when none is
+/// saved, and the number `CodeFor` answers for a name the table does not know.
+const CHOICE_NONE: u32 = 0;
+/// The start of a save target that names an engine
+/// (`ScriptEngineChoices.TargetPrefix`).
+const ENGINE_TARGET_PREFIX: &str = "engine:";
+/// `ScriptEngineChoices.s_table` (208-212): the engine number, its
+/// `ScriptEngineName`, and the further names a save may use for it.
+const ENGINE_TABLE: &[(u32, Engine, &[&str])] = &[
+    (CHOICE_YENGINE, Engine::YEngine, &[]),
+    (CHOICE_PHLOX, Engine::Phlox, &[PHLOX_HEADER_ALIAS]),
+];
 
 /// A script engine `ResolveScriptEngine` chooses between at the pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +163,127 @@ pub fn choice_from_flags(flags: u32) -> Option<Engine> {
         CHOICE_YENGINE => Some(Engine::YEngine),
         CHOICE_PHLOX => Some(Engine::Phlox),
         _ => None,
+    }
+}
+
+/// The compile target a viewer's save named for a script
+/// (`ScriptCompileTarget`). The editor's compiler list is LSL Legacy ("lsl2"),
+/// LSL on Mono ("mono"), LSL on Lua ("lsl-luau") and Lua ("luau"), and the
+/// first two are the same choice for this purpose — the script's own first line
+/// and the region's settings decide — so only the Luau pair is kept (14-16).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveTarget {
+    /// "mono", "lsl2", an empty target, a missing value, or a value not
+    /// understood.
+    Unspecified,
+    /// "luau": a script written in Lua, kept as the Lua subtype in the low byte
+    /// of the item's flags.
+    Luau,
+    /// "lsl-luau": a script written in LSL that runs on the Luau virtual
+    /// machine. Its flag value is the "LSL on Lua" bit, not the number 2, and
+    /// its subtype byte stays that of an LSL script.
+    LslOnLuau,
+}
+
+/// The target a viewer named in the "target" field of a script upload
+/// (`ScriptCompileTargets.Parse`, 123-133): the value trimmed and compared
+/// without regard to case, and anything but "luau" and "lsl-luau"
+/// [`SaveTarget::Unspecified`].
+pub fn parse_save_target(value: &str) -> SaveTarget {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("luau") {
+        SaveTarget::Luau
+    } else if value.eq_ignore_ascii_case("lsl-luau") {
+        SaveTarget::LslOnLuau
+    } else {
+        SaveTarget::Unspecified
+    }
+}
+
+/// The flags with the target replaced (`ScriptCompileTargets.WithTarget`,
+/// 156-165): the subtype byte and the "LSL on Lua" bit are set for it alone,
+/// and every other bit — a saved engine among them — is kept.
+pub fn with_save_target(flags: u32, target: SaveTarget) -> u32 {
+    let kept = flags & !(SUBTYPE_MASK | LSL_ON_LUAU);
+    match target {
+        SaveTarget::Luau => kept | SUBTYPE_LUAU,
+        SaveTarget::LslOnLuau => kept | LSL_ON_LUAU,
+        SaveTarget::Unspecified => kept,
+    }
+}
+
+/// The flags of a script item after a save that named `target` as its compile
+/// target: `ScriptCompileTargets.ApplySaveTarget` (99-120) with the region's
+/// `engineCode` and none of its state.
+///
+/// The pin's scene supplies that function as `ScriptEngineCodeFor`
+/// (`Scene.Inventory.cs` 294-308), which first asks whether the region keeps
+/// engine choices at all — `[Startup] ScriptEngineChoice`, `true` in the code
+/// (`Scene.cs` 433) and `true` in the shipped ini (`RegionServerDefaults.ini`
+/// 336) — and answers no engine at all without the table when it does not
+/// (`SaveTargetHere` 314-315 turns an "engine:" target into no target on that
+/// same region). Ferroan reads the key (`config.rs`'s `script_engine_choice`)
+/// and hands this rule [`save_target_here`]'s answer, so an "engine:" target on
+/// a region that keeps no choices is suppressed before the rule sees it, which
+/// is the door the pin's own scene closes; the table then answers as it always
+/// has for every other target.
+///
+/// The rule keeps a viewer that cannot name engines from wiping an engine
+/// choice:
+///
+/// * `None`, the save named no "target" field at all: nothing changes.
+/// * `"luau"` or `"lsl-luau"`: that Lua target is kept and a saved engine is
+///   cleared.
+/// * `"engine:<Name>"`: that engine is kept and a Lua target is cleared;
+///   `"engine:"` with no name clears both. A name the table does not know
+///   changes nothing.
+/// * anything else, "lsl2" and "mono" among them: a Lua target is cleared, as
+///   before, and a saved engine is kept. "lsl2" and "mono" are all a viewer
+///   that cannot name engines can send.
+///
+/// Every other bit of the flags is kept.
+///
+/// `target` is the "target" field as text, which is all the pin reads: it takes
+/// the value with `OSD.AsString()` (`UpdateItemAsset.cs` 68-69), and that is
+/// total — a string is itself, an integer its digits, a real its general
+/// format, a boolean `1` or `0`, and an array, an object or a null the empty
+/// string. So a numeric, boolean or structured field arrives here as some text
+/// that [`parse_save_target`] reads as [`SaveTarget::Unspecified`], which is
+/// what the pin's own parse gives it, and `None` is the one case `AsString()`
+/// cannot produce: a field the map does not carry.
+pub fn apply_save_target(flags: u32, target: Option<&str>) -> u32 {
+    let Some(target) = target else {
+        // 101-102: the save named no target.
+        return flags;
+    };
+    // 104-113: a target that names an engine. `IsEngineTarget` (256-257) is the
+    // prefix check and `EngineNameOf` (260-261) the trimmed name past it, the
+    // two fused here because the null `EngineNameOf` answers for anything else
+    // is the branch this one has already ruled out.
+    if let Some(name) = engine_name_of(target) {
+        if name.is_empty() {
+            // 107-108: a bare "engine:" clears the Lua target and the choice.
+            return with_choice(
+                with_save_target(flags, SaveTarget::Unspecified),
+                CHOICE_NONE,
+            );
+        }
+        let code = engine_code(name);
+        if engine_name(code).is_none() {
+            // 110-111: a name the table does not know changes nothing.
+            return flags;
+        }
+        // 112: that engine, and the Lua target cleared.
+        return with_choice(with_save_target(flags, SaveTarget::Unspecified), code);
+    }
+    // 115-119: a Lua target is kept and the choice cleared; anything else is
+    // Unspecified, which clears the Lua target and keeps the choice.
+    let target = parse_save_target(target);
+    let with_target = with_save_target(flags, target);
+    if target == SaveTarget::Unspecified {
+        with_target
+    } else {
+        with_choice(with_target, CHOICE_NONE)
     }
 }
 
@@ -491,6 +646,101 @@ fn engine_for_header(named: &str, layout: &EngineLayout) -> Option<Engine> {
         return Some(Engine::Phlox);
     }
     None
+}
+
+/// Whether a save target names an engine
+/// (`ScriptEngineChoices.IsEngineTarget`, 256-257): the value trimmed and its
+/// [`ENGINE_TARGET_PREFIX`] compared without regard to case.
+fn is_engine_target(value: &str) -> bool {
+    let value = value.trim();
+    // `get` rather than a slice: the prefix is seven ASCII bytes, so a value
+    // that starts with it lands on a character boundary at seven, and one that
+    // does not is simply not an engine target.
+    value
+        .get(..ENGINE_TARGET_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(ENGINE_TARGET_PREFIX))
+}
+
+/// A save's target as this region applies it (`Scene.SaveTargetHere`,
+/// `Scene.Inventory.cs` 314-315): on a region that keeps no engine choices —
+/// `[Startup] ScriptEngineChoice`, whose code default is true (`Scene.cs` 433)
+/// — an "engine:" target, named or bare, is no target at all, so the save
+/// changes no choice and [`apply_save_target`] is handed `None`, which leaves
+/// the item's flags alone. Every other target reaches the rule as it is, and a
+/// region that keeps choices is handed every target as it is.
+///
+/// The pin reaches the same answer a second way on this path: its
+/// `ScriptEngineCodeFor` (294-297) also answers `ScriptEngineChoices.None`
+/// without the table when the region keeps no choices, so an engine target that
+/// got past this door would still save nothing. Ferroan's private `engine_code`
+/// has no door of its own, because the one caller that could reach it with an
+/// engine target hands it this function's answer first; a second caller — the
+/// `SetScriptEngine` cap, the row's second part — would need the pin's own
+/// guard carried with it.
+pub fn save_target_here(target: &str, engine_choice: bool) -> Option<&str> {
+    if !engine_choice && is_engine_target(target) {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+/// The engine name in an "engine:<Name>" target, trimmed and empty for a bare
+/// "engine:" (`ScriptEngineChoices.EngineNameOf`, 260-261), or `None` for any
+/// other target.
+fn engine_name_of(value: &str) -> Option<&str> {
+    if !is_engine_target(value) {
+        return None;
+    }
+    let trimmed = value.trim();
+    // The prefix is ASCII, so `is_engine_target` above has already put index
+    // seven on a character boundary.
+    Some(trimmed.get(ENGINE_TARGET_PREFIX.len()..)?.trim())
+}
+
+/// The engine number a name in an "engine:<Name>" target saves
+/// (`ScriptEngineChoices.CodeFor`, 226-242): the name trimmed and compared
+/// without regard to case against the table's names and aliases, and
+/// [`CHOICE_NONE`] when the table has no such engine.
+///
+/// The pin's scene hands this in as its own `engineCode`
+/// (`Scene.Inventory.cs` 294-308), which after the table also asks each loaded
+/// script module for its `HeaderAliases` and answers the module's own number
+/// for a match. Ferroan answers from the table alone: the one alias a loaded
+/// engine here has — [`PHLOX_HEADER_ALIAS`] — is already a table alias (211),
+/// so the table answers first and the loop cannot change an answer. A third
+/// engine whose alias the table does not carry would need that loop ported with
+/// it.
+fn engine_code(name: &str) -> u32 {
+    let name = name.trim();
+    if name.is_empty() {
+        return CHOICE_NONE;
+    }
+    for (code, engine, aliases) in ENGINE_TABLE {
+        if engine.name().eq_ignore_ascii_case(name) {
+            return *code;
+        }
+        if aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name)) {
+            return *code;
+        }
+    }
+    CHOICE_NONE
+}
+
+/// The `ScriptEngineName` of the engine with this number, or `None` for
+/// [`CHOICE_NONE`] and numbers the table does not know
+/// (`ScriptEngineChoices.NameFor`, 215-223).
+fn engine_name(code: u32) -> Option<&'static str> {
+    ENGINE_TABLE
+        .iter()
+        .find(|(number, _, _)| *number == code)
+        .map(|(_, engine, _)| engine.name())
+}
+
+/// The flags with the engine number replaced
+/// (`ScriptEngineChoices.WithChoice`, 252-253); every other bit is kept.
+fn with_choice(flags: u32, code: u32) -> u32 {
+    (flags & !CHOICE_MASK) | ((code << CHOICE_SHIFT) & CHOICE_MASK)
 }
 
 #[cfg(test)]
@@ -992,5 +1242,205 @@ mod tests {
         assert!(refusal.message.contains("object=7"));
         assert!(refusal.message.contains("item=42"));
         assert!(refusal.message.contains("reason="));
+    }
+
+    // ---- the write side: `ScriptCompileTargets.ApplySaveTarget` ----
+
+    /// The Lua subtype in the low byte (`ScriptCompileTarget.Luau`).
+    const LUAU: u32 = 1;
+    /// The "LSL on Lua" bit (`ScriptCompileTargets.LslOnLuauFlag`).
+    const ON_LUAU: u32 = 0x0100_0000;
+    /// `ScriptEngineChoices.YEngine` in the choice bits.
+    const YENGINE: u32 = 1 << 25;
+    /// `ScriptEngineChoices.Phlox` in the choice bits.
+    const PHLOX: u32 = 2 << 25;
+    /// Bits no rule touches, set clear of the subtype byte, the "LSL on Lua" bit
+    /// and the choice: the permission bits an item carries.
+    const OTHER: u32 = 0x000f_ff00;
+    /// Every bit of the low byte, the subtype and whatever else a caller put
+    /// there.
+    const LOW_BYTE: u32 = 0xff;
+
+    /// A save that named no target changes nothing at all (101-102), whatever
+    /// the item already carries.
+    #[test]
+    fn a_save_that_named_no_target_changes_nothing() {
+        for flags in [
+            0,
+            LUAU,
+            ON_LUAU,
+            YENGINE,
+            OTHER,
+            LUAU | ON_LUAU | YENGINE | OTHER,
+        ] {
+            assert_eq!(apply_save_target(flags, None), flags);
+        }
+    }
+
+    /// "luau" and "lsl-luau" keep their target and clear a saved engine
+    /// (115-119), and the editor's list is compared trimmed and without regard
+    /// to case (127-131).
+    #[test]
+    fn a_lua_target_is_kept_and_a_saved_engine_is_cleared() {
+        for (target, wanted) in [
+            ("luau", LUAU),
+            ("lsl-luau", ON_LUAU),
+            ("LUAU", LUAU),
+            ("  lsl-Luau  ", ON_LUAU),
+        ] {
+            assert_eq!(
+                apply_save_target(YENGINE | OTHER, Some(target)),
+                wanted | OTHER,
+                "{target:?}"
+            );
+        }
+    }
+
+    /// "engine:<Name>" keeps that engine and clears a Lua target (104-113): the
+    /// prefix is compared without regard to case (256-257), the name against the
+    /// table's names and aliases likewise (226-242), so Phlox answers to its
+    /// alias as well as to its `ScriptEngineName`.
+    #[test]
+    fn an_engine_target_is_kept_and_a_lua_target_is_cleared() {
+        for (target, code) in [
+            ("engine:YEngine", YENGINE),
+            ("engine:InWorldz.Phlox", PHLOX),
+            ("engine:phlox", PHLOX),
+            ("ENGINE: YEngine ", YENGINE),
+        ] {
+            assert_eq!(
+                apply_save_target(LUAU | OTHER, Some(target)),
+                code | OTHER,
+                "{target}"
+            );
+        }
+    }
+
+    /// A bare "engine:" clears a Lua target and a saved engine together
+    /// (107-108), while a name the table does not know changes nothing
+    /// (110-111).
+    #[test]
+    fn a_bare_engine_target_clears_both_and_an_unknown_name_changes_nothing() {
+        let carrying = LUAU | ON_LUAU | YENGINE | OTHER;
+        assert_eq!(apply_save_target(carrying, Some("engine:")), OTHER);
+        assert_eq!(apply_save_target(carrying, Some("  ENGINE:  ")), OTHER);
+        for target in [
+            "engine:Nonsense",
+            "engine:InWorldz",
+            "engine:YEngine2",
+            "engine:Mono",
+        ] {
+            assert_eq!(
+                apply_save_target(carrying, Some(target)),
+                carrying,
+                "{target}"
+            );
+        }
+    }
+
+    /// A region that keeps no engine choices hands an "engine:" target — named or
+    /// bare, padded and in any case, because `IsEngineTarget` (256-257) trims and
+    /// compares without regard to case — to no rule at all (314-315), and hands
+    /// every other target through unchanged. A region that keeps choices, which
+    /// is the shipped ini's `true` (`RegionServerDefaults.ini` 336) and the code
+    /// default (`Scene.cs` 433), hands every target through.
+    #[test]
+    fn a_region_that_keeps_no_choices_hands_an_engine_target_to_no_rule() {
+        for target in [
+            "engine:YEngine",
+            "engine:",
+            "  ENGINE: Phlox  ",
+            "engine:Nonsense",
+            "ENGINE:",
+        ] {
+            assert_eq!(save_target_here(target, false), None, "{target:?}");
+            assert_eq!(save_target_here(target, true), Some(target), "{target:?}");
+        }
+        // The prefix is seven bytes, so a shorter word that looks like it is not
+        // an engine target and reaches the rule on either region.
+        for target in [
+            "luau",
+            "lsl-luau",
+            "mono",
+            "lsl2",
+            "",
+            "   ",
+            "engine",
+            "ENGINE",
+            "engines:YEngine",
+        ] {
+            assert_eq!(save_target_here(target, false), Some(target), "{target:?}");
+        }
+    }
+
+    /// Anything else — "mono" and "lsl2" among them, which is all a viewer that
+    /// cannot name engines can send (92-93) — clears a Lua target and keeps a
+    /// saved engine. An empty target is the same case, and so is a field that
+    /// carried a number, a boolean or a map: `AsString` gives text no rule reads
+    /// as a target.
+    #[test]
+    fn anything_else_clears_the_lua_target_and_keeps_the_choice() {
+        for target in [
+            "mono",
+            "lsl2",
+            "MONO",
+            " mono ",
+            "",
+            "   ",
+            "lua",
+            "luau-ish",
+            "0",
+            "1",
+            "true",
+            "00000000-0000-0000-0000-000000000001",
+        ] {
+            assert_eq!(
+                apply_save_target(LUAU | ON_LUAU | YENGINE | OTHER, Some(target)),
+                YENGINE | OTHER,
+                "{target:?}"
+            );
+        }
+    }
+
+    /// The subtype is the whole low byte: `WithTarget` (156-165) keeps every bit
+    /// outside the subtype byte and the "LSL on Lua" bit and sets the byte for
+    /// the target alone, so a low byte carrying something else loses it. A saved
+    /// engine is outside both and survives.
+    #[test]
+    fn the_subtype_is_the_whole_low_byte() {
+        assert_eq!(
+            with_save_target(LOW_BYTE | OTHER, SaveTarget::Luau),
+            LUAU | OTHER
+        );
+        assert_eq!(
+            with_save_target(LUAU | OTHER, SaveTarget::Unspecified),
+            OTHER
+        );
+        assert_eq!(
+            with_save_target(YENGINE | LUAU, SaveTarget::LslOnLuau),
+            ON_LUAU | YENGINE
+        );
+    }
+
+    /// `Parse` on its own (123-133).
+    #[test]
+    fn the_target_a_viewer_named_is_parsed_and_nothing_else_is() {
+        assert_eq!(parse_save_target("luau"), SaveTarget::Luau);
+        assert_eq!(parse_save_target(" lsl-luau "), SaveTarget::LslOnLuau);
+        for other in [
+            "mono",
+            "lsl2",
+            "Lua",
+            "luaau",
+            "luau2",
+            "",
+            "engine:YEngine",
+        ] {
+            assert_eq!(
+                parse_save_target(other),
+                SaveTarget::Unspecified,
+                "{other:?}"
+            );
+        }
     }
 }
