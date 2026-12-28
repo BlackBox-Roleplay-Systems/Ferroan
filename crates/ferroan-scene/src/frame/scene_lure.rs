@@ -55,12 +55,22 @@
 //! `RequestTeleport` otherwise (180) — and the first is already pinned, by
 //! `fixtures/instant-message/digest.json`'s `"dialogs": "0,19,25"`.
 //! `RequestLure` 26 is not one `StartLure` sends at all: it is the dialog
-//! `OnInstantMessage` (135-143) forwards inbound. Only `RequestTeleport`'s byte
-//! is unwitnessed, and `tools/instant-message-oracle` cannot record it here
-//! because `Program.cs` 17-21 refuses any runtime whose description lacks
-//! 10.0.14 and this host is 10.0.15 — not because it wants a `libopenmetaverse`
-//! checkout, the enum resolving through the `UtopiaSkye.OpenMetaverse` 1.2.9
-//! `PackageReference` its project file carries. What the god-like branch waits
+//! `OnInstantMessage` (135-143) forwards inbound. Both of those bytes are
+//! measured and not guessed, 22 and 26, from the `UtopiaSkye.OpenMetaverse`
+//! 1.2.9 assembly `docs/REFERENCES.md` 14 names at .NET 10.0.14 — the runtime
+//! `fixtures/instant-message/digest.json` records — and that probe answers the
+//! fixture's own three dialogs as well, so the hand that gave 0, 19 and 25 gave
+//! 22. What is missing is a committed line for it: `tools/instant-message-oracle`'s
+//! dialog list (`Program.cs` 28-33) names three and not `RequestTeleport`, and a
+//! fourth moves `digest.json`'s `dialogs` field and the digest over the
+//! canonical lines, which the region's instant-message fixture test asserts —
+//! Q847's fixture to extend and not this row's. That oracle does run here: its
+//! gate at `Program.cs` 18-23 refuses any runtime whose description lacks
+//! 10.0.14, the host's default roll-forward picks 10.0.15 and it exits 1, and
+//! pinning the built `runtimeconfig.json` to 10.0.14 with `rollForward: disable`
+//! gets past it and reproduces the committed `digest.json` byte for byte. It
+//! reads no `libopenmetaverse` checkout either way, the enum resolving through
+//! the `PackageReference` its project file carries. What the god-like branch waits
 //! on is its own two flags at 168, `Scene.Permissions.IsAdministrator` and
 //! `ScenePresence.IsViewerUIGod`, neither of which the frame holds: the staff
 //! fold is region-side and Q852's gap 3 names the GodController row that would
