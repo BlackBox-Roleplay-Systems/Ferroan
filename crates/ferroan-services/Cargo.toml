@@ -62,7 +62,12 @@ xml = "1.4.0"
 
 [dev-dependencies]
 ferroan-testkit = { path = "../ferroan-testkit" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+# `test-util`, so a test can drive a deadline of the runtime's own without
+# spending it: `SystemDns::lookup` bounds a lookup at `DNS_TIMEOUT` and reports
+# the expiry under `hypergrid.dns-seconds`, and the one test that witnesses that
+# readout runs under paused time. `ferroan-region` carries the same feature for
+# its own deadline tests.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # `storelog`'s tests read the line it writes, as `ferroan-region` and
 # `ferroan-scene` read theirs. Already in the tree through those two.
