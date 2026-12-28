@@ -82,7 +82,8 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
     SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
@@ -1599,11 +1600,20 @@ pub const MAX_TERRAIN_FRAMES: u64 = 1_000_000;
 /// `[Startup] UpdateTempCleaningEveryNSeconds` replaces it (`Scene.cs` 1159) — a
 /// key whose name says seconds and whose value counts frames, the misnomer
 /// [docs/found/Q849.md](../../../docs/found/Q849.md) records with the period's
-/// real figure. Ferroan does not read the key yet, so the period stays the pin's
-/// default and a count of *this* heartbeat's frames: 180 of them, not 180 of the
-/// pin's `FrameTime = 0.0908f` (`Scene.cs` 864), which is what makes the pin's
-/// minute actually run 60 to 76 s.
+/// real figure. Ferroan reads the key through [`temp_cleaning_interval`] and the
+/// period is a count of *this* heartbeat's frames: 180 of them, not 180 of the
+/// pin's `FrameTime = 0.0909` (`RegionServerDefaults.ini` 204, read at
+/// `Scene.cs` 1146), which is what makes the pin's minute actually run 60 to
+/// 76.4 s.
 pub const DEFAULT_UPDATE_TEMP_CLEANING_FRAMES: u64 = 180;
+/// Largest accepted `UpdateTempCleaningEveryNSeconds`, the bound
+/// [`MAX_TERRAIN_FRAMES`] and `persist.rs`'s `MAX_BACKUP_FRAMES` carry: a
+/// configured 0 would make the frame test take the modulus of nothing. C#'s
+/// `Frame % 0` throws `DivideByZeroException` (`Scene.cs` 1857) while Rust's
+/// `u64::is_multiple_of(0)` answers false for a positive frame and true for
+/// frame 0, so Ferroan refuses the value at open rather than sweep on one frame
+/// or on every one and report nothing (`region.temp-cleaning-frames`).
+pub const MAX_UPDATE_TEMP_CLEANING_FRAMES: u64 = 1_000_000;
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken (`region.terrain-saves`). One job is one heightmap
 /// bound for one of the region store's two terrain rows. The pin stores
@@ -1699,6 +1709,44 @@ pub(crate) fn terrain_frame_interval(configured: i64) -> Result<u64, TerrainErro
         );
         return Err(TerrainError::TerrainConfig(format!(
             "UpdateTerrainEveryNFrames {configured} is outside 1..={MAX_TERRAIN_FRAMES}"
+        )));
+    }
+    Ok(observed)
+}
+
+/// `[Startup] UpdateTempCleaningEveryNSeconds` (`Scene.cs` 1159 at Pin10): the
+/// temporary-object sweep's period, default 180 (`Scene.cs` 391), counted in
+/// frames although its name says seconds. The pin's `GetInt` answers the default
+/// for a key it cannot parse and takes the modulus of zero for a configured 0,
+/// which throws; Ferroan refuses both at open, as [`terrain_interval`] and
+/// `persist.rs`'s `backup_interval` refuse theirs, and reports the configured
+/// value under `region.temp-cleaning-frames`.
+pub(crate) fn temp_cleaning_interval(config: &Config) -> Result<u64, TerrainError> {
+    let Some(text) = config.get("Startup", "UpdateTempCleaningEveryNSeconds") else {
+        return Ok(DEFAULT_UPDATE_TEMP_CLEANING_FRAMES);
+    };
+    let configured = text.trim().parse::<i64>().map_err(|_| {
+        TerrainError::TerrainConfig(format!(
+            "UpdateTempCleaningEveryNSeconds '{text}' is not a signed integer"
+        ))
+    })?;
+    temp_cleaning_frame_interval(configured)
+}
+
+/// The validated interval: 1..=`MAX_UPDATE_TEMP_CLEANING_FRAMES`, refused and
+/// reported outside it.
+pub(crate) fn temp_cleaning_frame_interval(configured: i64) -> Result<u64, TerrainError> {
+    let observed = u64::try_from(configured).unwrap_or(0);
+    if configured < 1 || observed > MAX_UPDATE_TEMP_CLEANING_FRAMES {
+        refuse(
+            REGION_TEMP_CLEANING_FRAMES,
+            Kind::Hard,
+            MAX_UPDATE_TEMP_CLEANING_FRAMES,
+            observed,
+            "temporary-object sweep",
+        );
+        return Err(TerrainError::TerrainConfig(format!(
+            "UpdateTempCleaningEveryNSeconds {configured} is outside 1..={MAX_UPDATE_TEMP_CLEANING_FRAMES}"
         )));
     }
     Ok(observed)
@@ -5638,6 +5686,16 @@ pub struct TerrainFrame {
     /// [`Self::wall_override`] is.
     #[cfg(test)]
     pose_owner: character::PoseOwner,
+    /// [`Scene::update_temp_cleaning_every_n_frames`]: the temporary-object
+    /// sweep's period Q849 reads from `[Startup]
+    /// UpdateTempCleaningEveryNSeconds` at open and installs on the scene once.
+    /// The copy is [`Self::pose_owner`]'s for the same reason — the scene moves to
+    /// the frame thread and D39 keeps it there, so a test that opens a frame
+    /// through [`Self::with_region_ini`] on a configured ini reads the period the
+    /// door installed and not a second opinion about it. The frame never writes it
+    /// and production never reads it from this side.
+    #[cfg(test)]
+    update_temp_cleaning_every_n_frames: u64,
 }
 
 impl TerrainFrame {
@@ -34978,6 +35036,15 @@ impl Scene {
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
         self.commit_new_group(&plan.parts, &plan.schedules, meta);
+        // Q849: the copy carries its source's deadline. `SceneObjectPart.Copy`
+        // is a `MemberwiseClone` (`SceneObjectPart.cs` 2384) and so takes
+        // `m_expires` (562) with the part, and neither `SceneObjectGroup.Copy`
+        // (3398-3450) nor `SceneGraph.DuplicateObject` (2188-2203) writes one:
+        // the fields the duplicate resets are the root's `Rezzed` (2202) and
+        // `RezzerID` (2203). The commit above stamps a fresh minute for every
+        // part that arrived with the bit on, which is right for a crossing and
+        // wrong for a clone, so the source's own entry replaces it here.
+        self.objects.carry_temp_expiry(&plan.parts, &plan.sources);
         // `SceneGraph.DuplicateObject` 2202: the copy's root carries
         // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
         // creation and not from the region's start (Q707). The commit
@@ -74963,6 +75030,124 @@ mod tests {
         );
     }
 
+    /// `[Startup] UpdateTempCleaningEveryNSeconds` (`Scene.cs` 1159 at Pin10): the
+    /// temporary-object sweep's period. The pin's field starts at 180 (`Scene.cs`
+    /// 391) and its shipped ini carries the same figure (`RegionServerDefaults.ini`
+    /// 258 at the pin; Ferroan's `fixtures/config/region-shipped/resolved.txt`
+    /// resolves 180 too). The key counts frames although its name says seconds,
+    /// which is the misnomer [docs/found/Q849.md](../../../docs/found/Q849.md)
+    /// records with the period's real figure.
+    ///
+    /// Ferroan refuses what its frame test cannot divide by and reports it under
+    /// `region.temp-cleaning-frames` for the range cases, as the terrain key above
+    /// is refused there and `UpdateStorageEveryNFrames` is (`region.backup-frames`).
+    /// The two differ in one respect worth naming: C#'s `Frame % 0` throws
+    /// `DivideByZeroException` (`Scene.cs` 1857) while Rust's `u64::is_multiple_of(0)`
+    /// answers false for a positive frame and true for frame 0, so an unchecked 0
+    /// here would sweep on one frame of the region's life and report nothing.
+    /// A value that is not a signed integer stops the open without the limit, as
+    /// both of those do.
+    #[test]
+    fn the_temp_cleaning_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
+        let _limits = crate::parcels::limits_lock();
+        let empty = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        // The literal, not the constant: expecting
+        // `DEFAULT_UPDATE_TEMP_CLEANING_FRAMES` here would still pass when the
+        // constant drifts from the pin's 180 (`Scene.cs` 391), and pinning the pin
+        // is what this assertion is for.
+        assert_eq!(
+            temp_cleaning_interval(&empty).unwrap(),
+            180,
+            "the pin's default (`Scene.cs` 391)"
+        );
+        let set = Config::parse("[Startup]\nUpdateTempCleaningEveryNSeconds = 20\n").unwrap();
+        assert_eq!(
+            temp_cleaning_interval(&set).unwrap(),
+            20,
+            "an operator's period is the region's own"
+        );
+        for bad in ["abc", ""] {
+            let before = crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse");
+            let config = Config::parse(&format!(
+                "[Startup]\nUpdateTempCleaningEveryNSeconds = {bad}\n"
+            ))
+            .unwrap();
+            assert!(
+                temp_cleaning_interval(&config).is_err(),
+                "'{bad}' is refused at open"
+            );
+            assert_eq!(
+                crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse"),
+                before,
+                "a parse failure is not a bound hit, as the terrain key's is not"
+            );
+        }
+        for bad in [0_i64, -1, 1_000_001] {
+            let before = crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse");
+            assert!(
+                temp_cleaning_frame_interval(bad).is_err(),
+                "{bad} is refused at open"
+            );
+            assert!(
+                crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse") > before,
+                "{bad} is reported under the documented limit"
+            );
+        }
+        let readout = ferroan_diag::render();
+        // The literal again: the readout must carry the bound
+        // `docs/limits/region.temp-cleaning-frames.md` documents, not whatever the
+        // constant has drifted to.
+        assert!(
+            readout.contains("limit region.temp-cleaning-frames hard refuse configured=1000000"),
+            "the readout carries the documented limit\n{readout}"
+        );
+    }
+
+    /// The same key through the region's own door. Q849's FIX asked for a
+    /// nondefault value checked through region startup, because the line it
+    /// reddens is `scene_open.rs`'s install and not the read: a door that dropped
+    /// the value and kept the constant would leave the test above green while a
+    /// region configured for 20 frames still waited for a multiple of 180.
+    /// `crates/ferroan-region/src/main.rs` 916 is the production caller of
+    /// [`TerrainFrame::with_region_ini`], and the handle's `#[cfg(test)]` copy is
+    /// [`TerrainFrame::pose_owner`]'s for the reason its doc gives — the scene
+    /// moves to the frame thread and D39 keeps it there.
+    ///
+    /// The gate side is `frame::tests::temp_objects`, whose cases set the field by
+    /// hand and tick: with the period at 3 the sweep runs inside six frames, so a
+    /// gate that read the constant instead of the field would never fire and every
+    /// `assert_deleted` there would redden.
+    #[tokio::test]
+    async fn a_configured_sweep_period_reaches_the_scene_through_region_startup() {
+        use std::sync::Arc;
+
+        use crate::{PhysicsScaleLimits, TerrainFrame};
+
+        let open = |ini: &str| {
+            TerrainFrame::with_region_ini(
+                None,
+                None,
+                Arc::default(),
+                None,
+                PhysicsScaleLimits::default(),
+                true,
+                true,
+                String::new(),
+                Config::parse(ini).expect("the region ini parses"),
+            )
+        };
+        let configured = open("[Startup]\nphysics = Jolt\nUpdateTempCleaningEveryNSeconds = 20\n")
+            .expect("a configured period opens the region");
+        assert_eq!(
+            configured.update_temp_cleaning_every_n_frames, 20,
+            "the operator's 20, and not the pin's 180 default"
+        );
+        assert!(
+            open("[Startup]\nphysics = Jolt\nUpdateTempCleaningEveryNSeconds = 0\n").is_err(),
+            "a configured 0 stops the open, where C#'s `Frame % 0` would throw"
+        );
+    }
+
     /// A running region writes its terrain row after a change, as Pin8 does:
     /// the frame's own loop runs the check and the tick, the tick hands the
     /// tainted map to the region's store worker, and the real
@@ -88895,6 +89080,235 @@ mod tests {
         let (_, kills) = wire_fulls_and_kills(&owner_feed);
         assert!(kills.is_empty());
         assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A duplicate carries the source's deadline and not a fresh minute of its
+    /// own (Q849). The pin's copy is a `MemberwiseClone`
+    /// (`SceneObjectPart.cs` 2384) and `SceneGraph.DuplicateObject` resets the
+    /// copy's `Rezzed` (2202) and `RezzerID` (2203) and nothing else of the kind,
+    /// so `m_expires` comes across with the part; Ferroan's new-group commit
+    /// stamps every new id a minute (`insert_runtime`) and `commit_duplicate`
+    /// corrects the stamp afterwards from the source
+    /// (`StoredScene::carry_temp_expiry`, over `link::plan_duplicate`'s `sources`).
+    /// The review's figure: a source with 15 seconds left produced a copy with 60.
+    #[test]
+    fn a_duplicate_carries_the_source_deadline_rather_than_a_fresh_minute() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let mut source = link_part(31, owner, [120.0, 128.0, 30.0]);
+        source.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        // Fifteen seconds, the review's figure, and a quarter of the minute the
+        // new-group commit would stamp: the two are 45 s apart, so a copy that
+        // took the fresh minute cannot pass for one that took the source's.
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(source_id, stale);
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 1, "the one copy is the new runtime part");
+        let copy = runtime[0];
+        assert_ne!(copy, source_id);
+        assert_eq!(
+            frame.objects.root_is_temporary(copy),
+            Some(true),
+            "the clone takes the source's bit with its MemberwiseClone, so the \
+             deadline it carries is one the sweep would read"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(copy),
+            Some(stale),
+            "the copy carries the source's 15 seconds"
+        );
+        // The source keeps its own: the carry reads the table and does not move it.
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(source_id),
+            Some(stale),
+            "the source's deadline is untouched"
+        );
+    }
+
+    /// A link under a temporary root stamps a fresh minute and not the leftover of
+    /// the period that ended (Q849). The review's scenario: the flag comes off,
+    /// which leaves the pin's `m_expires` standing (`RemFlag`,
+    /// `SceneObjectPart.cs` 3207-3210) and which Ferroan retires
+    /// (`note_temporary_expiry`); linking the prim under a temporary root sets its
+    /// bit (`link.rs` `align_absorbed_child` → `update_prim_flags`) and the new-group
+    /// commit's `entry().or_insert_with` then finds the table empty and stamps
+    /// `ResetExpire`'s minute. Before the retire the entry was still occupied and
+    /// the link kept the old expiry, so a viewer link followed by a delink
+    /// reproduced the early deadline.
+    ///
+    /// The delink at the end is `commit_solo`'s if-branch: a part that arrives as a
+    /// solo with the bit set keeps the deadline it carried, because
+    /// `DelinkFromGroup` reuses the part and copies `Rezzed` onto it and nothing
+    /// else of the kind (`SceneObjectGroup.cs` 4632).
+    #[test]
+    fn a_link_under_a_temporary_root_stamps_a_fresh_minute_and_not_the_leftover() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let mut root = link_part(41, owner, [120.0, 128.0, 30.0]);
+        root.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // The earlier period: the bit on and a deadline 15 s out.
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(child_id, stale);
+
+        // The flag comes off. The pin leaves the stamp; Ferroan retires it, so the
+        // table cannot hold a deadline the bit no longer earns.
+        frame.objects.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: child_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(false),
+            "the bit is off"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            None,
+            "and the period's deadline went with it"
+        );
+
+        // Link under the temporary root.
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(true),
+            "the link aligned the absorbed child's bit to the parent group's"
+        );
+        let linked = frame
+            .objects
+            .temp_expiry_ticks(child_id)
+            .expect("the link's 0→1 transition stamped a minute");
+        assert!(
+            linked > stale + crate::persist::TICKS_PER_MINUTE / 2,
+            "the stamp is a fresh minute and not the leftover of the period that \
+             ended: {linked} against {stale}"
+        );
+        let now = crate::viewer_cache::utc_ticks();
+        assert!(
+            (now + crate::persist::TICKS_PER_MINUTE - linked).abs()
+                <= 10 * crate::persist::TICKS_PER_SECOND,
+            "and it is `ResetExpire`'s minute from the link: {linked}"
+        );
+
+        // Delink: the solo keeps the deadline it carried.
+        frame.object_delink(owner, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![child_id])
+        });
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(linked),
+            "the delink hands the deadline on untouched"
+        );
+    }
+
+    /// The mirror of the case above: a link that takes the bit *off* retires the
+    /// deadline with it, so a temporary prim absorbed under a permanent root does
+    /// not carry a minute it no longer earns (`commit_link`'s else, Q849). The pin
+    /// reaches the same place through the flag gate — `Scene.cs` 6022 reads
+    /// `TemporaryOnRez` before `Expires`, so the stale `m_expires` `RemFlag` and
+    /// `UpdatePrimFlags` leave standing is never read.
+    #[test]
+    fn a_link_under_a_permanent_root_retires_the_deadline_it_takes_off() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(96);
+        let root = link_part(51, owner, [120.0, 128.0, 30.0]);
+        let mut child = link_part(52, owner, [130.0, 128.0, 30.0]);
+        child.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(child_id, stale);
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(stale),
+            "the prim is a candidate before the link"
+        );
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(false),
+            "the link aligned the absorbed child's bit to the permanent parent's"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            None,
+            "and the deadline went with the bit, as the pin's flag gate would \
+             have refused to read it"
+        );
     }
 
     /// The region bound counts the copy's whole prim list: a two-prim group

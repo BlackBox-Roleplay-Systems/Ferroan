@@ -67,11 +67,13 @@
 //! up and sends the immediate and the delayed kill to every open viewer.
 //!
 //! The deadline itself is not here: it lives in
-//! [`StoredScene::temp_expiry`], written by the four production paths that turn
-//! the bit on and read by nothing but this sweep. What this file adds is the
-//! frame's half — [`Scene::clean_temp_objects`], the candidate walk, the sitter
-//! figure and the gate [`Scene::update_temp_cleaning_every_n_frames`] in
-//! `frame/run.rs`'s tick.
+//! [`StoredScene::temp_expiry`], written by the five production paths that turn
+//! the bit on, retired by the seven that take it off, and read by nothing but this
+//! sweep. What this file adds is the frame's half —
+//! [`Scene::clean_temp_objects`], the candidate walk, the sitter figure and the
+//! gate [`Scene::update_temp_cleaning_every_n_frames`] in `frame/run.rs`'s tick,
+//! read at the open from `[Startup]
+//! UpdateTempCleaningEveryNSeconds` and bounded (`temp_cleaning_interval`).
 //!
 //! Four shapes differ from the pin, and [docs/found/Q849.md](../../../../docs/found/Q849.md)
 //! records each with its figure:
@@ -104,15 +106,27 @@
 //!   them as such (`viewer_cache::utc_ticks`). The pin's *period* is the other
 //!   figure: `[Startup] UpdateTempCleaningEveryNSeconds` counts frames although
 //!   its name says seconds (`Scene.cs` 1159 against 1857), so its default of 180
-//!   is about 16.3 s at the pin's `FrameTime = 0.0908f` (864) and a 60 s object
-//!   really dies between 60 and 76 s in. Ferroan's frame is its own heartbeat, so
-//!   the period stays a frame count and the key is not read yet.
+//!   is about 16.4 s at the shipped `FrameTime = 0.0909`
+//!   (`RegionServerDefaults.ini` 204, read at `Scene.cs` 1146 over the
+//!   constructor's `0.0908f` at 864) and a 60 s object really dies between 60 and
+//!   76.4 s in. Ferroan's frame is its own heartbeat, so the period stays a frame
+//!   count of *that* heartbeat; the key is read and bounded at open
+//!   (`temp_cleaning_interval`, `region.temp-cleaning-frames`), and the figure a
+//!   configured 180 means here is Ferroan's frame rate's and not the pin's.
 //!
-//! One guard here has no pin counterpart: a root `in_transit` keeps its deadline
-//! and waits for the next due frame, the way the parcel sweep holds a crossing
-//! box, because Ferroan's crossing removes the group from the runtime layer the
-//! candidate walk reads and a delete mid-crossing would kill an id no viewer
-//! holds.
+//! One race here has no guard, and the pin puts none on it either: a group whose
+//! deadline is due is deleted while its crossing is in flight. The pin's sweep
+//! runs on the work-manager pool beside `CrossAsyncCore` (1859-1861) and its four
+//! tests (6020-6025) name no transit, so an expired, unseated group that is in
+//! transit is removed and both kills go out. Ferroan matches that. The
+//! crossing's later reply finds the group already gone, and every step of it is a
+//! no-op or an answer the pin's own late reply gets: `end_crossing_left`'s
+//! `remove_group` answers false and queues no second row delete,
+//! `end_crossing_kept` clears the transit ids before its `hidden` test and
+//! returns nothing, and `finish_crossing` drops the queued updates and clears the
+//! mark either way (`frame.rs` `finish_crossing`). The neighbour region is still
+//! sent the `CreateObject` the crossing carried, which is the pin's outcome for
+//! the same race.
 
 use super::*;
 
@@ -122,15 +136,22 @@ impl Scene {
     ///
     /// The candidate list is the deadline table's roots and nothing else, so the
     /// pass is empty — one map read — in a region with no temporary object, which
-    /// is the ordinary case. Each candidate is tested as the pin tests it, with
-    /// two changes: not in transit where the pin reads `!IsDeleted` (6020), the
-    /// bit still on, then a deadline to compare and nobody sitting on it — the
-    /// last two in the opposite order from the pin's (6024), which no observation
-    /// can see, both being tests and neither having a side effect. A candidate
-    /// whose bit has come off loses its entry, because the pin's `RemFlag` leaves
-    /// the stale `m_expires` behind and only the flag gate makes that harmless;
-    /// one that fails the clock or a sitter keeps it and rides the next due frame,
-    /// as the pin's does.
+    /// is the ordinary case. Each candidate is tested as the pin tests it: the bit
+    /// still on, its second test (6022), its first — `!IsDeleted` (6020) — needing
+    /// no counterpart because a group that left holds no entry, `remove_group`
+    /// retiring them with their owners; then a deadline to compare and nobody
+    /// sitting on it, the last two in the opposite order from the pin's (6024),
+    /// which no observation can see, both being tests and neither having a side
+    /// effect. A candidate whose bit has come off loses its entry, because the
+    /// pin's `RemFlag` leaves the stale `m_expires` behind and only the flag gate
+    /// makes that harmless; one that fails the clock or a sitter keeps it and
+    /// rides the next due frame, as the pin's does.
+    ///
+    /// A candidate in transit is not held back. The pin names no transit among its
+    /// four tests (6020-6025) and fires the sweep on the work-manager pool beside
+    /// a crossing, so an expired, unseated group that is crossing is removed with
+    /// both kills; the module doc above records what the crossing's later reply
+    /// finds.
     ///
     /// The deletions run after the walk, so a group the walk refused cannot be
     /// followed by a delete of the same id inside one pass, and the pin's
@@ -145,9 +166,6 @@ impl Scene {
         let sitters = self.temp_sitter_roots();
         let mut due: Vec<u32> = Vec::new();
         for root in roots {
-            if self.objects.in_transit(root) {
-                continue;
-            }
             if self.objects.root_is_temporary(root) != Some(true) {
                 self.objects.retire_temp_expiry(root);
                 continue;

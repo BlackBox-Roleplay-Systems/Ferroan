@@ -884,6 +884,14 @@ pub const REGION_RESPONSE_WALK_FOLDERS: &str = "region.response-walk-folders";
 pub const REGION_RESPONSE_WALK_ITEMS: &str = "region.response-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
+/// The configured `[Startup] UpdateTempCleaningEveryNSeconds` the temporary-object
+/// sweep's frame test divides by (`region.temp-cleaning-frames`, Q849). The key's
+/// name says seconds and its value counts frames (`Scene.cs` 1159 against 1857).
+/// Zero would make the frame test divide by zero and a value past the bound would
+/// space the sweep past reason; Ferroan refuses both at open and reports this
+/// limit, as the terrain interval does (`region.terrain-frames`) and the backup
+/// interval does (`region.backup-frames`). The default is 180.
+pub const REGION_TEMP_CLEANING_FRAMES: &str = "region.temp-cleaning-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).

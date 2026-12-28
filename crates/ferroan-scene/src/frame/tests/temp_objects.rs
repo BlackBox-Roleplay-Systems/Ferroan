@@ -13,7 +13,7 @@
 //! and no runtime row, so a box built here carries no deadline of its own: each
 //! case stamps one with [`StoredScene::set_temp_expiry_for_test`], the way time
 //! running out would. The stamp itself — `ResetExpire`'s minute, written on the
-//! 0→1 transition of the bit and on nothing else — is
+//! bit's 0→1 transition and dropped on its 1→0 — is
 //! [`StoredScene::note_temporary_expiry`]'s, and `stored_scene.rs`'s own tests
 //! witness it; what these witness is the read side, the gate and the sitter.
 //!
@@ -37,11 +37,18 @@ use std::sync::Arc;
 
 /// The row's fixed ids, a block no other test on this row uses.
 const TO_ROOT: u128 = 0x849_0001;
+/// The two neighbours `a_batch_of_expirations_touches_the_group_it_deletes` seats
+/// beside the expired box, in the same block and not in the many-object one below.
+const TO_ROOT_NEIGHBOUR: u128 = 0x849_0002;
+const TO_ROOT_FURTHER: u128 = 0x849_0003;
 const TO_AGENT: u128 = 0x849_0101;
 const TO_NPC: u128 = 0x849_0102;
 /// The recording's second viewer, the one it seats as a user sitter.
 const TO_SITTER: u128 = 0x849_0103;
 const TO_OWNER: u128 = 0x849_0201;
+/// The many-object region's uuids, a block the row's small one above never
+/// reaches: a hundred thousand of them, handed out in admission order.
+const TO_FILLER: u128 = 0x0849_0000_0000_0000;
 
 /// Where the box sits and where its sitter stands: the middle of the region,
 /// well inside every border the tick's parcel legs read.
@@ -79,13 +86,30 @@ fn to_group(parts: Vec<ObjectPart>) -> crate::ObjectGroup {
 }
 
 /// A scene holding `groups`, with the sweep's period set to `period` frames.
-/// The field is the pin's `m_update_temp_cleaning` (`Scene.cs` 391), which the
-/// config key `UpdateTempCleaningEveryNSeconds` would write once it is read;
-/// until then the region's value is the constant and a test sets it by hand.
+/// The field is the pin's `m_update_temp_cleaning` (`Scene.cs` 391), which a
+/// region reads from `[Startup] UpdateTempCleaningEveryNSeconds` at open
+/// (`temp_cleaning_interval`, installed at `scene_open.rs` 526) and which
+/// `frame::the_temp_cleaning_interval_reads_the_key_and_refuses_what_it_cannot_divide_by`
+/// and `frame::a_configured_sweep_period_reaches_the_scene_through_region_startup`
+/// witness on the read and install sides. A hand-made scene does not pass through
+/// the open, so a case here sets the field by hand — and the period is what the
+/// gate reads, so a case whose sweep never fires under 3 would redden on a gate
+/// that went back to the constant.
 fn temp_scene(groups: Vec<crate::ObjectGroup>, period: u64) -> Scene {
     let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
     scene.update_temp_cleaning_every_n_frames = period;
     scene
+}
+
+/// One solo part on `root`, the bit on or off as `temporary` says: a group with
+/// a single admitted part, which is the shape the deadline table's roots are in
+/// most often and the one a span of one part covers.
+fn solo_group(root: Uuid, temporary: bool) -> crate::ObjectGroup {
+    let mut part = to_part(root, Uuid::from_u128(TO_OWNER));
+    if temporary {
+        part.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+    }
+    to_group(vec![part])
 }
 
 /// One box on the row's root uuid, the bit already on its part and the period
@@ -384,10 +408,16 @@ fn a_viewer_sitter_keeps_the_temporary_box() {
 /// The bit is the pin's second test (`Scene.cs` 6020-6022) and it is read on
 /// every pass, not only when the deadline is written: a box whose
 /// `TemporaryOnRez` came off stays, however long its `Expires` has been in the
-/// past. `RemFlag` (`SceneObjectPart.cs` 3207-3210) clears the mask and writes
-/// nothing else, so the stale deadline is still in the part when the sweep reads
-/// it — and the sweep is what drops it here, because Ferroan's candidate list is
-/// that deadline and a stale entry would be re-tested forever.
+/// past.
+///
+/// `RemFlag` (`SceneObjectPart.cs` 3207-3210) clears the mask and writes nothing
+/// else, so the pin still holds the stale deadline when the sweep reads it —
+/// harmless there only because the flag gate (6022) reads first. Ferroan does not
+/// carry the stale entry: the deadline table's invariant is that an entry exists
+/// only while the bit is on, and the edit that clears the bit drops it
+/// (`StoredScene::note_temporary_expiry`), so a candidate list built from the
+/// table cannot hold a box the pin would refuse. The sweep still retires an entry
+/// whose bit is off, for a door that changed the bit without telling the table.
 ///
 /// An edit is the door, not a field write: `prim_flags::update_prim_flags` is the
 /// only production writer of the bit, and `Scene::apply_flag_edit` is what a
@@ -413,31 +443,40 @@ fn the_flag_taken_off_keeps_the_box_and_retires_its_deadline() {
         Some(false),
         "the bit is off"
     );
+    assert_eq!(
+        scene.objects.temp_expiry_ticks(root),
+        None,
+        "the edit that took the bit off dropped the deadline, before any pass ran"
+    );
 
     for frames in 0..6 {
         let _ = tick(&mut scene, None, frames);
     }
 
     assert_stayed(&scene, &feed, root);
-    assert_eq!(
-        scene.objects.temp_expiry_ticks(root),
-        None,
-        "the stale deadline was retired by the pass that refused the box"
-    );
 }
 
-/// The one guard here with no pin counterpart, and the reason it is here:
-/// Ferroan's crossing removes the group from the runtime layer the candidate walk
-/// reads, and a delete mid-crossing would kill an id no viewer holds. The pin's
-/// `CleanTempObjects` has no such test — it snapshots `GetEntities()` and deletes
-/// whatever is due — so a crossing box in the pin is swept like any other.
+/// A due box is deleted while its crossing is in flight, and the crossing's later
+/// reply then does nothing. That is the pin's race and Ferroan matches it:
+/// `CleanTempObjects` names no transit among its four tests (`Scene.cs`
+/// 6020-6025) and fires the sweep on the work-manager pool beside
+/// `CrossAsyncCore` (1859-1861), so an expired, unseated group that is crossing is
+/// removed with both kills. Ferroan's `begin_crossing` is the `AbsolutePosition`
+/// setter's mark only (`Scene.cs` 943-945 through `StoredScene::begin_crossing`);
+/// nothing else reads it, so it is not a hold.
 ///
-/// `begin_crossing` is the `AbsolutePosition` setter's mark (`Scene.cs`
-/// 943-945 through `StoredScene::begin_crossing`) and `clear_transit` is the end
-/// of the crossing that keeps the group.
+/// Both replies are then the pin's own late ones. The one that keeps the group
+/// (`SceneObjectGroup.cs` 1840-1880) clears the transit ids before its hidden test
+/// and answers nothing, so the frame's `keep_after_crossing` offers no appearance.
+/// The one that deletes it (`EntityTransferModule.cs` 2988 at Pin9,
+/// `DeleteSceneObject(grp, silent: true)`) finds the group already gone: the pin's
+/// lookup by uuid fails and its `RemoveObject` never runs, and Ferroan's
+/// `end_crossing_left` answers false through `remove_group`'s `removed` guard and
+/// queues no second row delete.
 #[test]
-fn a_crossing_box_holds_its_deadline_until_the_crossing_ends() {
+fn a_due_box_is_deleted_while_its_crossing_is_in_flight() {
     let (mut scene, root) = temp_box(false, 3);
+    let root_id = Uuid::from_u128(TO_ROOT);
     let agent = Uuid::from_u128(TO_AGENT);
     let feed = arrive(&mut scene, agent);
     age_box(&scene, root, -1);
@@ -449,16 +488,180 @@ fn a_crossing_box_holds_its_deadline_until_the_crossing_ends() {
     assert!(scene.objects.in_transit(root));
 
     let _ = tick(&mut scene, None, 2);
-    assert_stayed(&scene, &feed, root);
+    assert_deleted(&scene, &feed, root);
+    assert_eq!(
+        scene.objects.temp_expiry_ticks(root),
+        None,
+        "the deadline left with the group"
+    );
     assert!(
-        scene.objects.temp_expiry_ticks(root).is_some(),
-        "a box in transit keeps its deadline for the next due frame"
+        scene.objects.in_transit(root),
+        "nothing told the crossing its group went, so the mark is still set"
+    );
+    assert!(
+        take_storage_deletes(&mut scene).contains(&root_id),
+        "the sweep queued the box's own row delete"
     );
 
-    scene.objects.clear_transit(&[root]);
-    let _ = tick(&mut scene, None, 5);
+    assert!(
+        scene.objects.end_crossing_kept(root, &[root]).is_empty(),
+        "the keeping reply offers no part for the frame to update"
+    );
+    assert!(
+        !scene.objects.in_transit(root),
+        "and clears the mark, as `CrossAsyncCompleted` does"
+    );
 
-    assert_deleted(&scene, &feed, root);
+    // The deleting reply. The flush before the drain is what makes the last
+    // assertion mean something: `end_crossing_left` queues and does not flush, and
+    // a queued-but-unflushed delete is invisible to the hold channel.
+    scene.flush_storage_deletes();
+    assert!(
+        !scene.objects.end_crossing_left(root, root_id),
+        "the group is already gone, so the crossing's delete answers false"
+    );
+    scene.flush_storage_deletes();
+    assert!(
+        take_storage_deletes(&mut scene).is_empty(),
+        "and queues no second row delete for an object the pin never found"
+    );
+}
+
+/// The member list a batch's deletions act on comes from the group's own span
+/// run, and this is the case that reddens if it comes from anywhere else: three
+/// solo boxes admitted one after another, the first due and the other two
+/// candidates with a minute still to run. A deletion that read one part too far
+/// would hide a neighbour or retire its deadline, one that read a run too short
+/// would leave the expired box's entry behind for a later pass, and the third
+/// box is what a run stopping at the second group's end would skip.
+///
+/// Q849's FIX replaced a walk of every admitted part with the contiguous run
+/// `group_spans` (`stored_scene.rs` 2490-2529) leaves for the group. The two
+/// agree on the member set; what this witnesses is that the run read is the
+/// group's and not its neighbour's.
+#[test]
+fn a_batch_of_expirations_touches_the_group_it_deletes_and_no_other() {
+    let first = Uuid::from_u128(TO_ROOT);
+    let second = Uuid::from_u128(TO_ROOT_NEIGHBOUR);
+    let third = Uuid::from_u128(TO_ROOT_FURTHER);
+    let mut scene = temp_scene(
+        vec![
+            solo_group(first, true),
+            solo_group(second, true),
+            solo_group(third, true),
+        ],
+        3,
+    );
+    let agent = Uuid::from_u128(TO_AGENT);
+    let feed = arrive(&mut scene, agent);
+    let ids = [first, second, third]
+        .map(|uuid| scene.objects.root_of_uuid(uuid).expect("a box on the row"));
+    age_box(&scene, ids[0], -1);
+    fresh_box(&scene, ids[1]);
+    fresh_box(&scene, ids[2]);
+
+    let _ = tick(&mut scene, None, 2);
+
+    assert_deleted(&scene, &feed, ids[0]);
+    assert_eq!(
+        scene.objects.temp_expiry_roots(),
+        vec![ids[1], ids[2]],
+        "the two boxes with a minute to run are still the candidates"
+    );
+    for id in [ids[1], ids[2]] {
+        assert!(
+            scene.objects.describe(id).is_some(),
+            "the neighbour's box is still in the store"
+        );
+        assert_eq!(
+            take_kills(&feed, id),
+            (0, 0),
+            "and no viewer was told anything about it"
+        );
+    }
+}
+
+/// A thousand expired solos among a hundred thousand admitted parts — the scale
+/// Q849's FIX names and the many-object case the brief asks to be verified. Every
+/// due group leaves and nothing else does: the filler groups carry the bit off,
+/// keep their roots and their parts, and the deadline table empties, so a member
+/// list read from the wrong run would hide a filler part or leave a deadline
+/// behind for a later pass to walk.
+///
+/// What the FIX buys is the walk's cost and not this outcome, and the outcome is
+/// all a test can witness without a clock. The walk each deletion used to make
+/// cost expired × admitted part visits — 10^8 at this scale against the span's
+/// thousand — and a budget tight enough to redden the walk would redden on a
+/// loaded host instead. The two measurements, the fixed code's and the unfixed
+/// walk's, are quoted in this row's report block.
+///
+/// No viewer arrives here, unlike every case above: `Request::Arrive` offers the
+/// region's objects to the agent, and a hundred thousand of them are this test's
+/// whole point rather than its setup. The kills a deletion sends are
+/// `assert_deleted`'s and the replay's business.
+#[test]
+fn a_thousand_expirations_among_a_hundred_thousand_parts_take_their_own_groups() {
+    const FILLER_GROUPS: u128 = 1_000;
+    const FILLER_PARTS: u128 = 100;
+    const EXPIRED: u128 = 1_000;
+
+    let owner = Uuid::from_u128(TO_OWNER);
+    let mut groups = Vec::with_capacity((FILLER_GROUPS + EXPIRED) as usize);
+    let mut next = TO_FILLER;
+    for _ in 0..FILLER_GROUPS {
+        let parts = (0..FILLER_PARTS)
+            .map(|_| {
+                let part = to_part(Uuid::from_u128(next), owner);
+                next += 1;
+                part
+            })
+            .collect();
+        groups.push(to_group(parts));
+    }
+    let filler_root = Uuid::from_u128(TO_FILLER);
+    let filler_last = Uuid::from_u128(TO_FILLER + FILLER_GROUPS * FILLER_PARTS - 1);
+    let expired_at = TO_FILLER + FILLER_GROUPS * FILLER_PARTS;
+    let mut expired = Vec::with_capacity(EXPIRED as usize);
+    for _ in 0..EXPIRED {
+        expired.push(solo_group(Uuid::from_u128(next), true));
+        next += 1;
+    }
+    let mut scene = temp_scene(groups.into_iter().chain(expired).collect(), 3);
+
+    let mut due = Vec::with_capacity(EXPIRED as usize);
+    for index in 0..EXPIRED {
+        let uuid = Uuid::from_u128(expired_at + index);
+        let id = scene.objects.root_of_uuid(uuid).expect("an expired box");
+        age_box(&scene, id, -1);
+        due.push(id);
+    }
+    let first_filler = scene
+        .objects
+        .root_of_uuid(filler_root)
+        .expect("the first filler group's root");
+    let last_filler = scene
+        .objects
+        .root_of_uuid(filler_last)
+        .expect("the last filler group's root");
+
+    let _ = tick(&mut scene, None, 2);
+
+    for id in &due {
+        assert!(
+            scene.objects.describe(*id).is_none(),
+            "the expired box {id} left the store"
+        );
+    }
+    assert!(
+        scene.objects.temp_expiry_roots().is_empty(),
+        "the deadline table is empty once every due box has left"
+    );
+    for (root, id) in [("the first", first_filler), ("the last", last_filler)] {
+        assert!(
+            scene.objects.describe(id).is_some(),
+            "{root} filler group kept its root"
+        );
+    }
 }
 
 /// The deadline leaves with its owner. `remove_group` drops the entry for every
@@ -541,15 +744,19 @@ fn a_permanent_box_is_never_a_candidate() {
 /// rigs have to agree on the outcome and not only on the figures.
 ///
 /// Compared is what both sides witness: which boxes a pass left, the bit and the
-/// deadline every surviving box carried at the instant the pass read it, and the
-/// kills every open viewer took, by agent, kind and box. Three recorded fields
-/// are not compared, and the reason is each rig's shape rather than the port's.
-/// `sitting` is the pin's own per-group count and Ferroan holds no mirror of that
-/// list; its counterpart is the outcome — a seated box staying, an unseated one
-/// leaving — which the cases above assert directly. The immediate kill's
-/// `detail` is the pin allocator's local id, a number Ferroan's allocator does
-/// not share. And `removed` names the box by the oracle's fixed uuid: Ferroan's
-/// store row carries that uuid and its frame does not read it.
+/// deadline every surviving box carried at the instant the pass read it, the
+/// storage delete the pass ran, and the kills every open viewer took, by agent,
+/// kind, box and count. Three recorded figures are not compared, and the reason
+/// is each rig's shape rather than the port's. `sitting` is the pin's own per-group
+/// count and Ferroan holds no mirror of that list; its counterpart is the
+/// outcome — a seated box staying, an unseated one leaving — which the cases
+/// above assert directly. The immediate kill's `detail` is the pin allocator's
+/// local id, a number Ferroan's allocator does not share; the box it names is
+/// compared, as the `tag` standing beside it is. And `removed`'s second half is
+/// the region the pin names the delete for — `ISimulationDataService`
+/// `RemoveObject`, the oracle's proxy at `tools/temp-oracle/Program.cs` 255-266 —
+/// where Ferroan's queue carries the object and nothing beside it, so the object
+/// half is what is compared.
 #[derive(Deserialize)]
 struct Fixture {
     revision: String,
@@ -590,6 +797,10 @@ struct RecordedExpected {
 #[derive(Deserialize)]
 struct RecordedSweep {
     boxes: Vec<RecordedBox>,
+    /// The storage deletes the pass ran, one `"<object>|<region>"` per
+    /// `RemoveObject` call, sorted by uuid as the oracle leaves them. The region
+    /// half is not compared; the doc above says why.
+    removed: Vec<String>,
     kills: Vec<RecordedKill>,
 }
 
@@ -756,9 +967,11 @@ fn replay_case(case: &RecordedCase) {
 
         // What each surviving box carries at the instant the pass reads it. The
         // pin reads both figures off the part inside the sweep; Ferroan's store
-        // answers the same two questions before it, and a box the pass deletes
-        // loses its deadline with it, so this is the last reading either side
-        // takes while the box is still there.
+        // answers the same two questions before it — the bit off the root's flags
+        // and the deadline off the table, the table holding no entry for a box
+        // whose bit is off — and a box the pass deletes loses its deadline with
+        // it, so this is the last reading either side takes while the box is still
+        // there.
         let now = crate::viewer_cache::utc_ticks();
         for recorded in &sweep.boxes {
             // The pin answers two questions about a box it deleted — the graph's
@@ -780,16 +993,33 @@ fn replay_case(case: &RecordedCase) {
                 "case {name}: the bit the pass read on {}",
                 recorded.tag
             );
-            let deadline = scene
-                .objects
-                .temp_expiry_ticks(root)
-                .unwrap_or_else(|| panic!("case {name}: {} carries no deadline", recorded.tag));
-            assert_eq!(
-                deadline <= now,
-                recorded.expired,
-                "case {name}: the deadline the pass read on {}",
-                recorded.tag
-            );
+            // The retire, and with it the one recorded figure this replay does
+            // not compare. Ferroan drops the entry when a door takes the bit off
+            // (`note_temporary_expiry`'s 1→0), where the pin's `RemFlag` leaves
+            // the stale `m_expires` standing (`SceneObjectPart.cs` 3207-3210)
+            // and only its flag gate (6022) keeps that box out of the next pass;
+            // both sides answer "not a candidate", and the pin's `expired` for
+            // such a box is a value no reader should act on. So the relation is
+            // compared where Ferroan holds a deadline and, where it holds none,
+            // the invariant is read back: no entry without the bit, so a box
+            // with no deadline is a box whose bit is off. That is implied for
+            // this one box by the assertion above and is still worth the line,
+            // because the loop runs over every box of every case and a writer
+            // that retired a bit-on part would redden here.
+            match scene.objects.temp_expiry_ticks(root) {
+                Some(deadline) => assert_eq!(
+                    deadline <= now,
+                    recorded.expired,
+                    "case {name}: the deadline the pass read on {}",
+                    recorded.tag
+                ),
+                None => assert!(
+                    !recorded.temporary,
+                    "case {name}: {} holds no deadline while the pass still read \
+                     the bit on it",
+                    recorded.tag
+                ),
+            }
         }
 
         let _ = tick(&mut scene, None, index as u64);
@@ -814,32 +1044,87 @@ fn replay_case(case: &RecordedCase) {
             "case {name}: the boxes the pass left"
         );
 
+        // And the storage delete the pass ran (Q849). The pin's delete reaches
+        // for one service, `ISimulationDataService.RemoveObject`, and the oracle
+        // records every call; Ferroan queues the root's uuid and
+        // `flush_storage_deletes` hands the batch to the writer. A sweep that
+        // answered in memory alone — the group gone and no row delete behind it —
+        // reads as an empty list here and fails, which is the shape this comparison
+        // exists for.
+        let mut ferroan_removed: Vec<Uuid> = take_storage_deletes(&mut scene);
+        ferroan_removed.sort_unstable();
+        let mut recorded_removed: Vec<Uuid> = sweep
+            .removed
+            .iter()
+            .map(|entry| {
+                let (object, _) = entry.split_once('|').unwrap_or((entry, ""));
+                Uuid::parse_str(object).unwrap_or_else(|err| {
+                    panic!("case {name}: the recording's removed entry {entry} carries no uuid: {err}")
+                })
+            })
+            .collect();
+        recorded_removed.sort_unstable();
+        assert_eq!(
+            ferroan_removed, recorded_removed,
+            "case {name}: the storage deletes the pass ran"
+        );
+
         // And the kills, one drain per viewer per pass so a pass's own sends are
-        // the ones compared. The pin's immediate kill names the root part's
-        // local id in `detail`; that number is the pin allocator's and is not
-        // compared, the box it names being the `tag` beside it.
-        let mut ferroan_kills: Vec<(String, String, String)> = Vec::new();
+        // the ones compared, and each viewer's exact count beside the box (Q849):
+        // reducing a count to presence let a pass send two immediate kills to one
+        // viewer for one box and still match a recording holding one. The pin's
+        // immediate kill names the root part's local id in `detail`; that number
+        // is the pin allocator's and is not compared, the box it names being the
+        // `tag` beside it.
+        let mut ferroan_kills: Vec<(String, String, String, usize)> = Vec::new();
         for (agent, feed) in &feeds {
             for (tag, immediate, delayed) in take_kills_by_box(feed, &roots) {
                 if immediate > 0 {
-                    ferroan_kills.push((agent.clone(), "immediate".to_owned(), tag.clone()));
+                    ferroan_kills
+                        .push((agent.clone(), "immediate".to_owned(), tag.clone(), immediate));
                 }
                 if delayed > 0 {
-                    ferroan_kills.push((agent.clone(), "delayed".to_owned(), tag));
+                    ferroan_kills
+                        .push((agent.clone(), "delayed".to_owned(), tag, delayed));
                 }
             }
         }
         ferroan_kills.sort();
-        let mut recorded_kills: Vec<(String, String, String)> = sweep
-            .kills
-            .iter()
-            .map(|kill| (kill.agent.clone(), kill.kind.clone(), kill.tag.clone()))
-            .collect();
+        let mut recorded_kills: Vec<(String, String, String, usize)> = Vec::new();
+        for kill in &sweep.kills {
+            match recorded_kills.iter_mut().find(|(agent, kind, tag, _)| {
+                *agent == kill.agent && *kind == kill.kind && *tag == kill.tag
+            }) {
+                Some((_, _, _, count)) => *count += 1,
+                None => recorded_kills.push((
+                    kill.agent.clone(),
+                    kill.kind.clone(),
+                    kill.tag.clone(),
+                    1,
+                )),
+            }
+        }
         recorded_kills.sort();
         assert_eq!(
             recorded_kills, ferroan_kills,
-            "case {name}: the kills the pass sent, by agent, kind and box"
+            "case {name}: the kills the pass sent, by agent, kind, box and count"
         );
+    }
+}
+
+/// The storage deletes the pass queued, by object uuid, every message off the
+/// writer's hold drained. The drain is one per pass and not one per box, for the
+/// reason [`take_kills_by_box`] gives: a message holds the whole batch, and
+/// leaving it on the channel would attribute the next pass's delete to this one.
+/// A land write rides the same channel and this scene queues none — the replay
+/// edits no parcel — so nothing is dropped by taking the batch alone.
+fn take_storage_deletes(scene: &mut Scene) -> Vec<Uuid> {
+    let mut out = Vec::new();
+    loop {
+        let Some(message) = take_queued(scene) else {
+            return out;
+        };
+        out.extend(message.batch.delete);
     }
 }
 

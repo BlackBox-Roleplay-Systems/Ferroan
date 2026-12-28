@@ -5431,7 +5431,12 @@ impl StoredScene {
             // that arrives with it — `FromXml` re-stamps a temporary part at
             // 2585-2592 — so a temporary part this session inserts arrives with a
             // fresh minute and not with the deadline of whatever it came from
-            // (Q849).
+            // (Q849). The duplicate path is the one exception, and it corrects
+            // the stamp afterwards rather than reaching here: a clone takes the
+            // source's `m_expires` with its `MemberwiseClone`
+            // (`SceneObjectPart.cs` 2384) and nothing in `DuplicateObject`
+            // resets it (`SceneGraph.cs` 2188-2203), so
+            // [`Self::carry_temp_expiry`] overwrites this entry from the source's.
             runtime
                 .temp_expiry
                 .insert(local_id, rezzed_at + crate::persist::TICKS_PER_MINUTE);
@@ -5530,18 +5535,27 @@ impl StoredScene {
             }
             // `SceneObjectGroup.UpdatePartFlags` runs `UpdatePrimFlags` over
             // every part of the group (`SceneObjectGroup.cs` 5443-5455), and
-            // each part's `AddFlag` stamps its own `Expires` while the bit was
-            // clear (`SceneObjectPart.cs` 2158-2170). The deadline is a field of
-            // the part, so an absorbed part keeps the one it arrived with and a
-            // later delink hands it on untouched — which is why this entry,
-            // unlike `rezzed` above, is not retired for an absorbed member, and
-            // why the stamp is an `entry` and not an `insert`: a part that
-            // already holds a deadline keeps it, as `AddFlag`'s clear-bit guard
-            // leaves the pin's `m_expires` (Q849).
+            // `LinkPartsToGroup` runs it over each absorbed part twice (4426,
+            // 4435), so the bit read here is the one the link just aligned to the
+            // parent root's. Each part's `AddFlag` stamps its own `Expires` while
+            // the bit was clear (`SceneObjectPart.cs` 2158-2170), which is what
+            // the `entry` below reproduces: a part holding a deadline while its
+            // bit stayed on keeps it, as `AddFlag` does not re-stamp, and a part
+            // whose bit the link turned on takes a fresh minute, because the clear
+            // that ended the earlier period dropped the entry
+            // (`note_temporary_expiry`). A part arriving with the bit off drops
+            // any entry of its own here, so the table holds one exactly while the
+            // bit is on and no later link can re-arm a deadline from a period that
+            // ended (Q849). The deadline is a field of the part in the pin, so an
+            // absorbed part keeps the value it arrived with and a later delink
+            // hands it on untouched; that value is unobservable while the bit is
+            // off, which is the case this `else` retires.
             if member.part.flags & TEMPORARY_ON_REZ != 0 {
                 runtime.temp_expiry.entry(*id).or_insert_with(|| {
                     viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE
                 });
+            } else {
+                runtime.temp_expiry.remove(id);
             }
             // The selection carries over: the runtime prim's when the part
             // already had one, the admitted set's otherwise (Q71).
@@ -5623,14 +5637,19 @@ impl StoredScene {
         // `SceneObjectGroup.cs` 4632 and nothing else of the kind, and a part
         // that arrives here as a solo with the bit set takes a fresh minute the
         // way the pin's `FromXml` re-stamp does (`SceneObjectPart.cs` 2585-2592).
-        // The entry is therefore neither retired nor overwritten — the `entry`
-        // keeps the deadline a delinked part carried and stamps the one a new
-        // temporary part needs (Q849).
+        // The entry is therefore neither overwritten nor retired while the bit is
+        // on — the `entry` keeps the deadline a delinked part carried and stamps
+        // the one a new temporary part needs — and it is retired when the bit is
+        // off, so that a later link under a temporary root cannot re-arm the
+        // deadline of the period that ended before it (`commit_link` above,
+        // `note_temporary_expiry`) (Q849).
         if member.part.flags & TEMPORARY_ON_REZ != 0 {
             runtime
                 .temp_expiry
                 .entry(id)
                 .or_insert_with(|| viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE);
+        } else {
+            runtime.temp_expiry.remove(&id);
         }
         runtime.link_meta.insert(id, meta);
         // The selection carries over (Q71).
@@ -9802,16 +9821,65 @@ impl StoredScene {
     /// sweep's whole candidate set and not the region's object count; the sort
     /// keeps a pass's deletions in local-id order, the way the pin's entity
     /// order is at least stable within one snapshot.
+    ///
+    /// Membership is resolved in both layers by [`Self::is_group_member`]: the
+    /// runtime link map and the admitted structure beside it. The pin never has
+    /// to ask, because `GetEntities()` answers groups and `CleanTempObjects`
+    /// tests `obj is SceneObjectGroup` (6015) before it reads a root part, so a
+    /// child is not a candidate there in any dress. Ferroan's candidate list *is*
+    /// the deadline table, and a flag edit on a group the region admitted stamps
+    /// every part it changed (`note_temporary_expiry`) without putting them in
+    /// `link_of` — the edit lands in the posed overlay (`apply_flag_edit`) — so
+    /// the store has to answer the question the pin's entity list answers for it.
+    ///
+    /// A member's own entry stays where it is. The sweep's retirement is for a
+    /// bit that came off, and dropping a member's deadline here would take away
+    /// the figure a later delink inherits: `DelinkFromGroup` builds the new part
+    /// with `new(linkPart)` (`SceneObjectGroup.cs` 4630) and the pin copies no
+    /// deadline field, so the part carries the `m_expires` it already holds into
+    /// the group of one it becomes, where `commit_solo`'s `entry` would otherwise
+    /// stamp it a fresh minute.
     pub(crate) fn temp_expiry_roots(&self) -> Vec<u32> {
-        let runtime = self.runtime();
-        let mut roots: Vec<u32> = runtime
-            .temp_expiry
-            .keys()
-            .copied()
-            .filter(|id| !runtime.link_of.get(id).is_some_and(|root| *root != *id))
+        let held: Vec<u32> = self.runtime().temp_expiry.keys().copied().collect();
+        let mut roots: Vec<u32> = held
+            .into_iter()
+            .filter(|id| !self.is_group_member(*id))
             .collect();
         roots.sort_unstable();
         roots
+    }
+
+    /// Whether `local_id` belongs to a group whose root is some other part
+    /// (Q849), in either layer.
+    ///
+    /// The runtime link map first, the way every reader here resolves a member
+    /// before the admitted structure (`link_of`'s own note): it answers the root
+    /// for a group the frame linked or delinked this session, the root included.
+    /// Then the admitted structure, the resolution `parts_of` and `root_flag_bit`
+    /// take — the part's group index, that group's first part, and the test being
+    /// whether the first part is this one. An id in neither layer is a runtime
+    /// solo or a rezzed prim and answers its own id, the reading
+    /// `root_of_uuid`'s runtime branch takes.
+    ///
+    /// The two layers are not alternatives for one part in practice — a part the
+    /// frame links at runtime is in `runtime.parts` and its admitted twin's
+    /// membership is already answered through `link_of` — but the runtime test
+    /// comes first so a runtime member is never asked of the store, where its
+    /// admitted twin would answer for a group the link has since taken apart.
+    fn is_group_member(&self, local_id: u32) -> bool {
+        if let Some(&root) = self.runtime().link_of.get(&local_id) {
+            return root != local_id;
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return false;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return false;
+        };
+        let Some(group) = self.groups.get(entry.group) else {
+            return false;
+        };
+        group.parts.first().is_some_and(|root| root.local_id != local_id)
     }
 
     /// Writes `SceneObjectPart.Expires` for a part whose `TemporaryOnRez` bit
@@ -9823,12 +9891,13 @@ impl StoredScene {
     /// tests the bit itself (2158-2170) and [`Self::note_temporary_expiry`]
     /// reproduces that test before calling, so a second call for a bit that is
     /// already on never reaches here. What matters is that this is an `insert`
-    /// and not an `entry`: a part whose bit came **off** and on again keeps no
-    /// entry the sweep dropped, but one that came off and on inside a single
-    /// pass still holds the stale deadline `RemFlag` left (3207-3210), and the
-    /// pin's `AddFlag` re-stamps it. The two commit sites above are the other
-    /// shape, `entry` and not `insert`, because a delink has no clear-bit test
-    /// to run — it inherits the part object and with it the deadline.
+    /// and not an `entry`: the entry the clear dropped is gone, so a part whose
+    /// bit came off and on again is stamped afresh here exactly as the pin's
+    /// clear-bit guard re-stamps `ResetExpire` (2160-2166), and a part that never
+    /// lost the bit never reaches this at all. The two commit sites above are the
+    /// other shape, `entry` and not `insert`, because a delink has no clear-bit
+    /// test to run — it inherits the part object and with it the deadline, and
+    /// `AddFlag` on a bit that stayed on does not re-stamp.
     pub(crate) fn stamp_temp_expiry(&self, local_id: u32) {
         let mut runtime = self.runtime();
         runtime.temp_expiry.insert(
@@ -9837,13 +9906,54 @@ impl StoredScene {
         );
     }
 
-    /// Drops a part's deadline. The sweep calls this for a part whose bit has
-    /// come off — the pin's `RemFlag` (3207-3210) leaves the stale value and its
-    /// flag gate is what makes that harmless, and an entry outliving its bit
-    /// would keep a part off the sweep's candidate list for nothing — and the
-    /// retirement paths call it with their owners.
+    /// Drops a part's deadline. Every site that clears the `TemporaryOnRez` bit
+    /// calls this with the part it cleared, so the table holds an entry exactly
+    /// while the bit is on: the flag edit (`note_temporary_expiry`), the two
+    /// commits (`commit_link`, `commit_solo`), the ground detach and the wear
+    /// (`detach_to_ground`, `attach_to_agent`), and the sweep itself, which finds
+    /// a bit that came off between two passes. The pin's `RemFlag` (3207-3210)
+    /// leaves the stale value and its flag gate is what makes that harmless
+    /// (`Scene.cs` 6022); an entry outliving its bit is not harmless here,
+    /// because the two commits read it with `entry` and would hand the earlier
+    /// period's deadline to a part the link made temporary again (Q849). The
+    /// retirement paths call it with their owners as well.
     pub(crate) fn retire_temp_expiry(&self, local_id: u32) {
         self.runtime().temp_expiry.remove(&local_id);
+    }
+
+    /// Carries the source's deadline to the duplicate made from it (Q849).
+    /// `SceneObjectPart.Copy` (`SceneObjectPart.cs` 2379-2412) is a
+    /// `MemberwiseClone` (2384) and so takes `m_expires` (562) with the part;
+    /// nothing in `SceneObjectGroup.Copy` (3398-3450) writes a deadline and the
+    /// only fields `SceneGraph.DuplicateObject` resets on the copy are the root
+    /// `Rezzed` (2202) and `RezzerID` (2203). A source with fifteen seconds left
+    /// therefore gives a copy with fifteen seconds left, and one already past its
+    /// minute gives a copy the next sweep takes with its source.
+    ///
+    /// The commit cannot know that by itself: every copy draws a fresh local id
+    /// and [`Self::insert_runtime`] stamps the `AddFlag` minute for a part that
+    /// arrives with the bit on (5428-5438), which is the right shape for an
+    /// arrival and the wrong one for a clone. This overwrites those stamps from
+    /// the source's own entries, `copies` and `sources` being
+    /// [`crate::link::DuplicatePlan::parts`] and its `sources`, equal in length
+    /// and in order — the plan builds the two together, so the `zip` below pairs
+    /// every copy with the part it was cloned from.
+    ///
+    /// A source holding no entry leaves the copy's stamp alone. The pin's
+    /// `m_expires` is a `DateTime` a part that was never temporary carries as
+    /// its zero, which `Expires <= now` (6024) reads as already past, but the
+    /// flag gate above it (6022) keeps such a part off the candidate list and
+    /// Ferroan holds no entry for a part whose bit is off; the pin never stores
+    /// one either (`SimulationDataService.cs` 72-79, `ArchiveWriteRequest.cs`
+    /// 238, the two the candidate-list divergence above cites), so the case is a
+    /// permanent source and the copy's own bit and stamp decide for it.
+    pub(crate) fn carry_temp_expiry(&self, copies: &[ObjectPart], sources: &[u32]) {
+        let mut runtime = self.runtime();
+        for (copy, source) in copies.iter().zip(sources) {
+            if let Some(expires) = runtime.temp_expiry.get(source).copied() {
+                runtime.temp_expiry.insert(copy.local_id, expires);
+            }
+        }
     }
 
     /// Writes the deadline the production writers would have written at a tick
@@ -9973,15 +10083,24 @@ impl StoredScene {
             return false;
         }
         let group = self.parts[index].group;
-        let mut ids = Vec::new();
-        for entry in &self.parts {
-            if entry.group == group {
-                ids.push(entry.part);
-            }
-        }
-        let ids: Vec<u32> = ids
-            .into_iter()
-            .map(|part| self.groups[group].parts[part].local_id)
+        // The group's members come from the span admission built for it, the
+        // contiguous run `group_spans` (2490-2529) leaves, and not from a walk of
+        // every admitted part (Q849). One frame's sweep deletes its due groups one
+        // after another, so a walk per group made the step quadratic in the
+        // region: a thousand expired solos in a hundred-thousand-part region cost
+        // a hundred million part visits for this alone. The run *is* the set of
+        // entries whose group matches, in the order the walk found them, so the
+        // ids and their order are the walk's — `cull_group_at` above reads the
+        // same run for the same question. A `None` span is a group whose admitted
+        // parts are empty or whose index is out of range, and both made the walk
+        // below index out of range too; the answer here is the false the rest of
+        // this function gives a group that is not there.
+        let Some(span) = self.spans.get(group).and_then(Option::as_ref) else {
+            return false;
+        };
+        let ids: Vec<u32> = self.parts[span.start..span.start + span.len]
+            .iter()
+            .map(|prepared| self.groups[group].parts[prepared.part].local_id)
             .collect();
         let mut removed = self
             .removed
@@ -10807,6 +10926,15 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
+        // 880's `RemFlag(PrimFlags.TemporaryOnRez)` clears the root's bit, and
+        // the deadline table follows the bit rather than the pin's field: the pin
+        // leaves `m_expires` where it is (`SceneObjectPart.cs` 3207-3210) and
+        // nothing reads it while the bit is off (`Scene.cs` 6022), while an entry
+        // outliving its bit would let a later link under a temporary root re-arm
+        // the deadline of the period this detach ended (`commit_link`,
+        // `note_temporary_expiry`). The write lands whether or not the group is a
+        // tree, so the retire does too (Q849).
+        self.retire_temp_expiry(root);
         // 882's `so.ApplyPhysics()`, and the reason the sync's re-push reads:
         // this is the pin's one live `applyDynamics` true route, so a root the
         // wear took its actor away from is given the stored pair back here.
@@ -10856,6 +10984,11 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
+        // 1180's `TemporaryOnRez` clear, and the deadline table follows the bit
+        // for the reason [`Self::detach_to_ground`] gives: an entry outliving its
+        // bit re-arms through a later link, and the pin's own `RemFlag` leaves no
+        // observable value behind (Q849).
+        self.retire_temp_expiry(root);
         // The wear asks for no `AddToPhysics` at all — 1138–1142 only removes —
         // so this mark carries [`PhysicsDirty::Flags`] and the sync finds the
         // root with no prims and takes its bodies away.
@@ -11547,9 +11680,18 @@ impl StoredScene {
     /// the root only would give a delinked child a fresh minute instead of the
     /// one its linkset was given.
     ///
-    /// A 1→0 transition writes nothing, as `RemFlag` does. The sweep drops the
-    /// entry then, and until it does the stale deadline decides nothing: its flag
-    /// gate is the pin's own.
+    /// A 1→0 transition drops the entry (Q849). `RemFlag` leaves the pin's
+    /// `m_expires` where it is (3207-3210) and that is unobservable: the sweep's
+    /// only reader is behind the root's flag gate (`Scene.cs` 6022-6025), and
+    /// when the bit comes back on `AddFlag`'s clear-bit guard re-stamps a fresh
+    /// minute (2158-2170). Ferroan's table holds an entry and not a field, so the
+    /// two agree only while the entry goes with the bit — an entry outliving its
+    /// bit is a deadline the pin would have re-stamped, and the two commit sites
+    /// read it with `entry` and not `insert` precisely so a part that arrives
+    /// with the bit on and no entry of its own takes a fresh minute
+    /// (`commit_link`, `commit_solo`). Keeping the stale one let a link under a
+    /// temporary root re-arm the deadline of the period that ended before it,
+    /// and a later delink handed that early deadline to the part as its own.
     fn note_temporary_expiry(&self, before: &[ObjectPart], parts: &[ObjectPart]) {
         for (previous, part) in before.iter().zip(parts) {
             if previous.local_id != part.local_id {
@@ -11558,6 +11700,8 @@ impl StoredScene {
             let was = previous.flags & TEMPORARY_ON_REZ != 0;
             if !was && part.flags & TEMPORARY_ON_REZ != 0 {
                 self.stamp_temp_expiry(part.local_id);
+            } else if was && part.flags & TEMPORARY_ON_REZ == 0 {
+                self.retire_temp_expiry(part.local_id);
             }
         }
     }
@@ -12920,6 +13064,19 @@ mod flag_tests {
         assert!(
             (first - child_first).abs() < 10_000_000,
             "the two stamps are a minute apart from one clock read each, not a minute apart from each other: {first} and {child_first}"
+        );
+
+        // The candidate list answers the root alone, and this group is the dress
+        // that needs the question asked: admitted through the store, so neither
+        // part is in `link_of` and the runtime link map alone would read the
+        // child as a root of its own group. `temp_expiry_roots` resolves both
+        // layers (`is_group_member`), which is what the pin gets for free from
+        // `GetEntities()` answering groups.
+        assert_eq!(
+            scene.temp_expiry_roots(),
+            vec![root_id],
+            "the stamped child is not a candidate while it is a child, although \
+             the group was admitted and never linked at runtime"
         );
     }
 

@@ -857,9 +857,11 @@ pub(super) struct Scene {
     /// open, default 1000.
     pub(super) update_terrain_every_n_frames: u64,
     /// `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
-    /// temporary-object sweep's period in frames, default 180. The pin's
-    /// `[Startup] UpdateTempCleaningEveryNSeconds` is not read yet, so this is
-    /// the constant and not a configured value (Q849).
+    /// temporary-object sweep's period in frames, read from
+    /// `[Startup] UpdateTempCleaningEveryNSeconds` at open, default 180. The
+    /// key's name says seconds and its value counts frames; a configured value
+    /// outside 1..=`MAX_UPDATE_TEMP_CLEANING_FRAMES` stops the open and reports
+    /// `region.temp-cleaning-frames` (Q849).
     pub(super) update_temp_cleaning_every_n_frames: u64,
     /// Heightmaps bound for the region's store worker: one per due tick
     /// that found the save flag set, and one baked copy per bake (Q739).
