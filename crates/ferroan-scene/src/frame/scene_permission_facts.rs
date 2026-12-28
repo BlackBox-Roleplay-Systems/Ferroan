@@ -73,12 +73,11 @@ use super::Scene;
 /// `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds (`RemoteConnectorCacheWrapper.cs`
 /// 49, written with every entry at 83, converted to milliseconds by
 /// `ExpiringCacheOS.cs` 168–170 and clamped upward to that cache's own 30000 ms
-/// purge interval at 61 and 184) between reads of the service, so a Ferroan
-/// copy of the same age answers what the pin's own connector would have been
-/// answering. A copy past it still answers and reports
-/// `region.group-powers-age` once per entry: dropping it would refuse every
-/// group right sixty seconds after each login, because nothing else refreshes
-/// the copy in production.
+/// purge interval at 184) between reads of the service, so a Ferroan copy of
+/// the same age answers what the pin's own connector would have been answering.
+/// A copy past it still answers and reports `region.group-powers-age` once per
+/// entry: dropping it would refuse every group right sixty seconds after each
+/// login, because nothing else refreshes the copy in production.
 pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// One viewer's copy of the group service's membership answer (Q876).
@@ -99,6 +98,15 @@ pub(super) struct GroupPowersCopy {
     memberships: HashMap<Uuid, u64>,
     /// When the push that filled this copy landed.
     taken: Instant,
+    /// Tests only: an age added to the copy's elapsed time, so a case can put a
+    /// copy past [`GROUP_POWERS_MAX_AGE`] without rewinding an absolute
+    /// `Instant`. A rewind cannot be relied on: `Instant::now().checked_sub(by)`
+    /// answers `None` on a host whose monotonic clock is younger than `by` — a
+    /// freshly booted machine included — and a case that rewound would then fail
+    /// with no defect in the code under test. Production never writes it, so the
+    /// age the bound compares is the copy's own elapsed time and nothing else.
+    #[cfg(test)]
+    age_offset: Duration,
     /// Whether the age readout has already gone out for this entry, so a
     /// stale copy reports once and not on every check that reads it. The
     /// counter behind `refuse` still takes every report; this stops the log
@@ -133,6 +141,8 @@ impl Scene {
             GroupPowersCopy {
                 memberships: memberships.clone(),
                 taken: Instant::now(),
+                #[cfg(test)]
+                age_offset: Duration::ZERO,
                 reported: AtomicBool::new(false),
             },
         );
@@ -147,7 +157,10 @@ impl Scene {
     /// ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)).
     fn group_powers_copy(&self, agent: Uuid) -> Option<&HashMap<Uuid, u64>> {
         let copy = self.group_powers.get(&agent)?;
+        #[cfg(not(test))]
         let age = copy.taken.elapsed();
+        #[cfg(test)]
+        let age = copy.taken.elapsed() + copy.age_offset;
         if age >= GROUP_POWERS_MAX_AGE && !copy.reported.swap(true, Ordering::AcqRel) {
             refuse(
                 REGION_GROUP_POWERS_AGE,
@@ -297,32 +310,24 @@ impl PermissionFacts<'_> {
 /// Test-only hooks for the age bound (Q876).
 #[cfg(test)]
 impl Scene {
-    /// Rewinds one viewer's copy to `by` in the past, so a test can put it
-    /// past [`GROUP_POWERS_MAX_AGE`] without waiting for the clock. It also
-    /// clears the readout latch, so a test that ages a copy which has already
-    /// reported still sees one report and not two.
+    /// Puts one viewer's copy `by` older, so a test can reach the stale path
+    /// without waiting for the clock and without rewinding an absolute
+    /// `Instant`, which a host younger than `by` cannot do (`Instant::now()`
+    /// minus more than it has been up answers `None`; see
+    /// `GroupPowersCopy::age_offset`). It also clears the readout latch, so a
+    /// test that ages a copy which has already reported still sees one report
+    /// and not two.
     ///
-    /// Returns false when the host has been up for less than `by` and no
-    /// earlier instant exists to stamp, or when the agent has no copy. A test
-    /// handed false has not reached the stale path and must say so instead of
-    /// passing: a battery that skips silently witnesses nothing.
+    /// Returns false when the agent has no copy. A test handed false has not
+    /// reached the stale path and must say so instead of passing: a battery
+    /// that skips silently witnesses nothing.
     pub(super) fn age_group_powers(&mut self, agent: Uuid, by: Duration) -> bool {
-        let Some(taken) = Instant::now().checked_sub(by) else {
-            return false;
-        };
         let Some(copy) = self.group_powers.get_mut(&agent) else {
             return false;
         };
-        copy.taken = taken;
+        copy.age_offset = by;
         copy.reported.store(false, Ordering::Release);
         true
-    }
-
-    /// Whether the age readout has gone out for this agent's copy.
-    pub(super) fn group_powers_reported(&self, agent: Uuid) -> bool {
-        self.group_powers
-            .get(&agent)
-            .is_some_and(|copy| copy.reported.load(Ordering::Acquire))
     }
 }
 

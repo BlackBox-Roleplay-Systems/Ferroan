@@ -379,6 +379,41 @@ fn the_group_powers_copy_dies_with_its_viewer() {
     assert!(!scene.can_rez_at(AGENT, SEAT));
 }
 
+/// The refusals counted off the diag metrics for the age bound's own id (Q876),
+/// read across the lock the case below takes. A delta and not an absolute, so a
+/// hit another test leaves on the process-global counter cannot be read as this
+/// case's.
+fn age_hits() -> u64 {
+    crate::parcels::limit_hits(ferroan_diag::REGION_GROUP_POWERS_AGE, "refuse")
+}
+
+/// The lines the diag ring holds for the age bound's id, in the order they were
+/// written. The ring is the `# recent events` half of `ferroan_diag::render`,
+/// and a line in it is a line the minute's bucket let through.
+fn age_readouts() -> Vec<String> {
+    let prefix = format!("limit {} ", ferroan_diag::REGION_GROUP_POWERS_AGE);
+    let mut lines = Vec::new();
+    let mut events = false;
+    for line in ferroan_diag::render().lines() {
+        if line == "# recent events" {
+            events = true;
+        } else if events && line.starts_with(&prefix) {
+            lines.push(line.to_owned());
+        }
+    }
+    lines
+}
+
+/// One `key=value` field of a diag event line, read whole rather than matched
+/// as a substring, so `observed=61` is not satisfied by `observed=610`.
+fn readout_field(line: &str, key: &str) -> String {
+    line.split_whitespace()
+        .filter_map(|word| word.strip_prefix(&format!("{key}=")))
+        .next()
+        .unwrap_or_else(|| panic!("{line}: no {key} field"))
+        .to_owned()
+}
+
 /// A copy past its bound still answers and reports once, at the bound
 /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md) picks
 /// and `scene_permission_facts.rs` holds.
@@ -390,8 +425,19 @@ fn the_group_powers_copy_dies_with_its_viewer() {
 /// seconds after each login, because nothing else refreshes the copy in
 /// production until Q770's notifier lands. Red on the old code, which had no
 /// bound to honour and no readout to raise.
+///
+/// The readout is read off the diagnostics and not off the entry's own latch.
+/// The latch is set by the `swap` that runs *before* the report, so a case that
+/// reads only the latch stays green with the `refuse` call deleted, and a second
+/// read of it cannot show the line went out once rather than never. What is
+/// asserted here is the counter's delta, the one ring line and the two figures
+/// on it: the bound the check measured against and the age that crossed it.
 #[test]
 fn a_copy_past_its_age_still_answers_and_reports_once() {
+    // The lock, for the reason the gone-script-thread case in
+    // `targets_replay.rs` gives: the counter is process-global, cargo runs one
+    // binary's tests in parallel, and this is the one test that reaches the id.
+    let _limits = crate::parcels::limits_lock();
     let (mut scene, _ids) = region(
         CREATE_GROUP_OBJECTS,
         true,
@@ -405,29 +451,73 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
         ..Default::default()
     };
     viewer(&mut scene, AGENT, rights);
+
+    let max_age = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE;
+    let before = age_hits();
     assert!(scene.can_rez_at(AGENT, SEAT));
-    assert!(
-        !scene.group_powers_reported(AGENT),
-        "a fresh copy reports nothing"
+    assert_eq!(
+        age_hits(),
+        before,
+        "a fresh copy raised the bound's readout"
     );
 
-    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    let aged = max_age + Duration::from_secs(1);
     assert!(
         scene.age_group_powers(AGENT, aged),
-        "the host has been up for less than {aged:?}, so the stale path was not reached"
+        "the viewer has no group-service copy to age"
     );
     assert!(
         scene.can_rez_at(AGENT, SEAT),
         "a stale copy still answers rather than refusing every group right"
     );
-    assert!(
-        scene.group_powers_reported(AGENT),
-        "and the first stale read raises the bound's readout"
+    assert_eq!(
+        age_hits(),
+        before + 1,
+        "the first stale read did not raise the bound's readout exactly once"
     );
-    assert!(scene.can_rez_at(AGENT, SEAT));
+
+    let readouts = age_readouts();
+    assert_eq!(
+        readouts.len(),
+        1,
+        "the ring holds {} lines for the id and not one",
+        readouts.len()
+    );
+    let line = &readouts[0];
     assert!(
-        scene.group_powers_reported(AGENT),
-        "the latch holds, so the readout goes out once per entry and not per check"
+        line.starts_with(&format!(
+            "limit {} soft refuse ",
+            ferroan_diag::REGION_GROUP_POWERS_AGE
+        )),
+        "the readout is not the bound's soft refusal: {line}"
+    );
+    assert_eq!(
+        readout_field(line, "configured"),
+        max_age.as_secs().to_string(),
+        "the readout does not carry the bound it measured against: {line}"
+    );
+    let observed: u64 = readout_field(line, "observed")
+        .parse()
+        .expect("the observed figure is a number");
+    assert!(
+        observed >= aged.as_secs(),
+        "the readout does not carry the age that crossed the bound: {line}"
+    );
+    assert!(
+        line.contains("route=group powers age"),
+        "the readout does not name the route that raised it: {line}"
+    );
+
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(
+        age_hits(),
+        before + 1,
+        "the readout goes out once per entry and not per check"
+    );
+    assert_eq!(
+        age_readouts().len(),
+        1,
+        "the ring holds more than one line for an entry that reported once"
     );
 }
 
