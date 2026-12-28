@@ -117,12 +117,16 @@ impl Scene {
         // here by [`Scene::attachments_count`] from the presence's attachment
         // list, so the return belongs to a parcel that refuses the avatar's
         // sounds *and* an avatar wearing nothing. A wearer falls through to
-        // 7226 with the parcel still quiet and its state is kept silently by
-        // the `else` at 7312-7328 below, which is what makes a collider that
-        // struck inside the quiet parcel read as started when the parcel
-        // allows sounds again. A non-wearer's return sits ahead of the state
-        // commit at 7364-7365 too, so that presence keeps its previous state
-        // instead. `ParcelAllowThisAvatarSounds` (250-273) answers true for an
+        // 7226 with the parcel still quiet, and the `else` at 7312-7328 below
+        // walks the same contacts into the two state fields and 7364-7365
+        // commits them without playing anything. That is what makes a collider
+        // which struck inside the quiet parcel read as *continuing* and not as
+        // started when the parcel allows sounds again: the started flag at 7292
+        // is the absence of the id from `m_lastColliders`, and the quiet arm
+        // put it there. A non-wearer's return sits ahead of the state commit at
+        // 7364-7365 too, so that presence keeps its previous state instead.
+        // The wearer's half is `a_wearer_on_a_quiet_parcel_remembers_the_contact_and_sends_nothing`.
+        // `ParcelAllowThisAvatarSounds` (250-273) answers true for an
         // avatar with no land under it and for one whose own lookup throws,
         // which is what [`Scene::parcel_allows_avatar_sounds`] answers for a
         // region with no parcel map.
