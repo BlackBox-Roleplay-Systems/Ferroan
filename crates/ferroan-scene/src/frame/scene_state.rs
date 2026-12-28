@@ -387,6 +387,19 @@ pub(super) struct Scene {
     /// is the handler. The gate is immutable, so the two holders are one
     /// object.
     pub(super) ossl: Arc<OsslGate>,
+    /// The region's source of URL bridges (Q844a), installed by
+    /// [`TerrainFrame::set_url_source`] before the script walk starts an item,
+    /// the window Q445's service source uses for the same reason. The frame
+    /// boxes one bridge per session here, at the start, over the three ids the
+    /// pin's `RequestURL` reads off the script's host (`UrlModule.cs` 243-248),
+    /// and hands it to the script thread as that start's URL slot. `None` is a
+    /// region that installed no source, which is what startup leaves it at when
+    /// `UrlModule::new` refuses the configured host, shard or total against its
+    /// bounds. A module the `[Network]` gate left off still installs, and
+    /// answers the pin's denial with the module's own error text through its
+    /// bridge; every start of a `None` region passes no bridge, which is the
+    /// pin's missing-URL-module case.
+    pub(super) url_source: Option<Arc<dyn ferroan_scripting::UrlHostSource>>,
     /// The region's grid identity (Q544): the four values
     /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
     /// `osGetGridGatekeeperURI` read. The pin's counterpart is
