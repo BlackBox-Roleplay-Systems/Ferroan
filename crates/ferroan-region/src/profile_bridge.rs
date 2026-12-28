@@ -842,24 +842,18 @@ mod tests {
             ("avatarpicksrequest", "pickuuid"),
         ];
         for (method, key) in methods {
-            let readable = format!(
-                r#"{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}}"#
-            );
+            let readable =
+                format!(r#"{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}}"#);
             let bodies = [
                 format!(r#"{{"result":[{readable},"not a map"]}}"#),
                 format!(r#"{{"result":[{readable},{{"{key}":7,"name":"a row"}}]}}"#),
             ];
             for body in bodies {
                 let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
-                let answer = generic_message(
-                    registered(addr),
-                    Uuid::from_u128(9),
-                    method,
-                    &args,
-                )
-                .reply()
-                .await
-                .expect("the answer");
+                let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
+                    .reply()
+                    .await
+                    .expect("the answer");
                 assert!(
                     matches!(answer, SceneReply::Missing),
                     "{method} answered {answer:?} for {body}, but a row the reader \
