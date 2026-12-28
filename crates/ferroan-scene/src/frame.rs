@@ -3110,13 +3110,6 @@ pub(crate) enum Request {
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
     },
-    /// One presence's taken-controls state, for the controls scene-call
-    /// replay test (Q475). Test-only.
-    #[cfg(test)]
-    ControlState {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<AgentControlState>>,
-    },
     /// One script item's `Control` record, for the cases that read the record
     /// itself rather than what it lets happen (Q799's review FIX). Test-only,
     /// on [`Request::ControlState`]'s pattern: the record's three words are
@@ -3126,6 +3119,13 @@ pub(crate) enum Request {
     ControlRecord {
         item: Uuid,
         reply: oneshot::Sender<Option<ControlTake>>,
+    },
+    /// One presence's taken-controls state, for the controls scene-call
+    /// replay test (Q475). Test-only.
+    #[cfg(test)]
+    ControlState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentControlState>>,
     },
     /// One script item's taken controls released because its script stopped
     /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
@@ -11768,6 +11768,10 @@ fn answer(
             }
         }
         #[cfg(test)]
+        Request::ControlRecord { item, reply } => {
+            let _ = reply.send(scene.control_records.get(&item).copied());
+        }
+        #[cfg(test)]
         Request::ControlState { agent, reply } => {
             let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
                 registrations: avatar
@@ -11781,10 +11785,6 @@ fn answer(
                 pose_control_flags: avatar.pose.control_flags,
             });
             let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::ControlRecord { item, reply } => {
-            let _ = reply.send(scene.control_records.get(&item).copied());
         }
         Request::ControlsRelease { item, reply } => {
             // The control release a script stop asks for (Q799's review FIX
