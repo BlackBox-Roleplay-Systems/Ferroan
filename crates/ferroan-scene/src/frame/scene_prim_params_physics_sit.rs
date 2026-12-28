@@ -103,9 +103,10 @@
 //   viewer offer; PrimSetClickAction's HasMoneyEvent test has no counterpart and
 //   PAY reverts to NONE unconditionally, as Q506's llSetClickAction does;
 //   PrimTargetOmega's physical-actor branch is not carried, by D147;
-//   PrimSetCollisionSound's miss shout rides the scene call's one shout slot, so
-//   a list holding two unresolvable names answers the first where the pin speaks
-//   both, and a walk that stops takes the answer whole; and
+//   PrimSetCollisionSound's miss shout rides the scene call's answer for the
+//   first and Scene::post_rule_shouts posts each later one on the script thread,
+//   so a list holding two unresolvable names speaks both in order as the pin
+//   does, a walk that stops joining its own stop after them; and
 //   PrimSetCollisionSound's aggregateScriptEvents is carried on its child branch
 //   alone, the declared-event mask it rebuilds having no counterpart and the
 //   group root's copy being TB458's - docs/found/Q504.md names each.
@@ -175,16 +176,19 @@
 //! TB458's. docs/found/Q504.md names each.
 //!
 //! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899) **is**
-//! here, on the scene call's one shout slot: the call answers the first
-//! unresolvable name it meets and drops a later one — the rule itself runs
-//! whatever the slot holds, so a name that resolves after a miss still stores —
-//! and a walk that stops takes the answer whole, where the pin speaks every miss
-//! as it meets it. The pin's own divergence from that is untested by the
-//! fixture: of its six collision-sound cases four pass a parseable key, one
-//! passes the empty name 9879-9880 answers with `invalidCollisionSoundUUID` and
-//! not a shout — which `PrimCollisionSound`'s read (9909-9914) prints as
+//! here: the call's answer carries the first unresolvable name it meets and
+//! `Scene::post_rule_shouts` posts each later one on the script thread once the
+//! drive ends (Q372's seam), so a list holding two unresolvable names speaks
+//! both in order as the pin does (7838, 9897) — the rule itself runs whatever
+//! the answer holds, so a name that resolves after a miss still stores — and a
+//! walk that stops joins its own stop after them. No recorded case misses a
+//! name: of the fixture's six collision-sound cases four pass a parseable key,
+//! one passes the empty name 9879-9880 answers with `invalidCollisionSoundUUID`
+//! and not a shout — which `PrimCollisionSound`'s read (9909-9914) prints as
 //! NULL_KEY — and one passes a number the rule's `is not string` (8291) refuses
-//! before the body runs.
+//! before the body runs, so the recording's two debug lines are the walk's two
+//! stops and the hand-written pair at the foot of the replay pins the two
+//! misses in order with the write after them still storing.
 //!
 //! A new method of this group is `pub(super)`, the visibility a private method
 //! of `crate::frame` has once Q795c's split has moved it out; `crate::frame`
@@ -673,15 +677,17 @@ impl Scene {
     /// prefixes and cuts the body the way every other `ShoutError` rides
     /// (`crate::notecard::script_error_shout`, 658-663).
     ///
-    /// One scene call answers one shout, so the call's slot takes this rule's
-    /// **first** miss and drops a later one, and a walk that stops takes the
-    /// answer whole: the pin speaks each miss as it meets it, and a list holding
-    /// two unresolvable names speaks twice where the call answers once. No
-    /// recorded case misses a name — the fixture's six are a key, the zero key,
-    /// the empty string, a key at a volume over the clamp, a number where a
-    /// string belongs and a set-wide write of the key — so the recording's two
-    /// debug lines are the walk's two stops and the divergence is untested by
-    /// the fixture. docs/found/Q504.md records the pair.
+    /// A scene call answers one shout, so the answer carries this rule's
+    /// **first** miss and `Scene::post_rule_shouts` posts each later one on the
+    /// script thread once the drive ends (Q372's seam): the pin speaks each miss
+    /// as it meets it (7838, 9897), so a list holding two unresolvable names now
+    /// speaks both in order, the second riding the posted command after the
+    /// call's own slice. No recorded case misses a name — the fixture's six are
+    /// a key, the zero key, the empty string, a key at a volume over the clamp,
+    /// a number where a string belongs and a set-wide write of the key — so the
+    /// recording's two debug lines are the walk's two stops, and the hand-written
+    /// pair at the foot of the replay pins both misses in order with the write
+    /// after them still storing. docs/found/Q504.md records the pair.
     ///
     /// A write that resolves ends where the pin's does, at
     /// `part.aggregateScriptEvents()` (9903), and the mark that call leaves on a

@@ -1314,15 +1314,14 @@ fn resolve_texture_arg(items: &[InventoryItem], text: &str) -> TextureArg {
     }
 }
 
-/// A rule's own `ShoutError`, the first of them. The pin's `ShoutError` speaks
-/// inside the rule and the walk runs on (`SetPrimParams` 7801-7854), so a list
-/// whose rules shout twice speaks twice, and [`SceneAnswer::ValueDelayed`]
-/// carries one shout; the walk's own stop shout wins over this one in
-/// [`Scene::prim_params_set`], being the one Q501's recording witnesses.
-fn record_shout(slot: &mut Option<String>, body: String) {
-    if slot.is_none() {
-        *slot = Some(body);
-    }
+/// One rule-body `ShoutError`, pushed in the order the walk met it. The pin's
+/// `ShoutError` speaks inside the rule and the walk runs on
+/// (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks twice;
+/// [`Scene::prim_params_set`] answers the first and posts the rest on the script
+/// thread (Q372's seam), the walk's own stop joining the sequence after them
+/// when the walk stopped.
+fn record_shout(slot: &mut Vec<String>, body: String) {
+    slot.push(body);
 }
 
 // ── The Q376 notecard answers ───────────────────────────────────────────────
@@ -28656,6 +28655,39 @@ impl Scene {
         }
     }
 
+    /// Posts the rule-body shouts a `llSetPrimitiveParams` call spoke beyond the
+    /// one its answer carries. The pin's `ShoutError` speaks each miss
+    /// synchronously inside the rule and the walk runs on
+    /// (`SetPrimParams` 7801-7854), so a list whose rules miss twice speaks
+    /// twice; the answer carries the first (D39) and these ride
+    /// [`ScriptThread::post_shout`]'s command loop once the drive ends, after
+    /// the call's own slice — the same seam and the same cross-channel order
+    /// [`Scene::http_answer`] accepts for `llHTTPRequest`'s excess-header
+    /// repeats (Q372). A drive with no item — a rezzed script's, which
+    /// `Command::Rez` knows by its local id and not an item UUID
+    /// (`SessionId::Rez`) — has nowhere to route the repeat, so the warn names
+    /// it and drops it, no worse than the single slot this replaces.
+    fn post_rule_shouts(&self, item: Option<Uuid>, extras: impl Iterator<Item = String>) {
+        let Some(item) = item else {
+            for extra in extras {
+                log::warn!(
+                    "ferroan-scene: a rezzed script's prim-params diagnostic has no item to reach and is dropped: {extra}"
+                );
+            }
+            return;
+        };
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        for extra in extras {
+            if let Err(error) = thread.post_shout(item, extra) {
+                log::warn!(
+                    "ferroan-scene: a prim-params diagnostic did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
     /// Logs a module refusal the pin does not have — the door's bound or the
     /// module's throw — beside the frame's answer. The bound already
     /// reported under its own limit id at the door; the throw has no text
@@ -30005,10 +30037,10 @@ impl Scene {
     /// its void, so the shout rides `ValueDelayed`, spoken before the answer the
     /// way Q432d's inventory reads ride it; the sleep the pin closes the two
     /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero. A scene call answers one shout, so the rule body's slot takes
-    /// the first miss of the call and drops a later one, and a walk that stops
-    /// takes the answer whole — the pin speaks each as it meets it, and the
-    /// channel that would carry them all in order is the scripting row's. A
+    /// is zero. A scene call answers one shout, so the answer carries the first
+    /// the pin spoke — a rule-body miss if one ran before it, else the walk stop
+    /// — and [`Scene::post_rule_shouts`] posts the rest on the script thread
+    /// once the drive ends, in the order the pin spoke them (Q372's seam). A
     /// walk that stops on the application cap — Ferroan's guard,
     /// `script.prim-params-set-applies`, which the pin has none of — refuses
     /// the call: the frame thread answers the scene call (D39), so the cap
@@ -30018,18 +30050,22 @@ impl Scene {
     /// too, and its answer carries the exception's own text, which stops the
     /// script the way a divide by zero does rather than failing one call
     /// (Q502's review round, docs/found/Q502.md).
-    fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
+    fn prim_params_set(
+        &self,
+        host: u32,
+        parts: Vec<u32>,
+        list: &[ListValue],
+        item: Option<Uuid>,
+    ) -> SceneAnswer {
         let mut parts = parts;
-        // The one shout a rule body can raise itself: the projector's missing
+        // The shouts the rule bodies raise themselves: the projector's missing
         // texture (7701) and the collision sound's missing name (9895-9899). A
-        // rule speaks it here and not inside the walk, because a scene call
-        // answers one shout (D39) and the walk's two stops own the answer's: the
-        // pin's `ShoutError` speaks inside the rule and the walk runs on, so a
-        // list whose rules shout twice speaks twice where
-        // [`SceneAnswer::ValueDelayed`] carries one shout; the first is kept, and
-        // the walk's own stop shout — the one Q501's recording witnesses — wins
-        // over both.
-        let mut rule_shout: Option<String> = None;
+        // rule speaks each here and not inside the walk, because a scene call
+        // answers one shout (D39); the pin's `ShoutError` speaks inside the rule
+        // and the walk runs on (`SetPrimParams` 7801-7854), so a list whose rules
+        // shout twice speaks twice. Collected in the order the walk met them; the
+        // answer carries the first and [`Scene::post_rule_shouts`] posts the rest.
+        let mut rule_shouts: Vec<String> = Vec::new();
         // The one exception a rule of this row can throw and its own case cannot
         // catch: `case PRIM_TYPE`'s conversions (`LSLSystemAPI.cs` 8395-8486). The
         // rule answers the pin's text with it, the walk ends at this prim, and the
@@ -30056,26 +30092,34 @@ impl Scene {
                     code,
                     values,
                     pass,
-                    &mut rule_shout,
+                    &mut rule_shouts,
                     &mut thrown,
                 );
                 thrown.take()
             },
         );
-        let walk_shout = match &end {
-            crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
-            // A thrown rule carries no walk shout of its own: on the pin the
-            // exception left the syscall and stopped the script before the walk
-            // could speak. What a rule spoke before it threw rides the kill
-            // below and not this arm.
-            crate::prim_params::SetWalkEnd::Done
-            | crate::prim_params::SetWalkEnd::Threw(_)
-            | crate::prim_params::SetWalkEnd::Capped { .. } => None,
-        };
-        let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
+        // The pin's spoken sequence: the rule-body misses in the order the walk
+        // met them, then the walk's own stop if it stopped. A miss always precedes
+        // the stop — the walk runs the miss's rule and reaches the stop's rule
+        // after it — so this is the order the pin spoke them.
+        let mut sequence: Vec<String> =
+            rule_shouts.iter().map(|body| script_error_shout(body)).collect();
+        if let crate::prim_params::SetWalkEnd::Shouted(stop) = &end {
+            sequence.push(script_error_shout(&stop.body()));
+        }
+        // A scene call answers one shout (D39), so the answer carries the first the
+        // pin spoke and [`Scene::post_rule_shouts`] posts the rest on the thread's
+        // command loop once the drive ends. A thrown rule carries no walk stop of
+        // its own — on the pin the exception left the syscall and stopped the
+        // script before the walk could speak — so its sequence is the misses before
+        // the throw, the kill below carries the first, and the rest post nowhere:
+        // the script the kill terminates does not hold the item to receive them.
+        let mut sequence = sequence.into_iter();
+        let first = sequence.next();
         match end {
             crate::prim_params::SetWalkEnd::Done | crate::prim_params::SetWalkEnd::Shouted(_) => {
-                match shout {
+                self.post_rule_shouts(item, sequence);
+                match first {
                     Some(shout) => SceneAnswer::ValueDelayed {
                         value: SceneValue::Void,
                         sleep_ms: 0,
@@ -30102,9 +30146,9 @@ impl Scene {
             // it threw — the projector's missing texture at 7701, which runs
             // through 662 and then lets 8398 raise — carries that one shout with
             // the kill, so the diagnostic the pin already issued is not lost to
-            // the termination that follows it. `record_shout` kept the first, and
-            // the recorded case speaks the one warning and then the kill.
-            crate::prim_params::SetWalkEnd::Threw(message) => match shout {
+            // the termination that follows it. The recorded case speaks the one
+            // warning and then the kill.
+            crate::prim_params::SetWalkEnd::Threw(message) => match first {
                 Some(shout) => SceneAnswer::FailedShouted {
                     shout,
                     message: message.into(),
@@ -30178,7 +30222,7 @@ impl Scene {
             // cannot produce.
             return SceneAnswer::Failed("llSetPrimitiveParams arrived without its rules".into());
         };
-        self.prim_params_set(host, vec![host], list)
+        self.prim_params_set(host, vec![host], list, call.item)
     }
 
     /// `llSetLinkPrimitiveParams` (7022-7028): the setter walk over the link
@@ -30199,7 +30243,7 @@ impl Scene {
             );
         };
         let parts = self.objects.link_parts(host, *link);
-        self.prim_params_set(host, parts, list)
+        self.prim_params_set(host, parts, list, call.item)
     }
 
     /// `llSetLinkPrimitiveParamsFast` (7030-7035): the same walk and the same
@@ -30222,7 +30266,7 @@ impl Scene {
             );
         };
         let parts = self.objects.link_parts(host, *link);
-        self.prim_params_set(host, parts, list)
+        self.prim_params_set(host, parts, list, call.item)
     }
 
     /// `llGetPrimitiveParams` (7016-7021): the getter walk over the host;
@@ -30293,7 +30337,7 @@ impl Scene {
         code: i32,
         values: &[ListValue],
         pass: &mut crate::prim_params::RulePass,
-        shout: &mut Option<String>,
+        shout: &mut Vec<String>,
         thrown: &mut Option<String>,
     ) {
         use crate::prim_params::{
@@ -30970,11 +31014,12 @@ impl Scene {
             crate::prim_params::PRIM_COLLISION_SOUND => {
                 // The rule runs whatever the slot holds. The pin's `ShoutError`
                 // speaks inside the rule and its `return` leaves the list to run
-                // on, so a miss costs the call its one shout and not the rules
-                // after it: only the *recording* is first-wins, and a second miss
-                // then goes unsaid rather than unrun. Gating the call on the slot
-                // would drop a resolving name that follows a miss and store
-                // nothing for it (this row's first self-review round).
+                // on, so a miss costs the call its shout and not the rules after
+                // it: every miss is recorded in order, the answer carries the
+                // first and [`Scene::post_rule_shouts`] posts the rest, and a
+                // resolving name that follows a miss still stores (gating the
+                // call on the slot would drop it — this row's first self-review
+                // round).
                 if let Some(body) = self.prim_collision_sound_set(local_id, values) {
                     record_shout(shout, body);
                 }

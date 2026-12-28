@@ -77,9 +77,10 @@
 //! Five tests at the foot of the file are not replays of the recording. The
 //! first four witness a shape no recorded case writes: `PRIM_OMEGA`'s rate as a
 //! text, `llTargetOmega`'s gain through the pin's one shared setter,
-//! `PRIM_COLLISION_SOUND`'s name that resolves to nothing, and a miss before a
-//! name that resolves, which pins the one shout a call answers against the two
-//! the pin speaks. The fifth witnesses a shape the recording does write and
+//! `PRIM_COLLISION_SOUND`'s name that resolves to nothing, and two misses before
+//! a name that resolves, which pins the call answering the first miss and
+//! posting the second while the write after them still stores. The fifth
+//! witnesses a shape the recording does write and
 //! cannot carry: `PRIM_COLLISION_SOUND` on a group child, whose scheduled viewer
 //! update is a packet, and a recording has a column for a stored field and a
 //! said line and no column for either.
@@ -695,6 +696,24 @@ fn start_pps_script(
     source: &str,
     expected: usize,
 ) -> Vec<HostSay> {
+    start_pps_script_with_debug(frame, part, item, source, expected, 0)
+}
+
+/// [`start_pps_script`] that also waits for `expected_debug` debug-channel lines
+/// before it stops collecting. A section whose call posts a repeat
+/// (`Scene::post_rule_shouts`, Q372's seam) speaks it on the thread's command
+/// loop once the drive ends — after the channel-0 say the same slice carries — so
+/// the collection runs past the channel-0 count to the debug count or it misses
+/// the repeat and reads a race. With `expected_debug` zero the wait is the
+/// channel-0 count alone, as before.
+fn start_pps_script_with_debug(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &str,
+    expected: usize,
+    expected_debug: usize,
+) -> Vec<HostSay> {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
         part_id: part,
@@ -715,10 +734,15 @@ fn start_pps_script(
     }
     let mut said: Vec<HostSay> = Vec::new();
     let mut spoken = 0;
-    while spoken < expected {
+    let mut spoken_debug = 0;
+    while spoken < expected || spoken_debug < expected_debug {
         match rx.recv_timeout(PPS_WAIT) {
             Ok(RegionNote::Says(says)) => {
                 spoken += says.iter().filter(|say| say.channel == 0).count();
+                spoken_debug += says
+                    .iter()
+                    .filter(|say| say.channel == PPS_DEBUG_CHANNEL)
+                    .count();
                 said.extend(says);
             }
             // The ran-event trace rides the drives; this collection carries the
@@ -729,8 +753,8 @@ fn start_pps_script(
                 panic!("the section's script was killed: {message}")
             }
             Err(error) => panic!(
-                "the section said {} of its {} channel-0 lines, then no more arrived: {error}",
-                spoken, expected,
+                "the section said {} of its {} channel-0 and {} of its {} debug lines, then no more arrived: {error}",
+                spoken, expected, spoken_debug, expected_debug,
             ),
         }
     }
@@ -1219,17 +1243,18 @@ fn a_collision_sound_miss_keeps_the_sound_and_speaks_the_name() {
     );
 }
 
-/// Two misses and then a name that resolves, in one call: the shout the misses
-/// cost and the write the third gets.
+/// Two misses and then a name that resolves, in one call: the two shouts the
+/// misses cost, in order, and the write the third gets.
 ///
-/// The slot is first-wins over **shouts** and not over **rules**. The pin's
-/// `ShoutError` speaks inside the rule and its `return` leaves the list to run
-/// on (9895-9899), so the third write must still store; gating the rule body on
-/// the slot would drop it and leave the part at the nil key, which is what this
-/// row's first self-review round found. The two misses also pin the documented
-/// divergence: the pin speaks both names as it meets them, the call answers one
-/// shout, and the first is the one kept (docs/found/Q504.md, and the module
-/// notice beside it).
+/// The pin's `ShoutError` speaks inside the rule and its `return` leaves the
+/// list to run on (9895-9899), so both misses speak and the third write must
+/// still store; gating the rule body on the first shout would drop it and leave
+/// the part at the nil key, which is what this row's first self-review round
+/// found. The call answers the first miss (D39) and posts the second on the
+/// script thread once the drive ends (Q372's seam, `Scene::post_rule_shouts`),
+/// so both reach the debug channel in the order the pin spoke them. The second
+/// lands after the call's own slice and after the `llSay`, which is why the
+/// collection waits for two debug lines and not one.
 #[test]
 fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
     let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").expect("a key");
@@ -1241,7 +1266,7 @@ fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
         [0.0; 3],
         Some(PPS_TEXT_ITEM),
     )]);
-    let says = start_pps_script(
+    let says = start_pps_script_with_debug(
         &frame,
         Uuid::from_u128(PPS_TEXT_UUID),
         PPS_TEXT_ITEM,
@@ -1252,6 +1277,7 @@ fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
     }
 }"#,
         1,
+        2,
     );
     let spoken = |channel: i32| -> Vec<&[u8]> {
         says.iter()
@@ -1261,8 +1287,11 @@ fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
     };
     assert_eq!(
         spoken(PPS_DEBUG_CHANNEL),
-        [&b"Script error: Could not find sound 'Missing bell'"[..]],
-        "the two misses did not shout the first name alone on the debug channel"
+        [
+            &b"Script error: Could not find sound 'Missing bell'"[..],
+            &b"Script error: Could not find sound 'Another bell'"[..],
+        ],
+        "the two misses did not shout both names, in order, on the debug channel"
     );
     assert_eq!(
         spoken(0),
