@@ -747,7 +747,7 @@ fn joined_map_with_a_zeroed_slot() -> ParcelMap {
     join.map
 }
 
-/// `land show 0` over a map a join left a zeroed slot in (Q703).
+/// `land show` — both legs — over a map a join left a zeroed slot in (Q703).
 ///
 /// 2757 is `m_landList.TryGetValue(landLocalId)`, and the pin's dictionary never
 /// holds a key below 1: `AddLandObject` (755) assigns from `m_lastLandLocalID + 1`
@@ -758,6 +758,13 @@ fn joined_map_with_a_zeroed_slot() -> ParcelMap {
 /// refuse it too. A bare scan over `parcels()` finds the zeroed slot for the id 0
 /// and serves the whole detail report for a parcel the pin answers
 /// `No parcel found with local ID 0` (2759).
+///
+/// Both legs are witnessed here because only one of them was fixed first. The
+/// summary's walk (2783) reads the same dictionary and took every entry of the
+/// vector, slot included, so a joined region printed a second row carrying the id
+/// 0, the removed parcel's name and a fake id derived from no cell — a row the
+/// pin's dictionary cannot produce, and one that reached
+/// `fake_id_for_parcel`'s no-cell leg from a region that was running.
 ///
 /// The map is a real join and not a slot written to zero by hand, because the
 /// state is the claim: `ban_enforcement.rs:257` asserts the same zeroed slot at
@@ -803,6 +810,28 @@ async fn land_show_refuses_the_ids_a_join_never_gave_a_parcel() {
         snapshot.row(survivor.local_id).is_some(),
         "the surviving band is still a parcel the detail leg can report, so the \
          three refusals above are the id's and not the map's"
+    );
+
+    // The summary leg walks the same dictionary and must not print the slot
+    // either. 2783 is `foreach (ILandObject lo in m_landList.Values)`, and a
+    // removed parcel is no longer a value in that dictionary — `removeLandObject`
+    // (916) drops its key before 917 stores the master — while Ferroan's vector
+    // keeps the slot. `rows()` is what `append_parcels_summary_report` collects
+    // and the one line it writes per entry is the row the operator reads, so its
+    // contents are the whole of that leg's claim about the map.
+    let walked: Vec<i32> = snapshot.rows().map(|(parcel, _)| parcel.local_id).collect();
+    assert_eq!(
+        walked,
+        vec![survivor.local_id],
+        "the summary walks the surviving parcel and not the join's zeroed slot"
+    );
+    assert!(
+        snapshot
+            .map
+            .parcel_fake_id(snapshot.region_handle, 0)
+            .is_none(),
+        "the id 0 names no cell, so a row built from the slot would have carried \
+         a nil fake id and the warn `fake_id_for_parcel` logs for it"
     );
 }
 

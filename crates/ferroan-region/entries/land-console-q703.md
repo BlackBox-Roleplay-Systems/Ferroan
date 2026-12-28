@@ -258,5 +258,17 @@ over no parcels while the detail leg refuses the id.
 `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` drives the fourth with a
 parcel whose local id the map's cells name nowhere, over a frame that derives a
 non-nil id for the parcel it does hold, so the nil is the refusal's and not the
-frame's. [docs/found/Q703.md](../../../docs/found/Q703.md)
-records the deviation.
+frame's. That fourth was reachable from a running region once, and the summary was
+the door: 2783 walks the pin's `m_landList.Values`, which holds no parcel a join
+removed, while Ferroan's vector keeps the slot with its local id zeroed, so the walk
+handed `fake_id_for_parcel` an id the grid marks no cell for and the report printed a
+row for a parcel the region no longer holds — the id 0, zeroed endpoints, the nil
+fake id, and a warn on a region that had done nothing wrong. `LandSnapshot::rows`
+filters the slot out now, and
+`the_summary_serves_one_row_for_a_region_a_join_removed_a_parcel_from` is this
+crate's witness: a real join built over the public API, through `read_snapshot` and
+the summary builder, serving one data row at the pin's widths with the removed
+parcel's name absent and no `no cell for local id` warn under a captured run — the
+same slot handed to `fake_id_for_parcel` by name afterwards, so the capture's
+silence is a fact about the summary and not about the subscriber.
+[docs/found/Q703.md](../../../docs/found/Q703.md) records the deviation.

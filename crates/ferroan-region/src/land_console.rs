@@ -904,11 +904,16 @@ fn format_vector2(v: [f32; 2]) -> String {
 /// region did not answer — now belong to [`read_snapshot`], which answers `None`
 /// for all of them, and the console then serves a region with no parcels.
 ///
-/// The one leg left is not reachable from a region that is running: a parcel both
-/// reports can reach was found by a lookup over the live map, and a parcel the
-/// map holds always has a cell, which is what `parcel_fake_id` refuses on. The
-/// test `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` drives it
-/// with a parcel whose local id the map's cells name nowhere.
+/// The one leg left was reachable from a region that is running, and the summary
+/// was the door. Its walk is `m_landList.Values` (2783), which holds no parcel a
+/// join removed, while Ferroan's vector keeps the removed slot with its local id
+/// zeroed and that id names no cell — so the slot reached this function and the
+/// summary printed a row for a parcel the region no longer holds, beside a warn
+/// and a nil fake id. [`LandSnapshot::rows`] filters the slot out now, so neither
+/// report can hand this function a parcel the grid marks no cell for and the leg
+/// is reachable only from a parcel a caller names directly, which is what
+/// `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` does, with a
+/// parcel whose local id the map's cells name nowhere.
 fn fake_id_for_parcel(snapshot: &LandSnapshot, parcel: &ferroan_scene::parcels::Parcel) -> String {
     match snapshot
         .map
@@ -1314,6 +1319,233 @@ mod tests {
             fake_id_for_parcel(&snapshot, &orphan),
             Uuid::nil().to_string(),
             "a local id the grid marks no cell for answers the nil id"
+        );
+    }
+
+    /// A `MakeWriter` collecting everything the subscriber formats, as `grid`'s
+    /// capture does, so a warn is an observed fact and not a timing claim.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// `land show`'s summary over a region a join removed a parcel from (Q703).
+    ///
+    /// 2783 is `foreach (ILandObject lo in m_landList.Values)`, and a parcel the
+    /// join removed is no longer a value in that dictionary: `removeLandObject`
+    /// (916) drops its key before 917 stores the master. Ferroan's vector keeps
+    /// the slot with its local id zeroed (`parcels/join.rs` 67-74 and 322-324),
+    /// because compacting it would hand every later parcel a local id the pin
+    /// never gave it, so [`LandSnapshot::rows`] filters the slot out and this test
+    /// is the region's half of that claim. `append_parcels_summary_report` is the
+    /// caller that collects `rows()` and writes one line per entry, and the line
+    /// is the text an operator reads: a row for the removed parcel would carry its
+    /// name, the id 0 and a fake id derived from no cell, and none of the three is
+    /// anything the pin's dictionary can produce.
+    ///
+    /// `crates/ferroan-scene/src/frame/tests/land_console.rs`
+    /// (`land_show_refuses_the_ids_a_join_never_gave_a_parcel`) witnesses the same
+    /// walk from inside the scene over the same join, and the two are not one
+    /// test: the scene's snapshot comes off a call into `Scene`, while this one
+    /// goes through [`read_snapshot`], the frame post the handler makes and the
+    /// one of the two legs that can fail. A regression in either reaches one of
+    /// them and not the other.
+    ///
+    /// The captured run is the warn's witness, and the direct call at the foot is
+    /// what keeps it from being a vacuous pass. The slot is still in the map the
+    /// snapshot carries, so handing it to [`fake_id_for_parcel`] by name — which
+    /// is what `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` does
+    /// for a parcel no cell names — logs `no cell for local id 0` under the
+    /// capture. The capture can see that warn, so its silence over the summary is
+    /// a fact about the summary and not about the capture.
+    #[test]
+    fn the_summary_serves_one_row_for_a_region_a_join_removed_a_parcel_from() {
+        use ferroan_scene::client_flags::PermissionMode;
+        use ferroan_scene::parcels::ParcelBand;
+        use ferroan_scene::parcels::divide::DivideContext;
+
+        // The join the scene's helper builds, over the public API.
+        // `test_parcel_bands` marks the cells and leaves `LandData.Area` at zero,
+        // and Join's largest-by-area rule (1381-1382) reads that field, so each
+        // band's area is set to its own cells times sixteen square metres before
+        // the join or no master is chosen and `joined` answers nothing.
+        let owner = Uuid::from_u128(11);
+        let bands = [
+            ParcelBand {
+                min_x: 0,
+                max_x: 128,
+                owner,
+                group: Uuid::nil(),
+                flags: 0,
+                name: "west".to_owned(),
+            },
+            ParcelBand {
+                min_x: 128,
+                max_x: 256,
+                owner,
+                group: Uuid::nil(),
+                flags: 0,
+                name: "east".to_owned(),
+            },
+        ];
+        let mut map = ferroan_scene::parcels::test_parcel_bands(&bands);
+        let (_, rows) = map.extents();
+        for (index, band) in bands.iter().enumerate() {
+            let mut parcel = map.parcels()[index].clone();
+            let columns = (band.max_x - band.min_x) / 4;
+            parcel.area = columns * rows * 16;
+            map = map.replaced(parcel.local_id, parcel).expect("the band");
+        }
+        map.update_geometry(None);
+        let memberships = |_agent: Uuid| -> Option<u64> { None };
+        let join = map
+            .joined(
+                64,
+                0,
+                256,
+                256,
+                &DivideContext {
+                    agent: owner,
+                    memberships: &memberships,
+                    administrator: false,
+                    permissions: PermissionMode::Enforce,
+                    estate_staff: false,
+                    // The region's own setting on, the state every case that is
+                    // not about the gate starts from.
+                    allow_land_join_divide: true,
+                },
+            )
+            .expect("the join");
+        assert_eq!(join.removed.len(), 1, "the slave is the one removed");
+
+        // Which band survived is the rule's business — a tie on area keeps the
+        // earlier sample (168) — and not this test's, so both are read off the map
+        // and not named here: the claim is about the one slot the join left
+        // zeroed, and a rule that moved would move it with the assertions.
+        let removed_name = join
+            .map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 0)
+            .map(|parcel| parcel.name.clone())
+            .expect("the join zeroed a slot");
+        let master = join
+            .map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id >= 1)
+            .expect("the join left a master");
+        let master_id = master.local_id;
+        let master_name = master.name.clone();
+        assert_ne!(
+            removed_name, master_name,
+            "the two bands are named apart, so a row is attributable to one"
+        );
+
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(join.map))
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        frame
+            .set_region_handle(4398046513152)
+            .expect("the frame admits the handle")
+            .blocking_wait()
+            .expect("the frame installs it");
+        let console = LandConsole::new(frame, REGION);
+
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
+        // The slot is in the map the snapshot carries, which is what makes the
+        // assertions below witnesses and not passes over a region that never held
+        // the state.
+        assert!(
+            snapshot
+                .map
+                .parcels()
+                .iter()
+                .any(|parcel| parcel.local_id == 0),
+            "the join left its zeroed slot in the vector"
+        );
+
+        let mut report = String::new();
+        append_parcels_summary_report(&console, Some(&snapshot), &mut report)
+            .expect("the summary builds");
+
+        let served: Vec<&str> = report.lines().collect();
+        // 2772's header, 2774-2781's table header, and the one parcel the region
+        // holds. Three lines and not four is the whole of the summary's claim: the
+        // pin's `AddToStringBuilder` (89-100) writes the header off the column
+        // list and not off the rows, so a region holding one parcel prints one row.
+        assert_eq!(
+            served.len(),
+            3,
+            "the summary is two headers and the one parcel the region holds: {report}"
+        );
+        assert_eq!(served[0], format!("Land information for {REGION}"));
+        assert!(
+            served[1].contains("Parcel Name"),
+            "2775-2781's table header: {report}"
+        );
+        // The row at the pin's own widths: `Indent` 0, then `{i,-40}`,
+        // `TableSpacing` 2, `{i,-3}` (`GetFormatString` 105-123).
+        assert!(
+            served[2].starts_with(&format!("{master_name:<40}  {master_id:<3}  ")),
+            "the one row is the master's: {report}"
+        );
+        assert!(
+            !report.contains(&removed_name),
+            "2783 walks the pin's dictionary, which holds no removed parcel: {report}"
+        );
+
+        let logged = String::from_utf8_lossy(&lines.lock().expect("the capture")).into_owned();
+        assert!(
+            !logged.contains("no cell for local id"),
+            "the summary walked the zeroed slot and logged the nil fake id's warn: {logged}"
+        );
+
+        // The capture's own witness, and the reason the assertion above is not a
+        // pass over a subscriber that saw nothing.
+        let slot = snapshot
+            .map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 0)
+            .expect("the join zeroed a slot");
+        assert_eq!(
+            fake_id_for_parcel(&snapshot, slot),
+            Uuid::nil().to_string(),
+            "the id 0 names no cell, so a row built from the slot would have carried \
+             the nil fake id"
+        );
+        let logged = String::from_utf8_lossy(&lines.lock().expect("the capture")).into_owned();
+        assert!(
+            logged.contains("no cell for local id 0"),
+            "the direct call logged what the summary's walk did not reach: {logged}"
         );
     }
 }

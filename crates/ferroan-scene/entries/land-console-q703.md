@@ -103,6 +103,16 @@ the slot a join leaves with its local id zeroed (`parcels/join.rs` 67-74), so a 
 scan would answer the id 0 with a whole detail report for a parcel the pin says it
 cannot find.
 
+`LandSnapshot::rows` applies the same rule to the summary's walk, because 2783 reads
+the same dictionary: `foreach (ILandObject lo in m_landList.Values)` holds no parcel a
+join removed, while the vector does, so an unfiltered walk printed a row for the
+removed parcel carrying the id 0, its name, zeroed endpoints and a fake id derived
+from no cell — a row the pin's dictionary cannot produce, and one that reached the
+region handler's `no cell for local id` warn from a region that was running. The
+region's half of that claim is witnessed in
+`crates/ferroan-region/src/land_console.rs`, over a join built through the public API
+and the frame post the handler makes rather than a call into `Scene`.
+
 The evidence is the pin's own and not a round trip.
 `fixtures/oar-parcels/parcels.json` records `LandChannel.Clear(setupDefaultParcel:
 true)` over a `FixtureScene` at Pin10 `7dbaf74dd6`, and its `no-land` case — an
@@ -119,7 +129,8 @@ back through the loader the region's startup uses), `land show`'s two legs — t
 load-time map's and the live snapshot's — before and after a clear, a hilly region's
 two corner heights, the full writer's refusal with the old map left in place, and
 `land show 0` over a map a real join left a zeroed slot in, where the three ids
-below 1 answer 2759's line and the master is still answered.
+below 1 answer 2759's line, the master is still answered, and the summary's walk
+serves the master alone and not the slot.
 `crate::parcels::oar::tests::every_install_matches_pin8`
 compares the same record against `installed_oar`, the archive path, and cannot see
 this one: `ParcelMap::cleared` is a different function behind a different door.

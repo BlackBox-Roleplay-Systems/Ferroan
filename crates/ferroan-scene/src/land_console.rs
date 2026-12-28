@@ -161,11 +161,24 @@ pub struct LandSnapshot {
 
 impl LandSnapshot {
     /// The parcels the summary leg walks (2783-2803), each beside its endpoints.
+    ///
+    /// The pin's walk is `foreach (ILandObject lo in m_landList.Values)`, and a
+    /// parcel a join removed is no longer a value in that dictionary:
+    /// `removeLandObject` (916) drops its key before 917 stores the master, so
+    /// the pin prints one row per surviving parcel. Ferroan's vector keeps the
+    /// removed slot with its local id zeroed (`parcels/join.rs` 67-74 and
+    /// 322-324), because compacting it would hand every later parcel a local id
+    /// the pin never gave it. So the slot is filtered here, by the rule
+    /// [`Self::row`] and [`ParcelMap::by_local_id`] already apply, and the two
+    /// legs agree on what the region holds. Without the filter the summary prints
+    /// a row for a parcel the join removed, carrying the id 0 and a fake id
+    /// derived from no cell — a row the pin's dictionary cannot produce.
     pub fn rows(&self) -> impl Iterator<Item = (&Parcel, ParcelEndpoints)> {
         self.map
             .parcels()
             .iter()
             .zip(self.endpoints.iter().copied())
+            .filter(|(parcel, _)| parcel.local_id >= 1)
     }
 
     /// `m_landList.TryGetValue(landLocalId)` (2757): the parcel and its
