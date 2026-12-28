@@ -347,6 +347,11 @@ impl TerrainFrame {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        // Q368's owner-identity queue, its own and not the account queue's for
+        // the reason `docs/limits/region.owner-name-jobs.md` records: a second
+        // producer on `ACCOUNT_JOBS`' queue would stale that row's arithmetic,
+        // which D-Q790 puts out of this row's reach.
+        let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let name_places = Arc::new(AtomicUsize::new(0));
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
@@ -368,6 +373,14 @@ impl TerrainFrame {
         // because `resolve` is also what every rig calls and a rig's frame must
         // not write a region's readout.
         pose_owner.log_resolved(region_ini);
+        // Q368's production dialog door: the seat registry the frame fills as
+        // viewers attach and empties as they leave, and the door that writes
+        // the family's four sends to the seated viewer's own feed. Every scene
+        // opens with one, the way it opens with a listen manager and a grid;
+        // a test that wants the pin's null-module stance takes it back out
+        // through `set_dialog_door`, and an avatar the region holds no viewer
+        // for is the pin's null-client case whatever the door is.
+        let (dialog_seats, dialog_door) = crate::dialog_seats::production();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -470,7 +483,8 @@ impl TerrainFrame {
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),
-            dialog_door: None,
+            dialog_door: Some(dialog_door),
+            dialog_seats,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -542,9 +556,13 @@ impl TerrainFrame {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx: account_tx.clone(),
             _account_hold: None,
+            owner_names: None,
+            owner_name_tx: owner_name_tx.clone(),
+            _owner_name_hold: None,
             name_places: Arc::clone(&name_places),
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
@@ -641,6 +659,7 @@ impl TerrainFrame {
             set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
+            owner_name_rx: Mutex::new(Some(owner_name_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -773,6 +792,16 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(AccountInbox::new)
+    }
+
+    /// The region's owner-name worker takes this once and runs each admitted
+    /// lookup (Q368). `None` when it was already taken.
+    pub fn owner_name_inbox(&self) -> Option<OwnerNameInbox> {
+        self.owner_name_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(OwnerNameInbox::new)
     }
 
     /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
