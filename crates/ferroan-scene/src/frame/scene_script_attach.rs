@@ -74,7 +74,10 @@ impl Scene {
     /// pin's permission gate (3917-3921, 3950-3954 and 4018-4022) runs before its
     /// `PermsGranter` check and a never-granted item must still hear the
     /// shout.
-    fn attach_grant(&self, call: &SceneCall) -> Option<(Uuid, i32)> {
+    /// `pub(super)` for Q512's two `osDrop*` forms, which read the same
+    /// `OsslItem.PermsMask` through it (`LSLSystemAPI.cs` 13372 and 13383) and
+    /// answer no permission for the `None` the pin's `?? 0` covers.
+    pub(super) fn attach_grant(&self, call: &SceneCall) -> Option<(Uuid, i32)> {
         let local_id = self.scene_owner_local(&call.owner)?;
         let item_id = call.item?;
         self.objects.part_item_grant(local_id, item_id)
