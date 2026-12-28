@@ -1219,6 +1219,7 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
 
     let job = inbox.try_recv().expect("one row for the one estate");
     assert_eq!(job.row.estate_id, 120);
+    assert!(job.notify, "the raiser rides the flush (1341)");
     assert_eq!(
         job.row.key_experiences,
         vec![ADDED],
@@ -1356,6 +1357,7 @@ fn a_reload_inside_the_idle_interval_leaves_the_accepted_edits_in_the_store() {
 
     let job = inbox.try_recv().expect("one row for the one estate");
     assert_eq!(job.row.estate_id, 120);
+    assert!(job.notify, "the raiser rides the flush (1341)");
     assert_eq!(
         job.row.key_experiences,
         vec![ADDED],
@@ -1468,6 +1470,7 @@ fn the_ticks_own_deadline_answers_a_delta_no_test_flushed() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     assert_eq!(job.row.estate_id, 120);
+    assert!(job.notify, "the raiser rides the flush (1341)");
     assert_eq!(job.row.key_experiences, vec![ADDED], "the delta's own edit");
 
     let mut queued = feed.take_avatar_packets(usize::MAX);
@@ -1587,6 +1590,13 @@ fn an_experience_delta_admits_one_row_and_a_restart_reads_the_lists_back() {
         .expect("the flush ran");
     let job = inbox.try_recv().expect("one row admitted, and only one");
     assert_eq!(job.row.estate_id, 120);
+    assert!(
+        job.notify,
+        "1341: the pin raises the estate info change once its store loop has \
+         returned, so the row carries the raiser and the region's writer posts \
+         `update_estate` to the estate's other regions after the store lands \
+         and not on the frame thread"
+    );
     assert_eq!(
         job.row.key_experiences,
         vec![Uuid::from_u128(6), ADDED],
@@ -1998,6 +2008,11 @@ fn a_session_replaced_before_the_flush_keeps_the_edit_and_gets_no_reply() {
         job.row.key_experiences,
         vec![ADDED],
         "1338-1339 precedes 1344-1345, so the store is not dropped with the reply"
+    );
+    assert!(
+        job.notify,
+        "and neither is the raiser: 1341 follows the store loop and not the \
+         reply, which this run dropped"
     );
 }
 
