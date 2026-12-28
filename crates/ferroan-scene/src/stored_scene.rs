@@ -118,6 +118,7 @@ use ferroan_scripting::ItemFacts;
 use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
+use crate::client_flags::LinksetPermissions;
 use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::linkset_store::{self, LinksetStore};
@@ -1896,7 +1897,7 @@ pub(crate) struct SoundTarget {
 /// A live linkset's root and the rest of it, children in link order. Owned
 /// because a runtime linkset member lives behind the runtime lock (Q71).
 /// Test builds only: the production delete and take checks resolve through
-/// `link_children` and `with_target`, and the link tests read this.
+/// `linkset_target` and `with_target`, and the link tests read this.
 #[cfg(test)]
 pub(crate) struct LiveLinkset {
     pub root: ObjectPart,
@@ -8080,8 +8081,19 @@ impl StoredScene {
     /// A part's `UUID`. The `SRC_TARGET_KEY` fallback names the part the
     /// rules apply to (`LSLSystemAPI.cs` 10055-10060), so the link particle
     /// write resolves it per part; a gone or hidden part answers `None`.
+    /// `Scene.RequestTaskInventory` stamps it as the task id
+    /// (`SceneObjectPartInventory.cs` 1678), and the contents cache and the
+    /// download engine's byte charge are keyed by it.
+    ///
+    /// It answers through [`Self::with_task_inventory_source`] rather than
+    /// through [`Self::script_part`], which is the same resolution order but
+    /// hands back `(*part).clone()` — a deep copy of the whole part, every
+    /// inventory name and description in it, made to read one word of it. A
+    /// caller that needs the UUID before it can ask for the part's inventory
+    /// reads it here and then reads the source, so the two cannot part company:
+    /// one resolution order, one existence test, and no copy on either.
     pub(crate) fn part_uuid(&self, local_id: u32) -> Option<Uuid> {
-        Some(self.script_part(local_id)?.uuid)
+        self.with_task_inventory_source(local_id, |uuid, _, _| uuid)
     }
 
     /// A part's `LastOwnerID` (SceneObjectPart.cs 1547-1555), which
@@ -10568,12 +10580,44 @@ impl StoredScene {
             .collect()
     }
 
-    /// The addressed part, its root, and every other part of the linkset.
-    /// `LinksetPermissions` folds inventory on all of them.
-    pub(crate) fn link_children(
+    /// One object gate's target: the addressed part, its root, and the group's
+    /// effective permission masks — with no member of the linkset but those two
+    /// copied.
+    ///
+    /// [`LinksetPermissions::from_parts`] reads three permission columns off every
+    /// inventory item of every member (`current_permissions`,
+    /// `group_permissions`, `everyone_permissions`, behind the item type that says
+    /// whether they apply) and a handful of scalars off the root, and no other
+    /// field of any of them. A member's name, description, sale fields and
+    /// inventory are not permission fields. The method this replaces handed each
+    /// stored member to that fold as a deep copy —
+    /// `children.push((*self.with_edits(…)).clone())`, which ran `with_edits` and
+    /// then dereferenced and cloned the `Arc` it had just been given — so one
+    /// viewer opening the contents of a two-part object allocated the whole of its
+    /// child's inventory on the frame thread to answer a gate that reads three
+    /// columns of it, and the child contributes no text to the root's file at all
+    /// (Q856's review at `codex-review-auto-20261227-1644.md`). The members are
+    /// borrowed here instead, and nothing of theirs is copied.
+    ///
+    /// [`Self::with_edits`] cannot bridge the two, and is not run over the
+    /// members: it overlays only the five runtime text and sale fields — name,
+    /// description, sale type and price, and the three sound fields — none of
+    /// which the fold reads, so the admitted snapshots answer the members'
+    /// columns exactly as they stand, and the posed overlay stays out of the
+    /// masks just as it stayed out in the method this replaces. The addressed
+    /// part and the root are still answered through [`Self::with_edits`], because
+    /// a gate reads the root's owner and group ids and the part's uuid and owner
+    /// off those two, and the runtime overlay does reach fields there.
+    ///
+    /// The runtime branch folds under the store's own lock and by reference: a
+    /// runtime member's live part is owned by `runtime.parts`, so the guard is the
+    /// only thing that can hand out a reference to it without copying it, and
+    /// [`LinksetPermissions::from_part_refs`] is a pure fold over the parts it is
+    /// handed that re-enters nothing.
+    pub(crate) fn linkset_target(
         &self,
         local_id: u32,
-    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, Vec<ObjectPart>)> {
+    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, LinksetPermissions)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -10581,18 +10625,22 @@ impl StoredScene {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 let part = Arc::new(prim.part.clone());
-                if let Some(&root_id) = runtime.link_of.get(&local_id) {
-                    let root = runtime.parts.get(&root_id)?;
-                    let order = runtime.link_order.get(&root_id)?;
-                    let children = order
+                let Some(&root_id) = runtime.link_of.get(&local_id) else {
+                    let masks = LinksetPermissions::from_parts(&part, &[]);
+                    return Some((Arc::clone(&part), part, masks));
+                };
+                let root = runtime.parts.get(&root_id)?;
+                let order = runtime.link_order.get(&root_id)?;
+                let masks = {
+                    let members: Vec<&ObjectPart> = order
                         .iter()
                         .filter(|id| **id != root_id)
                         .filter_map(|id| runtime.parts.get(id))
-                        .map(|prim| prim.part.clone())
+                        .map(|prim| &prim.part)
                         .collect();
-                    return Some((part, Arc::new(root.part.clone()), children));
-                }
-                return Some((Arc::clone(&part), part, Vec::new()));
+                    LinksetPermissions::from_part_refs(&root.part, members)
+                };
+                return Some((part, Arc::new(root.part.clone()), masks));
             }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
@@ -10601,17 +10649,77 @@ impl StoredScene {
             let &root_index = self.by_local_id.get(&root_local)?;
             let part = self.with_edits(Arc::clone(&self.parts[index].snapshot));
             let root = self.with_edits(Arc::clone(&self.parts[root_index].snapshot));
-            let mut children = Vec::new();
-            for prepared in &self.parts {
-                if prepared.group != group || prepared.part == 0 {
-                    continue;
-                }
-                if self.hidden(prepared.snapshot.local_id) {
-                    continue;
-                }
-                children.push((*self.with_edits(Arc::clone(&prepared.snapshot))).clone());
+            let members: Vec<&ObjectPart> = self
+                .parts
+                .iter()
+                .filter(|prepared| prepared.group == group && prepared.part != 0)
+                .filter(|prepared| !self.hidden(prepared.snapshot.local_id))
+                .map(|prepared| &*prepared.snapshot)
+                .collect();
+            let masks = LinksetPermissions::from_part_refs(&root, members);
+            return Some((part, root, masks));
+        }
+        None
+    }
+
+    /// The three fields the contents file's handler reads off the addressed part,
+    /// answered without copying it.
+    ///
+    /// They are `Scene.RequestTaskInventory`'s `part.UUID` (`SceneObjectPart.cs`
+    /// 1884's `GetSceneObjectPart`, the task id 1678 stamps), the inventory serial
+    /// 1543 compares against the cached one, and the items 1569 folds into the
+    /// file. A stored part's snapshot and its posed overlay are already `Arc`s the
+    /// store owns, so the handler borrows them; a runtime prim's live part is
+    /// owned by `runtime.parts` behind the store's lock, and that guard is the
+    /// only thing that can hand out a reference to it, so `body` runs under it.
+    ///
+    /// That makes `body` required to be **pure**: it must call nothing that takes
+    /// the store's lock again, or it deadlocks against the guard it is running
+    /// inside. The rule is not academic — `is_attachment`, which the attachment
+    /// gate runs, takes the same mutex. The two bodies handed to it are
+    /// `request_inventory_file`, a fold over the slice it is given, and
+    /// [`Self::part_uuid`]'s, which takes one word and returns it.
+    ///
+    /// This replaces the handler's `self.objects.view(local_id)`, which answered
+    /// the same three fields behind `Arc::new(prim.part.clone())` at
+    /// [`Self::view`]'s runtime arm: a deep copy of the whole part, every
+    /// inventory name and description in it, made before the file budget had been
+    /// charged and before anything knew whether a file would come of the request
+    /// at all. The resolution order is `view`'s exactly — a hidden part answers
+    /// nothing, a runtime prim wins over the admitted entry it shadows, and a
+    /// posed stored part answers its overlay — so no handler's answer moves.
+    pub(crate) fn with_task_inventory_source<T>(
+        &self,
+        local_id: u32,
+        body: impl FnOnce(Uuid, Option<u32>, &[InventoryItem]) -> T,
+    ) -> Option<T> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(body(
+                    prim.part.uuid,
+                    prim.part.inventory_serial,
+                    &prim.part.items,
+                ));
             }
-            return Some((part, root, children));
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            if let Some(posed) = self.runtime().posed.get(&local_id) {
+                return Some(body(
+                    posed.part.uuid,
+                    posed.part.inventory_serial,
+                    &posed.part.items,
+                ));
+            }
+            let entry = self.parts.get(index)?;
+            return Some(body(
+                entry.snapshot.uuid,
+                entry.snapshot.inventory_serial,
+                &entry.snapshot.items,
+            ));
         }
         None
     }

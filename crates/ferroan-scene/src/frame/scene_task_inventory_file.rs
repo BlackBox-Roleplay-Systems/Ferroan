@@ -826,15 +826,23 @@ impl Scene {
     /// `ReplyTaskInventory` the handler writes, and the file rides the Q735
     /// engine's chunks on the same viewer feed.
     ///
-    /// The part is `self.objects.view(local_id)`, the same lookup
-    /// `GetSceneObjectPart` answers (1884), and its items are the stored task
-    /// inventory the load and the edits keep (1889's `part.Inventory`).
+    /// The part is `self.objects.part_uuid(local_id)` and
+    /// `self.objects.with_task_inventory_source`, the same object
+    /// `GetSceneObjectPart` answers (1884) read without copying it, and its items
+    /// are the stored task inventory the load and the edits keep (1889's
+    /// `part.Inventory`).
     pub(super) fn apply_request_task_inventory(&mut self, agent: Uuid, local_id: u32) {
         // 1884-1885: a local id no part answers is dropped, and nothing goes out.
-        let Some(view) = self.objects.view(local_id) else {
+        // The UUID is read first and on its own, because the contents cache below
+        // is keyed by it. `view` used to answer both the UUID and the items, and
+        // on a runtime prim that meant `Arc::new(prim.part.clone())` — a deep copy
+        // of every inventory name and description in the part, made before the
+        // file budget had been charged and before anything knew whether a file
+        // would come of the request at all (Q856's review at
+        // `codex-review-auto-20261227-1644.md`).
+        let Some(part_uuid) = self.objects.part_uuid(local_id) else {
             return;
         };
-        let part = view.part;
 
         // 1556: `client.SceneAgent is ScenePresence sp && sp.IsViewerUIGod`.
         let is_vgod = self.viewer_is_god(agent);
@@ -842,18 +850,41 @@ impl Scene {
         // client.AgentId)`, through the by-id edit gate the two methods share a
         // body with. The part's local id is in hand, which is the same object the
         // UUID resolves to, so no second lookup runs.
+        //
+        // The gate keeps its place, after the existence test and before the build,
+        // because its answer decides what the build exposes. It reads the group's
+        // permission columns and nothing else, and `StoredScene::linkset_target`
+        // hands those columns to the fold by reference: the method behind it used
+        // to deep-copy every member of the linkset, so one request for one part of
+        // a two-part object allocated the whole of the other part's inventory —
+        // none of which reaches the root's file — to answer a gate that reads three
+        // columns of it.
         let include_assets = self.can_edit_object_inventory(agent, local_id);
 
         // 1521-1680, with the part's own cache.
-        let cached = self.task_inventory_files.get(&part.uuid).cloned();
-        let mut requested = request_inventory_file(
-            part.uuid,
-            part.inventory_serial,
-            &part.items,
-            cached.as_ref(),
-            is_vgod,
-            include_assets,
-        );
+        let cached = self.task_inventory_files.get(&part_uuid).cloned();
+        // The build runs where the store's lock can hand it the part's items by
+        // reference, so what it folds is the store's own slice and not a second
+        // copy of it. `request_inventory_file` is pure over the slice it is handed
+        // and takes no store lock, which is what that arm requires of its caller.
+        let Some(mut requested) =
+            self.objects
+                .with_task_inventory_source(local_id, |uuid, serial, items| {
+                    request_inventory_file(
+                        uuid,
+                        serial,
+                        items,
+                        cached.as_ref(),
+                        is_vgod,
+                        include_assets,
+                    )
+                })
+        else {
+            // The part `part_uuid` answered is the part this reads, and nothing
+            // between the two reads removes it, so this arm is unreachable. It
+            // answers 1884's nothing rather than a panic.
+            return;
+        };
 
         // `task-inventory.files-bytes`, charged before the file is registered or
         // the entry replaced, so a refusal costs the build and nothing else: the
@@ -866,7 +897,7 @@ impl Scene {
         if requested
             .registered
             .as_ref()
-            .is_some_and(|(_, data)| !self.task_inventory_fits(part.uuid, data.len()))
+            .is_some_and(|(_, data)| !self.task_inventory_fits(part_uuid, data.len()))
         {
             requested = InventoryFileRequest {
                 serial: 0,
@@ -882,7 +913,7 @@ impl Scene {
         // return ahead of 1543 and leave all five as they were. Storing the
         // returned cache reproduces both, the second as a write of the value it
         // already held.
-        self.store_task_inventory_file(part.uuid, requested.cache);
+        self.store_task_inventory_file(part_uuid, requested.cache);
 
         // 1574 and 1673: `xferManager.AddNewFile`. The pin ignores the boolean
         // because its own registration returns `true` at `XferModule.cs` 175
@@ -909,7 +940,7 @@ impl Scene {
         // 1532, 1539, 1575, 1674 and 1678: `client.SendTaskInventory` with the
         // part's UUID as the task id, the decided serial and the decided name.
         let mut packet = msgs::ReplyTaskInventory::default();
-        packet.inventory_data.task_id = part.uuid;
+        packet.inventory_data.task_id = part_uuid;
         packet.inventory_data.serial = serial;
         packet.inventory_data.filename = file_name;
         self.send(&agent, AvatarPacket::ReplyTaskInventory(Box::new(packet)));

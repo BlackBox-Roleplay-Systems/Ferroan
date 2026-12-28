@@ -34331,10 +34331,9 @@ impl Scene {
         // None depends on the face or the entry, so one computation serves
         // every loop iteration, and the pre-write part reads the same owner,
         // group and animation fields the write cannot change.
-        let Some((part, root, children)) = self.objects.link_children(local_id) else {
+        let Some((part, root, masks)) = self.objects.linkset_target(local_id) else {
             return Err(crate::media_write::MediaError::NoPart);
         };
-        let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
             root: &root,
             part: &part,
@@ -36910,8 +36909,7 @@ impl Scene {
         attachment: bool,
         body: impl FnOnce(&ActionTarget<'_>) -> T,
     ) -> Option<T> {
-        let (part, root, children) = self.objects.link_children(local_id)?;
-        let masks = LinksetPermissions::from_parts(&root, &children);
+        let (part, root, masks) = self.objects.linkset_target(local_id)?;
         let target = ActionTarget {
             root: &root,
             part: &part,
@@ -91183,7 +91181,7 @@ mod tests {
 
         // The group leaves through the store's own door and not through the
         // viewer's, for a reason this row does not own. `CanDeleteObject`'s
-        // target read (`StoredScene::link_children`, and `describe` beside it)
+        // target read (`StoredScene::linkset_target`, and `describe` beside it)
         // answers the stored snapshot, so after the buy — which leaves the buyer
         // only on the posed overlay, `SetOwner` writing no taint — the buyer is
         // refused and the seller admitted, where the pin reads the live group

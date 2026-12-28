@@ -38,7 +38,11 @@
 //! viewer, post [`Inbound::RequestTaskInventory`] the way the circuit's arm
 //! reaches it, and compare the [`AvatarPacket::ReplyTaskInventory`] on the
 //! viewer's feed and the file the region's download engine holds against the
-//! same recording.
+//! same recording. Two of them build a group the recording cannot carry — a
+//! second part beside the recorded prim, and a stored name past the file bound —
+//! and each says at its own head which of the two paths it reaches: the group's
+//! members read for their permission columns, and the bound charged before
+//! anything is registered.
 //!
 //! The wire itself is not here. The reply's twenty-nine-byte header, the
 //! one-byte name length and the reliable-and-not-zero-coded choice are the
@@ -1646,6 +1650,173 @@ fn a_stored_name_past_the_file_bound_builds_no_file() {
         ) - before,
         2,
         "and the control reported nothing on the id"
+    );
+}
+
+/// The child of a linkset contributes no text to its root's contents file, and
+/// the request still goes out the door on a group of two.
+///
+/// [`a_stored_name_past_the_file_bound_builds_no_file`] drives
+/// [`request_inventory_file`] with the part, the client and the engine taken out
+/// of it, and every other door case in this file admits a one-part group, so
+/// nothing else here folds a member of a linkset or asks what a member's own
+/// inventory is worth to the root's file. This does both at once: the recorded
+/// prim is admitted with a child beside it carrying a marked name, a marked
+/// description and a marked item of its own, and the root's contents are asked
+/// for through [`Inbound::RequestTaskInventory`]. The reply is the recorded one,
+/// and the registered bytes are the root's items alone.
+///
+/// The child's text is the waste the review measured. The permission gate this
+/// request runs reads three permission columns off every inventory item of every
+/// member and nothing else, and the method behind it used to hand each stored
+/// member to that fold as a deep copy — name, description and inventory included
+/// — so opening a two-part object's contents allocated the whole of its child's
+/// inventory on the frame thread to answer a question the child's text cannot
+/// reach (`codex-review-auto-20261227-1644.md`, Q856). The marks are what make
+/// that absence a witness rather than an assumption: a builder that folded the
+/// group's parts into the file, or a handler that answered a member's own file,
+/// would carry them.
+#[test]
+fn a_linksets_child_contributes_no_text_to_its_roots_contents_file() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let step = &case.steps[0];
+    let reply = &step.reply[0];
+    let root_uuid = uuid(&case.prim.uuid);
+
+    let mut group = task_inventory_group(case);
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0031);
+    child.name = "Q856CHILDNAME".to_owned();
+    child.description = "Q856CHILDDESC".repeat(256);
+    let mut item = crate::xml::blank_item(0);
+    item.item_id = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0032);
+    item.name = "Q856CHILDITEM".to_owned();
+    item.description = "Q856CHILDITEMDESC".to_owned();
+    child.items.push(item);
+    group.parts.push(child);
+
+    let mut scene = object_scene(vec![group], interest());
+    let local_id = scene
+        .objects
+        .root_of_uuid(root_uuid)
+        .expect("the recorded group is admitted with its child");
+    let feed = open_stored_viewer(&mut scene, AGENT);
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(seen.len(), 1, "the request is answered once");
+    assert_eq!(
+        seen[0].inventory_data.task_id, root_uuid,
+        "1575's task id is the part that was asked for, and not its child's"
+    );
+    assert_eq!(
+        seen[0].inventory_data.serial, reply.serial,
+        "the serial the recording's reply carries"
+    );
+    assert!(
+        !seen[0].inventory_data.filename.is_empty(),
+        "the file is built and named"
+    );
+
+    let built = &scene.task_inventory_files[&root_uuid].data;
+    let text = std::str::from_utf8(built).expect("the contents file is text");
+    for recorded in &case.prim.items {
+        assert!(
+            text.contains(&recorded.name),
+            "the root's own item {:?} is in the file",
+            recorded.name
+        );
+    }
+    for mark in [
+        "Q856CHILDNAME",
+        "Q856CHILDDESC",
+        "Q856CHILDITEM",
+        "Q856CHILDITEMDESC",
+    ] {
+        assert!(
+            !text.contains(mark),
+            "the child's {mark} reached the root's file, so a member's text is folded into \
+             another part's contents"
+        );
+    }
+}
+
+/// The file bound through the door rather than at the builder: a stored name past
+/// [`crate::xfer::MAX_FILE_BYTES`] refuses the request, and the handler carries
+/// that refusal out to the wire.
+///
+/// [`a_stored_name_past_the_file_bound_builds_no_file`] calls
+/// [`request_inventory_file`] directly, so it witnesses the builder's bound and
+/// nothing about the handler that reaches it: not that the door carries the
+/// request to the builder with the part's own stored name, not that the refusal
+/// comes back out as 1532 and 1539's empty shape on the viewer's feed, not that
+/// the cache entry is left holding no bytes, and not that the download engine is
+/// never asked. The oversized name goes on the admitted part here and
+/// [`Inbound::RequestTaskInventory`] is posted, and all four are held.
+#[test]
+fn the_contents_door_keeps_the_file_bound() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let budget = crate::xfer::MAX_FILE_BYTES;
+
+    let mut group = task_inventory_group(case);
+    group.parts[0].items[0].name = "n".repeat(budget);
+
+    let mut scene = object_scene(vec![group], interest());
+    let local_id = scene
+        .objects
+        .root_of_uuid(part)
+        .expect("the prim is admitted with the oversized name");
+    let feed = open_stored_viewer(&mut scene, AGENT);
+
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::TASK_INVENTORY_FILE_BYTES,
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(seen.len(), 1, "the request is answered");
+    assert_eq!(
+        seen[0].inventory_data.serial, 0,
+        "1532 and 1539's empty shape, on the wire and not only in the builder's answer"
+    );
+    assert!(
+        seen[0].inventory_data.filename.is_empty(),
+        "no name for a file that was never built"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::TASK_INVENTORY_FILE_BYTES
+        ) - before,
+        1,
+        "the refusal is reported once, on the id this module owns, and the engine's own \
+         `xfer.file-bytes` reports nothing because the refusal happens before it is asked"
+    );
+    assert_eq!(scene.xfer.file_count(), 0, "and the engine was never asked");
+    assert!(
+        scene.task_inventory_files[&part].data.is_empty(),
+        "the entry the request left holds no bytes"
     );
 }
 

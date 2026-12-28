@@ -115,7 +115,40 @@ pub struct LinksetPermissions {
 }
 
 impl LinksetPermissions {
+    /// The fold over an owned slice of members, the shape every caller outside
+    /// the permission gates passes. [`Self::from_part_refs`] is the same fold
+    /// over members held by reference.
     pub fn from_parts(root: &ObjectPart, children: &[ObjectPart]) -> Self {
+        Self::fold(root, children.iter())
+    }
+
+    /// [`Self::from_parts`] over members the caller already holds behind a
+    /// reference — a store's own entries, or runtime parts under the store's
+    /// lock.
+    ///
+    /// The fold reads three permission columns off every inventory item of
+    /// every member (`current_permissions`, `group_permissions`,
+    /// `everyone_permissions`, behind the item type that says whether they
+    /// apply) and six scalars off the root, and no other field of any of them.
+    /// A member's name, description, sale fields and inventory text are not
+    /// permission fields, so a caller that holds its members by reference has
+    /// no reason to deep-copy their inventories — every `String` in every item
+    /// of every member — in order to be counted. That copy is what Q856's
+    /// review measured on the frame thread: one viewer opening the contents of
+    /// a two-part object allocating the whole of its child's inventory to
+    /// answer a gate the child never contributes a word to.
+    pub fn from_part_refs<'a>(
+        root: &'a ObjectPart,
+        children: impl IntoIterator<Item = &'a ObjectPart>,
+    ) -> Self {
+        Self::fold(root, children.into_iter())
+    }
+
+    /// The fold both entry points share: the root's own scalars and items, then
+    /// every member's items, then the mask rules the pin applies to what they
+    /// leave.  The root carries the same `'a` as the members so the two can be
+    /// chained: it contributes its own items and no reference out of the fold.
+    fn fold<'a>(root: &'a ObjectPart, children: impl Iterator<Item = &'a ObjectPart>) -> Self {
         let mut owner = root.owner_mask;
         let mut group = root.group_mask;
         let mut everyone = root.everyone_mask;
