@@ -1357,6 +1357,156 @@ fn the_script_permission_leg_refuses_a_part_the_avatar_does_not_own() {
     );
 }
 
+/// 13127's second disjunct: a presence the entity transfer has marked refuses a
+/// script's local teleport before the permission check and before the move.
+///
+/// The rig is the recording's `in-transit` section
+/// (`fixtures/script-oracle/local-teleports.txt` 190-204), the one of the
+/// thirteen whose refusal is this leg and not the land rule and not the part's
+/// owner: a seat and an avatar both at (128, 128, 25), a call to (40, 60, 5)
+/// carrying a velocity of (1, -2, 3), a look of (0, 1, 0) and flags 8, the
+/// script's own `llSay` still running, and **no `packet` line** where every
+/// admitting section beside it carries one. The pin returns on
+/// `ScenePresence.IsInTransit` at `LSLSystemAPI.cs` 13127, ahead of the
+/// `OsslAgentTeleportAllowed` permission check at 13128 and ahead of the call at
+/// 13129, and the flag is the entity-transfer module's mark on the presence:
+/// raised at `EntityTransferModule.cs` 1007 beside the `SendTeleportStart` 1015
+/// sends and cleared on every exit of that transfer.
+///
+/// The mark reaches the presence the way the pin's reaches its own — an
+/// [`Inbound::Agent`] post whose update carries the word, which the frame stores
+/// before the significance gate decides anything about the packet. The update
+/// itself is dropped, because [`Body::apply`] discards a child, an in-transit or
+/// a stale-sequence update and that is the pin's `HandleAgentUpdate` early
+/// return at `LLClientView.cs` 8833-8844, so the pose is untouched and the two
+/// halves below differ in the word and in nothing else. The control half is what
+/// makes the second a refusal of the transfer and not of the destination: the
+/// same call on the same world, the part still the avatar's own and the ground
+/// still clean, moves the avatar and sends a packet.
+#[test]
+fn a_transfer_marked_presence_refuses_a_script_local_teleport() {
+    let config = Config {
+        name: "transit",
+        bands: all_clean(),
+        estate_manager: false,
+        tax_free: false,
+        // 8: bit 3, the word the recording's call carries, which also opens the
+        // gate at 1955 so that the control half sends.
+        flags: 8,
+        look_at: LOOK,
+    };
+    let row = Row {
+        kind: Kind::Door,
+        name: "transit".to_owned(),
+        god: false,
+        at: [40.0, 60.0],
+        allowed: None,
+        reason: String::new(),
+        flags: None,
+        look: None,
+        start: Some([128.0, 128.0]),
+        end: [128.0, 128.0],
+        // The recording's own seat, `seat 128 128 25`, and the height a refusal
+        // leaves there. Nothing reads `end_z` on a rig row.
+        start_z: Some(25.0),
+        end_z: None,
+    };
+    // The recording's call, vectors and all. `door_call` builds the shape the
+    // binding names and takes the request's height and the velocity from the rig,
+    // which are `DOOR_Z` and zero; the section's own figures are (40, 60, 5) and
+    // (1, -2, 3).
+    let call = || {
+        let mut driven = door_call(&row, &config);
+        driven.args.vectors = vec![[row.at[0], row.at[1], 5.0], [1.0, -2.0, 3.0], LOOK];
+        driven
+    };
+
+    // The half that admits: no mark, so 13127's second disjunct is false and the
+    // call runs on to 1940, which admits clean ground, and on to 1955's gate.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    let stood = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    let answer = scene.scene_call(&call(), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the pin's body answers void on every leg, admitted or refused"
+    );
+    let moved = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    assert_eq!(
+        [moved[0], moved[1]],
+        row.at,
+        "the control half: an unmarked presence on clean ground goes where the script asked, so the destination is reachable and the refusal below is not about it"
+    );
+    assert_ne!(
+        moved, stood,
+        "the rig is live: the control half wrote a pose"
+    );
+    assert_eq!(
+        seen_of(&seen).len(),
+        1,
+        "and its packet went out, which is the figure the `in-transit` section's missing `packet` line is measured against"
+    );
+
+    // The half the recording holds: the same world with the transfer's word
+    // posted through the frame's own inbound path.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    let stood = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    let mut transit = walking_update(0, 1, 0);
+    transit.in_transit = true;
+    apply(
+        Inbound::Agent {
+            agent: the_agent(),
+            update: transit,
+        },
+        &mut scene,
+    );
+    assert!(
+        scene
+            .presences
+            .get(&the_agent())
+            .expect("the presence")
+            .in_transit,
+        "the frame stored the transfer's word on the presence, and 13127 reads the presence and not the packet"
+    );
+    let answer = scene.scene_call(&call(), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "13127 answers nothing: no value, no sleep, no marker"
+    );
+    let after = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    assert_eq!(
+        after, stood,
+        "the marked presence did not move: 13127 returns before 1940 and before the `AbsolutePosition = newpos` at 1987, which flags 8 opens the gate for"
+    );
+    assert!(
+        seen_of(&seen).is_empty(),
+        "and no packet: the circuit was never asked, which is the recording's own witness and not a quiet refusal elsewhere"
+    );
+}
+
 /// 1963's `Flying` is the getter, and the packet carries what the getter
 /// answers after the two legs wrote — which is not what the call asked for on a
 /// presence with no physics actor.

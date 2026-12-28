@@ -297,18 +297,19 @@ impl Scene {
     /// `return` where the six Q511 bodies each run a `ScriptSleep` of 500 or
     /// 5000 ms.
     ///
-    /// Two of the pin's legs have no counterpart here and the divergence is
+    /// One of the pin's legs has no counterpart here and the divergence is
     /// D250's, not this row's. `IsDeleted`: Ferroan holds no deleted-presence
     /// state, a departure removes the presence, so the map's membership is both
     /// legs — the reading [`ServerTeleportRefusal::NoPresence`] already gives
-    /// and Q615 records. `IsInTransit`: D250 put that flag on the circuit,
-    /// which owns the seat, and the frame holds none, so a call that arrives
-    /// while the agent is crossing is not refused here. The circuit's own door
-    /// refuses an in-transit move with `FAIL_INCOMPLETE` (`circuit.rs`
-    /// 6196-6199); this one sends a packet and not a refusal, because the pin
-    /// sends nothing at all on this path. `scene_os_teleport` records the same
-    /// pair for the six (frame.rs 33807-33816) and docs/found/Q511c.md carries
-    /// the case that would show it.
+    /// and Q615 records. `IsInTransit`, the other disjunct of 13127, is refused
+    /// below, on a flag the presence stores from the word every arriving update
+    /// carries; the circuit owns the transfer and not the frame, so what the
+    /// frame holds is that word sampled per packet and the field's own comment
+    /// says how wide the lag is. The circuit's own door treats the same flag
+    /// differently and stays so: it refuses an in-transit move with
+    /// `FAIL_INCOMPLETE`, where this body sends a packet and not a refusal,
+    /// because the pin sends nothing at all on this path. `scene_os_teleport`
+    /// records the same pair for the six.
     ///
     /// The pin does **not** test `IsChildAgent` here, unlike `OsslTeleportTarget`
     /// (4510-4513), which the six Q511 bodies run and which this handler
@@ -342,6 +343,15 @@ impl Scene {
         let Some(avatar) = self.presences.get(&agent) else {
             return gone();
         };
+        //    13127's second disjunct, in the pin's own position — after the
+        //    presence is found and before `OsslAgentTeleportAllowed` and before
+        //    the move. The flag is the presence's own, stored from the word the
+        //    arriving update carries, and the recording's `in-transit` section is
+        //    this return: the seat and the avatar both at (128, 128, 25), no
+        //    `packet` line, and the script's own `llSay` still run.
+        if avatar.in_transit {
+            return gone();
+        }
         let position = avatar.pose.position;
         // The host, which `OsslAgentTeleportAllowed` reads `m_host.OwnerID` off
         // (4501) and `OsslLandOwnerAllows` reads its group off (12617). The pin
