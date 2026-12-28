@@ -2739,24 +2739,31 @@ mod tests {
     }
 
     /// Q858's toggle, replayed on the same 97 cases and the same gate both
-    /// replays above share. The oracle runs the viewer's own
-    /// `RequestGodlikePowers` through the pinned `ScenePresence.GrantGodlikePowers`
-    /// (5122-5131) after every permission probe, and records what
-    /// `SendAdminResponse` carried and the presence's two flags afterwards —
-    /// on, then off. Ferroan reaches the same answer through
+    /// replays above share. The oracle runs three steps on one root presence
+    /// after every permission probe and records what `SendAdminResponse`
+    /// carried and the presence's two flags after each: the arrival's
+    /// `GodController.SyncViewerState` (200-211), which
+    /// `ScenePresence.CompleteMovement` makes at 2478, then the viewer's own
+    /// `RequestGodlikePowers` through the pinned
+    /// `ScenePresence.GrantGodlikePowers` (5122) as `RequestGodMode`
+    /// (213-222), on and then off. Ferroan reaches the same answers through
     /// [`StaffGate::god_controller`], which is the constructor the two flags
-    /// above already replay, and [`ferroan_scene::GodController::request_god_mode`],
-    /// which is `GodController.RequestGodMode` (213-222).
+    /// above already replay, and through
+    /// [`ferroan_scene::GodController::sync_viewer_state`] and
+    /// [`ferroan_scene::GodController::request_god_mode`].
     ///
-    /// The pair of steps is what tells the three settings apart, and the
-    /// recording carries all three: with neither key both levels move together
-    /// and the viewer is a god on and not off; under `implicit_gods` the off
-    /// step answers zero and leaves `IsGod` at the rights level, so the two
+    /// The three steps are what tell the settings apart, and the recording
+    /// carries all of them: with neither key both levels move together, the
+    /// arrival is silent and the viewer is a god on and not off; under
+    /// `automatic_gods` the constructor has already filled both levels, so the
+    /// arrival answers the rights level and the request that follows is silent
+    /// against 215's guard; under `implicit_gods` the arrival stays silent, the
+    /// off step answers zero and leaves `IsGod` at the rights level, so the two
     /// flags disagree; and a viewer whose rights level is under 200 answers
-    /// nothing on either step, which is `UpdateGodLevels`' first branch
-    /// (162-170) meeting `RequestGodMode`'s guard at 215. A level the pin
-    /// truncates on the wire is recorded whole here and narrowed by the
-    /// circuit, as `LLClientView.cs` 3520 does.
+    /// nothing at all, which is `UpdateGodLevels`' first branch (162-170)
+    /// meeting `RequestGodMode`'s guard at 215. A level the pin truncates on
+    /// the wire is recorded whole here and narrowed by the circuit, as
+    /// `LLClientView.cs` 3520 does.
     #[test]
     fn captured_god_toggle_matches_the_permissions_oracle() {
         let cases = captured_permissions_cases();
@@ -2764,19 +2771,32 @@ mod tests {
         let mut moved = 0;
         let mut silent = 0;
         let mut implicit_disagreement = 0;
+        let mut arrival_answers = 0;
+        let mut arrival_then_silent = 0;
         for case in &cases {
             let name = case["input"]["name"].as_str().unwrap();
             let (gate, level, agent) = captured_gate(case);
             let mut god = gate.god_controller(agent, level);
             let recorded = &case["expected"]["god"];
-            for (step, godlike) in [("on", true), ("off", false)] {
+            let mut arrival_answered = false;
+            // The three steps in the pin's order. `SyncViewerState` takes no
+            // argument but the child-agent flag its own guard reads (207), and
+            // the fixture clears that flag as `MakeRootAgent` does (1484), so
+            // `false` is the shape recorded; the two toggles are the viewer's
+            // own request.
+            let steps: [(&str, Option<bool>); 3] =
+                [("arrival", None), ("on", Some(true)), ("off", Some(false))];
+            for (step, godlike) in steps {
                 let want = &recorded[step];
                 let answers = want["sent"].as_array().unwrap();
-                let level = god.request_god_mode(godlike);
-                let expected: Vec<serde_json::Value> = match level {
-                    // `RequestGodMode` sends one answer and only when the
-                    // level moved; `SendAdminResponse`'s token is the zero
-                    // UUID both of its callers pass (210, 219).
+                let answered = match godlike {
+                    None => god.sync_viewer_state(false),
+                    Some(godlike) => god.request_god_mode(godlike),
+                };
+                let expected: Vec<serde_json::Value> = match answered {
+                    // Both senders send one answer and only when the level
+                    // moved; `SendAdminResponse`'s token is the zero UUID both
+                    // of them pass (210, 219).
                     Some(level) => vec![serde_json::json!({
                         "token": nil,
                         "level": level,
@@ -2799,11 +2819,27 @@ mod tests {
                     god.viewer_ui_god(),
                     "{name}: {step} IsViewerUIGod"
                 );
-                if step == "on" {
-                    if level.is_some() {
+                if step == "arrival" {
+                    arrival_answered = answered.is_some();
+                    if arrival_answered {
+                        arrival_answers += 1;
+                    }
+                } else if step == "on" {
+                    if answered.is_some() {
                         moved += 1;
                     } else {
                         silent += 1;
+                        // The shape the arrival step exists for: the level was
+                        // answered on arrival and the first request is then
+                        // silent, because 217's guard compares against the
+                        // level the viewer was already told. A port that never
+                        // syncs at arrival answers that same level on "on"
+                        // instead, and the two shapes answer the same level
+                        // somewhere in the three steps — this pair of counters
+                        // is what tells them apart.
+                        if arrival_answered {
+                            arrival_then_silent += 1;
+                        }
                     }
                 }
                 if step == "off" && god.is_god() && !god.viewer_ui_god() {
@@ -2825,6 +2861,17 @@ mod tests {
             implicit_disagreement >= 1,
             "and at least one case where the off step leaves IsGod true, which \
              is the implicit_gods disagreement the two flags carry"
+        );
+        assert!(
+            arrival_answers >= 5,
+            "and {arrival_answers} cases whose arrival answers a level, which \
+             is `automatic_gods` meeting `SyncViewerState`"
+        );
+        assert!(
+            arrival_then_silent >= 5,
+            "and {arrival_then_silent} cases where the arrival answers and the \
+             first request is silent, which is the shape a port that never \
+             syncs at arrival cannot produce"
         );
         // The case the two shapes turn on, by name: the shipped
         // `[Permissions]` section answers the rights level on and zero off,
@@ -2862,6 +2909,33 @@ mod tests {
             !shipped["expected"]["god"]["off"]["isViewerUIGod"]
                 .as_bool()
                 .unwrap()
+        );
+        // The case the arrival step was added for, and the one the review
+        // found wrong: `grid-god-mode-on` carries `automatic_gods`, so the
+        // constructor fills `m_viewergodlevel` at the rights level and the
+        // arrival's `SyncViewerState` answers it (202-210). The request that
+        // follows then finds 215's guard already closed and answers nothing,
+        // which is the opposite of what a recording that starts at the toggle
+        // says.
+        let automatic = case_named("grid-god-mode-on");
+        assert_eq!(
+            automatic["expected"]["god"]["arrival"]["sent"][0]["level"]
+                .as_i64()
+                .unwrap(),
+            i64::from(ferroan_scene::god_mode::GOD_LEVEL)
+        );
+        assert!(
+            automatic["expected"]["god"]["on"]["sent"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "and the request after the arrival is silent"
+        );
+        assert_eq!(
+            automatic["expected"]["god"]["off"]["sent"][0]["level"]
+                .as_i64()
+                .unwrap(),
+            0
         );
         let disabled = case_named("grid-gods-disabled");
         assert!(
