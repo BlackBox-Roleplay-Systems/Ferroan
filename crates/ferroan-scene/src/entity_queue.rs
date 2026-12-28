@@ -492,6 +492,34 @@ impl EntityUpdateQueue {
         }
     }
 
+    /// Drop the waiting updates for these ids that are not kills, leaving every
+    /// entry whose word carries the [`KILL`] bit standing (Q849).
+    ///
+    /// The pin's drain loop reads a queued `Kill` ahead of the `inTransit` test
+    /// (`LLClientView.cs` 5055-5061 against 5070), and nothing in its crossing
+    /// path removes one: `CrossPrimGroupIntoNewRegion` calls `ClearUpdateSchedule`
+    /// on the root (`EntityTransferModule.cs` 2975), which clears the part's
+    /// `UpdateFlag` word (`SceneObjectPart.cs` 2083) and not the queue. So a kill
+    /// a delete queued outlives the reply that finds the group gone, and an
+    /// emptier here would leave a viewer drawing an object the region deleted.
+    ///
+    /// The test is the bit and not an equality, because an update and a kill for
+    /// one id merge into a single word ([`EntityUpdateQueue::enqueue`]'s own
+    /// merge) and the merged word still is a kill. An id the queue never held is
+    /// a no-op, as in [`Self::remove`].
+    pub fn remove_except_kills(&mut self, local_ids: &[u32]) {
+        let doomed: Vec<u32> = local_ids
+            .iter()
+            .copied()
+            .filter(|local_id| {
+                self.slots
+                    .get(local_id)
+                    .is_none_or(|slot| slot.flags & KILL == 0)
+            })
+            .collect();
+        self.remove(&doomed);
+    }
+
     /// Reassign priorities. `handler` returns the new priority, or `None` to stop.
     pub fn reprioritize(&mut self, mut handler: impl FnMut(u32) -> Option<u8>) {
         let ids: Vec<u32> = self.slots.keys().copied().collect();
@@ -720,6 +748,41 @@ mod tests {
             }
         );
         assert!(queue.dequeue().is_none());
+    }
+
+    /// A crossing's reply empties a group's queue and keeps a kill standing (Q849,
+    /// `ViewerFeed::drop_queued` over `Scene::finish_crossing`), as the pin's drain
+    /// loop reads a queued `Kill` ahead of the `inTransit` test
+    /// (`LLClientView.cs` 5055-5061 against 5070) and nothing in its crossing path
+    /// removes one — `ClearUpdateSchedule` clears the part's `UpdateFlag` word
+    /// (`SceneObjectPart.cs` 2083), not the queue.
+    #[test]
+    fn a_queued_kill_survives_a_pass_that_drops_the_rest() {
+        let mut queue = EntityUpdateQueue::new();
+        assert!(queue.enqueue(2, 1, KILL));
+        assert!(queue.enqueue(2, 2, FULL_UPDATE));
+        // The merge an update and a kill for one id make, the shape
+        // `a_kill_after_an_update_is_one_kill` above pins: the word carries both,
+        // so the test is the bit and not an equality.
+        assert!(queue.enqueue(2, 3, FULL_UPDATE));
+        assert!(queue.enqueue(2, 3, KILL));
+
+        queue.remove_except_kills(&[1, 2, 3, 4]);
+
+        assert_eq!(
+            queue.len(),
+            2,
+            "the two kills stay and the ordinary update goes"
+        );
+        assert!(queue.get(1).is_some_and(|slot| slot.flags == KILL));
+        assert!(
+            queue
+                .get(3)
+                .is_some_and(|slot| slot.flags == FULL_UPDATE | KILL),
+            "the merged word is a kill and stays whole"
+        );
+        assert!(queue.get(2).is_none(), "an ordinary update for the id goes");
+        assert!(queue.get(4).is_none(), "and an id never queued is a no-op");
     }
 
     #[test]
