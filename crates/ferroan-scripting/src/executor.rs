@@ -15357,10 +15357,7 @@ seen = 1
         // thread's slot at the call's start and the refusal arm set nothing,
         // so the result carries no sleep and no shout array.
         assert_eq!(result.sleep_ms, 0, "the refused answer left its sleep");
-        assert!(
-            result.shouts.is_null(),
-            "the refused answer left its shout"
-        );
+        assert!(result.shouts.is_null(), "the refused answer left its shout");
         assert_eq!(
             result.shout_count, 0,
             "the refused answer left a shout in its array"
