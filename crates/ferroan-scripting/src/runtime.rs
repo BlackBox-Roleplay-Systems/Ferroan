@@ -417,6 +417,23 @@ struct PostedLoads {
     /// admitted load counts out through [`PostedAdmission::admitted`] and a
     /// refused one through its guard's drop, and the two run in whichever order
     /// the worker took the commands up.
+    ///
+    /// The fifth self-review pass asked the question this latch answers, and
+    /// the answer is an enumeration rather than an argument, so it is kept
+    /// here for the pass after: a session admitted *after* a placeholder was
+    /// recorded leaves [`SharedRuntime::mark`] having inserted over the
+    /// standing mark without revising the bit, so does the reclaim still read
+    /// `placeholder` for a live session, and retire its records? No, because
+    /// there is no order in which the two meet. Every production
+    /// `started.insert` of a session that lives is one of the three admission
+    /// arms — the region start, the document start and the restore — and each
+    /// holds only on its `Ok` path and settles its own posting through
+    /// `guard_admission`, which runs `admitted()` before the count leaves; the
+    /// fourth, a kill that keeps a terminated session, re-inserts an item
+    /// whose admission settled long before. The holder therefore raises the
+    /// latch on the entry it shares with every sibling poster, `|=` never
+    /// takes it down while the entry stands, and a count-out reading
+    /// `placeholder` last reads the latch the holder raised.
     admitted: bool,
 }
 
