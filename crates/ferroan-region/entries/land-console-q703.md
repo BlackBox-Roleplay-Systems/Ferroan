@@ -153,8 +153,11 @@ UserAccountServerURI`, the grid-user service and `[GridHome]`, each leg gated in
 closures block on the region's runtime handle, which is legal where a console handler
 runs because `ferroan-log` dispatches one on a `spawn_blocking` thread
 (`console.rs` 914-928) and not on a runtime worker. An id the grid holds no record of
-still answers the pin's own miss text, `UnknownUMM2 <uuid>` from
-`UserManagementModule.GetUserName` (399-404) and `Unknown Group`, and not a UUID or
+still answers the pin's own miss text — `UnknownUMM2 <uuid>` from
+`UserManagementModule.GetUserName` (399-404) on the row that first meets it, and
+`Unknown <uuid>`, 402's join over the record 1010-1018 builds, on every row after it,
+because 1080 caches that record with 1076's flag set and 1006 then answers — while a
+group id with no record answers `Unknown Group`, and neither miss is a bare UUID or a
 `Group {uuid}`, which is what an earlier draft printed.
 
 Two ids are not misses, which is the review's FIX of 28 December 2026 and the reason
@@ -195,7 +198,14 @@ either's `if` — so a report over many parcels of a few owners spends one call 
 distinct owner there, and so does one over many parcels of a few unknowns.
 A report here spends the same one and not one per row: `land_console::ResolvedNames`
 holds one entry per distinct owner and group id the report meets, and both builders
-resolve the Owner cell through it. The group id's repeat comes from a different place
+resolve the Owner cell through it. The resident entry is a record and not the text one
+row printed — `Named` for the name 402's join answers and `UnknownUser` for 1081's
+false — because the pin answers the row *after* the one that built the entry through
+1006 and 402, so a map of printed strings serves 403's line twice and its second row
+is wrong. The detail report passes no entries at all, so its one Owner row is 403's
+for an id no service holds on every call, where the pin's module would answer 402's
+join to a second `land show` inside the entry's 30 minutes; that is the retention
+divergence below and not a second one. The group id's repeat comes from a different place
 in the pin: the module caches nothing and calls `m_groupManager.GetGroupRecord` once
 per group-owned row (2791 and 2822), but the connector behind it caches the record,
 and the pin carries two groups stacks that both do it — XmlRpcGroups for 30 s
@@ -229,7 +239,7 @@ is the one recorded above and the FIX does not reopen it; the gap is
 capture: the oracle's stand-in answers a name for every uuid and the fixture's parcel
 is individually owned, so the tests reproduce that stand-in exactly in the seam and
 compare the cell byte for byte, and drive the two misses and the group record's name
-against the pin's own lines in the tests named for them. Eight further tests in
+against the pin's own lines in the tests named for them. Nine further tests in
 `src/land_console.rs` drive the installed seams over a reach built from stub legs —
 the fixture's own recorded name for the resident cell (326 over 325's id, joined by
 402's one space), the grid-user leg behind the account's miss (1040-1077), the group
@@ -238,10 +248,12 @@ neither service, the two permanent identities through the served Owner row of bo
 reports with the account seeded to answer a *different* pair for the zero id so the
 cell witnesses 1006's ordering and not merely its spelling and both service counters
 reading zero, a group-owned parcel whose group is the zero id reading `Unknown
-Group` with all three counters at zero, and the two that count instead of printing:
+Group` with all three counters at zero, and the three that count instead of printing:
 five parcels of two owners over a band-built frame spending `(0, 2, 1)` — two reads of
-1024 and one of 1043-1050, the miss text twice among them — and three group-owned
-parcels of one group spending `(1, 0, 0)`. Both fail at `(0, 5, 2)` and `(3, 0, 0)`
+1024 and one of 1043-1050 — whose two unresolved rows are served 403's line once and
+402's join once, in that order; a fourth parcel sharing the same id, spending the same
+`(0, 2, 1)`, served 402's join twice; and three group-owned parcels of one group
+spending `(1, 0, 0)`. The first two fail at `(0, 5, 2)` and `(3, 0, 0)`
 with the two memo reads of `owner_name_for_parcel` removed, which is the per-row cost
 the pin's `m_userCacheByID` does not have. Four more in `src/owner_name_drive.rs` anchor
 `SYSTEM_USERS` against `Constants.cs` 84's literal and 1346-1347's pairs and 402's
