@@ -45,10 +45,10 @@
 // fifteen that reaches a part's angular velocity, and PRIM_COLLISION_SOUND (53),
 // whose write resolves a key or a sound's name in the prim's own inventory.
 // Two reaches of those two are ported and no case here witnesses either: the
-// miss shout of `PrimSetCollisionSound` (9895-9899), the answer carrying the first
-// and `post_rule_shouts` each later one, and the child's scheduled full update
-// (`SceneObjectPart.cs` 5495-5501), a packet being neither a said line nor a
-// stored column. No case here reaches the miss and none of the six
+// miss shout of `PrimSetCollisionSound` (9895-9899), the answer carrying every
+// line the walk met in the order it met them, and the child's scheduled full
+// update (`SceneObjectPart.cs` 5495-5501), a packet being neither a said line
+// nor a stored column. No case here reaches the miss and none of the six
 // collision-sound cases could: four pass a parseable key, `cs-suppress` passes
 // the empty name that 9879-9880 answers with `invalidCollisionSoundUUID` and
 // not a shout — which `PrimCollisionSound`'s read (9909-9914) then prints as
