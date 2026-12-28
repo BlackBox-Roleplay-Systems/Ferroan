@@ -207,6 +207,13 @@ const TWO_ADDRESS_NAME: &str = "two-address.example";
 const MIXED_ANSWER_NAME: &str = "mixed-answer.example";
 const STALE_EXCEPTION_NAME: &str = "stale-exception.example";
 
+/// The two exception hostnames the rotation run's resolver holds. The first one's
+/// second lookup — the one the due batch makes, the install having asked it
+/// first — outlasts the shared two-second wait, so the batch skips the second
+/// name and the request still answers.
+const SLOW_FIRST: &str = "slow-first.example";
+const SLOW_SECOND: &str = "slow-second.example";
+
 /// The name the operator's proxy route is judged on, and the address it answers.
 ///
 /// The route runs below ask for the same URL with the same lookup and differ only
@@ -1869,6 +1876,102 @@ fn an_exception_hostname_is_resolved_again_when_the_refresh_is_due() {
         "the exception hostname was resolved {} time(s): once at install and not \
          again at the refresh, which is the staleness this run is about",
         answers.load(Ordering::SeqCst)
+    );
+}
+
+/// A first exception hostname whose lookup outlasts the shared wait is skipped
+/// within the batch, and the request still answers.
+///
+/// This is the bounded half of the rotation. The batch shares one
+/// `DNS_WAIT` moment across the exception hostnames, and a name whose turn comes
+/// after that moment passed is not asked for: the refresh keeps the addresses it
+/// holds for that name (`OutboundUrlFilter.cs` 400-403), and the wire's cursor
+/// gives the skipped name its turn on the batch after it. The second half — that
+/// the batch after starts where this one stopped — cannot be witnessed in one
+/// request: the refresh interval is a wall-clock minute and a run that asked
+/// twice would spend it, so the unit test in `src/script_outbound.rs` carries
+/// that half and this one carries the bound.
+///
+/// The resolver holds the first name's **second** lookup — the one this due
+/// batch makes, the install having asked it once already — past the shared wait.
+#[test]
+fn a_slow_exception_name_is_skipped_within_its_batch_and_the_request_still_answers() {
+    let server = Server::new();
+    server.serve();
+    let config = Config::parse(&format!(
+        "[Network]\n\
+         OutboundDisallowForUserScriptsExcept = 127.0.0.1:{port}|{first}:9|{second}:9\n\
+         OutboundDisallowForUserScriptsExceptRefreshMinutes = 1\n\
+         [ScriptsHttpRequestModule]\n\
+         PrimRequestsPerSec = 1000\n\
+         PrimRequestsBurst = 50\n\
+         PrimOwnerRequestsPerSec = 1000\n\
+         PrimOwnerRequestsBurst = 50\n\
+         RequestsTimeOut = 10000\n\
+         [XMLRPC]\n\
+         XmlRpcPort = 0\n",
+        port = server.port,
+        first = SLOW_FIRST,
+        second = SLOW_SECOND,
+    ))
+    .expect("parses");
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&asked);
+    let resolver: Resolver = Arc::new(move |host: &str| {
+        let calls = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| name.as_str() == host)
+            .count();
+        seen.lock().unwrap().push(host.to_owned());
+        if host == SLOW_FIRST && calls == 1 {
+            // The due batch's ask of this name: hold it past the two seconds the
+            // batch shares, the way a name whose resolver is slow holds every
+            // batch that starts at it.
+            std::thread::sleep(Duration::from_millis(2300));
+        }
+        if host == SLOW_FIRST || host == SLOW_SECOND {
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::new(
+                10, 9, 9, 9,
+            )))]
+        } else {
+            Vec::new()
+        }
+    });
+    // `0`: the region started at the epoch, so the refresh is due on the first
+    // request however long the test has run.
+    let mut transport = transport(&config, Dns::default(), Some(resolver), 0);
+    let answer = transport.ask(get_wire(&format!(
+        "http://127.0.0.1:{port}/status",
+        port = server.port
+    )));
+    match answer {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the request the excepted endpoint allows did not answer while the slow \
+             exception name was being skipped"
+        ),
+        other => panic!(
+            "the transport answered {other:?} for a request the refreshed exception \
+             list allows"
+        ),
+    }
+    assert_eq!(
+        server.hits(),
+        vec!["/status".to_owned()],
+        "the server did not see the request the refreshed exception allows"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![
+            SLOW_FIRST.to_owned(),
+            SLOW_SECOND.to_owned(),
+            SLOW_FIRST.to_owned(),
+        ],
+        "the asked log is the install's two names and the batch's first: a batch \
+         that asked every name dropped the shared wait, and one that never asked \
+         the request's host or the name at the head of the list starved it"
     );
 }
 

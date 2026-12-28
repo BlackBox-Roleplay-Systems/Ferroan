@@ -630,6 +630,18 @@ fn wire_failure() -> HttpWireResult {
     }
 }
 
+/// The exception hostnames in rotation: each name with its own index, starting at
+/// `cursor` and wrapping around the list, so a batch that stops where the shared
+/// wait ended resumes at the name after the last one it asked. The indices are
+/// absolute in the list, which is what lets [`WireTransport::exception_cursor`]
+/// record where the rotation stopped; an empty list yields nothing.
+fn exception_rotation(hosts: &[String], cursor: usize) -> impl Iterator<Item = (usize, &String)> {
+    (0..hosts.len()).map(move |offset| {
+        let index = (cursor + offset) % hosts.len();
+        (index, &hosts[index])
+    })
+}
+
 /// The production wire: the pin's `ConnectToAllowedAddress` over
 /// [`ScriptHttp::connect`]'s decision, and then the request the pin's two shared
 /// `HttpClient`s would send.
@@ -640,6 +652,15 @@ fn wire_failure() -> HttpWireResult {
 struct WireTransport {
     module: Arc<Mutex<ScriptHttp>>,
     dns: Dns,
+    /// Where the exception-hostname rotation left off: the index of the next name
+    /// a due batch asks, advancing with every name asked and wrapping. The pin
+    /// awaits each configured name in turn (`OutboundUrlFilter.cs` 379-419) and
+    /// puts no wait on any of them; this walk is bounded, so a name the shared
+    /// moment skips would otherwise be passed over by every batch, because the
+    /// filter advances the refresh deadline whenever the batch answered anything
+    /// and each batch would restart at the same first name. The cursor is what
+    /// gives a skipped name its turn on the batch after it.
+    exception_cursor: usize,
     /// The operator's `[Startup] HttpProxy` route, or `None` when the key carries
     /// nothing. Held for the life of the wire: the pin's handler is built once
     /// with its proxy (`HttpRequestModule.cs` 158-164) and every request through
@@ -805,24 +826,47 @@ impl WireTransport {
     /// The batch shares one moment, [`DNS_WAIT`], and a name whose turn comes after
     /// it is not asked for: the refresh keeps the addresses it holds for that name,
     /// which is what the pin does when a lookup fails (400-403), and the next
-    /// request asks again. Without the shared moment the batch would cost
-    /// [`DNS_WAIT`] per exception hostname, and the list is bounded by
-    /// `ferroan_outbound::FILTER_ENTRY_CAP` entries rather than by a count this row
-    /// chooses. Every question is itself under [`DNS_WAIT`] on the shared resolver
-    /// thread, so the batch costs at most one moment plus the one question that was
-    /// already running when it passed.
-    fn snapshot(&self, host: &str, due: bool, hosts: &[String]) -> BTreeMap<String, Vec<IpAnswer>> {
-        let deadline = Instant::now() + DNS_WAIT;
+    /// request asks again — from [`Self::exception_cursor`], not from the head of
+    /// the list. Without the shared moment the batch would cost [`DNS_WAIT`] per
+    /// exception hostname, and the list is bounded by `ferroan_outbound::FILTER_ENTRY_CAP`
+    /// entries rather than by a count this row chooses. Every question is itself
+    /// under [`DNS_WAIT`] on the shared resolver thread, so the batch costs at most
+    /// one moment plus the one question that was already running when it passed.
+    ///
+    /// The rotation is what keeps the bound from becoming a starvation: the filter
+    /// advances the refresh deadline whenever the batch answered anything, so a
+    /// batch that ends at the shared moment with names left would meet the same
+    /// first name every time and a later name whose resolution outlasts the wait
+    /// would keep its stale address for as long as the wait outlasts it.
+    fn snapshot(
+        &mut self,
+        host: &str,
+        due: bool,
+        hosts: &[String],
+    ) -> BTreeMap<String, Vec<IpAnswer>> {
+        self.snapshot_until(host, due, hosts, Instant::now() + DNS_WAIT)
+    }
+
+    /// [`Self::snapshot`] under a moment a test chooses, so the shared wait can be
+    /// outlasted by a resolver without the test living [`DNS_WAIT`].
+    fn snapshot_until(
+        &mut self,
+        host: &str,
+        due: bool,
+        hosts: &[String],
+        deadline: Instant,
+    ) -> BTreeMap<String, Vec<IpAnswer>> {
         let mut snapshot = BTreeMap::new();
         snapshot.insert(host.to_owned(), self.dns.lookup(host).unwrap_or_default());
         if !due {
             return snapshot;
         }
-        for name in hosts {
+        for (index, name) in exception_rotation(hosts, self.exception_cursor) {
             if Instant::now() >= deadline {
                 break;
             }
             snapshot.insert(name.clone(), self.dns.lookup(name).unwrap_or_default());
+            self.exception_cursor = index + 1;
         }
         snapshot
     }
@@ -1079,6 +1123,7 @@ pub fn wire(
     let mut transport = WireTransport {
         module,
         dns,
+        exception_cursor: 0,
         proxy,
         stop,
         runtime,
@@ -1902,8 +1947,8 @@ mod tests {
         );
 
         let (_, below) = source
-            .split_once("fn snapshot(&self, host: &str, due: bool, hosts: &[String])")
-            .expect("snapshot");
+            .split_once("fn snapshot_until(")
+            .expect("snapshot_until");
         let close = below.find("\n    }\n").expect("snapshot's close");
         let snapshot = code(&below[..close]);
         assert!(
@@ -1921,6 +1966,107 @@ mod tests {
             "the snapshot does not share one moment across the exception hostnames, \
              so the batch costs the wait per name and the list is bounded by the \
              operator's entry cap rather than by a count this row chooses: {snapshot}"
+        );
+    }
+
+    /// A due batch that the shared moment ended before its end leaves the cursor
+    /// after the last name it asked, so the batch after it starts there: a name
+    /// whose lookup outlasted the wait gets its turn instead of standing at the
+    /// head of a list every batch restarts at.
+    ///
+    /// No end-to-end run can see this half. The refresh interval is a wall-clock
+    /// minute and a batch is due at most once per it, so a run that asked twice
+    /// would spend a minute to say it; the door test witnesses the half a single
+    /// request can see — the bounded skip — and this test witnesses the cursor.
+    /// The two kill different wrong implementations: dropping the break reddens
+    /// the door run, dropping the cursor reddens this one.
+    #[test]
+    fn the_exception_batch_rotates_so_a_skipped_name_gets_its_turn() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let resolver: Resolver = Arc::new(move |host: &str| {
+            seen.lock().unwrap().push(host.to_owned());
+            if host == "slow.test" {
+                // The name whose turn the first batch's moment runs out on. Every
+                // ask of it is slow, so the second batch asks it again after the
+                // two fast names and still finishes inside its own moment.
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            Vec::new()
+        });
+        let dns = Dns::default().with_resolver(resolver);
+        let module = Arc::new(Mutex::new(
+            ScriptHttp::new(HttpConfig::pin_defaults(0), &dns).expect("builds the module"),
+        ));
+        let mut transport = WireTransport {
+            module,
+            dns,
+            exception_cursor: 0,
+            proxy: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("starts the runtime"),
+        };
+        let hosts: Vec<String> = ["slow.test", "later.test", "last.test"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+
+        // The first batch: a moment that expires while the slow name is being
+        // asked, so the two names after it are skipped and the cursor stops after
+        // the one that was asked.
+        let batch = transport.snapshot_until(
+            "request.test",
+            true,
+            &hosts,
+            Instant::now() + Duration::from_millis(150),
+        );
+        assert!(
+            batch.contains_key("slow.test"),
+            "the batch did not ask the name at the head of the list"
+        );
+        assert!(
+            !batch.contains_key("later.test") && !batch.contains_key("last.test"),
+            "the batch asked past the moment that ended it, so the shared wait is \
+             not the batch's bound: {batch:?}"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec!["request.test".to_owned(), "slow.test".to_owned()],
+            "the first batch did not ask the request's host and the slow name, in order"
+        );
+        assert_eq!(transport.exception_cursor, 1);
+
+        // The second batch: the whole list fits its moment, and it starts where
+        // the first stopped — the two skipped names first and the slow name last,
+        // asked again because the rotation wrapped past the list's end.
+        asked.lock().unwrap().clear();
+        let batch = transport.snapshot_until(
+            "request.test",
+            true,
+            &hosts,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert!(
+            batch.contains_key("later.test") && batch.contains_key("last.test"),
+            "the second batch did not give the skipped names their turn"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![
+                "request.test".to_owned(),
+                "later.test".to_owned(),
+                "last.test".to_owned(),
+                "slow.test".to_owned(),
+            ],
+            "the second batch did not start where the first stopped"
+        );
+        assert_eq!(
+            transport.exception_cursor, 1,
+            "the rotation wrapped past the list's end and the cursor stopped after \
+             the name the batch asked last"
         );
     }
 
