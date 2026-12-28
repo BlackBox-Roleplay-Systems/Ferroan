@@ -165,7 +165,7 @@ fn int_recording() -> IntRecording {
 /// the two said lines in order, and the termination reason the pin recorded
 /// for the stopped script — the status line's last field, the engine's
 /// message the pin carries in the shout (`TerminateWithError`,
-/// `PhloxExecutionScheduler.cs` 3452-3476).
+/// `PhloxExecutionScheduler.cs` 3452-3478).
 struct KillRecording {
     asset: String,
     says: Vec<(i32, Vec<u8>)>,
@@ -580,9 +580,19 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived after the kill: {note:?}");
     }
+    // The start's own kill holds nothing, and this is the one place the pin and
+    // Ferroan differ after Q799: the pin's `CreateScriptInstance` has already
+    // loaded the interpreter when the first `state_entry` runs, so
+    // `TerminateWithError` keeps it and `IsTerminated` answers. Ferroan's open
+    // and its first drive are one boundary call, and the shim deletes the
+    // session with the kill (`executor.cpp` 15940-15953), so there is no
+    // session to keep and the start answers its `Err` alone. Handing the handle
+    // back on the kill code is the native-boundary change `docs/found/Q799.md`
+    // names as the rest of the decision. A kill on a later drive keeps its
+    // session, and the test below holds that.
     assert!(
         worker.region_state(item).unwrap().is_none(),
-        "the killed script is still held"
+        "the killed start is still held"
     );
     worker.stop().unwrap();
 }
@@ -682,9 +692,33 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived after the kill: {note:?}");
     }
+    // The session's fate, which Q799's decision changed and which the pin
+    // decides: a script the engine ended keeps its session, as
+    // `TerminateWithError` keeps the interpreter in `m_AllScripts`
+    // (`PhloxExecutionScheduler.cs` 3452-3478), so `IsTerminated` answers and
+    // a reset starts it again — the route the SL wiki's crash monitor uses and
+    // the one the pin's own
+    // `StoppedScriptResetTests.LlResetOtherScriptOfACrashedScriptRestartsIt`
+    // exercises. This test held the opposite before the decision: the session
+    // went with the kill. The four reads the pin answers beside the kill are
+    // asserted here, where the session's fate is the subject, and
+    // `script_lifecycle.rs` holds what the reset then does.
+    let lifecycle = worker
+        .region_lifecycle(item)
+        .unwrap()
+        .expect("the ended script keeps its session");
+    assert!(lifecycle.loaded, "the ended script is not loaded");
     assert!(
-        worker.region_state(item).unwrap().is_none(),
-        "the killed script is still held"
+        lifecycle.terminated,
+        "IsTerminated does not answer the kill"
+    );
+    assert!(
+        !lifecycle.running && !lifecycle.general_enable,
+        "TerminateWithError's flag is still on"
+    );
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the ended script's record is gone"
     );
     worker.stop().unwrap();
 }
