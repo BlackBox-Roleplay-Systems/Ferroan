@@ -20598,7 +20598,7 @@ fn xfer_inventory_case(name: &str) -> serde_json::Value {
 ///
 /// The recording's `AgentID` and `SessionID` are both the nil UUID because the
 /// oracle builds the packet without a client to take them from, and
-/// `valid_packet_ids` (`circuit.rs` 6737-6750) drops a packet whose two id cells
+/// `valid_packet_ids` (`circuit.rs` 7407-7420) drops a packet whose two id cells
 /// are not the circuit's before any arm runs. The splice is the only thing
 /// between the recording and the circuit, and the next test holds Ferroan's own
 /// encoding of the same message against the recording as it stands.

@@ -65,7 +65,7 @@
 //! false. Ferroan's own gate is a real check —
 //! `can_edit_object_inventory`, which is `ObjectAction::EditById` — so the door
 //! cases below reach the same two readings through it rather than through the
-//! recorded pair: the stored scene's bypass starts on (`stored_scene.rs` 2733),
+//! recorded pair: the stored scene's bypass starts on (`stored_scene.rs` 3123),
 //! which is the reading the no-module façade gives, and the refusal case turns
 //! it off and seats a stranger the part's zero masks refuse.
 //!
@@ -1344,12 +1344,13 @@ fn an_absent_serial_on_a_populated_part_answers_the_loads_one() {
 /// one arm's `privileged` into the next. Each prim's owner is not the recorded
 /// nil, each part's group is a group nobody owns, and the member reaches Modify
 /// through a membership and not through `everyone`: `client_flags.rs` 140 clears
-/// `PERM_MODIFY` off `everyone` unconditionally, so only
-/// `member_powers` → `group_or_everyone` at `object_mask` 355 can carry it, and
-/// that reads `root.group_mask`. Both the member's and the owner's arms need
-/// `unlocked` — `owner_mask & PERM_MOVE` (`client_flags.rs` 150) — because the
-/// lock at 360-362 strips Modify from every actor but a privileged one who is
-/// not the owner, and `base_mask` bounds `effective_owner` at 137.
+/// `PERM_MODIFY` off `everyone` unconditionally, so only `member_powers` →
+/// `group_or_everyone` at `object_mask` (`object_permissions.rs` 360-362) can
+/// carry it, and that reads `root.group_mask`. Both the member's and the owner's
+/// arms need `unlocked` — `owner_mask & PERM_MOVE` (`client_flags.rs` 183) —
+/// because the lock at `object_permissions.rs` 367-369 strips Modify from every
+/// actor but a privileged one who is not the owner, and `base_mask` bounds
+/// `effective_owner` at `client_flags.rs` 170.
 ///
 /// The administrator's arm at 944 is not reachable from here and is not claimed:
 /// [`object_scene_with`] installs no parcel map, so
@@ -2069,7 +2070,7 @@ fn a_refused_registration_answers_no_name_and_the_next_request_retries() {
 /// A foreign item's creator is written as the UUID alone. The stored string is not
 /// that UUID: the region database's round trip writes and reads
 /// `CreatorIdentification`, which for a foreign item carries the id, the profile
-/// endpoint and the display name semicolon separated (`objects.rs` 1509, and the
+/// endpoint and the display name semicolon separated (`objects.rs` 1511, and the
 /// load test in that file asserts the two shapes the committed store holds), and
 /// writing it verbatim put all three in a field the viewer reads as one uuid.
 /// Pin10 writes `item.CreatorID.ToString()` at
