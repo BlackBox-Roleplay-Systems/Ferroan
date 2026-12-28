@@ -127,6 +127,16 @@ impl Scene {
         // point, so the shape alone answers false and the child would be clamped
         // to the physical bound — 20 m measured 10 m in the probe. The plan
         // already knows the answer, and this is the one add path that does.
+        //
+        // The ground arm answers `Some(false)`, which is the inference's own
+        // answer here and not an override of it, so the flag cannot suppress a
+        // clamp the pin would skip. `plan_rez`'s `ClearPartAttachmentData` leg
+        // (`InventoryAccessModule.cs` 1082–1120, ported at `inventory_rez.rs`)
+        // has already zeroed every part's state byte by the time a ground rez
+        // reaches this call when the root is a prim, and a root that is not a
+        // prim fails 819's first clause either way; `None` and `Some(false)`
+        // therefore coincide on that arm and differ only where the plan cannot
+        // reach, which is the wear.
         self.objects
             .clamp_new_group(&mut parts, Some(attachment.is_some()));
 
