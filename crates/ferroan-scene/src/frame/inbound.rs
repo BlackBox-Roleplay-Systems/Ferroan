@@ -995,8 +995,9 @@ pub(super) struct Avatar {
     /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
     /// every presence the admission, hop and view-child paths seat, and `AddNpc`
     /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
-    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
-    /// the kind.
+    /// Q628), and both go through [`Self::set_presence`], which writes the
+    /// animator's sequence source beside the kind (Q637). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
     pub(super) presence: crate::npc::PresenceType,
     /// The NPC seat state (Q628): the look and the local id a created NPC
     /// carries on its presence, as `ScenePresence.Appearance` (set by
@@ -1708,5 +1709,22 @@ impl Avatar {
             got_attachments_data: false,
             viewer_address: None,
         }
+    }
+
+    /// `ScenePresence.PresenceType`'s setter (`ScenePresence.cs` 130–137),
+    /// whose setter also sets `IsNPC`. It writes the animator's sequence source
+    /// beside the kind and not the kind alone (Q637): the pin's animator reads
+    /// `ControllingClient.NextAnimationSequenceNumber` at every site that takes
+    /// a sequence number, and an `IsNPC` presence's controlling client is the
+    /// `NPCAvatar`, which answers 1 and spends nothing (`NPCAvatar.cs`
+    /// 654–658) where a viewer's `LLClientView` counter climbs from a
+    /// clock-masked start. Seating an NPC through the field alone would leave
+    /// the animator taking from the wrong client, so the seat's two entries —
+    /// `Request::AddNpc` and `Scene::create_npc` — go through here, and a test
+    /// that seats an NPC to measure an animation does too.
+    pub(super) fn set_presence(&mut self, presence: crate::npc::PresenceType) {
+        self.presence = presence;
+        self.body
+            .set_bot_client(presence == crate::npc::PresenceType::Npc);
     }
 }

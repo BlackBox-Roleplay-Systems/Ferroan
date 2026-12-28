@@ -406,7 +406,9 @@ pub struct NpcCreate {
 /// module's own reads — `OwnerID` (`NPCAvatar.cs` 88, 96, read by `GetOwner`
 /// at 394–404 and `CheckPermissions` at 482–486), `SenseAsAgent` (89, 97),
 /// `Born` (`NPCModule.cs` 232), `CircuitCode` (198) and `ActiveGroupId`
-/// (233). The appearance and the local id ride the presence instead, as
+/// (233), and the two `INPC` profile fields Q637 adds (`NPCAvatar.cs` 101–117,
+/// read by `BotManager.GetBotProfile` at 1584–1585). The appearance and the
+/// local id ride the presence instead, as
 /// `ScenePresence.Appearance` and `ScenePresence.LocalId` do
 /// (`ScenePresence.cs` 1204 and `Scene.cs` 3436's
 /// `CreateAndAddChildScenePresence(client, aCircuit.Appearance, type)`); the
@@ -431,6 +433,34 @@ pub struct NpcRecord {
     pub circuit_code: u32,
     /// `npcAvatar.ActiveGroupId` (233).
     pub active_group_id: Uuid,
+    // ── Q637 (P5.47a): the two `INPC` profile fields ────────────────────────
+    /// `INPC.profileAbout` (`INPCModule.cs` 50–70), whose `NPCAvatar` property
+    /// (`NPCAvatar.cs` 101–111) cuts what it is given to the first 255 UTF-16
+    /// code units and starts empty (69). `BotManager.SetBotProfile` (1559) is
+    /// its only writer on this row's route and `GetBotProfile` (1584) its only
+    /// reader, over the session record's own uncapped copy; the LSL
+    /// `osNpcSetProfileAbout` (14473) writes it too and is a script binding
+    /// row's, not this one's. [`cap_profile_about`] is the cut.
+    pub profile_about: String,
+    /// `INPC.profileImage`, whose `NPCAvatar` property (`NPCAvatar.cs` 113–117)
+    /// stores what it is given and starts at the zero id (70). `SetBotProfile`
+    /// (1560) writes it when its argument has a value and `GetBotProfile`
+    /// (1585) reads it over the session record's; the LSL
+    /// `osNpcSetProfileImage` (14483) writes it too and is a script binding
+    /// row's. What the bot's own client sends is nothing:
+    /// `NPCAvatar.SendAvatarProperties` (1001–1005) is empty. That is not the
+    /// same as nothing sending it, and the recipient is not the bot. A viewer
+    /// that opens the bot's profile is answered at Pin10: the request arrives at
+    /// `LLClientView.cs` 9060–9064 with the requested avatar's id,
+    /// `UserProfileModule.RequestAvatarProperties` (1629) finds the NPC
+    /// (1647–1648) and hands its about text and image to the **requesting**
+    /// client (1650–1652) with the interests reply after it (1653–1654), and
+    /// `LLClientView.SendAvatarProperties` (3380–3397) writes those two fields at
+    /// 3387 and 3393 into a reply addressed to `m_agentId` (3385) and carrying
+    /// the bot's id as its subject (3386). Ferroan answers no such request for a
+    /// bot, and joining it to the viewer profile requests Q860 builds in
+    /// `ferroan-region` is Q885's.
+    pub profile_image: Uuid,
 }
 
 /// The attachments door the NPC paths reach through, as
@@ -940,6 +970,216 @@ pub(crate) fn touchable(scripted: bool, root_scripted: bool, is_root: bool) -> b
     scripted || (!is_root && root_scripted)
 }
 
+// ── Q637 (P5.47a): the bot's give, its animation and its profile ────────────
+
+/// Bytes one profile text field may carry at the two profile doors (Q637,
+/// `region.bot-profile-bytes`).
+pub(crate) const BOT_PROFILE_BYTES: usize = 1024;
+
+/// The about text's own cut, in UTF-16 code units (Q637). C# `string.Length`
+/// counts code units and not characters, so an astral pair counts two here and
+/// two at the pin; a Rust `chars().count()` would count it one.
+pub(crate) const PROFILE_ABOUT_CHARACTERS: usize = 255;
+
+/// The bound's three ties, compile-time so none can lapse silently, beside
+/// Q630's chat tie above. The first is the value the limit's own file documents;
+/// the second is the pin's cut itself, `NPCAvatar.cs` 101–111 taking
+/// `value.Substring(0, 255)` behind a `value.Length > 255` — a tie and not a
+/// test's expected value, because every cut assertion in the suite reads this
+/// constant and a wrong one therefore cannot go red; the third is the arithmetic
+/// the limit's file is justified by — the pin's cut leaves at most 255 code units
+/// and one code unit carries at most three UTF-8 bytes, so at most 765. A bound
+/// under that refuses a text the pin's own setter keeps whole, which is the
+/// divergence this row would then be introducing rather than bounding.
+const _: () = assert!(
+    BOT_PROFILE_BYTES == 1024
+        && PROFILE_ABOUT_CHARACTERS == 255
+        && BOT_PROFILE_BYTES >= 3 * PROFILE_ABOUT_CHARACTERS,
+    "BOT_PROFILE_BYTES must stay 1024, the cut the pin's 255 and the bound not below 765"
+);
+
+/// The route the two profile doors report under (Q637). One bound and one route
+/// serve all three text fields, as one bound and one route serve Q630's four
+/// chat doors: the fields arrive together from one caller and a second route for
+/// them would say less than the readout does.
+pub(crate) const BOT_PROFILE_ROUTE: &str = "bot.profile";
+
+/// Charge the profile bound before any of `text` is copied or kept (Q637,
+/// `region.bot-profile-bytes`), the shape [`chat_within_bound`] gives and for
+/// the same reason: a refusal has to precede the copy it refuses.
+pub(crate) fn profile_within_bound(text: &str, route: &str) -> bool {
+    // The length fits a u64; the saturating add is not needed for one string,
+    // but the conversion keeps the comparison free of a cast that could wrap.
+    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if len > BOT_PROFILE_BYTES as u64 {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_PROFILE_BYTES,
+            Kind::Hard,
+            BOT_PROFILE_BYTES as u64,
+            len,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// `NPCAvatar.profileAbout`'s setter (`NPCAvatar.cs` 101–111): the first 255
+/// UTF-16 code units of what it is given, and the whole text when it is shorter.
+///
+/// The cut runs on a character border and not on a code-unit one, which is the
+/// one divergence here and the reason it is a function and not a `truncate`: a
+/// text whose 255th code unit is the high half of an astral pair keeps 254 units
+/// here, where the pin's `Substring(0, 255)` keeps a lone surrogate in a string
+/// .NET permits and no encoder renders. Every text of 255 code units or fewer is
+/// returned whole, so the border is reached only by a text the pin cuts too.
+///
+/// The setter also reads `value.Length` with no null test (106), so a null
+/// arrives as a `NullReferenceException` at the pin; `SetBotProfile` (1559)
+/// tests for null before it calls, so the throw is unreachable from the door
+/// this row ports and the LSL `osNpcSetProfileAbout` route (14473) passes
+/// `about ?? string.Empty`. Ferroan's argument is an `Option` and cannot be
+/// null.
+pub(crate) fn cap_profile_about(text: &str) -> String {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        // Every code point is at least one UTF-16 code unit, and one above
+        // U+FFFF is a surrogate pair and so two.
+        let width = 1 + usize::from(u32::from(ch) > 0xFFFF);
+        if units + width > PROFILE_ABOUT_CHARACTERS {
+            return text[..byte].to_owned();
+        }
+        units += width;
+    }
+    text.to_owned()
+}
+
+/// The money transfer `NPCAvatar.GiveMoney` (`NPCAvatar.cs` 163–166) raises, as
+/// its five arguments carry them (Q637).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotMoneyTransfer {
+    /// 165: `m_uuid`, the avatar's own id. The avatar raises itself as the
+    /// source whatever the caller named, so a give out of a bot is always from
+    /// that bot.
+    pub source: Uuid,
+    /// 165: `target`, the avatar the give names. The pin tests nothing about
+    /// it — not the region, not the target's presence, not that it is not the
+    /// source — and raises it as given.
+    pub destination: Uuid,
+    /// 165: `amount`, as given. An `int` at both ends, so no bound and no
+    /// narrowing; a negative amount is one the module would refuse and this
+    /// raises the same.
+    pub amount: i32,
+    /// 165: the fixed `1`. `EventManager.MoneyTransferArgs` (`EventManager.cs`
+    /// 1083–1100) carries it and `authenticated` is false always, with the
+    /// comment saying so; the object-pays path passes `2`
+    /// (`SampleMoneyModule.cs` 212–222) and this is not that path.
+    pub transaction_type: i32,
+    /// 165: the fixed `"Payment"`, the description the args carry.
+    pub description: &'static str,
+}
+
+/// The transaction type `NPCAvatar.GiveMoney` passes (`NPCAvatar.cs` 165,
+/// Q637). The object-give twin passes `2` (`SampleMoneyModule.cs` 217) and the
+/// land-pass twin passes `LandPassSale` (5006, `parcels::buy_pass`), so the
+/// three are told apart by this one field and nothing else.
+pub const BOT_GIVE_TRANSACTION_TYPE: i32 = 1;
+
+/// The description `NPCAvatar.GiveMoney` passes (`NPCAvatar.cs` 165, Q637).
+pub const BOT_GIVE_DESCRIPTION: &str = "Payment";
+
+/// What a give door answers (Q637).
+///
+/// The pin's `GiveMoney` (163–166) answers void and raises
+/// `OnMoneyTransferRequest`. The subscription is the scene's own, installed at
+/// `Scene.cs` 3714, and its handler `Scene.ProcessMoneyTransferRequest`
+/// (`Scene.PacketHandlers.cs` 292–299) builds the args and calls
+/// `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468). The tree ships
+/// two subscribers to it and neither posts from a give: `SampleMoneyModule`'s
+/// `MoneyTransferAction` (736–739, subscribed at 164) has an empty body, and
+/// `DTLNSLMoneyModule` subscribes its own at 487 with a handler (1098–1144)
+/// that reaches the currency module's `TransferMoney` (1740) at 1142 once
+/// selling is enabled (1102) and the sender and the receiver differ
+/// (1105–1108) — another module and another money path, a balance query against
+/// a money server (1755) and an XML-RPC transfer request in place of it, and one
+/// a region registers only when `[Economy]` names it, as
+/// [`crate::money::MoneyModule`]'s own doc records at length. So with no money
+/// module loaded and with `SampleMoneyModule` the observable outcome is the same
+/// one: nothing moves, no packet goes out and no alert is raised. That is what this row ports, and the
+/// transfer through a module is left open as Q38b's (P1.15a–h): Ferroan holds no
+/// `MoneyTransferRequest` handler and no money server, as
+/// `crates/ferroan-scene/src/money.rs`'s header records, and this row builds
+/// neither. [`crate::money::MoneyModule::do_money_transfer`] is **not** this
+/// path: the pin's give reaches it only through `ObjectGiveMoney` (212–222),
+/// which is the object-pays route and passes transaction type 2.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotGiveVerdict {
+    /// The gate refused: `GetBotWithPermission` (`BotManager.cs` 276–282) would
+    /// have answered null, so nothing is raised.
+    ///
+    /// A divergence, recorded and not reproduced. The pin's `GiveMoney` has no
+    /// gate and no caller at all: `IBotManager.cs` declares no give door, and
+    /// nothing in the tree calls `NPCAvatar.GiveMoney` — a viewer's own give
+    /// arrives as a `MoneyTransferRequest` packet instead
+    /// (`LLClientView.cs` 8901–8909), a route this row does not touch. Ferroan's
+    /// bot doors are the region's permission surface, so an ungated one would
+    /// let any caller raise a transfer out of a bot it does not own; the door
+    /// runs the gate Q636's five run and
+    /// [docs/found/Q637.md](../../../docs/found/Q637.md) names the difference.
+    Gate,
+    /// The door ran and the avatar raised the request. No module subscribed, so
+    /// nothing moved and no packet went out — the pin's outcome with the shipped
+    /// module too, for the reason above.
+    Raised(BotMoneyTransfer),
+}
+
+/// The four profile fields `BotManager.GetBotProfile` (`BotManager.cs`
+/// 1565–1588) answers with (Q637): `BotData`'s four (69–72), with the NPC's two
+/// over them while the module holds an NPC for the id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotProfile {
+    /// 1575, then 1584 over it: `data.AboutText`, then `npc.profileAbout`. The
+    /// record's copy is the uncapped one (1547) and the NPC's is the cut one
+    /// (1559 through the setter at 101–111), so the two differ for a text past
+    /// 255 code units and only the record's survives the NPC's removal.
+    pub about_text: String,
+    /// 1573: `data.Email`. `INPC` carries no email field, so nothing overwrites
+    /// it and 1547 is its only writer.
+    pub email: String,
+    /// 1576, then 1585 over it: `data.ImageID`, then `npc.profileImage`.
+    pub image_id: Uuid,
+    /// 1574: `data.ProfileURL`. `INPC` carries no profile-url field either, so
+    /// 1550 is its only writer.
+    pub profile_url: String,
+}
+
+/// What a profile read answers (Q637): the pin's `bool` with its four `out`
+/// arguments as one value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotProfileRead {
+    /// 1568–1571: `GetBot` (267–274) answered null, so the door returns false
+    /// and the four outs hold what 1568–1569 already put there — the three
+    /// strings empty and the id zero.
+    ///
+    /// **No gate runs on this one.** 1570 reads `GetBot` and not
+    /// `GetBotWithPermission`, so the pin lets any caller read any bot's profile
+    /// in the region, and Ferroan's door does the same. The write beside it
+    /// (1544) does gate, and the two doors therefore disagree about who may
+    /// touch a profile; that is the pin's own asymmetry and this row reproduces
+    /// it rather than settling it.
+    Unknown,
+    /// 1573–1586: the four fields, the NPC's two over the record's while the
+    /// module holds an NPC for the id. The pin's own comment at 1578–1579 gives
+    /// the reason — the LSL profile setters write only the NPC's fields — and
+    /// the overwrite is unconditional, so a record holding an about text and an
+    /// NPC holding an empty one answers empty.
+    ///
+    /// The four outs 1568–1569 put there before the read — three empty strings
+    /// and the zero id — are what this variant's absence leaves the caller with,
+    /// and [`BotProfileRead::Unknown`] is that case.
+    Found(BotProfile),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1184,5 +1424,149 @@ mod tests {
             before + 3,
             "the padded line refuses before the trim"
         );
+    }
+
+    /// Q637: the profile bound is charged in UTF-8 bytes under
+    /// [`BOT_PROFILE_ROUTE`], as Q630's chat bound is under its own route, and
+    /// the bound itself is admitted because the test is `> BOT_PROFILE_BYTES`.
+    ///
+    /// The counter is process-global, so the readings hold the lock every
+    /// counter-reading test takes (`crate::parcels::limits_lock`).
+    #[test]
+    fn the_profile_bound_refuses_past_1024_bytes_and_reports_it() {
+        let _lock = crate::parcels::limits_lock();
+        let before = limit_hits(ferroan_diag::BOT_PROFILE_BYTES);
+
+        assert!(profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES - 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(limit_hits(ferroan_diag::BOT_PROFILE_BYTES), before);
+        // The bound itself is admitted: the test is `> BOT_PROFILE_BYTES`, and
+        // the bound is not below the pin's own 765-byte cut (the `const _: ()`
+        // above ties the two).
+        assert!(profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(limit_hits(ferroan_diag::BOT_PROFILE_BYTES), before);
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 1,
+            "the refusal reports once"
+        );
+
+        // Bytes and not characters, so a multibyte field is refused for its
+        // bytes: 513 two-byte characters are 1026.
+        assert!(!profile_within_bound(
+            &"é".repeat(BOT_PROFILE_BYTES / 2 + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(profile_within_bound(
+            &"é".repeat(BOT_PROFILE_BYTES / 2),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 2,
+            "each refusal reports once"
+        );
+
+        // The three fields are charged one at a time and not short-circuiting,
+        // so a call past the bound in all three reports three times.
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 5,
+            "every past-bound field reports"
+        );
+    }
+
+    /// Q637: the about text's cut, in UTF-16 code units, measured on its own and
+    /// not only through the two doors.
+    ///
+    /// `NPCAvatar.profileAbout`'s setter (`NPCAvatar.cs` 101–111) is
+    /// `if (value.Length > 255) m_profileAbout = value.Substring(0, 255); else
+    /// m_profileAbout = value;`, and both `Length` and `Substring` count code
+    /// units — so every code point is worth one here and one above U+FFFF is
+    /// worth two. This one holds the arithmetic alone, which is where a width
+    /// computed as "is it astral" rather than "one, plus two if astral" would
+    /// pass every text below the cut and cut nothing above it; the frame's own
+    /// test reads the same cut through the two stores and the two doors.
+    #[test]
+    fn the_about_cut_counts_code_units_and_not_characters_or_bytes() {
+        // Nothing to cut: at the cut, and under it.
+        let exact = "a".repeat(PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cap_profile_about(&exact), exact);
+        assert_eq!(cap_profile_about(""), "");
+        assert_eq!(cap_profile_about("about"), "about");
+
+        // One code unit over: cut to 255.
+        let over = "a".repeat(PROFILE_ABOUT_CHARACTERS + 1);
+        assert_eq!(cap_profile_about(&over).len(), PROFILE_ABOUT_CHARACTERS);
+        // Far over: still 255, and not the whole text.
+        let far = "a".repeat(10 * PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cap_profile_about(&far).len(), PROFILE_ABOUT_CHARACTERS);
+
+        // Code units and not bytes: 300 two-byte characters are 600 bytes and
+        // 300 code units, so the cut leaves 255 of them and 510 bytes.
+        let wide = "é".repeat(300);
+        let cut = cap_profile_about(&wide);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cut.len(), 2 * PROFILE_ABOUT_CHARACTERS);
+        // A three-byte code point counts one unit here too, so 255 of them are
+        // 765 bytes — the figure the bound's own justification above is built on.
+        let three = "\u{4e2c}".repeat(300);
+        let cut = cap_profile_about(&three);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cut.len(), 3 * PROFILE_ABOUT_CHARACTERS);
+
+        // Code units and not characters: an astral code point is two, so 200 of
+        // them are 400 units and the cut leaves 127 whole pairs, which is 254
+        // code units and 508 bytes.
+        let astral = "\u{1F600}".repeat(200);
+        let cut = cap_profile_about(&astral);
+        assert_eq!(
+            cut.chars().count(),
+            PROFILE_ABOUT_CHARACTERS / 2,
+            "127 pairs"
+        );
+        assert_eq!(cut.len(), 4 * (PROFILE_ABOUT_CHARACTERS / 2), "508 bytes");
+
+        // The cut runs on a character border and not on a code-unit one, which
+        // is the one divergence: a text whose 255th unit is the first half of an
+        // astral pair keeps 254 units here, where the pin's `Substring(0, 255)`
+        // keeps a lone surrogate .NET permits and no encoder renders.
+        let mixed = format!(
+            "{}{}",
+            "a".repeat(PROFILE_ABOUT_CHARACTERS - 1),
+            "\u{1F600}"
+        );
+        let cut = cap_profile_about(&mixed);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS - 1);
+        assert_eq!(cut.len(), PROFILE_ABOUT_CHARACTERS - 1);
+        assert!(!cut.contains('\u{1F600}'), "no half of the pair is left");
+        // The same text one code unit shorter keeps the whole pair.
+        let whole = format!(
+            "{}{}",
+            "a".repeat(PROFILE_ABOUT_CHARACTERS - 2),
+            "\u{1F600}"
+        );
+        assert_eq!(cap_profile_about(&whole), whole);
     }
 }
