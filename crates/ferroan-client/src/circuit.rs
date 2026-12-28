@@ -2136,7 +2136,9 @@ struct State {
     /// a refused `SetAlwaysRun`, so it is never applied with the old value, and
     /// its crossing word is read off this circuit when it posts and not when the
     /// packet arrived, so an update held across a hop never carries the word
-    /// from before it.
+    /// from before it. An update that *arrived* during a hop never enters this
+    /// hold at all: [`Self::forward_agent_update`] drops it where the pin drops
+    /// it, at receipt (Q511c).
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
     /// The latest crossing state the frame has not taken yet, raised when the
     /// hop starts and cleared when it settles (Q511c). Only the newest is worth
@@ -5877,7 +5879,28 @@ impl State {
     }
 
     /// `AgentUpdate` onto the frame, without waiting. A missing scene leaves
-    /// the circuit up. A refused post waits here, the latest only.
+    /// the circuit up. A refused post waits here, the latest only. An update
+    /// that arrives while the avatar is on its way to another region is dropped
+    /// here and never held (Q511c).
+    ///
+    /// The pin takes that drop off the presence at the moment it handles the
+    /// update: `LLClientView.HandleAgentUpdate` returns on
+    /// `SceneAgent.IsInTransit` (`LLClientView.cs` 8833-8845 at Pin10
+    /// `7dbaf74dd6`), so a packet inside the transfer window is never handled and
+    /// the movement waits for the next update the viewer sends after the crossing.
+    /// Holding it instead and posting it when the transfer settles lands it
+    /// *behind* the crossing it arrived during — the word the frame's guard reads
+    /// is the circuit's at post time, the settle has cleared it, and the movement
+    /// takes effect after a transfer that may have failed: the pin's own failure
+    /// exit sends `SendTeleportFailed` and clears `IsInTransit` on the next line
+    /// (`EntityTransferModule.cs` 1102-1103), so a held update posts behind both.
+    ///
+    /// The drop is silent and not a refusal the viewer is told about, as the
+    /// pin's is, and it costs nothing else: no hold, no post, and no sequence
+    /// number spent, `Body::apply`'s filter keeping the last sequence it handled
+    /// so the next update still carries the movement. The region's own raise and
+    /// its clear are separate notifications and are posted whatever this does
+    /// ([`Self::forward_transit`]).
     fn forward_agent_update(
         &mut self,
         expect: &CircuitExpect,
@@ -5885,6 +5908,13 @@ impl State {
         message: &AgentUpdate,
     ) {
         if self.login_scene.is_none() {
+            return;
+        }
+        if self.in_transit {
+            // Dropped at receipt, the pin's own moment and not at post time. The
+            // stamp below can therefore only answer false, and the word the
+            // frame's guard reads is re-sampled where the post happens, for an
+            // update this hold keeps across a hop (`Self::flush_motion`).
             return;
         }
         let child = self
@@ -6037,16 +6067,20 @@ impl State {
             }
         }
         if !always_run_held && let Some((agent, mut update)) = self.pending_update {
-            // The crossing word is read here and not when the packet arrived. An
-            // update this hold keeps can be posted a hop later than the packet
-            // that carried it, and a word sampled at receipt would then land
-            // after the region's own raise and clear the flag it set. The pin
-            // takes the same drop off the presence and not off the packet:
-            // `HandleAgentUpdate` returns on `SceneAgent.IsInTransit` at the
-            // moment it handles the update (`LLClientView.cs` 8833-8835 at Pin10
-            // `7dbaf74dd6`), and `Body::apply` returns on the word the same way,
-            // so the movement waits for the next update instead of landing behind
-            // the crossing it belongs to (Q511c).
+            // The crossing word is read here and not when the packet arrived. The
+            // packet that arrived *inside* the transfer window never reached this
+            // hold — `forward_agent_update` drops it where the pin drops it, at
+            // receipt — so what stands here was received before the hop and the
+            // hop started while the hold was on. A word sampled at receipt would
+            // then be the one from before the hop, and the frame writes that word
+            // onto the presence on every update, so it would clear the flag the
+            // region had just raised. The pin takes the same drop off the
+            // presence and not off the packet: `HandleAgentUpdate` returns on
+            // `SceneAgent.IsInTransit` at the moment it handles the update
+            // (`LLClientView.cs` 8833-8835 at Pin10 `7dbaf74dd6`), and
+            // `Body::apply` returns on the word the same way, so the movement
+            // waits for the next update instead of landing behind the crossing it
+            // belongs to (Q511c).
             update.in_transit = self.in_transit;
             if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
                 self.pending_update = None;

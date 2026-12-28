@@ -12581,6 +12581,140 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
     );
 }
 
+/// A movement update the viewer sends inside the transfer window is dropped, and
+/// the crossing's own two notifications still go out (Q511c).
+///
+/// The pin takes the drop off the presence at the moment it handles the update:
+/// `LLClientView.HandleAgentUpdate` returns on `SceneAgent.IsInTransit`
+/// (`LLClientView.cs` 8833-8845 at Pin10 `7dbaf74dd6`), so a packet that arrives
+/// while the avatar is on its way to another region is never handled and the
+/// movement waits for the next update the viewer sends after the crossing.
+/// Holding that update instead and posting it when the transfer settles lands it
+/// *behind* the crossing it arrived during: the word the frame's guard reads is
+/// the circuit's at post time, the settle has cleared it, and the movement takes
+/// effect after a transfer that may have failed. The pin's own failure exit sends
+/// `SendTeleportFailed` and clears `IsInTransit` on the next line
+/// (`EntityTransferModule.cs` 1102-1103), so a held update posts behind both.
+///
+/// The two notifications are the region's own and not the viewer's, so they go
+/// out whatever the movement does: the raise at the hop's start and the clear at
+/// the settle, the second covering a transfer that ends without one.
+#[tokio::test]
+async fn a_movement_update_received_during_a_crossing_is_discarded() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let refuse_run = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (store, refuse) = (Arc::clone(&seen), Arc::clone(&refuse_run));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if matches!(call, SceneCall::AlwaysRun(_)) && refuse.load(Ordering::Relaxed) {
+            return Err(crate::circuit::SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    // The always-run hold is what keeps an update off the frame past the hop.
+    // Without it the update would post where it arrived and this case would be
+    // about a post that is never held.
+    let mut run = ferroan_protocol::msgs::SetAlwaysRun::default();
+    run.agent_data.agent_id = expect.agent_id;
+    run.agent_data.session_id = expect.session_id;
+    run.agent_data.always_run = true;
+    let bytes = wire(&run, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(state.always_run.is_some(), "the always-run is held");
+
+    // The transfer starts and the frame hears the raise at once.
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    assert!(state.in_transit, "the circuit carries the hop");
+
+    // Sequence 5 arrives inside the transfer window, behind that hold.
+    let mut message = ferroan_protocol::msgs::AgentUpdate::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    // The transfer settles however it ended, and the hold is released.
+    state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+    assert!(!state.in_transit, "and the circuit's copy is cleared");
+    refuse_run.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+
+    let drained = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    let landed = drained
+        .iter()
+        .filter_map(|call| match call {
+            SceneCall::AgentUpdate(update) if update.sequence == 5 => Some(update.in_transit),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        landed.is_empty(),
+        "the frame never receives sequence 5, which arrived during the crossing; it landed \
+         carrying the crossing word {landed:?}: {drained:?}"
+    );
+    assert!(
+        state.pending_update.is_none(),
+        "and the drop is at receipt, not a hold the settle later drains"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(true))),
+        "and the raise still goes out, the region's own and not the viewer's: {drained:?}"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(false))),
+        "and so does the clear the settle posts: {drained:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_refused_update_is_held_and_posted_by_maintenance() {
     let expect = identity(Uuid::from_u128(1));
