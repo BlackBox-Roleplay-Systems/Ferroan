@@ -89,8 +89,34 @@ use ferroan_client::ScenePresenceNotifications;
 /// parse happens afterwards. A parameter that is not a uuid therefore reaches
 /// the service and the message still goes unanswered, and a port that parsed
 /// first would answer the second and lose the first.
+///
+/// An empty parameter list is the one request that never reaches the service.
+/// The `PresenceService` the handler calls at 124 is the scene's
+/// `IPresenceService`, which `BasePresenceServiceConnector.AddRegion` registers
+/// (`BasePresenceServiceConnector.cs` 64) and whose `GetAgents` (121-128)
+/// returns `new PresenceInfo[0]` at 124-125 before it touches the inner service,
+/// on the comment "Don't bother potentially making a useless network call if we
+/// not going to ask for any users anyway". Both connectors the pin ships extend
+/// it — `RemotePresenceServicesConnector` at `:38` — so this holds whatever the
+/// grid's presence server is. The inner `PresenceServicesConnector.GetAgents`
+/// (302-363) has no such guard and does build its query, which is why the
+/// short-circuit belongs here and not in [`PresenceClient::get_agents`]: that
+/// method stays the mirror of 302-363 and this is the mirror of 121-128.
+///
+/// The observable result is the two empty lists and nothing sent: `status` is
+/// empty so the online walk (129-134) iterates nothing, `args` is empty so the
+/// offline walk (135-140) iterates nothing, and both `Count > 0` guards (142-145)
+/// hold the (322) and the (323) back.
 pub(super) fn presence_notifications(presence: PresenceClient, args: Vec<String>) -> SceneAnswer {
     SceneAnswer::wait(async move {
+        if args.is_empty() {
+            return Ok(SceneReply::PresenceNotifications(
+                ScenePresenceNotifications {
+                    online: Vec::new(),
+                    offline: Vec::new(),
+                },
+            ));
+        }
         let rows = match presence.get_agents(&args).await {
             // The connector's null (322-326): a reply that arrived and was
             // empty, which the pin's caller throws on. This refuses the post
@@ -323,5 +349,106 @@ mod tests {
              the one case whose answered row the constructor will not read, and \
              the eight ladder rows whose parameter it will not read either"
         );
+    }
+
+    /// The one user `tools/http-oracle`'s `presence-getagents` caller records
+    /// (`fixtures/http-status/presence-getagents-200.json`), served to a region
+    /// that asked nobody.
+    const SERVED_ROW: &str = concat!(
+        "<?xml version=\"1.0\"?><ServerResponse><presence0 type=\"List\">",
+        "<UserID>00000000-0000-4000-8000-000000000001</UserID>",
+        "<RegionID>00000000-0000-4000-8000-000000000002</RegionID>",
+        "</presence0></ServerResponse>",
+    );
+
+    /// An empty parameter list reaches no presence service at all
+    /// (`BasePresenceServiceConnector.cs` 121-128 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the two lists come back
+    /// empty so the circuit's two `Count > 0` guards (`PresenceModule.cs`
+    /// 142-145) send nothing.
+    ///
+    /// The recording cannot show this, which is why the test drives the region's
+    /// own call and counts the requests that arrive.
+    /// `tools/presence-module-oracle` seeds the module's `PresenceService` field
+    /// directly (`Program.cs` 949-952) — the seam the base connector sits behind
+    /// — so its `no-parameters-service-echo` case records a module answering a
+    /// row it asked for nothing and sending a 27-byte (322). That is what the
+    /// module does when a service is injected past the connector, and not what a
+    /// region does: the region's `PresenceService` is the connector, and the
+    /// connector returns before the grid.
+    ///
+    /// The control half is what keeps the test from passing on a connector that
+    /// calls nothing: the same client, one requested id, must reach the service
+    /// once and bring the answered row back as `online`.
+    #[tokio::test]
+    async fn an_empty_request_makes_no_service_call() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let seen = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().fallback({
+            let record = seen.clone();
+            move || {
+                let record = record.clone();
+                async move {
+                    record.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        SERVED_ROW,
+                    )
+                }
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+        let presence = PresenceClient::new(&base);
+        let id =
+            |tail: u128| Uuid::parse_str(&format!("00000000-0000-4000-8000-{tail:012}")).unwrap();
+        let asked = vec![id(9).to_string(), id(1).to_string()];
+        let Ok(SceneReply::PresenceNotifications(notices)) =
+            presence_notifications(presence.clone(), asked)
+                .reply()
+                .await
+        else {
+            panic!("two requested ids were refused by the bridge");
+        };
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            1,
+            "two requested ids in one message made {} service call(s), and the \
+             handler asks once for the whole list (124)",
+            seen.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            notices.online,
+            [id(1)].to_vec(),
+            "the row the service answered is the online list, in the order it answered"
+        );
+        assert_eq!(
+            notices.offline,
+            [id(9)].to_vec(),
+            "the requested id the service did not report is the offline list, \
+             in request order"
+        );
+
+        let Ok(SceneReply::PresenceNotifications(notices)) =
+            presence_notifications(presence, Vec::new()).reply().await
+        else {
+            panic!("an empty request was refused by the bridge");
+        };
+        assert_eq!(
+            notices,
+            ScenePresenceNotifications::default(),
+            "an empty request answered two empty lists, which send nothing"
+        );
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            1,
+            "an empty request reached the presence service, which the pin's \
+             connector never lets past 124-125"
+        );
+        serving.abort();
     }
 }
