@@ -1530,6 +1530,55 @@ struct PosedPart {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// One of the two parts [`StoredScene::with_linkset_parts`] resolved, held the
+/// way the store holds it, so that a reader which needs an owned part can take
+/// the one the store already has instead of allocating another.
+///
+/// The two arms differ in what is shareable. An admitted part's snapshot is an
+/// [`Arc<ObjectPart>`] the store owns for as long as the part is in the region,
+/// so [`PartAt::owned`] hands out a refcount and no part. A runtime prim's live
+/// part is a value inside `runtime.parts`, and the runtime guard is the only
+/// thing that can hand out a reference to it, so an owned answer has to copy it —
+/// the copy [`StoredScene::view`], [`StoredScene::parts_of`] and
+/// [`StoredScene::group_parts`] have always made for the same reason. Making the
+/// runtime arm share too means making that field an `Arc`, which every in-place
+/// write to a live part would then have to go through `Arc::make_mut` and every
+/// `prim.part.clone()` read would silently start sharing; that is a change of its
+/// own row's, not this one's (Q856's review of 28 December 2026).
+enum PartAt<'a> {
+    /// A runtime prim's live part, owned by `runtime.parts` behind the guard.
+    Live(&'a ObjectPart),
+    /// An admitted part's snapshot and the store's own [`Arc`] over it.
+    Stored(&'a Arc<ObjectPart>),
+}
+
+impl PartAt<'_> {
+    /// The part itself, by reference. Every reader of the walk's answer goes
+    /// through this, so no arm's resolution is duplicated.
+    fn part(&self) -> &ObjectPart {
+        match self {
+            Self::Live(part) => part,
+            Self::Stored(snapshot) => snapshot,
+        }
+    }
+
+    /// The part as an owned [`Arc<ObjectPart>`]: the store's own for an admitted
+    /// part, and one copy of the live part for a runtime prim.
+    fn owned(&self) -> Arc<ObjectPart> {
+        match self {
+            Self::Live(part) => Arc::new((*part).clone()),
+            Self::Stored(snapshot) => Arc::clone(snapshot),
+        }
+    }
+
+    /// True when this and `other` name the same part. A solo prim puts the same
+    /// part in both of the walk's slots on either arm, and an owned answer for it
+    /// is then one allocation and not two.
+    fn is_same_as(&self, other: &Self) -> bool {
+        std::ptr::eq(self.part(), other.part())
+    }
+}
+
 /// The group a crossing sends, taken when the crossing starts.
 pub(crate) struct CrossStart {
     pub root_id: Uuid,
@@ -11043,6 +11092,12 @@ impl StoredScene {
     /// inside. Both bodies handed to it here fold a slice of four scalars and
     /// neither calls the store.
     ///
+    /// The two targets go out as [`PartAt`]s and not as bare references, so that a
+    /// reader which needs an owned part can take the one the store already holds
+    /// instead of allocating a second copy of it: an admitted part's snapshot is
+    /// an [`Arc`] the store owns, and a runtime prim's live part is a value behind
+    /// the guard with no `Arc` to share (Q856's review of 28 December 2026).
+    ///
     /// The mask fold is the same for every reader: the root and every member of
     /// the linkset contribute their inventory items' three permission columns and
     /// nothing else in any of them is a permission field. No member is ever copied
@@ -11055,7 +11110,7 @@ impl StoredScene {
     fn with_linkset_parts<T>(
         &self,
         local_id: u32,
-        build: impl FnOnce(&ObjectPart, &ObjectPart, &[&ObjectPart]) -> T,
+        build: impl FnOnce(PartAt<'_>, PartAt<'_>, &[&ObjectPart]) -> T,
     ) -> Option<T> {
         if self.hidden(local_id) {
             return None;
@@ -11064,7 +11119,11 @@ impl StoredScene {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 let Some(&root_id) = runtime.link_of.get(&local_id) else {
-                    return Some(build(&prim.part, &prim.part, &[]));
+                    return Some(build(
+                        PartAt::Live(&prim.part),
+                        PartAt::Live(&prim.part),
+                        &[],
+                    ));
                 };
                 let root = runtime.parts.get(&root_id)?;
                 let order = runtime.link_order.get(&root_id)?;
@@ -11074,15 +11133,17 @@ impl StoredScene {
                     .filter_map(|id| runtime.parts.get(id))
                     .map(|prim| &prim.part)
                     .collect();
-                return Some(build(&prim.part, &root.part, &members));
+                return Some(build(
+                    PartAt::Live(&prim.part),
+                    PartAt::Live(&root.part),
+                    &members,
+                ));
             }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             let root_local = self.groups[group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
-            let stored = &*self.parts[index].snapshot;
-            let root_part = &*self.parts[root_index].snapshot;
             let members: Vec<&ObjectPart> = self
                 .parts
                 .iter()
@@ -11090,7 +11151,11 @@ impl StoredScene {
                 .filter(|prepared| !self.hidden(prepared.snapshot.local_id))
                 .map(|prepared| &*prepared.snapshot)
                 .collect();
-            return Some(build(stored, root_part, &members));
+            return Some(build(
+                PartAt::Stored(&self.parts[index].snapshot),
+                PartAt::Stored(&self.parts[root_index].snapshot),
+                &members,
+            ));
         }
         None
     }
@@ -11109,6 +11174,19 @@ impl StoredScene {
     /// [`Self::root_mesh_flags`], and both of those runs happen outside the store's
     /// lock, so the part has to be one it can hold.
     ///
+    /// **"Owned" costs nothing on the admitted path.** [`PartAt::owned`] shares the
+    /// store's own [`Arc`] over an admitted snapshot, so a viewer's media write on
+    /// a stored part allocates no part at all and the two slots name one buffer
+    /// when the addressed part is the root — the state the review of 28 December
+    /// 2026 measured as three live buffers with identical contents over one 64 KiB
+    /// item name, and the state [`Self::with_edits`]'s early return had left in
+    /// place before this block. A runtime prim is the exception: `runtime.parts`
+    /// holds its part as a value, so its own answer is the one copy
+    /// [`Self::view`], [`Self::parts_of`] and [`Self::group_parts`] have always
+    /// made for the same reason, and
+    /// `the_gate_target_shares_the_snapshot_a_viewer_opened` records that limit
+    /// beside the sharing it witnesses.
+    ///
     /// [`Self::with_edits`] is not run over the two, and the note this replaces
     /// claimed the overlay reaches a field a gate reads. It does not: the overlay
     /// is the five runtime text and sale fields — name, description, sale type and
@@ -11123,8 +11201,16 @@ impl StoredScene {
         local_id: u32,
     ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, LinksetPermissions)> {
         self.with_linkset_parts(local_id, |part, root, members| {
-            let masks = Self::fold_linkset_masks(root, members);
-            (Arc::new(part.clone()), Arc::new(root.clone()), masks)
+            let masks = Self::fold_linkset_masks(root.part(), members);
+            let owned_part = part.owned();
+            // A solo prim names the same part in both slots on either arm, and one
+            // allocation answers for both.
+            let owned_root = if part.is_same_as(&root) {
+                Arc::clone(&owned_part)
+            } else {
+                root.owned()
+            };
+            (owned_part, owned_root, masks)
         })
     }
 
@@ -11139,20 +11225,29 @@ impl StoredScene {
     /// admitted or refused (Q856). The runtime arm answered
     /// `Arc::new(prim.part.clone())` for the part and `Arc::new(root.part.clone())`
     /// for a linked root, and the stored arm ran [`Self::with_edits`] over both.
-    /// Neither is run here, and no gate reads a field either of them would have
-    /// supplied: [`LinksetPermissions::from_part_refs`] folds three permission
+    /// Neither is run here — not [`PartAt::owned`], which would share the store's
+    /// `Arc` on the admitted path and copy on the runtime one, and not
+    /// [`Self::linkset_target`], which answers the two owned — and no gate reads a
+    /// field either of them would have supplied:
+    /// [`LinksetPermissions::from_part_refs`] folds three permission
     /// columns off the inventory items,
     /// [`crate::client_flags::PartPermissions`] reads `owner_id`, `group_id` and
     /// `owner_mask` off the addressed part,
     /// [`crate::object_owner::can_deed_object`] reads `group_id` and `owner_id` off
     /// the root, and the frame's own doors read `uuid`, `owner_id` and `group_id`.
+    /// `the_gate_target_shares_the_snapshot_a_viewer_opened` holds this against
+    /// the owned reader on both storage paths.
     pub(crate) fn linkset_gate_target(
         &self,
         local_id: u32,
     ) -> Option<(TargetPart, TargetPart, LinksetPermissions)> {
         self.with_linkset_parts(local_id, |part, root, members| {
-            let masks = Self::fold_linkset_masks(root, members);
-            (TargetPart::from(part), TargetPart::from(root), masks)
+            let masks = Self::fold_linkset_masks(root.part(), members);
+            (
+                TargetPart::from(part.part()),
+                TargetPart::from(root.part()),
+                masks,
+            )
         })
     }
     /// The three fields the contents file's handler reads off the addressed part,
@@ -15288,6 +15383,195 @@ mod gate_target_tests {
             .expect("the runtime root answers");
         assert_eq!(part, live_part, "the runtime sale edit reaches nothing");
         assert_eq!(mask_words(&masks), live_masks, "the runtime masks hold");
+    }
+
+    /// A part whose one inventory item carries a long name, so that a copy of it
+    /// is a copy of text and not of four scalars. The name stays inside the bound
+    /// an admitted item's name is held to; the point is its size beside the rest
+    /// of the part, which is what made the review's measurement three buffers.
+    fn inventory_heavy_root() -> ObjectPart {
+        let mut root = gate_root();
+        let name = "q856".repeat(4096);
+        root.items[0].name = name.clone();
+        root.items[0].description = name;
+        root
+    }
+
+    /// The check the review of 28 December 2026 asked for twice: a case that fails
+    /// when the contents door's permission lookup answers from a copy of the part
+    /// instead of from the store's own.
+    ///
+    /// A copy leaves no trace in anything the lookup **returns** — the four scalars
+    /// and the masks are the same words either way, which is why [`TargetPart`]'s
+    /// size bound and both storage cases above survived the review's own mutation
+    /// of the gate — so the witness has to be the part's **address**, and this
+    /// reads it out of [`StoredScene::with_linkset_parts`], the one walk both
+    /// readers answer through, on both arms:
+    ///
+    /// * the admitted arm's [`PartAt`] must be the store's own [`Arc`] over the
+    ///   snapshot, so [`Arc::ptr_eq`] against that `Arc` holds and a deep copy
+    ///   reddens it. [`StoredScene::linkset_target`], the owned reader the media
+    ///   write uses, is held to the same `Arc` for both of its slots: one buffer
+    ///   for the part and the root when the addressed part **is** the root, which
+    ///   is the three-live-buffers measurement the review made and the state
+    ///   [`StoredScene::with_edits`]'s early return had left in place before this
+    ///   block.
+    /// * the runtime arm's [`PartAt`] must be the live part `runtime.parts` owns,
+    ///   at its own address, so a walk that copied it reddens that — and
+    ///   [`StoredScene::linkset_target`] must answer that part with **one**
+    ///   allocation and not two.
+    ///
+    /// **What it cannot witness, named here rather than left to be discovered.**
+    /// [`PartAt::owned`] on the runtime arm still copies: `RuntimePrim` holds its
+    /// part as a value and there is no `Arc` to share, which is why
+    /// [`StoredScene::view`], [`StoredScene::parts_of`] and
+    /// [`StoredScene::group_parts`] copy the same part for the same reason. Making
+    /// that arm share means making the field an `Arc`, and every in-place write to
+    /// a live part would then have to go through `Arc::make_mut` while every
+    /// `prim.part.clone()` read would silently start sharing — a change of its own
+    /// row's. And a copy made *inside* [`StoredScene::linkset_gate_target`] itself
+    /// is not observable from this crate at all: its answer owns nothing, and the
+    /// workspace's own `unsafe_code = "forbid"` refuses the `GlobalAlloc` a
+    /// counting allocator needs, so there is no counter to read. What this case
+    /// holds is therefore the addresses the walk names and the `Arc`s the owned
+    /// reader answers; `docs/found/Q856.md` records the limit beside it.
+    #[test]
+    fn the_gate_target_shares_the_snapshot_a_viewer_opened() {
+        // ---- the admitted arm -------------------------------------------------
+        let stored = inventory_heavy_root();
+        let (scene, root_id) = admit_stored(vec![stored.clone()]);
+        let index = *scene
+            .by_local_id
+            .get(&root_id)
+            .expect("the admitted root has an entry");
+        let snapshot = Arc::clone(&scene.parts[index].snapshot);
+        assert_eq!(
+            snapshot.items[0].name.len(),
+            4 * 4096,
+            "the part this case measures carries inventory text"
+        );
+
+        // The walk names the store's own `Arc`, on the part and on the root.
+        let (walked_part, walked_root) = scene
+            .with_linkset_parts(root_id, |part, root, _| {
+                (
+                    Arc::ptr_eq(&part.owned(), &snapshot),
+                    Arc::ptr_eq(&root.owned(), &snapshot),
+                )
+            })
+            .expect("the stored root answers");
+        assert!(
+            walked_part,
+            "the admitted arm's addressed part is the store's snapshot, not a copy"
+        );
+        assert!(
+            walked_root,
+            "the admitted arm's root is the store's snapshot, not a copy"
+        );
+
+        // The owned reader answers that same `Arc` in both slots, so a viewer's
+        // media write on a stored root allocates no part at all.
+        let (owned_part, owned_root, owned_masks) = scene
+            .linkset_target(root_id)
+            .expect("the stored root answers");
+        assert!(
+            Arc::ptr_eq(&owned_part, &snapshot),
+            "linkset_target's addressed part is the store's snapshot"
+        );
+        assert!(
+            Arc::ptr_eq(&owned_root, &snapshot),
+            "linkset_target's root is the store's snapshot, and the same one: \
+             the addressed part is the root, so one buffer answers for both"
+        );
+        assert!(
+            Arc::ptr_eq(&owned_part, &owned_root),
+            "the two slots name one allocation"
+        );
+        assert_eq!(
+            mask_words(&owned_masks),
+            mask_words(&LinksetPermissions::from_part_refs(&stored, [&stored])),
+            "the masks are the fold over the store's own items"
+        );
+
+        // The gate reads those same four words off that same part.
+        let (gate_part, gate_root, gate_masks) = scene
+            .linkset_gate_target(root_id)
+            .expect("the stored root answers");
+        assert_eq!(gate_part, TargetPart::from(&*snapshot));
+        assert_eq!(gate_root, TargetPart::from(&*snapshot));
+        assert_eq!(
+            mask_words(&gate_masks),
+            mask_words(&owned_masks),
+            "the gate and the owned reader fold the same items"
+        );
+
+        // ---- the runtime arm --------------------------------------------------
+        let mut live = inventory_heavy_root();
+        live.uuid = Uuid::from_u128(0x856_0020);
+        live.local_id = 0x856_0020;
+        let live_part = TargetPart::from(&live);
+        let linkset = LinksetUpdateFlags::from_parts(&live, &[]);
+        let update = StoredPrimUpdate::from_rez(&live, &linkset, live.local_id, false);
+        let scene = empty_scene();
+        scene.insert_runtime(live.clone(), update, FULL_UPDATE, false);
+
+        // The address of the live part `runtime.parts` owns, read under the guard
+        // and kept past it so the guard is dropped before the walk takes the part
+        // again. It is held as a `usize` and not as the raw pointer it comes from:
+        // comparing two raw pointers with `==` is the one thing clippy::ptr_eq
+        // refuses here, its own suggestion `std::ptr::eq` taking references rather
+        // than pointers, and turning a pointer back into a reference needs the
+        // unsafe this workspace forbids. An address is an address either way, and
+        // two live parts are at two addresses.
+        let live_address = {
+            let runtime = scene.runtime();
+            runtime
+                .parts
+                .get(&live.local_id)
+                .map(|prim| &prim.part as *const ObjectPart as usize)
+                .expect("the runtime prim is there")
+        };
+        let (walked_live, walked_live_root) = scene
+            .with_linkset_parts(live.local_id, |part, root, _| {
+                (
+                    part.part() as *const ObjectPart as usize == live_address,
+                    root.part() as *const ObjectPart as usize == live_address,
+                )
+            })
+            .expect("the runtime root answers");
+        assert!(
+            walked_live,
+            "the runtime arm's addressed part is the live part, not a copy"
+        );
+        assert!(
+            walked_live_root,
+            "the runtime arm's root is the same live part"
+        );
+
+        // The owned reader answers that part with one allocation and not two: a
+        // solo prim names the same part in both slots.
+        let (owned_live, owned_live_root, owned_live_masks) = scene
+            .linkset_target(live.local_id)
+            .expect("the runtime root answers");
+        assert!(
+            Arc::ptr_eq(&owned_live, &owned_live_root),
+            "the runtime arm's two slots name one allocation, not two"
+        );
+        assert_eq!(TargetPart::from(&*owned_live), live_part);
+        assert_eq!(
+            mask_words(&owned_live_masks),
+            mask_words(&LinksetPermissions::from_part_refs(&live, [])),
+            "the runtime masks are the fold over the live part's items"
+        );
+        let (gate_live, _, gate_live_masks) = scene
+            .linkset_gate_target(live.local_id)
+            .expect("the runtime root answers");
+        assert_eq!(gate_live, live_part, "the gate reads the live part");
+        assert_eq!(
+            mask_words(&gate_live_masks),
+            mask_words(&owned_live_masks),
+            "the gate and the owned reader fold the same items"
+        );
     }
 }
 
