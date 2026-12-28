@@ -364,6 +364,10 @@ impl TerrainFrame {
         if let Some(line) = pose_owner.startup_line() {
             tracing::info!("{line}");
         }
+        // Q830: the line the harness reads back. Here and not inside `resolve`,
+        // because `resolve` is also what every rig calls and a rig's frame must
+        // not write a region's readout.
+        pose_owner.log_resolved(region_ini);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
