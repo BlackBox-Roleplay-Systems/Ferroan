@@ -29,15 +29,29 @@
 //! (`frame/scene_derez_transfer_ownership.rs`), which the flags-0 leg hands
 //! `give_to_temp_wearer` in place of 3981's second argument.
 //!
+//! A second writer arrived with Q451's review FIX A, and it is not this row.
+//! The pin reads the membership inside the presence's own constructor
+//! (`ScenePresence.cs` 1253) and publishes the presence only after it
+//! (`SceneGraph.cs` 732), so a 387 alone leaves the window between an arrival
+//! and the first update open: `Request::Arrive` carries an
+//! `active_group: Option<Uuid>` (`frame.rs` 2985–3003) and the arrival's handler
+//! writes the same field between `presences.entry(agent)` and
+//! `scene.announce(agent)` (11558–11574), the region's seat having read the
+//! membership before it posted. `None` names nothing and leaves what a 387 or an
+//! earlier arrival named, which is the module-off and the no-active-membership
+//! case and the one departure this carrier makes from the constructor's zeroing
+//! branch; `crates/ferroan-region/entries/arrival-active-group-q451.md` records
+//! it and the rest.
+//!
 //! # What this row does not carry
 //!
 //! The pin's guard at 3164 is the caller's and not this method's: the circuit
 //! posts only for `expect.agent_id`, the same id the packet it built names, so
 //! there is no other agent's update to refuse and no second view to write on.
-//! Nothing bounds the field either. The one thing that writes it is the
-//! presence's own circuit and the one thing that reads it is a transfer to it,
-//! and it is one `Uuid` on a presence the frame already holds, so it dies with
-//! the presence and no limit id is owed (`AGENTS.md` §6).
+//! Nothing bounds the field either. What writes it is the presence's own circuit,
+//! through the 387's post or through the arrival that seated it, and what reads
+//! it is a transfer to it, and it is one `Uuid` on a presence the frame already
+//! holds, so it dies with the presence and no limit id is owed (`AGENTS.md` §6).
 //!
 //! A backlog can leave the stored group stale rather than lost. The post that
 //! feeds it drops where the pin's write has no queue: the circuit's `post_scene`

@@ -21,7 +21,7 @@
 use super::group_bridge::{
     arrival_active_group, group_activate, group_names, group_profile, group_titles,
 };
-use super::scene_call::{scene_call, scene_call_with_address};
+use super::scene_call::{scene_call, scene_call_arrival};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
@@ -507,39 +507,61 @@ pub(super) async fn dispatch_circuits(
                 });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
-            // consults the board and rides into `scene_call_with_address`, which
-            // carries it onto the presence the frame seats. Every other call
-            // takes the plain path, except the two wear arms below. The pin
-            // reads the address off the owner's `ControllingClient`
-            // (`LSLSystemAPI.cs` 15387), never off a forwarded-for header. The
-            // board cannot be empty here for want of a publish:
-            // `UseCircuitCode` publishes before any other packet is read, and
-            // `State::handle` drops every packet that is not one while the
-            // serve has no peer, so the arrival — dispatched from
-            // `send_arrival`, which the serve loop reaches only with a peer
+            // consults the board and carries it into `scene_call_arrival`, which
+            // puts it on the presence the frame seats. Every other call takes the
+            // plain path, except the two wear arms below. The pin reads the
+            // address off the owner's `ControllingClient` (`LSLSystemAPI.cs`
+            // 15387), never off a forwarded-for header. The board cannot be empty
+            // here for want of a publish: `UseCircuitCode` publishes before any
+            // other packet is read, and `State::handle` drops every packet that
+            // is not one while the serve has no peer, so the arrival — dispatched
+            // from `send_arrival`, which the serve loop reaches only with a peer
             // set — always reads a peer this serve opened, and the latest one
             // where a child re-opened the circuit from another endpoint.
             // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
             // (2531–2546), which the pin runs on the scene's thread inside the
             // movement completion and whose one arrival the circuit raises as
-            // this call. The arrival posts first — `scene_call_with_address`
-            // posts it synchronously and the frame answers its requests in
-            // post order, so the walk reads the appearance the arrival
-            // installed — and the walk starts behind it, off this thread
-            // (D39). A walk the book refuses costs the arrival nothing: it is
-            // already posted.
-            // Q451's review: the presence this arrival seats is named with the
-            // agent's active group behind it, as the pin's `ScenePresence`
-            // constructor names the client view's (`ScenePresence.cs` 1253), and
-            // the answer the circuit gets is the arrival's own — the refresh
-            // adds no reply of its own and refuses nothing.
-            if matches!(call, SceneCall::Arrive(..)) {
+            // this call.
+            // Q451's review FIX A: the presence this arrival seats is named with
+            // the agent's active group *inside* the arrival, as the pin's
+            // `ScenePresence` constructor names the client view's
+            // (`ScenePresence.cs` 1253) before the scene graph publishes the
+            // presence (`SceneGraph.cs` 732). The membership is read here, on
+            // this thread and not the frame's, and the group rides into the post,
+            // so there is no moment at which the presence is seated, announced
+            // and past `llTransferOwnership`'s presence gate
+            // (`LSLSystemAPI.cs` 10625-10626) with its group still nil. The
+            // answer the circuit gets is the arrival's own — the read adds no
+            // reply of its own and refuses nothing — and the circuit awaits it
+            // before it sends the arrival packet, so the viewer cannot act on
+            // the presence either.
+            // The walk (Q571e1) still starts behind the post: the seat posts
+            // synchronously and the frame answers its requests in post order, so
+            // the walk reads the appearance the arrival installed — but now the
+            // post itself waits on the membership, so the walk waits with it. A
+            // walk the book refuses costs the arrival nothing: it is already
+            // posted.
+            if let SceneCall::Arrive(pose, look_at) = call {
                 let viewer_address = scene_addresses.address(agent);
-                let answer = scene_call_with_address(&frame, agent, call, viewer_address);
-                if let Some(inventory) = walk_inventory.as_ref() {
-                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
-                }
-                return arrival_active_group(answer, Arc::clone(&frame), groups.clone(), agent);
+                let seat_frame = Arc::clone(&frame);
+                let seat_groups = groups.clone();
+                let seat_walks = walks.clone();
+                let seat_inventory = walk_inventory.clone();
+                return SceneAnswer::wait(async move {
+                    let active_group = arrival_active_group(seat_groups, agent).await;
+                    let answer = scene_call_arrival(
+                        &seat_frame,
+                        agent,
+                        pose,
+                        look_at,
+                        viewer_address,
+                        active_group,
+                    );
+                    if let Some(inventory) = seat_inventory.as_ref() {
+                        seat_walks.start(Arc::clone(&seat_frame), inventory.clone(), agent);
+                    }
+                    answer.reply().await
+                });
             }
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its

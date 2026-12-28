@@ -2984,10 +2984,22 @@ pub(crate) enum Request {
     },
     /// An arrival: the record with an actor at rest, or this pose when
     /// there is no record yet, turned to the look the arrival packet sends.
+    ///
+    /// `active_group` is the recipient's active group, named inside this one
+    /// operation and not by a post behind it (Q451's review FIX A): the pin
+    /// builds the presence with its client view's group already read
+    /// (`ScenePresence.cs` 1253, the constructor's last statement, over
+    /// `LLClientView.RefreshGroupMembership` 13197-13241) and only then puts it
+    /// in the scene graph (`SceneGraph.cs` 732, `m_scenePresenceMap[id] =
+    /// presence`), so no script can reach a presence whose group is unread. A
+    /// `None` names nothing and leaves the presence's group as it is, which is
+    /// the module-off and the no-active-membership case; `Request::ActiveGroup`
+    /// carries the 387's write.
     Arrive {
         agent: Uuid,
         pose: Presence,
         look_at: [f32; 3],
+        active_group: Option<Uuid>,
         reply: oneshot::Sender<Presence>,
     },
     /// A viewer's feed. The answer is the avatar's local id.
@@ -9654,11 +9666,35 @@ impl TerrainFrame {
         pose: Presence,
         look_at: [f32; 3],
     ) -> Result<Pending<Presence>, TerrainError> {
+        self.arrive_with_active_group(agent, pose, look_at, None)
+    }
+
+    /// [`Self::arrive`] with the recipient's active group named inside the same
+    /// frame operation (Q451's review FIX A). The region resolves the group off
+    /// this thread — the frame does no I/O, [D6](../../../docs/DECISIONS.md) —
+    /// and rides it in here, because the pin's presence carries its client
+    /// view's group from the constructor's last statement
+    /// (`ScenePresence.cs` 1253 at Pin10 `7dbaf74dd6`) and is published only
+    /// after it (`SceneGraph.cs` 732). A post behind the arrival would leave the
+    /// window the review found: the presence seated, announced and eligible for
+    /// `llTransferOwnership`'s presence gate while its group was still the nil
+    /// [`Presence`] starts at, so a deed made in that window wrote nil onto
+    /// every part where 3981 carries the wearer's group into `SetOwner`
+    /// (`SceneObjectGroup.cs` 3928). `None` names nothing. A stopped frame
+    /// refuses the post, as [`Self::arrive`]'s does.
+    pub fn arrive_with_active_group(
+        &self,
+        agent: Uuid,
+        pose: Presence,
+        look_at: [f32; 3],
+        active_group: Option<Uuid>,
+    ) -> Result<Pending<Presence>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Arrive {
             agent,
             pose,
             look_at,
+            active_group,
             reply,
         })?;
         Ok(answer)
@@ -11496,6 +11532,7 @@ fn answer(
             agent,
             pose,
             look_at,
+            active_group,
             reply,
         } => {
             // `Scene.cs` 3476: `m_LastLogin`, written at the tail of
@@ -11521,6 +11558,25 @@ fn answer(
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+            // Q451's review FIX A: the pin names the group inside the presence's
+            // constructor (`ScenePresence.cs` 1253) and publishes the presence
+            // only after it (`SceneGraph.cs` 732), so the group is written here,
+            // in the one operation that seats the presence and announces it
+            // below, and never by a post behind it. The insert above and this
+            // store are one step to every reader and not two: the frame loop is
+            // one thread, this handler runs to completion, and every reader of
+            // the field runs on it too — `llTransferOwnership`'s body, whose
+            // `presences.get` gate at 10625-10626 hands its flags-0 leg
+            // `GiveToTempWearer` this group (`LSLSystemAPI.cs` 3981), and the
+            // frame's own presence read — so nothing observes the presence
+            // between the two and reads the nil a presence starts at. A viewer
+            // cannot either: the arrival packet goes out behind this operation's
+            // answer. `None` names nothing and leaves what a (368) or an earlier
+            // arrival named, as the recorded divergence in `docs/found/Q451.md`
+            // gives.
+            if let Some(group) = active_group {
+                avatar.active_group = group;
+            }
             // Q571e: the stored `_ap_` rows the region posted for this viewer
             // land in the presence the pin builds its appearance into, and the
             // entry leaves either way so the map holds nothing for an agent no
@@ -47071,6 +47127,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47250,6 +47307,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47427,6 +47485,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47539,6 +47598,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47679,6 +47739,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47808,6 +47869,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -47913,6 +47975,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48034,6 +48097,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48119,6 +48183,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48204,6 +48269,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48297,6 +48363,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48464,6 +48531,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48525,6 +48593,7 @@ mod tests {
                 agent,
                 pose: pose_at([140.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48599,6 +48668,7 @@ mod tests {
                 agent,
                 pose: pose_at([140.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48670,6 +48740,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48781,6 +48852,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -48889,6 +48961,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49013,6 +49086,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49111,6 +49185,7 @@ mod tests {
                 agent: first,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49181,6 +49256,7 @@ mod tests {
                 agent: second,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49267,6 +49343,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49343,6 +49420,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49432,6 +49510,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49510,6 +49589,7 @@ mod tests {
                 agent: sitter,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49593,6 +49673,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49666,6 +49747,7 @@ mod tests {
                 agent: sitter,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49773,6 +49855,7 @@ mod tests {
                 agent,
                 pose: pose_at([130.0, 128.0, 27.94]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -49977,6 +50060,7 @@ mod tests {
                 agent,
                 pose: pose_at([142.0, 128.0, 40.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -50200,6 +50284,7 @@ mod tests {
                     agent,
                     pose: pose_at(row.root_pos),
                     look_at: EAST,
+                    active_group: None,
                     reply,
                 },
                 &mut scene,
@@ -50367,6 +50452,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -50470,6 +50556,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -50626,6 +50713,7 @@ mod tests {
                 agent: neighbor,
                 pose: pose_at([130.0, 130.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -51018,6 +51106,7 @@ mod tests {
                 agent,
                 pose: pose_at(position),
                 look_at: [0.0; 3],
+                active_group: None,
                 reply: arrive_tx,
             },
             scene,
@@ -61098,6 +61187,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -61232,6 +61322,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -61349,6 +61440,7 @@ mod tests {
                 agent: viewer,
                 pose: pose_at([100.0, 100.0, 20.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -62682,6 +62774,7 @@ mod tests {
                 agent,
                 pose: pose_at([129.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -75382,6 +75475,7 @@ mod tests {
             agent,
             pose: pose_at(position),
             look_at: EAST,
+            active_group: None,
             reply,
         };
         assert!(answer(request, scene, None, &[], 0, no_physics(), None));
@@ -92358,6 +92452,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
@@ -99889,6 +99984,7 @@ mod tests {
                 agent,
                 pose: pose_at([128.0, 128.0, 25.0]),
                 look_at: [1.0, 0.0, 0.0],
+                active_group: None,
                 reply,
             },
             &mut scene,
