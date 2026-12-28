@@ -7429,21 +7429,24 @@ mod tests {
     /// whose rule finds nothing to change. A case that moved a bit is compared
     /// against the second write 730 makes and the flags it ends at; a case that
     /// moved none against the one write 727-728 leaves.
-    /// `a-task-item` is the row's second part rather than a divergence. Three
+    /// `a-task-item` is the row's second part rather than a divergence. Four
     /// cases cannot be replayed at all. `another-address` and `mapped-address`
     /// carry a connection's source address, which is the one the listener
     /// records, and `a_save_from_another_address_is_unauthorized` covers both
     /// through `Caps::handle` with the peer the recording names.
-    /// `an-asset-store-that-throws` records a database fault, and the two now
-    /// agree on every part of it the replay compares except the status: the
-    /// alert has gone out in both, the store took nothing in both, and the item
-    /// is left on the reference it had in both, because the pin's throw at 414
-    /// skips 416 and so does Ferroan's `Err`. The pin answers a bare 500 at
+    /// `an-asset-store-that-throws` and `an-inventory-write-that-throws` each
+    /// record a write that raised rather than refused, and the two now agree on
+    /// every part of them the replay compares except the status: the alert has
+    /// gone out in both, the item is left on the reference it had in both — the
+    /// pin's throw at 414 skips 416 and 755-756, its throw at 416 skips
+    /// 755-756, and Ferroan's `Err` from either client skips them too — and
+    /// neither stored a compile target. The pin answers a bare 500 at
     /// `SimpleBinaryHandler.cs` 147-150 and Ferroan answers the completion, which
     /// [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
-    /// decides; that status is the one field the case is skipped for, and
-    /// `a_save_answers_the_asset_id_whether_the_services_admit_it_or_not` drives
-    /// the shape and states the difference rather than replaying it.
+    /// decides; that status is the one field the cases are skipped for, and
+    /// `a_save_answers_the_asset_id_whether_the_services_admit_it_or_not` and
+    /// `a_script_save_whose_inventory_write_fails_stores_no_compile_target` drive
+    /// the shapes and state the difference rather than replaying them.
     #[tokio::test]
     async fn every_pinned_saved_item_case_replays_over_the_listener() {
         use sha2::{Digest, Sha256};
@@ -7457,7 +7460,7 @@ mod tests {
             serde_json::from_str(&document).expect("the fixture is json");
         let section = &fixture["saved_item_asset"];
         let cases = section["cases"].as_array().expect("the recording");
-        assert!(cases.len() >= 37, "every recorded case is replayed");
+        assert!(cases.len() >= 38, "every recorded case is replayed");
         let bound = section["max_data_size"].as_u64().expect("a bound") as usize;
         assert_eq!(
             bound, MAX_SAVE_BODY,
@@ -7539,7 +7542,10 @@ mod tests {
             let name = case["name"].as_str().expect("a case name");
             if matches!(
                 name,
-                "another-address" | "mapped-address" | "an-asset-store-that-throws"
+                "another-address"
+                    | "mapped-address"
+                    | "an-asset-store-that-throws"
+                    | "an-inventory-write-that-throws"
             ) {
                 skipped += 1;
                 continue;
@@ -8035,8 +8041,8 @@ mod tests {
             "every recorded case is replayed or named as one this cannot answer for"
         );
         assert_eq!(
-            skipped, 3,
-            "the two addresses and the asset service that throws"
+            skipped, 4,
+            "the two addresses and the two writes that raise rather than refuse"
         );
     }
 

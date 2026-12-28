@@ -1760,6 +1760,22 @@ static class Program
             {
                 Name = "an-asset-store-that-throws", AssetStore = "throws"
             }),
+            // The third shape of a write that did not take: the document stored
+            // (414 admitted), then the item's own write at 416 raising the fault
+            // `InventoryService.UpdateItem` leaves its caller when
+            // `m_Database.StoreItem` (709) cannot answer. The throw passes through
+            // 419 and through the module's unguarded call (`Scene.Inventory.cs`
+            // 754), so 755-756 never runs: a script saved under a target that
+            // moves a bit keeps no compile target, the item keeps the reference it
+            // had, and the transport answers a bare 500. `inventory_write_calls`
+            // is one — 416's write alone — the witness that the throw took
+            // 755-756 with it rather than the target being stored a second time.
+            SaveCase(seated, new()
+            {
+                Name = "an-inventory-write-that-throws",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL,
+                Asset = AssetType.LSLText, Target = "luau", InventoryWrite = "throws"
+            }),
             SaveCase(unseated, new() { Name = "absent-presence" }),
             SaveCase(seated, new() { Name = "another-address", UploadFrom = "127.0.0.2" }),
             SaveCase(seated, new()
@@ -1995,6 +2011,16 @@ static class Program
         /// in whether 416 runs.
         /// </summary>
         public string AssetStore;
+
+        /// <summary>
+        /// The inventory service the upload's 416 reaches, in place of the one the
+        /// rig loaded: <c>null</c> leaves it alone and <c>"throws"</c> installs the
+        /// fault <c>InventoryService.UpdateItem</c> raises when its
+        /// <c>m_Database.StoreItem</c> (709) cannot answer. The reads the save
+        /// makes still go to the rig's own service, so only the write fails, and
+        /// the throw leaves 419 and 755-756 unreached the way a fault at 414 does.
+        /// </summary>
+        public string InventoryWrite;
     }
 
     /// <summary>
@@ -2008,6 +2034,21 @@ static class Program
             "m_AssetService", BindingFlags.Instance | BindingFlags.NonPublic);
         if (field is null)
             throw new InvalidOperationException("Scene carries no m_AssetService field");
+        field.SetValue(scene, service);
+    }
+
+    /// <summary>
+    /// Sets the scene's inventory service, the protected field
+    /// <c>Scene.m_InventoryService</c> (337) that the <c>InventoryService</c>
+    /// property (636-650) caches and returns, which is the only door a case has
+    /// onto the service the save's 416 reaches.
+    /// </summary>
+    static void SetInventoryService(Scene scene, IInventoryService service)
+    {
+        FieldInfo field = typeof(Scene).GetField(
+            "m_InventoryService", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field is null)
+            throw new InvalidOperationException("Scene carries no m_InventoryService field");
         field.SetValue(scene, service);
     }
 
@@ -2066,6 +2107,95 @@ static class Program
         public bool UpdateContent(string id, byte[] data) => throw new NotSupportedException(id);
 
         public bool Delete(string id) => throw new NotSupportedException(id);
+    }
+
+    /// <summary>
+    /// An inventory service standing in for the one the save's 416 reaches, in
+    /// the one way a real service differs from the one a rig loads: the write
+    /// fails. <c>GetItem</c> hands every read to the service the rig loaded, so
+    /// the offer's read and the module's 324 re-read both find the seeded item,
+    /// and only <c>UpdateItem</c> — 416 — raises, the fault
+    /// <c>XInventoryService.UpdateItem</c> leaves its caller when
+    /// <c>m_Database.StoreItem</c> (709) cannot answer. The throw passes through
+    /// 419 and through <c>Scene.CapsUpdateItemAsset</c>'s unguarded module call
+    /// (<c>Scene.Inventory.cs</c> 754), so 755-756 never runs and the item keeps
+    /// the reference it had.
+    ///
+    /// Every other member raises: a case that installs one writes nothing else
+    /// through it, and the real service goes back before the recording looks
+    /// anything up.
+    /// </summary>
+    sealed class StubInventoryService : IInventoryService
+    {
+        /// <summary>How many times 416 reached this service.</summary>
+        public int Updates;
+
+        readonly IInventoryService _real;
+
+        public StubInventoryService(IInventoryService real) => _real = real;
+
+        public bool CreateUserInventory(UUID user) => throw new NotSupportedException();
+
+        public List<InventoryFolderBase> GetInventorySkeleton(UUID userId)
+            => throw new NotSupportedException();
+
+        public InventoryFolderBase GetRootFolder(UUID userID) => throw new NotSupportedException();
+
+        public InventoryFolderBase GetFolderForType(UUID userID, FolderType type)
+            => throw new NotSupportedException();
+
+        public InventoryCollection GetFolderContent(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public InventoryCollection[] GetMultipleFoldersContent(UUID userID, UUID[] folderIDs)
+            => throw new NotSupportedException();
+
+        public List<InventoryItemBase> GetFolderItems(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public bool AddFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool UpdateFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool MoveFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool DeleteFolders(UUID userID, List<UUID> folderIDs)
+            => throw new NotSupportedException();
+
+        public bool DeleteFolders(UUID userID, List<UUID> folderIDs, bool onlyIfTrash)
+            => throw new NotSupportedException();
+
+        public bool PurgeFolder(InventoryFolderBase folder) => throw new NotSupportedException();
+
+        public bool AddItem(InventoryItemBase item) => throw new NotSupportedException();
+
+        public bool UpdateItem(InventoryItemBase item)
+        {
+            Updates++;
+            throw new InvalidOperationException("the inventory database could not store the item");
+        }
+
+        public bool MoveItems(UUID ownerID, List<InventoryItemBase> items)
+            => throw new NotSupportedException();
+
+        public bool DeleteItems(UUID userID, List<UUID> itemIDs)
+            => throw new NotSupportedException();
+
+        public InventoryItemBase GetItem(UUID userID, UUID itemID) => _real.GetItem(userID, itemID);
+
+        public InventoryItemBase[] GetMultipleItems(UUID userID, UUID[] ids)
+            => throw new NotSupportedException();
+
+        public InventoryFolderBase GetFolder(UUID userID, UUID folderID)
+            => throw new NotSupportedException();
+
+        public bool HasInventoryForUser(UUID userID) => throw new NotSupportedException();
+
+        public List<InventoryItemBase> GetActiveGestures(UUID userId)
+            => throw new NotSupportedException();
+
+        public int GetAssetPermissions(UUID userID, UUID assetID)
+            => throw new NotSupportedException();
     }
 
     static JsonObject SaveCase(SaveRig rig, SaveSettings s)
@@ -2151,6 +2281,22 @@ static class Program
             stub = new StubAssetService(s.AssetStore == "throws");
             SetAssetService(rig.Scene, stub);
         }
+        // `s.InventoryWrite` installs the service 416 reaches, for the case whose
+        // write fails rather than the document's. `Scene.InventoryService`
+        // (636-650) caches the module's service into `m_InventoryService` on its
+        // first read, so the real one is read here first and put back below: the
+        // seed ran before this and needed it, and the read-back after the upload
+        // needs it. The stub's `GetItem` hands every read to it, so the offer's
+        // read and the module's 324 re-read still find the seeded item and only
+        // the 416 write raises — which leaves 419 and 755-756 unreached and the
+        // item pointing at the reference it had.
+        IInventoryService keptInventory = rig.Scene.InventoryService;
+        StubInventoryService inventoryStub = null;
+        if (s.InventoryWrite is not null)
+        {
+            inventoryStub = new StubInventoryService(keptInventory);
+            SetInventoryService(rig.Scene, inventoryStub);
+        }
         var uploadReply = new TestOSHttpResponse();
         binary.Handle(
             new PostedBody(s.UploadMethod, uploaderPath, IPAddress.Parse(s.UploadFrom),
@@ -2160,6 +2306,14 @@ static class Program
         {
             SetAssetService(rig.Scene, kept);
             result["asset_store_calls"] = stub.Stores;
+        }
+        if (inventoryStub is not null)
+        {
+            SetInventoryService(rig.Scene, keptInventory);
+            // One call is 416's own write, which raised. A compile target the
+            // throw had not taken 755-756 with it would be a second call here, so
+            // the count witnesses the skip and not only the fault.
+            result["inventory_write_calls"] = inventoryStub.Updates;
         }
         result["upload_status"] = uploadReply.StatusCode;
         result["upload_content_type"] = uploadReply.ContentType;

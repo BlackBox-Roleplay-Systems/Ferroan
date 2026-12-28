@@ -4827,6 +4827,67 @@
         }
       },
       {
+        "name": "an-inventory-write-that-throws",
+        "cap": "UpdateScriptAgent",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571010\u003C/uuid\u003E\u003Ckey\u003Etarget\u003C/key\u003E\u003Cstring\u003Eluau\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008571010",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "inventory_write_calls": 1,
+        "upload_status": 500,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008571010",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [
+            "Script updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
         "name": "absent-presence",
         "cap": "UpdateNotecardAgentInventory",
         "seated": false,
@@ -4894,9 +4955,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571010\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571011\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571010",
+          "id": "00000000-0000-0000-0000-000008571011",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4926,7 +4987,7 @@
         "uploader_kept": false,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571010",
+          "id": "00000000-0000-0000-0000-000008571011",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4952,9 +5013,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571011\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571012\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571011",
+          "id": "00000000-0000-0000-0000-000008571012",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4984,7 +5045,7 @@
         "uploader_kept": false,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571011",
+          "id": "00000000-0000-0000-0000-000008571012",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5010,9 +5071,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571012\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571013\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571012",
+          "id": "00000000-0000-0000-0000-000008571013",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5047,9 +5108,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571013\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571014\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571013",
+          "id": "00000000-0000-0000-0000-000008571014",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5079,7 +5140,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571013",
+          "id": "00000000-0000-0000-0000-000008571014",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5107,7 +5168,7 @@
         "asset_store": null,
         "request": "not llsd at all",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571014",
+          "id": "00000000-0000-0000-0000-000008571015",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5144,7 +5205,7 @@
         "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571015",
+          "id": "00000000-0000-0000-0000-000008571016",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5179,9 +5240,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571016\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571017\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571016",
+          "id": "00000000-0000-0000-0000-000008571017",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5211,7 +5272,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571016",
+          "id": "00000000-0000-0000-0000-000008571017",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5237,9 +5298,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571017\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571018\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571017",
+          "id": "00000000-0000-0000-0000-000008571018",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5269,7 +5330,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571017",
+          "id": "00000000-0000-0000-0000-000008571018",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5295,9 +5356,9 @@
         "inventory_access_module": "BasicInventoryAccessModule",
         "script_engine_choice": true,
         "asset_store": null,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571018\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571019\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571018",
+          "id": "00000000-0000-0000-0000-000008571019",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -5325,9 +5386,9 @@
         "upload_status": 200,
         "upload_content_type": null,
         "uploader_kept": false,
-        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571018\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571019\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571018",
+          "id": "00000000-0000-0000-0000-000008571019",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
