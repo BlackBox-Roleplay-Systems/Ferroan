@@ -3189,6 +3189,7 @@ const BANNER_AREAS: [BannerArea; 10] = [
         members: &[
             "scene_set_remote_script_access_pin",
             "scene_remote_load_script_pin",
+            "retire_exclusive_removal",
             "scene_remote_load_script",
         ],
         whole_run: true,

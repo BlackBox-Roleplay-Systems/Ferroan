@@ -316,6 +316,24 @@ pub fn plan_arrival(parts: &[ObjectPart], clients: bool) -> Vec<PartPlan> {
     sched.plans(parts)
 }
 
+/// `SceneObjectGroup.PartsInLinkOrder` (`SceneObjectGroup.cs` 710–731) as
+/// indices into `parts`: the root at 0 first, then the children by
+/// `LinkNum`, the sort stable so equal link numbers keep their storage order.
+/// `OrderBy(p => p == root ? int.MinValue : p.LinkNum)` is exactly this, and
+/// `parts[0]` is the root on every path that arrives at a scene —
+/// `AttachToScene` (2390) allocates the children's ids through the same order.
+/// A group of fewer than two parts is already in that order, as the pin's
+/// `parts.Length < 2` early return leaves it.
+pub fn parts_in_order(parts: &[ObjectPart]) -> Vec<usize> {
+    if parts.len() < 2 {
+        return (0..parts.len()).collect();
+    }
+    let mut order: Vec<usize> = (1..parts.len()).collect();
+    order.sort_by_key(|&index| parts[index].link_num);
+    order.insert(0, 0);
+    order
+}
+
 /// Link the child groups into the parent, as `Scene.Inventory.LinkObjects`
 /// runs `SceneGraph.LinkObjects` after its gates. The frame resolves the
 /// parts, checks the permissions and the owners; `capacity` is the configured
