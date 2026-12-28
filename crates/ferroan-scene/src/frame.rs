@@ -39513,11 +39513,16 @@ impl Scene {
     /// after the owner and before the group and everyone rights, and
     /// `ActionPermissions::object_mask` answers 0 for it in the same place.
     /// This said `false` on purpose until Q876: a derez never reaches a check,
-    /// so the delete and take paths could not tell, and the one caller that
-    /// can — the attach request — reads the flag itself first
-    /// (`frame/scene_attachments.rs` 547–566). Both still do; every other gate
-    /// that reaches this door reads the flag it was always meant to read, and
-    /// `allows_permission_change` reads none, because 1362–1388 has no
+    /// so the delete and take paths could not tell. The attach request was the
+    /// one caller that could, and it read the flag itself ahead of `can_take`
+    /// until this row removed that pre-check — the pin's take alert answers the
+    /// installed module, which admits a bypassing and a handlerless region, so
+    /// the pre-check alerted where the pin does not. The flag now reaches
+    /// `ActionPermissions` through this field alone and the alert 1481 names is
+    /// `can_take`'s alone; the reasoning and all three modes are in the comment
+    /// over the gate that calls it, `frame/scene_attachments.rs` 547–566. Every
+    /// other gate that reaches this door reads the flag it was always meant to
+    /// read, and `allows_permission_change` reads none, because 1362–1388 has no
     /// attachment term. Permissions read `IsAttachment`, not
     /// `IsAttachmentCheckFull` (816).
     fn with_target<T>(
