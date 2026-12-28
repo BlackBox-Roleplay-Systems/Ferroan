@@ -442,9 +442,14 @@ struct Anchor {
 /// adjusted around.
 ///
 /// A contact the two sides took in opposite orders is not an exception either:
-/// each one moves the samples of the first recording against the second's
-/// forward, so one that would move the second backwards would read one side's
-/// first contact against the other's second.
+/// one is kept only where the sample it reads against advances on the second
+/// recording, so one that would move the second backwards relative to the contact
+/// before it reads one side's first contact against the other's second. A contact
+/// that falls one sample *early* on the second recording while both sides take it
+/// in the same order is an exception, and the run it moves is the backwards one;
+/// the bound on that run is what keeps it inside the second recording, because a
+/// recording shorter than the first has samples the first's own indices reach
+/// past its end.
 struct Alignment {
     /// `to[index]` is the index in the second recording that lines up with
     /// `index` of the first, or `None` where no sample of the second does.
@@ -495,10 +500,12 @@ impl Alignment {
             })
             .collect();
         bounds.sort_unstable();
-        // Each anchor moves the samples of the first recording against the
-        // second's forward, so an anchor that would move the second backwards -
-        // two contacts the sides took in opposite orders - is not one, and the
-        // samples it would have moved are left at their own indices.
+        // An exception is kept only where the sample it reads against advances on
+        // the second recording, so no two of them move overlapping runs against
+        // each other. One that would move the second backwards relative to the one
+        // before it - two contacts the sides took in opposite orders - is not an
+        // exception, and the samples it would have moved are left at their own
+        // indices.
         let mut kept: Vec<Anchor> = Vec::with_capacity(anchors.len());
         let mut last = 0usize;
         for anchor in anchors {
@@ -518,18 +525,23 @@ impl Alignment {
                 .find(|&&at| at > anchor.first)
                 .copied()
                 .unwrap_or(a_len);
-            // The shift is the same for every sample of the run, and a sample it
-            // would carry off the end of the second recording has no pair rather
-            // than a wrapped one.
+            // The shift is the same for every sample of the run and in whichever
+            // direction the contact falls, and a sample it would carry off the end
+            // of the second recording has no pair rather than a wrapped one or an
+            // index past that recording's end. Both directions need the bound and
+            // only one used to have it: a contact one sample early on a second
+            // recording shorter than the first paired the first's last sample past
+            // the second's own last, and every read of the pairing - `planes`,
+            // `forced_landing` and `positions` - indexes the second's samples with
+            // it, so the run panicked on a file the parser had just accepted.
             for (offset, slot) in to[anchor.first..stop].iter_mut().enumerate() {
                 let index = anchor.first + offset;
-                *slot = if anchor.second > anchor.first {
-                    index
-                        .checked_add(anchor.second - anchor.first)
-                        .filter(|partner| *partner < b_len)
+                let shifted = if anchor.second > anchor.first {
+                    index.checked_add(anchor.second - anchor.first)
                 } else {
                     index.checked_sub(anchor.first - anchor.second)
                 };
+                *slot = shifted.filter(|partner| *partner < b_len);
             }
         }
         Alignment { to, anchors: kept }
@@ -3036,6 +3048,72 @@ reported",
             report.failures,
             0,
             "the unjudgeable criterion was failed:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// **The alignment's backward move is bounded at one end only.**
+    ///
+    /// FIX 3 moved the samples of a matched contact against the second
+    /// recording, and bounded that move at the end where the contact falls
+    /// later: a sample it would carry off the end of the second recording has no
+    /// pair rather than a wrapped one. The same move in the other direction - the
+    /// contact falls one sample *earlier* on the second recording, which is the
+    /// one-sample window read from the other side and is as much inside it - had
+    /// no such bound. With the first recording the longer, the last sample of the
+    /// first was paired past the end of the second and the read of it indexed
+    /// outside the file the parser had just accepted.
+    ///
+    /// The rows are the capture's own: seven on the first side so the contact
+    /// falls at sample 9, and its first six on the second so the same approach and
+    /// the same landing put the contact at sample 8 on a recording two samples
+    /// shorter.
+    ///
+    /// The last assertion pins the wording of the coverage row rather than a
+    /// verdict, and it is the row `docs/found/Q834.md` discloses as imprecise:
+    /// that row is pushed from the two files' lengths before the alignment
+    /// exists, so on this pair it names sample 9 as unjudged and the run then
+    /// judges it. Deriving that row from the pairing is a rewording of every
+    /// transcript whose sides differ in length and is left open; whichever way
+    /// it goes, the sample the pairing leaves unpaired has to stay named.
+    ///
+    /// Source of the expectation: the bound the pairing has to respect is
+    /// [`SAMPLES_LIMIT`], the file bound `live.course-samples-bytes` reports
+    /// under, and both recordings are inside it; the rows are [`CSHARP_ROWS`]'
+    /// captured C# rows, the first six of them reused verbatim on the second
+    /// side so neither recording holds a row the capture did not witness.
+    #[test]
+    fn a_contact_one_sample_early_on_the_shorter_side_pairs_no_sample_past_it() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-backward");
+        let approach = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let after = format!("5273 130.7942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let side_a = format!("{CSHARP_ROWS}{approach}{landing}{after}");
+        let prefix: Vec<&str> = CSHARP_ROWS.lines().take(6).collect();
+        let side_b = format!("{}\n{approach}{landing}", prefix.join("\n"));
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &side_a),
+            &recording("csharp", &side_b),
+        );
+        assert!(
+            selected(&report, "FAIL", "contact moment").is_empty(),
+            "the early contact failed a moment row:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "PRINT", "alignment")
+                .iter()
+                .any(|line| line.contains("1 sample(s) apart")),
+            "the pairing the samples were read off is not named:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "REPORT", "recording")
+                .iter()
+                .any(|line| line.contains("no pair")),
+            "the sample the pairing left unpaired is not named:\n{}",
             transcript(&report)
         );
         dir.assert_removed();
