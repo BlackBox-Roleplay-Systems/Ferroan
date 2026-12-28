@@ -1027,13 +1027,24 @@ impl Scene {
             return false;
         }
 
-        // 725–726: the inventory add, skipped for an NPC presence.
+        // 725–726: the inventory add, skipped for an NPC presence. Its answer
+        // holds the seat below: when the copy this wear needs cannot be admitted
+        // — the attachment-copy registry is past its bound, or the take queue is
+        // closed — the group would be worn with a nil item id, and packet 113's
+        // temporary-attachment path would then remove it, destroying the
+        // resident's only copy. Refuse the wear before it changes the scene, as
+        // the pin's copy-then-seat order does: the item is admitted at
+        // `InventoryAccessModule.cs` 631 and its id written at
+        // `AttachmentsModule.cs` 1205 before the seat at 728. (Q571g FIX 2)
         let is_npc = self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
-        if add_to_inventory && !is_npc {
-            self.update_user_inventory_with_attachment(agent, root, point, append);
+        if add_to_inventory
+            && !is_npc
+            && !self.update_user_inventory_with_attachment(agent, root, point, append)
+        {
+            return false;
         }
 
         // 728: `AttachToAgent`. Its answer is this one's: the caller queues the
@@ -1172,14 +1183,18 @@ impl Scene {
     /// closed queue, and then nothing is stored under the drawn id. The row is
     /// written only once the job has ridden, so a refusal leaves the group
     /// exactly as it arrived instead of pointing `FromItemID` and the appearance
-    /// record at an item the inventory does not hold. (Q571c, Q571g)
+    /// record at an item the inventory does not hold. The answer carries that
+    /// refusal to the caller, which refuses the seat on it: a group worn with no
+    /// item id is the pin's temp-attach shape, and packet 113's
+    /// temporary-attachment path would then remove it, destroying the
+    /// resident's only copy. (Q571c, Q571g)
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
         root: u32,
         point: u8,
         append: bool,
-    ) {
+    ) -> bool {
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
             let drawn = Uuid::new_v4();
@@ -1193,14 +1208,15 @@ impl Scene {
                 std::slice::from_ref(&root),
                 Some((root, drawn)),
             ) {
-                return;
+                return false;
             }
             // 1205, then 755: the group takes the id before the row names it.
             self.objects.set_from_item(root, drawn);
             self.show_attach_in_user_inventory(agent, point, drawn, append);
-            return;
+            return true;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
+        true
     }
 
     /// `AttachmentsModule.ShowAttachInUserInventory` (1391–1423).

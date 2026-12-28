@@ -610,10 +610,11 @@ impl Scene {
     /// caller refuses the take and the object stays where it is — the shape
     /// [`Self::enqueue_derez_copies`]'s full take queue takes — and the
     /// readout names the agent whose copy was refused, so the refusal is visible
-    /// rather than silent. What the refusal costs is the copy and the row, not
-    /// the object: the wear's seat runs after this call and still seats the
-    /// group, which then wears without an inventory item or an appearance row,
-    /// the pin's temp-attach shape. That trade and the leak that can keep the
+    /// rather than silent. What the refusal costs is the copy, the row and the
+    /// seat, not the object: the wear's caller refuses the seat on this answer,
+    /// so the group stays on the ground unworn instead of wearing without an
+    /// inventory item or an appearance row as the pin's temp-attach shape would
+    /// (Q571g FIX 2). That trade and the leak that can keep the
     /// registry full are recorded in
     /// [docs/limits/region.attachment-copy-deletes.md](../../../../docs/limits/region.attachment-copy-deletes.md).
     pub(super) fn record_attachment_copy(&mut self, agent: Uuid, item: Uuid) -> bool {

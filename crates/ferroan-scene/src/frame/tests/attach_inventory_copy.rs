@@ -191,7 +191,7 @@ fn a_wear_on_a_group_that_carries_an_item_id_writes_no_copy() {
 /// its caller can test — 1202 indexes `[0]` of what `CopyToInventory` returned
 /// — so this is Ferroan's own: a closed queue leaves no item under any id, and
 /// pointing 1205 and 1414 at an item the inventory does not hold would be worse
-/// than the gap. 728's seat still lands, because 726's answer is not 728's.
+/// than the gap. 728's seat is refused on that answer instead (Q571g FIX 2), so the group stays on the ground unworn rather than worn with no item id.
 #[test]
 fn a_copy_that_did_not_ride_writes_neither_the_record_nor_the_group() {
     let (mut scene, _feed, _save) = copy_scene(Uuid::nil());
@@ -213,8 +213,8 @@ fn a_copy_that_did_not_ride_writes_neither_the_record_nor_the_group() {
         "1205 is not reached either"
     );
     assert!(
-        scene.objects.is_attachment(root),
-        "728's seat lands whatever 726 did"
+        !scene.objects.is_attachment(root),
+        "Q571g FIX 2: the wear is refused when the copy cannot be admitted, so the group stays on the ground unworn rather than worn with no item id"
     );
 }
 
@@ -421,7 +421,9 @@ fn a_drop_after_the_insert_is_reported_posts_at_once() {
 /// and the pin has no such window at any depth because its copy is synchronous
 /// (`InventoryAccessModule.cs` 631 before `AttachmentsModule.cs` 1205, both at
 /// Pin10 `7dbaf74dd6`). So past the bound this side refuses the copy the way a
-/// full take queue refuses and the object stays where it is — the trade
+/// full take queue refuses and the object stays where it is; Q571g FIX 2 adds the
+/// wear to that refusal, so the group stays on the ground unworn rather than worn
+/// with no item id — the trade
 /// [docs/limits/region.attachment-copy-deletes.md](../../../../../docs/limits/region.attachment-copy-deletes.md)
 /// records, and the one `region.take-jobs` makes on the queue beside it.
 ///
@@ -476,8 +478,8 @@ fn a_full_registry_refuses_the_next_copy_and_reports_it() {
         "1205 is not reached either"
     );
     assert!(
-        scene.objects.is_attachment(root),
-        "728's seat lands whatever 726 did"
+        !scene.objects.is_attachment(root),
+        "Q571g FIX 2: the wear is refused when the copy cannot be admitted, so the group stays on the ground unworn rather than worn with no item id"
     );
     assert!(
         delete_rx.try_recv().is_err(),
