@@ -1170,6 +1170,18 @@ async fn an_agent_data_update_request_queues_the_scenes_active_group() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     state.login_scene = Some(Arc::new(|_agent, call| {
+        // The 386 request is the question this test asks. The circuit also
+        // posts the group the 387 it builds names, as `SceneCall::ActiveGroup`
+        // (Q451's review FIX B), and that post is not a question: the pin's
+        // `SendAgentDataUpdate` writes `ActiveGroupId` on the client view
+        // (`LLClientView.cs` 3165-3168) and raises nothing, so the post is
+        // answered `Applied` and this test's assertions stay about the packet.
+        // Its own witness is `the_387_posts_the_group_it_names_to_the_frame`
+        // in `circuit.rs`, which drives the same 386 over a real circuit.
+        if let SceneCall::ActiveGroup(_) = call {
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+            return result.into();
+        }
         let SceneCall::AgentDataUpdateRequest = call else {
             panic!("expected an agent data update request")
         };
