@@ -348,6 +348,10 @@ pub(super) struct Scene {
     /// reads. The two packet stamps are written by the circuit's counting
     /// socket, not from here.
     pub(super) health: Arc<crate::frame_health::FrameHealth>,
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    pub(super) live_god_flags: crate::frame::LiveGodFlags,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and

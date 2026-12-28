@@ -902,7 +902,7 @@ fn oh_seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         look: look_of("Health"),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(
