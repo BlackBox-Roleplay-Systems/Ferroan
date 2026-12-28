@@ -38179,7 +38179,7 @@ impl Scene {
     /// This said `false` on purpose until Q876: a derez never reaches a check,
     /// so the delete and take paths could not tell, and the one caller that
     /// can — the attach request — reads the flag itself first
-    /// (`frame/scene_attachments.rs` 545–564). Both still do; every other gate
+    /// (`frame/scene_attachments.rs` 547–566). Both still do; every other gate
     /// that reaches this door reads the flag it was always meant to read, and
     /// `allows_permission_change` reads none, because 1362–1388 has no
     /// attachment term. Permissions read `IsAttachment`, not

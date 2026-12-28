@@ -121,7 +121,7 @@ impl Scene {
     /// attach that carries the arrival's fetch of
     /// `config.groups.memberships(agent)`, and the `Inbound::DeleteRights`
     /// [`super::TerrainFrame::set_delete_rights`] posts, the door a role change
-    /// reaches (`frame/inbound.rs` 1286). An agent with no open viewer is not
+    /// reaches (`frame/inbound.rs` 1308). An agent with no open viewer is not
     /// stored, which matches the rights push's own guard — that arm drops the
     /// rights when the viewer is gone — so a copy never outlives the viewer it
     /// was pushed for. The attach calls this after the insert for the same

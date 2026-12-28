@@ -273,7 +273,7 @@ fn the_region_mode_switches_the_object_gates_off() {
 /// `GroupMemberPowers(groupID, userID, …)` 546–560, and `CanRezObject` reaches
 /// it at 1814 and 1816. The two doors fill the copy: the attach stamps it from
 /// the arrival's fetch, and `Inbound::DeleteRights` refreshes it on a role
-/// change (`frame/inbound.rs` 1286). Red on the old code at every step — it
+/// change (`frame/inbound.rs` 1308). Red on the old code at every step — it
 /// had no copy, and read the login map, which this scene leaves empty.
 #[test]
 fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
@@ -314,7 +314,7 @@ fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
 
     // The other door, as the region posts it: the rights push carries the
     // group service's new answer and refreshes the copy beside the link it
-    // installs (`frame/inbound.rs` 1286). Taking the group away takes the
+    // installs (`frame/inbound.rs` 1308). Taking the group away takes the
     // right with it.
     apply(
         Inbound::DeleteRights {
