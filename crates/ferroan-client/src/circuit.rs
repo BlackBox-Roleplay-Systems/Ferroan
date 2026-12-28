@@ -110,26 +110,27 @@ use ferroan_protocol::msgs::{
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
-    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
-    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
-    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
-    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
-    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    GroupAccountDetailsRequest, GroupAccountSummaryRequest, GroupAccountTransactionsRequest,
+    GroupActiveProposalsRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
+    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
+    LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
+    ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
+    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
+    ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -978,6 +979,34 @@ pub enum SceneCall {
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
     /// keeps, so neither rides here.
     GroupTitles(Uuid),
+    /// `GroupAccountSummaryRequest` (353): the group the packet asks about.
+    /// `HandleGroupAccountSummaryRequest` (`LLClientView.cs` 11833-11837)
+    /// reads `AgentData.GroupID` alone — the `MoneyData` block's `RequestID`,
+    /// `IntervalDays` and `CurrentInterval` never ride the event — and invokes
+    /// `OnGroupAccountSummaryRequest`, which no module subscribes at Pin10
+    /// `7dbaf74dd6`, so the region answers the post with nothing.
+    GroupAccountSummary(Uuid),
+    /// `GroupAccountDetailsRequest` (355): `HandleGroupAccountDetailsRequest`
+    /// (11827-11831) reads `AgentData.GroupID` and `MoneyData.RequestID` and
+    /// invokes `OnGroupAccountDetailsRequest` with the client's own session
+    /// as well, which the circuit already holds. The event has no subscriber
+    /// at Pin10, so the post carries the two ids the event would have been
+    /// given and the region answers nothing.
+    GroupAccountDetails { group: Uuid, request_id: Uuid },
+    /// `GroupAccountTransactionsRequest` (357): the two ids
+    /// `HandleGroupTransactionsDetailsRequest` (11839-11845) reads for
+    /// `OnGroupAccountTransactionsRequest`, the same shape as the details
+    /// request above.
+    GroupAccountTransactions { group: Uuid, request_id: Uuid },
+    /// `GroupActiveProposalsRequest` (359): `HandleGroupActiveProposalsRequest`
+    /// (11821-11825) reads `GroupData.GroupID` and `TransactionData.TransactionID`
+    /// for `OnGroupActiveProposalsRequest`.
+    GroupActiveProposals { group: Uuid, transaction_id: Uuid },
+    /// `GroupVoteHistoryRequest` (361): the two ids
+    /// `HandleGroupVoteHistoryRequest` (11815-11819) reads for
+    /// `OnGroupVoteHistoryRequest`, the same shape as the proposals request
+    /// above.
+    GroupVoteHistory { group: Uuid, transaction_id: Uuid },
     /// The title `GroupsModule.SendScenePresenceUpdate` (1507-1527) stores on
     /// the presence and broadcasts: not a packet of its own, and posted by the
     /// circuit between the two packets an activate answers with, where the pin
@@ -5310,6 +5339,83 @@ impl State {
             // either. The block list is bounded before the bridge is spawned.
             if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
                 self.request_group_names(expect, &request)?;
+            }
+        } else if packet.id == GroupAccountDetailsRequest::ID {
+            // `HandleGroupAccountDetailsRequest` (LLClientView.cs
+            // 11827-11831): the handler reads `AgentData.GroupID` and
+            // `MoneyData.RequestID` and invokes
+            // `OnGroupAccountDetailsRequest`, which no module subscribes at
+            // Pin10 `7dbaf74dd6` — the pin's answer to the (355) is silence,
+            // with or without a money server, and the three `Send*` methods
+            // that would break that silence are dead (1613, 1636 and 1669,
+            // none called). Registered async at 8702. `AgentData` carries
+            // both ids, so `valid_packet_ids` ran above as it does for every
+            // message C# `Packet.ValidIDs` covers. The post carries the two
+            // ids the event would have been given; the region answers nothing.
+            if let Ok(request) = packet.decode::<GroupAccountDetailsRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GroupAccountDetails {
+                        group: request.agent_data.group_id,
+                        request_id: request.money_data.request_id,
+                    },
+                );
+            }
+        } else if packet.id == GroupAccountSummaryRequest::ID {
+            // `HandleGroupAccountSummaryRequest` (11833-11837): the handler
+            // reads `AgentData.GroupID` alone — the `MoneyData` block's three
+            // fields never ride the event — and invokes
+            // `OnGroupAccountSummaryRequest`, unsubscribed at Pin10 as the
+            // other four are; `SendGroupAccountingSummary` (1636) is dead.
+            // Registered async at 8703.
+            if let Ok(request) = packet.decode::<GroupAccountSummaryRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GroupAccountSummary(request.agent_data.group_id),
+                );
+            }
+        } else if packet.id == GroupAccountTransactionsRequest::ID {
+            // `HandleGroupTransactionsDetailsRequest` (11839-11845): the two
+            // ids for `OnGroupAccountTransactionsRequest`, unsubscribed at
+            // Pin10; `SendGroupTransactionsSummaryDetails` (1669) is dead.
+            // Registered async at 8704.
+            if let Ok(request) = packet.decode::<GroupAccountTransactionsRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GroupAccountTransactions {
+                        group: request.agent_data.group_id,
+                        request_id: request.money_data.request_id,
+                    },
+                );
+            }
+        } else if packet.id == GroupActiveProposalsRequest::ID {
+            // `HandleGroupActiveProposalsRequest` (11821-11825):
+            // `GroupData.GroupID` and `TransactionData.TransactionID` for
+            // `OnGroupActiveProposalsRequest`, unsubscribed at Pin10;
+            // `SendGroupActiveProposals` (1496) is commented out "not in use
+            // and broken". Registered async at 8706.
+            if let Ok(request) = packet.decode::<GroupActiveProposalsRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GroupActiveProposals {
+                        group: request.group_data.group_id,
+                        transaction_id: request.transaction_data.transaction_id,
+                    },
+                );
+            }
+        } else if packet.id == GroupVoteHistoryRequest::ID {
+            // `HandleGroupVoteHistoryRequest` (11815-11819): the two ids for
+            // `OnGroupVoteHistoryRequest`, unsubscribed at Pin10;
+            // `SendGroupVoteHistory` (1552) is commented out "not in use and
+            // broken". Registered async at 8707.
+            if let Ok(request) = packet.decode::<GroupVoteHistoryRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GroupVoteHistory {
+                        group: request.group_data.group_id,
+                        transaction_id: request.transaction_data.transaction_id,
+                    },
+                );
             }
         } else if packet.id == GenericMessage::ID {
             // `HandleGenericMessage` (LLClientView.cs 8983-9014): registered
@@ -10028,6 +10134,15 @@ mod tests {
                 | SceneCall::GroupNames(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                // Q866's five group finance and vote requests answer Missing
+                // too: the pin's five handlers invoke events no module
+                // subscribes at Pin10, and this stub answers them the way the
+                // region's own arm does — no record, no reply.
+                SceneCall::GroupAccountSummary(_)
+                | SceneCall::GroupAccountDetails { .. }
+                | SceneCall::GroupAccountTransactions { .. }
+                | SceneCall::GroupActiveProposals { .. }
+                | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
@@ -10765,6 +10880,157 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The five group finance and vote requests (353), (355), (357), (359)
+    /// and (361) reach the scene and the wire stays silent. The pin's five
+    /// handlers (`LLClientView.cs` 11815-11845) invoke events that no module
+    /// subscribes at Pin10 `7dbaf74dd6` in any configuration — the
+    /// declarations are `IClientAPI.cs` 1007-1015 and `LLClientView.cs`
+    /// 269-277, and nothing in the tree joins one — and the five `Send*`
+    /// methods that would answer them are dead (1496 and 1552 commented out
+    /// "not in use and broken"; 1613, 1636 and 1669 with no caller). The
+    /// money server that would subscribe is Q38b to Q38h; until then the
+    /// region answers `SceneReply::Missing`, which posts nothing, so the
+    /// (354), (356), (358), (360) and (362) the viewer would be waiting for
+    /// never go out. The recorded verdict for the same silence over a real
+    /// `LLClientView` is the money oracle's `group_finance` section in
+    /// `fixtures/money/config.txt`.
+    #[tokio::test]
+    async fn the_five_group_finance_and_vote_requests_are_answered_with_silence() {
+        use ferroan_protocol::msgs::{
+            GroupAccountDetailsReply, GroupAccountDetailsRequest, GroupAccountSummaryReply,
+            GroupAccountSummaryRequest, GroupAccountTransactionsReply,
+            GroupAccountTransactionsRequest, GroupActiveProposalItemReply,
+            GroupActiveProposalsRequest, GroupVoteHistoryItemReply, GroupVoteHistoryRequest,
+        };
+        let server = CircuitServer::bind().await.unwrap();
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupAccountSummary(group) => {
+                    recorded.lock().unwrap().push(format!("summary:{group}"));
+                    Ok(SceneReply::Missing)
+                }
+                SceneCall::GroupAccountDetails { group, request_id } => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("details:{group}:{request_id}"));
+                    Ok(SceneReply::Missing)
+                }
+                SceneCall::GroupAccountTransactions { group, request_id } => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("transactions:{group}:{request_id}"));
+                    Ok(SceneReply::Missing)
+                }
+                SceneCall::GroupActiveProposals {
+                    group,
+                    transaction_id,
+                } => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("proposals:{group}:{transaction_id}"));
+                    Ok(SceneReply::Missing)
+                }
+                SceneCall::GroupVoteHistory {
+                    group,
+                    transaction_id,
+                } => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("history:{group}:{transaction_id}"));
+                    Ok(SceneReply::Missing)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let group = Uuid::from_u128(0x66);
+        let request = Uuid::from_u128(0x77);
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut summary = GroupAccountSummaryRequest::default();
+        summary.agent_data.agent_id = agent.agent_id;
+        summary.agent_data.session_id = agent.session_id;
+        summary.agent_data.group_id = group;
+        summary.money_data.request_id = request;
+        send(&sock, addr, 2, &summary, true).await;
+        let mut details = GroupAccountDetailsRequest::default();
+        details.agent_data.agent_id = agent.agent_id;
+        details.agent_data.session_id = agent.session_id;
+        details.agent_data.group_id = group;
+        details.money_data.request_id = request;
+        send(&sock, addr, 3, &details, true).await;
+        let mut transactions = GroupAccountTransactionsRequest::default();
+        transactions.agent_data.agent_id = agent.agent_id;
+        transactions.agent_data.session_id = agent.session_id;
+        transactions.agent_data.group_id = group;
+        transactions.money_data.request_id = request;
+        send(&sock, addr, 4, &transactions, true).await;
+        let mut proposals = GroupActiveProposalsRequest::default();
+        proposals.agent_data.agent_id = agent.agent_id;
+        proposals.agent_data.session_id = agent.session_id;
+        proposals.group_data.group_id = group;
+        proposals.transaction_data.transaction_id = request;
+        send(&sock, addr, 5, &proposals, true).await;
+        let mut history = GroupVoteHistoryRequest::default();
+        history.agent_data.agent_id = agent.agent_id;
+        history.agent_data.session_id = agent.session_id;
+        history.group_data.group_id = group;
+        history.transaction_data.transaction_id = request;
+        send(&sock, addr, 6, &history, true).await;
+
+        // The drain watches the five replies the viewer would be waiting for
+        // and counts nothing else: one going out fails the test even if the
+        // other four stay silent.
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupAccountSummaryReply::ID
+                || packet.id == GroupAccountDetailsReply::ID
+                || packet.id == GroupAccountTransactionsReply::ID
+                || packet.id == GroupActiveProposalItemReply::ID
+                || packet.id == GroupVoteHistoryItemReply::ID)
+                .then_some(packet.id)
+        })
+        .await;
+        assert!(
+            replies.is_empty(),
+            "a reply went out for a request the pin leaves unanswered: {replies:?}"
+        );
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec![
+                format!("summary:{group}"),
+                format!("details:{group}:{request}"),
+                format!("transactions:{group}:{request}"),
+                format!("proposals:{group}:{request}"),
+                format!("history:{group}:{request}"),
+            ],
+            "the five posts reached the scene, each with the packet's own ids"
+        );
+
+        // The circuit survives the five silent requests: the logout still
+        // answers, which is what the pin does with a request whose handler
+        // drops it on the floor.
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 7, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }
