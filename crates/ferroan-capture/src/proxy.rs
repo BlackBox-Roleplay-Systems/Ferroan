@@ -1371,7 +1371,7 @@ mod tests {
         );
         assert!(
             hold.is_none(),
-            "a number this host refused came back without its holder"
+            "a host that refuses none was given a number something holds"
         );
         // Free, which is what the fallback promises and what makes the number a
         // refused one where a held socket draws silence: nothing holds it, so a

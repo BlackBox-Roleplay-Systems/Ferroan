@@ -558,7 +558,10 @@ mod tests {
             32,
             "the draw gave the holder up before it ran out of numbers"
         );
-        assert!(hold.is_none(), "a number this host refused came back held");
+        assert!(
+            hold.is_none(),
+            "a host that refuses none was given a number something holds"
+        );
         // Free, which is what the fallback promises and what makes the number a
         // refused one where a held socket draws silence. Given up at once, so
         // this proof is not the number's next holder.
