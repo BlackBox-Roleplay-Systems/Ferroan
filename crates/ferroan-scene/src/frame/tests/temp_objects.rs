@@ -1059,7 +1059,9 @@ fn replay_case(case: &RecordedCase) {
             .map(|entry| {
                 let (object, _) = entry.split_once('|').unwrap_or((entry, ""));
                 Uuid::parse_str(object).unwrap_or_else(|err| {
-                    panic!("case {name}: the recording's removed entry {entry} carries no uuid: {err}")
+                    panic!(
+                        "case {name}: the recording's removed entry {entry} carries no uuid: {err}"
+                    )
                 })
             })
             .collect();
@@ -1080,12 +1082,15 @@ fn replay_case(case: &RecordedCase) {
         for (agent, feed) in &feeds {
             for (tag, immediate, delayed) in take_kills_by_box(feed, &roots) {
                 if immediate > 0 {
-                    ferroan_kills
-                        .push((agent.clone(), "immediate".to_owned(), tag.clone(), immediate));
+                    ferroan_kills.push((
+                        agent.clone(),
+                        "immediate".to_owned(),
+                        tag.clone(),
+                        immediate,
+                    ));
                 }
                 if delayed > 0 {
-                    ferroan_kills
-                        .push((agent.clone(), "delayed".to_owned(), tag, delayed));
+                    ferroan_kills.push((agent.clone(), "delayed".to_owned(), tag, delayed));
                 }
             }
         }

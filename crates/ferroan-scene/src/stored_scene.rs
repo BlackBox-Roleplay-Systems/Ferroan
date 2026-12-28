@@ -9908,7 +9908,10 @@ impl StoredScene {
         let Some(group) = self.groups.get(entry.group) else {
             return false;
         };
-        group.parts.first().is_some_and(|root| root.local_id != local_id)
+        group
+            .parts
+            .first()
+            .is_some_and(|root| root.local_id != local_id)
     }
 
     /// Writes `SceneObjectPart.Expires` for a part whose `TemporaryOnRez` bit

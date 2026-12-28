@@ -90478,13 +90478,15 @@ mod tests {
 
         // The flag comes off. The pin leaves the stamp; Ferroan retires it, so the
         // table cannot hold a deadline the bit no longer earns.
-        frame.objects.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
-            local_id: child_id,
-            use_physics: false,
-            temporary: false,
-            phantom: false,
-            extra: None,
-        });
+        frame
+            .objects
+            .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+                local_id: child_id,
+                use_physics: false,
+                temporary: false,
+                phantom: false,
+                extra: None,
+            });
         assert_eq!(
             frame.objects.root_is_temporary(child_id),
             Some(false),
