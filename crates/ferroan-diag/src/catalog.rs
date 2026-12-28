@@ -69,6 +69,11 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// The nil folder ids a viewer removal packet carried, checked before the
+/// delete (Q855). A rule and not a capacity: no nil id is admissible, so the
+/// configured value is 0 and the observed one is the count that broke it, under
+/// the convention `parcel.divide-walk` records. The pin has no such check.
+pub const INVENTORY_REMOVE_NIL_FOLDER: &str = "inventory.remove-nil-folder";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";

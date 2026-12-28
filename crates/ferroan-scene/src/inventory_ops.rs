@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The viewer's own inventory operations (Q854, P5.101): the packets a viewer
-//! sends to reorganise the inventory of the agent on the circuit, as
-//! `LLClientView` decoded them and the region's inventory worker answers.
+//! The viewer's own inventory operations (Q854, P5.101, and Q855, P5.102):
+//! the packets a viewer sends to reorganise the inventory of the agent on the
+//! circuit, as `LLClientView` decoded them and the region's inventory worker
+//! answers. Q854 is the move, `MoveInventoryItem` (268), which reads rows back
+//! and seats them on the mover's viewer; Q855 is the removal family,
+//! `RemoveInventoryItem` (270), `RemoveInventoryFolder` (276) and
+//! `RemoveInventoryObjects` (284), which delete and answer nothing. Both kinds
+//! are one job on the frame's one queue under one bound, [`OpJob`].
 //!
 //! The pin's half of each of these is a handler in
 //! `Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` that reads the
@@ -18,14 +23,22 @@
 //! frame's request channel to be seated on the mover's own viewer.
 //!
 //! The agent is always the circuit's. `valid_packet_ids`
-//! (`crates/ferroan-client/src/circuit.rs` 7137) has already compared the
+//! (`crates/ferroan-client/src/circuit.rs`) has already compared the
 //! packet's `AgentData.AgentID` and `SessionID` against the circuit's own, the
-//! way `LLClientView.ValidIDs` does, and every id these structs carry is read
+//! way `LLUDPServer.PacketReceived` does, and every id these structs carry is read
 //! off the circuit's `expect.agent_id` and never off a field the viewer
 //! controls that names an agent. `MoveItem` therefore holds no owner: the pin's
 //! `new InventoryItemBase(datablock.ItemID, c.m_agentId)` (10535) takes the
 //! circuit's agent as the owner, and `Scene.MoveInventoryItem` (1687) passes
-//! that same agent as the principal of both the move and the read-backs.
+//! that same agent as the principal of both the move and the read-backs. The
+//! removals are the same: `Scene.RemoveInventoryItem` (1862) and
+//! `Scene.RemoveInventoryFolder` (1874) each pass `remoteClient.AgentId`, the
+//! circuit's own agent, as the principal of `DeleteItems` and `DeleteFolders`,
+//! and none of the three handlers reads an agent id off the packet. The pin
+//! checks the two ids once, before any handler runs: `LLUDPServer.cs`
+//! 1327–1331 sends `packet.ValidIDs(lclient.m_sessionId, lclient.m_agentId)`
+//! whenever `packet.NeedValidateIDs` holds, which is every template message
+//! whose `AgentData` carries both ids, and drops the packet on a mismatch.
 //!
 //! The rows go back one at a time and not as a list the worker collects:
 //! `Scene.MoveInventoryItem` 1694-1699 sends `SendBulkUpdateInventory(n)`
@@ -33,13 +46,16 @@
 //! block is still being read, and a worker that gathered them all would hold
 //! the first behind the last.
 //!
-//! The bounds are the wire format's. `InventoryData` is a variable block list,
-//! and `Reader::block_count` (`crates/ferroan-protocol/src/lib.rs` 324-332)
-//! reads its count as one byte, so one packet holds at most 255 blocks and each
-//! of their `Variable 1` strings at most 255 bytes (`Reader::var1`, 304-308).
-//! Neither count needs a bound of its own and neither gets a limit id: the
-//! packet cannot carry more. What Ferroan bounds is how much work the region
-//! holds at once, under `region.inventory-op-jobs`.
+//! The bounds are the wire format's. `InventoryData`, `FolderData` and
+//! `ItemData` are variable block lists, and `Reader::block_count`
+//! (`crates/ferroan-protocol/src/lib.rs` 326-332) reads their count as one
+//! byte, so one packet holds at most 255 blocks of each and each of their
+//! `Variable 1` strings at most 255 bytes (`Reader::var1`, 305-308). Neither
+//! count needs a bound of its own and neither gets a limit id: the packet
+//! cannot carry more. What Ferroan bounds is how much work the region holds at
+//! once, under `region.inventory-op-jobs`, and the one rule a removal adds is
+//! `inventory.remove-nil-folder`, which refuses a nil folder id before the
+//! delete rather than bounding a count.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,8 +108,89 @@ pub struct MoveJob {
     pub slot: MoveSlot,
 }
 
-/// One admitted move's place in the bound `region.inventory-op-jobs` (Q854's
-/// independent review, the finding "completed moves bypass the queue bound").
+/// The ids of one viewer removal packet, as `LLClientView`'s three handlers
+/// read them and the events they raise carry them (Q855, P5.102).
+///
+/// `RemoveInventoryItem` (270) reads every `InventoryData.ItemID` into a
+/// `List<UUID>` and raises `OnRemoveInventoryItem` once for the whole list
+/// (`LLClientView.cs` 10547-10559 at Pin10); `RemoveInventoryFolder` (276)
+/// does the same with `FolderData.FolderID` and `OnRemoveInventoryFolder`
+/// (10561-10573); `RemoveInventoryObjects` (284) reads `FolderData.FolderID`
+/// and `ItemData.ItemID` into two lists and raises `OnRemoveInventoryFolder`
+/// first and then `OnRemoveInventoryItem` (10575-10590), which is the order
+/// the two service calls follow.
+///
+/// Each list holds the ids the viewer sent, in packet order and nil among
+/// them: no handler tests an id, and neither scene method does either
+/// (`Scene.Inventory.cs` 1855-1863 and 1871-1875 pass the list straight to
+/// `DeleteItems` and `DeleteFolders`). The nil folder ids are the region's to
+/// check before the delete, and [`RemoveJob::folders`] says where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveItems {
+    /// The `FolderData.FolderID` ids, in packet order. Empty for the two
+    /// packets that carry no folder block.
+    pub folders: Vec<Uuid>,
+    /// The `ItemData.ItemID` ids, in packet order. Empty for the two packets
+    /// that carry no item block.
+    pub items: Vec<Uuid>,
+}
+
+/// One admitted removal, queued by the frame for the region's inventory
+/// worker. The three removal packets are one job and not three, because
+/// `RemoveInventoryObjects` (284) raises both events from one packet and the
+/// pin runs its two service calls in that order on the packet's own handler
+/// thread; a job per packet keeps the order in one place.
+#[derive(Debug)]
+pub struct RemoveJob {
+    /// The remover: the circuit's authenticated agent, which is the principal
+    /// `Scene.RemoveInventoryItem` (1862) and `Scene.RemoveInventoryFolder`
+    /// (1874) give to `DeleteItems` and `DeleteFolders` as `remoteClient`'s
+    /// agent id. Never an id the packet carries, and the three handlers read no
+    /// agent id of their own — `valid_packet_ids` has already compared the
+    /// packet's `AgentData` with this circuit's.
+    pub actor: Uuid,
+    /// The folder ids to delete, in packet order, nil among them. The worker
+    /// checks these before the delete and reports the nil ones under
+    /// `inventory.remove-nil-folder`; the pin has no such check and a nil id
+    /// reaches `DeleteFolders`, whose trash walk finds no row for the zero
+    /// UUID and skips it (`XInventoryService.cs` 608-609).
+    pub folders: Vec<Uuid>,
+    /// The item ids to delete, in packet order. No nil check sits on these:
+    /// `DeleteItems` (`XInventoryService.cs` 724-753) has no guard on an id —
+    /// its one branch is `m_AllowDelete`, which narrows what is deleted and
+    /// not which id — so a nil item id reaches the service as the packet
+    /// carried it and matches no row, in the pin's store and in Ferroan's
+    /// alike.
+    pub items: Vec<Uuid>,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission. A removal answers the mover with nothing — neither scene
+    /// method sends the viewer any event — so there is no delivery for the
+    /// frame to apply and the worker frees this place itself
+    /// ([`MoveSlot`]), as a move whose read-backs found no row does.
+    pub slot: MoveSlot,
+}
+
+/// One admitted viewer inventory operation, whichever of the region's packets
+/// raised it. The region holds one inventory worker and one bound
+/// (`region.inventory-op-jobs`), and the frame's one queue carries both kinds,
+/// so a move and a removal compete for the same places and neither worker can
+/// be starved by the other's queue.
+#[derive(Debug)]
+pub enum OpJob {
+    /// A `MoveInventoryItem` (268, Q854): the service half posts a
+    /// `BulkUpdateInventory` element per row it reads back.
+    Move(MoveJob),
+    /// A `RemoveInventoryItem` (270), `RemoveInventoryFolder` (276) or
+    /// `RemoveInventoryObjects` (284) (Q855): the service half deletes and
+    /// answers nothing.
+    Remove(RemoveJob),
+}
+
+/// One admitted operation's place in the bound `region.inventory-op-jobs`
+/// (Q854's independent review, the finding "completed moves bypass the queue
+/// bound"). The name is Q854's and says "move" because a move was the only job
+/// then; Q855's removals hold the same place under the same bound, so what the
+/// slot counts is operations and not moves.
 ///
 /// The frame's inbox is a channel of [`INVENTORY_OP_JOBS`] slots, and a tokio
 /// channel gives a slot back when the receiver takes its job — so the worker
@@ -104,7 +201,8 @@ pub struct MoveJob {
 /// ([`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done)), so
 /// capacity comes back through delivery and a slow frame holds it. A job that
 /// delivered no row posts nothing to wait for and its worker frees the slot
-/// itself, which is the same bound and costs no request.
+/// itself, which is the same bound and costs no request; a removal always
+/// delivers nothing, so its worker always frees the place.
 ///
 /// The shape the buy, take and set-home slots follow: reserved before the work
 /// is built, so a refused packet allocates nothing, and dropped — by the frame,

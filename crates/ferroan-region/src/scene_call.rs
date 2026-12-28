@@ -351,6 +351,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
+        SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -964,11 +965,73 @@ mod tests {
             }),
         );
         let job = inbox.try_recv().expect("the arm queued the move");
+        // Q855 put both kinds of job on this one queue under one bound, so the
+        // test says which kind the arm queued rather than reading fields off
+        // the enum.
+        let ferroan_scene::inventory_ops::OpJob::Move(job) = job else {
+            panic!("a move call queues a move job");
+        };
         assert_eq!(job.actor, mover, "the circuit's agent and not another");
         assert_eq!(job.items, blocks, "every block, in packet order");
         assert!(
             inbox.try_recv().is_err(),
             "one call is one job and not one per block"
+        );
+    }
+
+    /// Q855 (P5.102): the removal arm carries the circuit's agent and both of
+    /// the packet's id lists, in their packet order and nil among them. The same
+    /// gap the move's test above names applies here and is wider: the three
+    /// removal packets are one arm and one job kind, so a deleted arm, an agent
+    /// taken from anywhere but this function's own parameter, or the two lists
+    /// swapped stay green in the circuit's suite (which stops at the `SceneCall`
+    /// it posts) and in the scene's (which starts from the job an arm would have
+    /// handed over). `Scene.RemoveInventoryItem` and `Scene.RemoveInventoryFolder`
+    /// (`Scene.Inventory.cs` 1862 and 1874) each give `remoteClient.AgentId` to
+    /// the one delete, and `HandleRemoveInventoryObjects` (10575-10590) raises
+    /// the folder event before the item event, so the order the two lists arrive
+    /// in is the order the pin deletes them in.
+    #[test]
+    fn the_inventory_remove_arm_carries_the_circuits_agent_and_both_lists() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let remover = uuid::Uuid::from_u128(0x855_0001);
+        let stranger = uuid::Uuid::from_u128(0x855_0002);
+        let folders = vec![
+            uuid::Uuid::from_u128(0x855_0010),
+            uuid::Uuid::nil(),
+            uuid::Uuid::from_u128(0x855_0011),
+        ];
+        let items = vec![
+            uuid::Uuid::from_u128(0x855_0040),
+            uuid::Uuid::from_u128(0x855_0041),
+        ];
+        let _answer = super::scene_call(
+            &frame,
+            remover,
+            ferroan_client::SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                folders: folders.clone(),
+                items: items.clone(),
+            }),
+        );
+        let job = inbox.try_recv().expect("the arm queued the removal");
+        let ferroan_scene::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("a removal call queues a removal job");
+        };
+        assert_eq!(
+            job.actor, remover,
+            "the circuit's agent and not another, and not {stranger}"
+        );
+        assert_eq!(
+            job.folders, folders,
+            "every folder id, in packet order and nil among them: the arm does not check them, the worker does"
+        );
+        assert_eq!(job.items, items, "every item id, in packet order");
+        assert!(
+            inbox.try_recv().is_err(),
+            "one call is one job and not one per list"
         );
     }
 }
