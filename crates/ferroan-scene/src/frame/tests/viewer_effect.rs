@@ -296,10 +296,10 @@ fn a_viewer_with_no_presence_or_no_open_circuit_is_not_served() {
 /// (`SceneGraph.cs` 1472-1488), which logs and moves on: its discardable
 /// packets reach nobody. 519's `!discardableEffects ||` short circuit means an
 /// undiscardable packet from the same sender never reads it and still reaches
-/// every other open viewer however far. One test carries both halves, because
-/// each half kills the other's wrong port: a guard ahead of the loop — the
-/// shape this walk first had — serves the second half wrongly, and no guard at
-/// all serves the first.
+/// every other open viewer however far. Both halves are carried together,
+/// because each half kills the other's wrong port: a guard ahead of the
+/// loop — the shape this walk first had — serves the second half wrongly,
+/// and no guard at all serves the first.
 #[test]
 fn a_sender_with_no_presence_is_skipped_by_the_distance_test_alone() {
     let frame = TerrainFrame::start_without_map().unwrap();
