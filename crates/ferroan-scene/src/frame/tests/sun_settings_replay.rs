@@ -2483,6 +2483,21 @@ fn the_recorded_reads_are_what_the_frame_answers() {
 /// instant is read for that window and for nothing else; the post-pump check
 /// that vouches for it is the set's, and this replay has no pump.
 ///
+/// **The quarter's frozen parcel is installed, and that is what makes the
+/// comparison a comparison.** `GetRegionDayFractionTime` (`EnvironmentModule.cs`
+/// 1020-1024) answers `GetRegionEnvironment` (1007-1010), which reads the stored
+/// row and the default and never the land channel, so a parcel beside the region
+/// is inert for `osGetCurrentSunHour` — and a rig built on an empty parcel map
+/// cannot say so, because no getter of either kind can be told apart by it.
+/// `sun-hour-quarter` froze a parcel clock as well as the region's, at 0.75
+/// against 0.25, so at its recorded instant the parcel's hour is 18 and the
+/// region's is the 6 the pin answered. This replay builds that frame with the
+/// covering parcel carrying the recording's own `parcel-day-length` and
+/// `parcel-day-offset`, requires the hour to be the recorded 6 with it present,
+/// and requires the two frozen targets to be an hour apart, so a getter that
+/// preferred a parcel clock reddens here and a section whose two clocks happened
+/// to agree reddens rather than passing on nothing.
+///
 /// **The midnight arm is the one worth the four.** `now + DayOffset` is about
 /// −300 s there, the pin's `%` answers a negative remainder, `Utils.Clamp` maps
 /// it to `0.0f` and the answer is `+0` and not a negative hour. Rust's `%` on
@@ -2496,7 +2511,8 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
     let recording = sun_recording();
     let mut frozen = 0;
     for name in SUN_SETTINGS_SECTIONS {
-        let Some(clock) = recording.section(name).clock() else {
+        let section = recording.section(name);
+        let Some(clock) = section.clock() else {
             continue;
         };
         frozen += 1;
@@ -2522,7 +2538,32 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
             "the {name} section's clock line and its head lines disagree on the parcel"
         );
 
-        let frame = sun_frame(None, SUN_SETTINGS_SHIPPED_INI);
+        // The parcel the section froze, installed over the one part. Both numbers
+        // are the recording's and not this file's: the head's `parcel-day-length`
+        // and the clock line's `parcel-day-offset` are the pair `GetEnvironment`
+        // (`EnvironmentModule.cs` 997-1004) reads off band a at the position the
+        // set wrote, and `SunSettingsFrozen` (`Sets/SunSettings.cs` 810-821)
+        // solved that offset from the section's parcel target.
+        //
+        // Installing it is the whole of the change. The pin's
+        // `GetRegionDayFractionTime` (1020-1024) answers `GetRegionEnvironment`
+        // (1007-1010), which reads the stored row and the default and never the
+        // land channel, so the parcel beside the region is inert for
+        // `osGetCurrentSunHour` — and a rig with no parcel in it cannot say so.
+        // `sun-hour-quarter` is the one section that froze a parcel clock as well
+        // as the region's, at 0.75 against 0.25, so at the recorded instant the
+        // parcel's hour is 18 and the region's is the 6 the pin answered: a getter
+        // that preferred a parcel clock whenever one was available would answer
+        // 18 here and still have passed a comparison built on an empty map.
+        let frozen_parcel = clock.parcel_day_offset.map(|offset| {
+            parcel_cell(&format!(
+                "{{\"day_length\":{},\"day_offset\":{}}}",
+                section.field("parcel-day-length"),
+                offset
+            ))
+        });
+
+        let frame = sun_frame(frozen_parcel, SUN_SETTINGS_SHIPPED_INI);
         install(
             &frame,
             region_module(
@@ -2544,10 +2585,25 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
                 "osGetCurrentSunHour"
             ),
             said,
-            "the {name} section's hour is not what the pin answered at offset {} and t {}",
+            "the {name} section's hour is not what the pin answered at offset {} and t {} with its \
+             frozen parcel installed",
             clock.day_offset,
             clock.before
         );
+        // The parcel's own hour at the same instant, from the target the pin froze
+        // it at under the same `24f` the pin's body multiplies by. The comparison
+        // above tells the two getters apart only while the two hours differ, so
+        // this says they do: a section whose parcel happened to read the region's
+        // hour would pass with the parcel installed and witness nothing.
+        if let Some(parcel_hour) = frozen_parcel_hour(&recording, name) {
+            assert!(
+                (parcel_hour - f64::from(said)).abs() > 1.0,
+                "the {name} section froze its parcel at {parcel_hour} against the region's {}, an \
+                 hour apart by less than one, so the parcel installed above cannot tell a region \
+                 getter from one that preferred the parcel's",
+                said
+            );
+        }
     }
     assert_eq!(
         frozen, 4,
@@ -2560,7 +2616,7 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
 /// and not taken from one another.
 fn section_froze_a_parcel(recording: &SunRecording, name: &str) -> bool {
     let section = recording.section(name);
-    let head = section.maybe("parcel-environment-frozen-target").is_some();
+    let head = frozen_parcel_hour(recording, name).is_some();
     let offset = section
         .clock()
         .and_then(|clock| clock.parcel_day_offset)
@@ -2570,6 +2626,22 @@ fn section_froze_a_parcel(recording: &SunRecording, name: &str) -> bool {
         "the {name} section's frozen-parcel head line and its clock line disagree"
     );
     head
+}
+
+/// The hour the section's frozen parcel environment reads, from the target the
+/// pin froze it at — `Sets/SunSettings.cs` 481 writes the line, and 810-821
+/// solves the offset that puts `now + DayOffset` at `target * DayLength` — under
+/// the same `24f` the pin's `osGetCurrentSunHour` body multiplies by
+/// (`LSLSystemAPI.cs` 13564). Nothing for a section that froze no parcel, which
+/// is three of the four: the other three leave band a on the parcel's own
+/// `86400`/`43200` with the region frozen, and only the quarter solves two.
+fn frozen_parcel_hour(recording: &SunRecording, name: &str) -> Option<f64> {
+    recording
+        .section(name)
+        .maybe("parcel-environment-frozen-target")
+        .map(|target| {
+            SunRecorded::real(Some(target), name, "parcel-environment-frozen-target") * 24.0
+        })
 }
 
 /// The four sections the gate stopped, against the gate's own words in both
