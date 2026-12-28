@@ -2200,12 +2200,12 @@ fn the_buy_move_door_retires_the_record_too() {
     );
 }
 
-/// The fourth door, and the one the review's own text does not name: the `iw`
+/// One further door, and the one the review's own text does not name: the `iw`
 /// table's removal, `iwRemoveLinkInventory` (`LSLSystemAPI.cs` 6043-6063 at
 /// Pin10, Q558), whose 6061 call is the same `RemoveInventoryItem` and whose
 /// selection keeps every prim it empties. A sweep of the store's two ports is
-/// what found it, and the sweep is why the entry names four doors and not the
-/// three this row's FIX text lists.
+/// what found it, and the sweep is why the entry names every door the store's
+/// ports reach and not only the three this row's FIX text lists.
 #[test]
 fn the_iw_remove_link_inventory_door_retires_the_record_too() {
     let frame = ctrl_frame_with_items(PERM_TAKE, &[]);
