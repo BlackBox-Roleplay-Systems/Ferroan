@@ -29,6 +29,8 @@
 
 use super::*;
 
+use super::scene_state::AttachCopyWait;
+
 impl TerrainFrame {
     /// Install the region's attachments module from the resolved
     /// `[Attachments]` section and the gate's input (Q571b). The region calls
@@ -1147,15 +1149,23 @@ impl Scene {
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
     ///
     /// 751–753's copy is Q212's take-copy, which Ferroan runs on the region's
-    /// take worker and not on this thread: `TakeJob` in
-    /// `crates/ferroan-scene/src/take.rs` carries no reply channel,
-    /// so the new item's id — which 1205 writes into `FromItemID` and 1414 puts
-    /// in the appearance record — does not come back to the frame. An object
-    /// that already carries one (it came out of the wearer's inventory) needs
-    /// no copy and its appearance write lands whole, exactly as the pin's; a
-    /// group whose `FromItemID` is nil gets the job and no appearance row, and
-    /// the gap is recorded rather than filled with an id the region never
-    /// produced.
+    /// take worker and not on this thread, so the worker cannot hand the new
+    /// item's id back (D6). The pin does not need it back: it takes the id out
+    /// of the copy's own result at 1204 and writes it into `FromItemID` at
+    /// 1205. The frame therefore names the id before the job rides and hands the
+    /// same one to the worker (`crate::take::TakeJob::named_item`), which uses
+    /// it in place of the `UUID.Random()` at `InventoryAccessModule.cs` 881. The
+    /// group and the row then carry one id, and 755's appearance write runs for
+    /// it exactly as it does for an object that arrived with one.
+    ///
+    /// What still does not come back is the item's `AssetID`, which 1414 puts in
+    /// the appearance record: the worker mints the asset on its own thread and
+    /// no reply channel reaches the frame, so the record carries a nil asset and
+    /// the `AvatarAppearance.SetAttachment` already-attached refusal
+    /// (`AvatarAppearance.cs` 661–664, whose first condition is
+    /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
+    /// record. That half is Q571c's and stays recorded in
+    /// `docs/found/Q571c.md`.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
@@ -1170,15 +1180,100 @@ impl Scene {
             // with the Objects folder itself (`crates/ferroan-scene/src/take.rs`
             // 228–233), so the nil here is the packet's own zero and not a
             // folder the region resolves.
-            self.derez_objects(
+            //
+            // 1204–1205: the id the copy makes. Naming it here is what lets the
+            // two ground-drop doors pass their nil-item guard at 844–846 on the
+            // next call — a fresh scripted attach otherwise reads as temporary
+            // and cannot be dropped. The write lands after the enqueue because
+            // the pin's 1205 runs after its copy: the asset XML the worker
+            // serializes keeps the nil the group arrived with, as the pin's
+            // does.
+            //
+            // The pin takes that id out of the item `CopyToInventory` returned
+            // (1198–1205), so a copy that never ran leaves `FromItemID` at the
+            // zero it arrived with and 844–846 then refuses the drop as a
+            // temporary attachment's (Q512). Ferroan's copy rides to the region's
+            // worker and can be refused on the way, so both halves follow the
+            // copy's answer here: the hold that keeps a drop's delete behind the
+            // reply is taken first — a wear with no room to hold one admits no
+            // copy rather than publish an id nothing will answer for — and the
+            // id is written only once a job rode.
+            let named = Uuid::new_v4();
+            if !self.arm_attach_copy_wait(agent, named) {
+                let who = agent.to_string();
+                hit(&Hit {
+                    id: ferroan_diag::REGION_ATTACH_COPY_WAITS,
+                    kind: Kind::Hard,
+                    configured: ATTACH_COPY_WAITS as u64,
+                    observed: (ATTACH_COPY_WAITS as u64).saturating_add(1),
+                    action: Action::Refuse,
+                    route: "attachment-copy-waits",
+                    agent_id: Some(&who),
+                });
+                return;
+            }
+            if !self.derez_objects(
                 agent,
                 crate::take::DerezAction::TakeCopy,
                 Uuid::nil(),
                 std::slice::from_ref(&root),
-            );
+                Some(named),
+            ) {
+                // No job rode, so no reply will come to answer the hold and no
+                // item will exist for the id to name: free the entry and leave
+                // the group with the zero it arrived with, as a refused take
+                // leaves the prims. The queue's own bound already reported the
+                // refusal, and the guard above reported a full hold.
+                self.attach_copy_waits.remove(&named);
+                return;
+            }
+            self.objects.set_from_item(root, named);
+            // 755 sits behind 752's `if` and not inside an `else`: the pin shows
+            // the attachment in the wearer's inventory for the copied id as it
+            // does for one the group arrived with.
+            self.show_attach_in_user_inventory(agent, point, named, append);
             return;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
+    }
+
+    /// Take the hold a scripted wear's ground drop waits on (Q512), keyed by the
+    /// item id the wear named for its copy, or refuse when [`ATTACH_COPY_WAITS`]
+    /// copies are already in flight. An entry leaves on that copy's reply —
+    /// [`Scene::attach_copy_answered`], which posts a drop the frame held — or on
+    /// the copy worker's notice that the job made no item and so will make no
+    /// reply ([`Self::attach_copy_unmade`]).
+    fn arm_attach_copy_wait(&mut self, agent: Uuid, item: Uuid) -> bool {
+        if self.attach_copy_waits.len() >= ATTACH_COPY_WAITS {
+            return false;
+        }
+        // The id is minted a moment above and a worn group reaches this branch
+        // only with a nil `FromItemID`, so it cannot already be held: an entry
+        // for it would belong to a copy of a different group, and
+        // `Uuid::new_v4` is the pin's `UUID.Random()` (881).
+        self.attach_copy_waits.insert(
+            item,
+            AttachCopyWait {
+                agent,
+                drop_asked: false,
+            },
+        );
+        true
+    }
+
+    /// The copy worker's notice that a job which named this item made no item —
+    /// its XML would not serialize, which stops the job as C#'s throw does
+    /// (`InventoryAccessModule.cs` 123–146) — so no reply will come to release
+    /// the wear's hold and the entry would never leave (Q512). The drop the hold
+    /// was keeping is not posted: the pin's 891 deletes the row 1205 already
+    /// named, and with no item there is no row to delete. An id the frame never
+    /// armed is a copy of some other job and passes.
+    pub(super) fn attach_copy_unmade(&mut self, agent: Uuid, item: Uuid) {
+        if self.attach_copy_waits.remove(&item).is_some() {
+            tracing::debug!(
+                "ferroan-scene: the attachment copy of item {item} for {agent} made no item, so the ground drop's delete was released without one"
+            );
+        }
     }
 
     /// `AttachmentsModule.ShowAttachInUserInventory` (1391–1423).
