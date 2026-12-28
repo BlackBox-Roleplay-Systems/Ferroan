@@ -305,14 +305,78 @@ Z from {:.4} m to {:.4} m",
             None => String::new(),
         }
     }
+
+    /// What two moments are matched on: the kind of change and the two classes it
+    /// runs between.
+    ///
+    /// It carries no numbers and no position in a list, so a flat landing on one
+    /// side and a flat landing on the other are the same transition whatever their
+    /// sizes, and a flat landing is never matched with a ramp contact. The table
+    /// gives those two different rows - the ramp's contact moment has no envelope
+    /// at all and a step and a landing has the one-heartbeat window - so pairing
+    /// them by ordinal let the argument order pick the row and the verdict with
+    /// it, which is a judgment that depends on which file was named first.
+    fn key(&self) -> (Change, Face, Face) {
+        (self.change, self.from, self.to)
+    }
 }
 
-/// The clause an unmatched moment carries, and nothing for one that is not a step.
+/// One contact moment on each side, matched or not: the index of each moment in
+/// that side's own list, or `None` where the side has no moment of that kind to
+/// match.
+type Pair = (Option<usize>, Option<usize>);
+
+/// The two sides' contact moments, matched like for like.
+///
+/// Each moment on the first side takes the first moment on the second that has
+/// the same key and is still free, and the pairs come back ordered by where they
+/// fall in both recordings rather than by the order the scan found them in. That
+/// order is what makes the judgment survive an exchange of the arguments: the same
+/// two moments are matched with each other either way round, and the lines they
+/// produce come out in the same order, so swapping which file is named first
+/// changes nothing a reader can see.
+fn pair_moments(moments_a: &[Moment], moments_b: &[Moment]) -> Vec<Pair> {
+    let mut taken = vec![false; moments_b.len()];
+    let mut matched_a = vec![false; moments_a.len()];
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (index, left) in moments_a.iter().enumerate() {
+        if let Some(other) = moments_b
+            .iter()
+            .enumerate()
+            .find(|(other, right)| !taken[*other] && left.key() == right.key())
+            .map(|(other, _)| other)
+        {
+            taken[other] = true;
+            matched_a[index] = true;
+            pairs.push((index, other));
+        }
+    }
+    pairs.sort_by_key(|&(left, right)| (moments_a[left].at, moments_b[right].at));
+    let mut out: Vec<Pair> = pairs
+        .into_iter()
+        .map(|(left, right)| (Some(left), Some(right)))
+        .collect();
+    for (index, paired) in matched_a.into_iter().enumerate() {
+        if !paired {
+            out.push((Some(index), None));
+        }
+    }
+    for (index, &paired) in taken.iter().enumerate() {
+        if !paired {
+            out.push((None, Some(index)));
+        }
+    }
+    out
+}
+
+/// The clause an unmatched moment carries: the row it would have been judged
+/// against, and the side that made the contact alone.
 ///
 /// The table's row for a step and a landing says "step-up or no-step exact", so a
 /// side that stepped up while the other held the level below it is a difference
-/// the exit code carries and not a note. Every other unmatched contact gets no
-/// clause, since the table has no row whose exactness a class moment alone breaks.
+/// the exit code carries and not a note. Every other unmatched contact is a
+/// contact one side made alone, which no row reaches, because the table's rows
+/// are written about two sides meeting the same piece.
 fn unmatched_tail(moment: &Moment, other: &str) -> String {
     match moment.change {
         Change::StepUp => format!(
@@ -320,7 +384,10 @@ fn unmatched_tail(moment: &Moment, other: &str) -> String {
 and this side's step up is not {other}'s{}",
             moment.state()
         ),
-        Change::Class => String::new(),
+        Change::Class => format!(
+            "; against no row of the table, which judges a contact both sides made, and this is \
+a contact {other} did not make"
+        ),
     }
 }
 
@@ -946,8 +1013,8 @@ plane / all six\"",
     }
 }
 
-/// The moment of each contact: every change of surface class inside one
-/// recording, paired in order between the two.
+/// The moment of each contact: every change of state inside one recording, paired
+/// like for like between the two, and the ones a side made alone said by side.
 fn contacts(report: &mut Report, a: &Recording, b: &Recording) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
@@ -971,12 +1038,19 @@ has no envelope, so it is printed and never judged",
             ),
         );
     }
-    for index in 0..moments_a.len().max(moments_b.len()) {
-        match (moments_a.get(index), moments_b.get(index)) {
+    for (left, right) in pair_moments(&moments_a, &moments_b) {
+        match (
+            left.map(|index| &moments_a[index]),
+            right.map(|index| &moments_b[index]),
+        ) {
             (Some(left), Some(right)) => judge_moment(report, a, b, left, right),
-            // An unmatched step-up fails and every other unmatched contact is
-            // reported; which of the two it is, and the state that goes with it, is
-            // `unmatched_tail`'s decision and not this loop's.
+            // A contact one side made alone has no row that can judge it, because
+            // the table's rows are about two sides meeting the same piece; an
+            // unmatched step-up is the one exception, since its row says the
+            // verdict is exact and one side taking the course's step while the
+            // other holds the ground below it breaks it. Which of the two a line
+            // is, and the state that goes with it, is `unmatched_tail`'s decision
+            // and not this loop's.
             (Some(left), None) => report.push(
                 if left.change == Change::StepUp {
                     Verdict::Fail
@@ -985,9 +1059,8 @@ has no envelope, so it is printed and never judged",
                 },
                 "contact moment",
                 format!(
-                    "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
+                    "moment: side {} changes to {} at sample {} ({} ms) and side {} \
 has no such change{}",
-                    index + 1,
                     side_a,
                     left.to.name(),
                     left.at + 1,
@@ -1004,9 +1077,8 @@ has no such change{}",
                 },
                 "contact moment",
                 format!(
-                    "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
+                    "moment: side {} changes to {} at sample {} ({} ms) and side {} \
 has no such change{}",
-                    index + 1,
                     side_b,
                     right.to.name(),
                     right.at + 1,
@@ -1015,7 +1087,7 @@ has no such change{}",
                     unmatched_tail(right, side_a)
                 ),
             ),
-            (None, None) => break,
+            (None, None) => {}
         }
     }
 }
@@ -1154,6 +1226,13 @@ reaches it is \"feet height / walking\"'s 1 mm of position per sample"
     }
 }
 
+/// One matched contact moment, judged against the row its kind reaches.
+///
+/// The pair comes from [`pair_moments`], which matches on [`Moment::key`], so both
+/// ends carry the same kind and the same two classes and the rule below cannot
+/// depend on which recording was named first: it reads them off the left moment
+/// and the right one has the same two. Of what is left, the sample count and the
+/// clock are read as absolute differences and the line names both sides.
 fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment, right: &Moment) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
@@ -2473,6 +2552,70 @@ reported",
             "a step both sides took was reported as unmatched:\n{}",
             transcript(&report)
         );
+        dir.assert_removed();
+    }
+    /// **Swapping the arguments changes the verdict for the same two contact
+    /// events.**
+    ///
+    /// A flat landing at sample 9 was compared with a ramp contact at sample 11:
+    /// flat first gave a contact-moment FAIL and ramp first gave a PRINT, for the
+    /// same pair of events and the same 182 ms gap. The transitions were paired by
+    /// ordinal alone and the rule was then selected from the first recording's
+    /// destination, so the verdict depended on which slot the arguments went in.
+    ///
+    /// Like transitions are paired with like, and an unmatched contact is reported
+    /// by the side that has it. Reversing the arguments then preserves the
+    /// judgment, which is what makes the verdict a property of the two recordings
+    /// and not of the command line.
+    ///
+    /// Source of the expectation: the ramp's pitch from
+    /// `tools/bot/src/scenario/physics_course.rs` 92 and its plane bytes from the
+    /// captured rows, with the landing's from [`CSHARP_ROWS`]' captured C# rows;
+    /// the pairing rule is the reviewer's own acceptance criterion, that reversing
+    /// the arguments preserves the judgment.
+    #[test]
+    fn reversing_the_two_recordings_preserves_the_judgment() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-swapped");
+        let flat = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"
+        );
+        let ramp = format!(
+            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             4968 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5070 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5252 130.5942 128.0960 26.2487 {RAMP_FACE}\n"
+        );
+        let left = recording("csharp", &format!("{CSHARP_ROWS}{flat}"));
+        let right = recording("csharp", &format!("{CSHARP_ROWS}{ramp}"));
+        let forward = compare_pair(dir.path(), &left, &right);
+        let reversed = compare_pair(dir.path(), &right, &left);
+        assert_eq!(
+            (forward.failures, forward.reported, forward.printed),
+            (reversed.failures, reversed.reported, reversed.printed),
+            "the verdict moved with the arguments:\nforward:\n{}\nreversed:\n{}",
+            transcript(&forward),
+            transcript(&reversed)
+        );
+        for report in [&forward, &reversed] {
+            let text = transcript(report);
+            assert!(
+                text.contains("changes to flat ground at sample 9")
+                    && text.contains("changes to the ramp at sample 11"),
+                "the two unlike contacts were not each reported by side:\n{text}"
+            );
+            let paired = ["FAIL", "REPORT", "PRINT"]
+                .iter()
+                .flat_map(|word| selected(report, word, "contact moment"))
+                .any(|line| {
+                    line.contains("flat ground at sample 9")
+                        && line.contains("the ramp at sample 11")
+                });
+            assert!(
+                !paired,
+                "one line paired a flat landing with a ramp contact:\n{text}"
+            );
+        }
         dir.assert_removed();
     }
 }
