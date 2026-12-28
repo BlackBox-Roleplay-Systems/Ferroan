@@ -928,6 +928,18 @@ pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// the zero key for `llName2Key` — and reports here.
 pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
 
+/// The owner identities one region's queue holds and the region's owner-name
+/// worker has not taken yet (Q368). The pin resolves `llTextBox`'s owner inside
+/// the send, blocking on the group record or the account connector, so it queues
+/// nothing; Ferroan's frame thread does no I/O (D39), so the deferred send leaves
+/// the frame and a job past the queue is answered the way a lookup miss is
+/// answered — no text box, and the script's one second still due, which is the
+/// pin's own silent false branch at `DialogModule.cs` 172 and `LSLSystemAPI.cs`
+/// 1787 — and reports here. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_OWNER_NAME_JOBS: &str = "region.owner-name-jobs";
+
 /// The places the frame holds for `llRequestUsername` and
 /// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
 /// queue of requests waiting for one (Q484b; Q485's `llRequestAgentData` and
@@ -1015,6 +1027,23 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// The two `ScriptTeleportRequest` name fields (195), cut to the width the
+/// wire's one-byte count keeps. `llMapDestination`'s sim name arrives from a
+/// script call and the object name is the asking part's, and
+/// `LLClientView.SendScriptTeleportRequest` hands both to the one-argument
+/// `Utils.StringToBytes` overload, which caps nothing and sizes its array from
+/// the caller's whole text (`LLClientView.cs` 3875-3876 at Pin10
+/// `7dbaf74dd6`, reached from `LSLSystemAPI.cs` 17526). The template declares
+/// both fields `Variable 1` (`message_template.msg` 4371), so a one-byte count
+/// carries at most 255 of them and the reference's own writer is what breaks
+/// past that. Ferroan cuts the array to 255 before it allocates and reports the
+/// truncate; the cut answers the same encoded field for every input, so no
+/// recorded byte moves. The pin caps nothing here and the bound is Ferroan's,
+/// as it is for [`REGION_INFO_TEXT`], the other bound on a one-byte template
+/// length; the two are not the same rule, that one cutting the text on a
+/// character boundary and stopping it at a U+0000 where this one narrows only
+/// the array's width.
+pub const REGION_DIALOG_TELEPORT_TEXT: &str = "region.dialog-teleport-text";
 /// Region-info writes queued for the write worker and not taken yet
 /// (`region.info-writes`, Q616). Every path that writes the stored
 /// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)
