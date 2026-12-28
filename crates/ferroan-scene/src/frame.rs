@@ -82,10 +82,10 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -4028,6 +4028,15 @@ pub(crate) enum Request {
     PresenceRows {
         reply: oneshot::Sender<Vec<PresenceRow>>,
     },
+    /// The resolved `permissionmodules` key, installed before logins (Q851):
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68) reads it and
+    /// `AddRegion` (74-86) subscribes `CanRezObject` (80) only when the module
+    /// is listed and `[Modules]` has not disabled it, so the flag decides
+    /// whether the parcel's sim-wide prim bound is read at all.
+    PrimLimitsModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// The restart's walk prunes the saved-script store (Q802, P4.27c): every
     /// entry whose item is not in `keep` is dropped, and the answer is how
     /// many went. The region calls this after the walk — and on the
@@ -6507,6 +6516,22 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
+    /// region's `permissionmodules` key names `PrimLimitsModule` and `[Modules]`
+    /// does not set `Setup_PrimLimitsModule` to `disabled`, as the region's
+    /// config resolved it. The stock list is `DefaultPermissionsModule` alone,
+    /// so a region that did not add the module answers false here and the
+    /// module's `m_enabled` keeps its field default (49); `AddRegion`
+    /// (74-76) then returns before it subscribes `CanRezObject` (80) and the
+    /// pin's rez check finds no subscriber. The region calls this once at
+    /// startup, before logins, as the pin's `Initialise` runs before the first
+    /// client; false until then (Q851).
+    pub fn set_prim_limits_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PrimLimitsModule { enabled, reply })?;
         Ok(answer)
     }
 
@@ -12623,6 +12648,10 @@ fn answer(
         Request::PresenceRows { reply } => {
             let _ = reply.send(scene.presence_rows());
         }
+        Request::PrimLimitsModule { enabled, reply } => {
+            scene.prim_limits_module = enabled;
+            let _ = reply.send(());
+        }
         Request::PruneSavedScripts { keep, reply } => {
             // Q802: the restart's walk prunes the store with the item ids the
             // stored groups hold; a frame that installed no store answers the
@@ -14932,7 +14961,15 @@ impl inventory_rez::RezScene for FrameRez<'_> {
     }
 
     fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
-        self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
+        // The parcel bound sits between the permission answer and the region's
+        // own object count, which is the pin's order: `PrimLimitsModule`
+        // subscribes `Permissions.OnRezObject` (80), so its check runs inside
+        // `CanRezObject`, and `InventoryAccessModule.cs` 1020 asks that before
+        // the group is placed. `room_for_parts` is the region-wide bound the
+        // pin reaches through `Scene.AddNewSceneObject`, later.
+        self.scene.can_rez_at(self.agent, position)
+            && self.scene.parcel_capacity_allows(count, position)
+            && self.scene.objects.room_for_parts(count)
     }
 
     /// The region's object bound on its own, which [`inventory_rez::plan_rez`]
@@ -22853,6 +22890,70 @@ impl Scene {
             return false;
         };
         actor.can_rez(parcels.at_metres(position[0], position[1]))
+    }
+
+    /// `PrimLimitsModule.CanRezObject`'s parcel bound (Q851), read only while
+    /// the region's config named the module.
+    ///
+    /// The pin subscribes the check to the permissions module's rez event
+    /// (`PrimLimitsModule.cs` 80) and `InventoryAccessModule.RezObject` asks it
+    /// at 1020 — `if (!m_Scene.Permissions.CanRezObject(primcount, remoteClient
+    /// .AgentId, pos) && !attachment)` — before the group is placed, so one
+    /// answer covers the whole rez's part count. The exemption for a worn group
+    /// is that line's `&& !attachment`, and Ferroan keeps it by construction
+    /// rather than by a test here: `inventory_rez::plan_rez` sends a group being
+    /// worn to [`inventory_rez::RezScene::room_for_parts`] and never to `can_rez`
+    /// (14938-14945's doc records the same split).
+    ///
+    /// `DoCommonChecks` (193-229) then compares the part count plus
+    /// `lo.PrimCounts.Simulator` against `lo.GetSimulatorMaxPrimCount()`
+    /// (197-198) and answers "Unable to rez object because the parcel is full",
+    /// which `CanRezObject` (113) sends as an alert. Both sides of the
+    /// comparison are already reproduced for the wire here: the tally is the
+    /// number `prim_counts` writes into `PrimCounts::simulator` and the element
+    /// sends as `SimWideTotalPrims` (`LLClientView.cs` 6833), and the capacity
+    /// is `ParcelMap::simulator_capacity`, the number 6830 sends as
+    /// `SimWideMaxPrims`. The alert itself is not ported — a Ferroan rez
+    /// refusal answers the caller and reports through `region.simwide-prims`,
+    /// as `room_for_parts` does for the region's own bound.
+    ///
+    /// The module's second branch, `MaxPrimsPerUser` (204-226), reads
+    /// `RegionInfo.MaxPrimsPerUser`, `EstateSettings.EstateOwner` and
+    /// `lo.PrimCounts.Users`, none of which Ferroan carries; it is not ported,
+    /// and `docs/limits/region.simwide-prims.md` records the omission.
+    ///
+    /// A point outside the region resolves to no parcel here, and the bound is
+    /// not answered for it: the pin's `GetLandObject` has no null land object
+    /// to hand `DoCommonChecks`, so there is no refusal the pin makes at a
+    /// border point that this could contradict.
+    fn parcel_capacity_allows(&self, count: usize, position: [f32; 3]) -> bool {
+        if !self.prim_limits_module {
+            return true;
+        }
+        let Some(map) = self.parcels.as_ref() else {
+            return true;
+        };
+        let Some(parcel) = map.at_metres(position[0], position[1]) else {
+            return true;
+        };
+        let capacity = map.simulator_capacity(parcel, &self.parcel_region);
+        let held = self
+            .prim_tally()
+            .get(&parcel.id)
+            .map(|counts| counts.simulator)
+            .unwrap_or(0);
+        let wanted = i64::from(held.max(0)) + i64::try_from(count).unwrap_or(i64::MAX);
+        if wanted > i64::from(capacity) {
+            refuse(
+                REGION_SIMWIDE_PRIMS,
+                Kind::Hard,
+                u64::try_from(capacity.max(0)).unwrap_or(0),
+                u64::try_from(wanted.max(0)).unwrap_or(u64::MAX),
+                "rez",
+            );
+            return false;
+        }
+        true
     }
 
     fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
@@ -35204,7 +35305,7 @@ impl Scene {
         // SceneObjectPart.cs 5039–5042) then clamps the parts that receive an
         // actor from the root's effective flags; `clamp_new_group` is that
         // pair.
-        self.objects.clamp_new_group(&mut parts);
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
         // `AttachToScene` (SceneObjectGroup.cs 2378–2413) allocates fresh
@@ -38399,6 +38500,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -63483,6 +63585,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -82716,6 +82819,170 @@ mod tests {
         assert!(!consumed);
         assert!(after > before, "the cap refusal is reported");
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// Q851's first review fix: the parcel's sim-wide prim bound, and the config
+    /// flag that decides whether the bound is read at all.
+    ///
+    /// `PrimLimitsModule` is an optional module (`PrimLimitsModule.cs` at Pin10):
+    /// `Initialise` (56-68) reads the region's `permissionmodules` key and sets
+    /// `m_enabled` (49) only when the list names it, `AddRegion` (74-86) returns
+    /// before it subscribes `CanRezObject` (80) while the flag is false, and
+    /// `InventoryAccessModule.RezObject` asks the permissions module at 1020. So
+    /// a stock region — whose list is `DefaultPermissionsModule` alone — has no
+    /// parcel bound, and the bound only exists where an operator added the
+    /// module. Both halves are asserted here: the unlisted region answers true
+    /// for a rez sixty-four parts deep, and the listed one refuses at the
+    /// parcel's own capacity and reports it.
+    ///
+    /// The two sides of the comparison are the numbers the wire already carries.
+    /// One part owned by the land owner stands on the parcel, so the tally's
+    /// sim-wide number is 1: `prim_counts` adds every counted part to
+    /// `simwide[land.owner]` (`parcels/properties.rs` 405-406) and writes that
+    /// into `PrimCounts::simulator` (383), which `LLClientView.cs` 6833 sends as
+    /// `SimWideTotalPrims`. The capacity is `ParcelMap::simulator_capacity`, the
+    /// same call 6830 sends as `SimWideMaxPrims` and which
+    /// [`crate::parcels::ParcelMap::parcel_properties`] already computes at
+    /// 683-693: the estate covers a 256 m region and the parcel's sim-wide area
+    /// is the whole region's, so area / region area is 1 and capacity 4 gives 4.
+    #[test]
+    fn a_parcel_bound_refuses_a_rez_that_does_not_fit_and_only_when_the_module_is_listed() {
+        let owner = Uuid::from_u128(0x851_0001);
+        let at = [128.0, 128.0, 25.0];
+        let map = Arc::new(estate(owner));
+        let parcel_id = map
+            .at_metres(at[0], at[1])
+            .expect("the estate covers the region")
+            .id;
+
+        let mut root = crate::xml::blank_part();
+        root.owner_id = owner;
+        root.group_position = at;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        scene.parcels = Some(Arc::clone(&map));
+        scene.parcel_region.object_capacity = 4;
+        scene.prim_limits_module = false;
+
+        assert_eq!(
+            scene
+                .prim_tally()
+                .get(&parcel_id)
+                .map(|counts| counts.simulator),
+            Some(1),
+            "the standing part is the parcel's sim-wide tally"
+        );
+
+        // Unlisted: `AddRegion` returned at 74-76, so nothing subscribes the
+        // check and `CanRezObject` at 1020 finds no subscriber to refuse.
+        assert!(
+            scene.parcel_capacity_allows(64, at),
+            "an unlisted module reads no bound"
+        );
+
+        scene.prim_limits_module = true;
+        assert!(
+            scene.parcel_capacity_allows(3, at),
+            "1 held of 4 leaves room for 3"
+        );
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.simwide-prims", "refuse");
+        assert!(
+            !scene.parcel_capacity_allows(4, at),
+            "1 held plus 4 wanted is 5 against a capacity of 4"
+        );
+        let after = crate::parcels::limit_hits("region.simwide-prims", "refuse");
+        drop(_limits);
+        assert!(after > before, "the refusal is reported");
+
+        // The boundary is the comparison itself, not a margin: 4 wanted over
+        // nothing standing is the last count that fits.
+        let mut empty = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        empty.parcels = Some(Arc::clone(&map));
+        empty.parcel_region.object_capacity = 4;
+        empty.prim_limits_module = true;
+        assert!(empty.parcel_capacity_allows(4, at), "4 of 4 fits");
+        assert!(!empty.parcel_capacity_allows(5, at), "5 of 4 does not");
+
+        // A point outside the region resolves to no parcel, and the bound is not
+        // answered for it: the pin's `GetLandObject` has no null land object for
+        // `DoCommonChecks`, so there is no refusal this could contradict.
+        assert!(scene.parcel_capacity_allows(64, [-8.0, 128.0, 25.0]));
+    }
+
+    /// Q851's third review fix: the attachment argument to
+    /// [`crate::stored_scene::StoredScene::clamp_new_group`].
+    ///
+    /// The pin clamps a part's scale in two places, and only the second one
+    /// knows about attachments. `SceneGraph.AddSceneObject`'s `m_clampPrimSize`
+    /// loop (`SceneGraph.cs` 474-487 at Pin10) clamps every part with the
+    /// non-physical bounds and tests no attachment state, so a worn group is
+    /// still bounded at 256 m; `ApplyPhysicsToParts`
+    /// (`SceneObjectGroup.cs` 3163-3188) then reaches `ClampScale`
+    /// (`SceneObjectPart.cs` 3252-3294, at 5042) for each part that would
+    /// receive an actor, from the **root's** flags and the group's attachment
+    /// state. An attached part is denied `AddToPhysics` at
+    /// `SceneObjectPart.cs` 2356-2360, so the clamp is skipped transitively.
+    ///
+    /// `IsAttachmentCheckFull` (`SceneObjectGroup.cs` 816-819) is
+    /// `IsAttachment || (the root is a prim && its shape state is not 0)`. The
+    /// shape half is what a group read off the store can answer and the flag half
+    /// is what the wear path knows before insertion
+    /// (`InventoryAccessModule.cs` 1094 sets the flag ahead of `AddNewSceneObject`
+    /// at 1120), so a first wear of a root whose stored shape carries no
+    /// attachment point answers false from the shape and true from the flag.
+    /// Before this fix the wear path passed no argument and the shape half won,
+    /// shrinking a worn child to the physical bound of 10 m.
+    #[test]
+    fn a_worn_group_clamps_no_member_and_a_rez_group_clamps_the_physical_ones() {
+        let scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let linked = |state: u8| {
+            let mut root = crate::xml::blank_part();
+            // `prim_flags::PHYSICS` (prim_flags.rs 62): the module is private to
+            // the crate root, so a frame test spells the bit. A physical root is
+            // what puts the physical bounds, 0.01 m to 10 m, on every member.
+            root.flags = 1;
+            root.shape.scale = [0.5; 3];
+            // `IsAttachmentCheckFull`'s shape half reads the **root's** state, so
+            // the parameter lands there and not on the child.
+            root.shape.state = state;
+            let mut child = crate::xml::blank_part();
+            child.shape.scale = [20.0; 3];
+            vec![root, child]
+        };
+        let clamped = |attachment: Option<bool>| {
+            let mut parts = linked(0);
+            scene.objects.clamp_new_group(&mut parts, attachment);
+            (parts[0].shape.scale, parts[1].shape.scale)
+        };
+
+        // The unfixed behaviour: no argument, so the shape half of
+        // `IsAttachmentCheckFull` answers for a state-0 root and the actor clamp
+        // runs with the physical bounds. The root is inside them and stays; the
+        // child is over and comes down to 10.
+        assert_eq!(clamped(None), ([0.5; 3], [10.0; 3]));
+        assert_eq!(clamped(Some(false)), ([0.5; 3], [10.0; 3]));
+
+        // The fix: the wear path answers true, the actor clamp is skipped, and
+        // the child keeps the 20 m it was built with. The general size clamp is
+        // the other half of 474-487 and is not reached here — this store was
+        // built with no `PrimScaleLimits` — but 20 is inside its 256 m bound
+        // either way.
+        assert_eq!(clamped(Some(true)), ([0.5; 3], [20.0; 3]));
+
+        // The shape half still answers on its own: a root whose shape state is
+        // not 0 is an attachment point, so `None` skips the clamp without being
+        // told to.
+        let mut shaped = linked(1);
+        scene.objects.clamp_new_group(&mut shaped, None);
+        assert_eq!(shaped[1].shape.scale, [20.0; 3]);
     }
 
     /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):

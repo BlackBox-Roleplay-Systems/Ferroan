@@ -118,7 +118,17 @@ impl Scene {
         // bound. The region's object bound is not spent here: the plan already
         // asked `CanRezObject` for the whole rez's part count, and a second
         // spend would report `region.objects` twice for one refusal.
-        self.objects.clamp_new_group(&mut parts);
+        //
+        // The attachment half is passed, not inferred (Q851). The pin sets
+        // `group.IsAttachment` before insertion (`InventoryAccessModule.cs`
+        // 1094, ahead of `AddNewSceneObject` at 1120), and `IsAttachmentCheckFull`
+        // (`SceneObjectGroup.cs` 816–819) reads that flag first: a first wear of
+        // a chest attachment has a root whose stored shape carries no attachment
+        // point, so the shape alone answers false and the child would be clamped
+        // to the physical bound — 20 m measured 10 m in the probe. The plan
+        // already knows the answer, and this is the one add path that does.
+        self.objects
+            .clamp_new_group(&mut parts, Some(attachment.is_some()));
 
         // `AttachToScene` (SceneObjectGroup.cs 2378–2412) allocates the local
         // ids: the root first, whose `ParentID` takes 0, then the children in

@@ -705,6 +705,37 @@ impl ParcelMap {
         Some(bytes)
     }
 
+    /// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at
+    /// Pin10) for one parcel: its `SimwideArea` over the region's area, times
+    /// the region's object capacity and object bonus, truncated, then clamped
+    /// to that capacity.
+    ///
+    /// [`Self::parcel_properties`] already computes this number for the
+    /// `SimWideMaxPrims` element it sends, and the pin's
+    /// `LLClientView.cs` 6830 sends the result of the same call, so the two
+    /// readers cannot disagree about what a parcel is worth. Q851's
+    /// `PrimLimitsModule.DoCommonChecks` (197-198) is the second reader, and it
+    /// reads the region's own `ParcelRegion` rather than a send element
+    /// because a rez has no outgoing packet to carry one.
+    ///
+    /// A parcel with no sim-wide area answers 0, exactly as the element does,
+    /// and a region of no cells answers 0 through [`prim_capacity`]'s own
+    /// guard.
+    pub(crate) fn simulator_capacity(&self, parcel: &Parcel, region: &ParcelRegion) -> i32 {
+        if parcel.simwide_area <= 0 {
+            return 0;
+        }
+        let (width, height) = self.cell_size();
+        let metres = region_metres(width, height);
+        prim_capacity(
+            parcel.simwide_area,
+            region.object_capacity,
+            region.object_bonus,
+            metres[0],
+            metres[1],
+        )
+    }
+
     fn cell_size(&self) -> (usize, usize) {
         if self.width == 0 {
             return (0, 0);

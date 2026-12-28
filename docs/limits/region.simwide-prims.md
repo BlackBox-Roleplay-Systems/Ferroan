@@ -1,0 +1,5 @@
+# `region.simwide-prims`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.simwide-prims` | the parcel's `SimwideArea` × `RegionInfo.ObjectCapacity` × `RegionSettings.ObjectBonus` / (region width × region height) + 0.5, truncated, then clamped to the region capacity | `crates/ferroan-scene/src/parcels/properties.rs` | hard | yes | `PrimLimitsModule.DoCommonChecks` (`PrimLimitsModule.cs` 193-229 at Pin10) refuses a ground rez whose part count plus the parcel owner's sim-wide tally exceeds `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483), and only while `Initialise` (56-68) found `PrimLimitsModule` in `permissionmodules` and `AddRegion` (74-86) therefore subscribed `CanRezObject` (80). The same call feeds the `SimWideMaxPrims` element (`LLClientView.cs` 6830), which Ferroan already computes in `ParcelMap::parcel_properties`. A parcel with no sim-wide area answers 0, as that element does. The module's second branch — `MaxPrimsPerUser` at 204-226, reading `EstateSettings` and `lo.PrimCounts.Users` — has no Ferroan counterpart and is not ported. |

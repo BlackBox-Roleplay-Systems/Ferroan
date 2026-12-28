@@ -354,7 +354,7 @@ impl Scene {
         // clamp `AttachToScene` reaches through `ApplyPhysics`
         // (2408, the method at 3150, into `ApplyPhysicsToParts` at 3163);
         // `clamp_new_group` is that pair, as on the OAR row.
-        self.objects.clamp_new_group(&mut parts);
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `AttachToScene` (2378-2413) draws only the zeros: a part whose
         // `LocalId` the document gave it keeps that id — the root at

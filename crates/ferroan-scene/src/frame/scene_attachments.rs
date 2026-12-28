@@ -805,7 +805,7 @@ impl Scene {
             // attach clamp pair, as every runtime add path: the group's root
             // flags and the group's own attachment state decide the bound of
             // every member, not each part's.
-            self.objects.clamp_new_group(&mut parts);
+            self.objects.clamp_new_group(&mut parts, None);
 
             // Local ids: 3260–3262 forces them to 0 and `AttachToScene`
             // (SceneObjectGroup.cs 2377–2408) allocates — the root first,

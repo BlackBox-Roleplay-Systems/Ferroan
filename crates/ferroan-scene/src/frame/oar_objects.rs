@@ -676,7 +676,7 @@ impl Scene {
         // `clamp_new_group` is that pair, and it clamps the parts that receive
         // an actor from the root's effective flags.
         // `AttachToScene` holds no clamp of its own.
-        self.objects.clamp_new_group(&mut parts);
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `AttachToScene` (`SceneObjectGroup.cs` 2378-2413) allocates fresh local
         // ids: the root first, then the children in `PartsInLinkOrder`'s stable

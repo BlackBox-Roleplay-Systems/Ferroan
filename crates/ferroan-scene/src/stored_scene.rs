@@ -5468,15 +5468,40 @@ impl StoredScene {
     /// (`UploadObjectAssetModule.cs` 289) and the script link APIs
     /// (`LSL_Api.cs` 4983 and 5077).
     ///
-    /// Seeded only where the overlay holds no store for the root, so a store
-    /// the scripts already wrote is never rolled back to the asset's text: the
-    /// part's payload is what its asset said once, and the overlay is what the
-    /// session has since made of it.
+    /// Seeded only where the overlay holds no store for the root **and the
+    /// root is not already live**, so a store the scripts already wrote is
+    /// never rolled back to the asset's text: the part's payload is what its
+    /// asset said once, and the overlay is what the session has since made of
+    /// it.
+    ///
+    /// The second half of that test is Q851's unlink probe. Every caller seeds
+    /// *before* it installs the part — [`Self::insert_runtime`] at 5420 ahead
+    /// of 5432, [`Self::commit_link`] at 5532 ahead of 5606,
+    /// [`Self::commit_solo`] at 5648 ahead of 5687 — and
+    /// [`RuntimeObjects::dissolve`] never takes a part out of `parts`, so
+    /// `runtime.parts` answers "this root has already been admitted once"
+    /// identically at all three. A root that has been is a root the session has
+    /// already seeded or reset, and the pin re-reads no payload for it:
+    /// `LinkPartsToGroup` 4335–4350 moves the members' **live** stores, and
+    /// `DelinkFromGroup` 4554–4679 names no store at all, so the only two
+    /// writers of a part's `LinksetData` are the XML element at
+    /// `SceneObjectPart.cs` 6209–6215 and the region store's cell at
+    /// `SQLiteSimulationData.cs` 1958, and both run at load.
+    /// [`Self::linkset_reset`] nulls the reference after that, as
+    /// `llLinksetDataReset` does at `LSLSystemAPI.cs` 17244–17248 — the Phlox
+    /// engine the P4.G4.1 recording names at
+    /// `fixtures/script-oracle/linkset-data.txt` 3, whose own `store root null`
+    /// line 73 is the witness — and nothing puts it back. Seeding an
+    /// already-admitted root from `part.linkset` is what returned the asset's
+    /// key after the owner unlinked the child.
     fn seed_root_linkset(&self, runtime: &mut RuntimeObjects, root: u32, part: &ObjectPart) {
         let Some(payload) = part.linkset.as_ref() else {
             return;
         };
         if runtime.linkset.contains_key(&root) {
+            return;
+        }
+        if runtime.parts.contains_key(&root) {
             return;
         }
         if let Some(store) = LinksetStore::from_payload(payload) {
@@ -5749,14 +5774,32 @@ impl StoredScene {
     /// part that would receive an actor from the **root's** flags and the
     /// group's attachment state. `parts[0]` is the root, as on every runtime
     /// add path: the local ids are allocated from it right after this call.
-    pub(crate) fn clamp_new_group(&self, parts: &mut [ObjectPart]) {
+    ///
+    /// `attachment` is `IsAttachmentCheckFull` (`SceneObjectGroup.cs`
+    /// 816–819) for the group about to be admitted —
+    /// `IsAttachment || (the root is a prim && its shape state is not 0)`.
+    /// [`None`] answers the second half alone, which is all a group read off
+    /// the store or off the wire can say; [`Some`] overrides it with what the
+    /// caller already knows. The wear path passes [`Some`], because the pin
+    /// sets the group's flag **before** insertion
+    /// (`InventoryAccessModule.cs` 1094, the `else` of `if (!attachment)`,
+    /// ahead of `AddNewSceneObject` at 1120) and a first wear has a root whose
+    /// stored shape carries no attachment point: the shape half answers false
+    /// and the flag answers true, and the actor clamp the flag skips would
+    /// otherwise shrink the child to the physical bound. It skips because
+    /// `SceneObjectPart.cs` 2356–2360 denies an attached part
+    /// `AddToPhysics`, and `ClampScale` 3252–3294 is reached only from it at
+    /// 5042. The general size clamp below is **not** skipped for an attachment:
+    /// 474–487 tests no attachment state, and a worn group reaches it through
+    /// `Scene.cs` 2841 → `SceneGraph.cs` 376–378.
+    pub(crate) fn clamp_new_group(&self, parts: &mut [ObjectPart], attachment: Option<bool>) {
         let Some(root) = parts.first() else {
             return;
         };
         let root_flags = root.flags;
         // `IsAttachmentCheckFull`, as admission reads it: the group's state and
         // not the part's, so a worn group clamps no member at all.
-        let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+        let attachment = attachment.unwrap_or(root.shape.pcode == 9 && root.shape.state != 0);
         if let Some(limits) = self.prim_limits {
             for part in parts.iter_mut() {
                 limits.apply(&mut part.shape.scale);
@@ -15720,6 +15763,82 @@ mod link_runtime_tests {
             scene.linkset_read(Some(first_id), "alpha"),
             "one",
             "the solo commit left the store its asset carried behind"
+        );
+    }
+
+    /// Q851's unlink probe, the seed guard's own witness: a reset outlives the
+    /// link change that follows it. The two-part group arrives carrying its
+    /// asset's `LinksetData` element, the link seeds the root from it, a script
+    /// resets the live store and the read goes empty, and then the owner unlinks
+    /// the child — which leaves one part, so the frame plans the remainder as a
+    /// one-part group and commits it through [`Self::commit_solo`] (`frame.rs`
+    /// 34964–34967). The seed's guard answers "already live" there and leaves
+    /// the store null, so the root still reads the empty text:
+    /// `llLinksetDataReset` nulls the reference at `LSLSystemAPI.cs`
+    /// 17244–17248, and neither `LinkPartsToGroup` 4335–4350 nor
+    /// `DelinkFromGroup` 4554–4679 reads a payload back. Without the guard the
+    /// asset's key returns, which is the divergence the probe found.
+    #[test]
+    fn a_reset_survives_the_link_change_that_follows_it() {
+        let (scene, first_id, second_id) = two_solos();
+        let root = live_member(&scene, first_id, |part| {
+            part.linkset = Some(crate::LinksetData {
+                entries: Some(vec![crate::LinksetEntry {
+                    key: "alpha".to_owned(),
+                    value: Some("blue".to_owned()),
+                    password: None,
+                }]),
+                bytes_used: 10,
+                bytes_free: linkset_store::LINKSETDATA_MAX - 10,
+            });
+        });
+
+        // The link installs the group and seeds the root from the element its
+        // asset carried. The part the delink below reads back off the view is
+        // this one, so the element travels with it.
+        assert!(scene.commit_link(vec![root, member(&scene, second_id)], (Uuid::nil(), None)));
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "blue",
+            "the premise: the link left the store its asset carried behind"
+        );
+
+        // The reset. The store held a key, so it posts and stamps, and the read
+        // goes empty — the Phlox engine's null reference, which is the figure
+        // the P4.G4.1 recording holds at its `store root null` line.
+        assert!(
+            scene.linkset_reset(Some(first_id)).is_some(),
+            "a reset of a store holding a key posts (17244-17255)"
+        );
+        assert_eq!(scene.linkset_count_keys(Some(first_id)), 0);
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the reset emptied the store"
+        );
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the reset left an entry the pin nulls"
+        );
+
+        // The owner unlinks the child: one part is left, so the frame commits
+        // it as a solo, and the solo's member is the live root the view holds —
+        // carrying the asset's element, as the delink path's member does.
+        let delinked = member(&scene, first_id);
+        assert!(
+            delinked.part.linkset.is_some(),
+            "the delink member carries the element the asset held"
+        );
+        assert!(scene.commit_solo(delinked, (Uuid::nil(), None)));
+
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the delink re-seeded the root from the element its script had reset"
+        );
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the delink left the null store seeded again"
         );
     }
 

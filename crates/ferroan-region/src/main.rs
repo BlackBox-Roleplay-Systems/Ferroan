@@ -1010,6 +1010,17 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `permissionmodules` key (Q851): `PrimLimitsModule.Initialise`
+    // (`PrimLimitsModule.cs` 56-68) reads it before the first client and
+    // `AddRegion` (74-86) subscribes the rez check only when the module is
+    // listed, so the region installs the resolved flag here as it does the
+    // dwell module's.
+    frame
+        .set_prim_limits_module(config.prim_limits_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     // The `[LandManagement]` ban keys (Q704): `LandManagementModule.Initialise`
     // (`LandManagementModule.cs` 143-148) reads them before the first client,
     // and the region installs the resolved three here — the 147-148 fold
@@ -10127,6 +10138,37 @@ mod tests {
             config.handle(),
             fixture_recorded_handle(),
             "world location 256, 256 packs the fixture's recorded handle"
+        );
+    }
+
+    /// Q851: the region installs the resolved `permissionmodules` flag before
+    /// the first client, as `PrimLimitsModule.Initialise`
+    /// (`PrimLimitsModule.cs` 56-68 at Pin10) runs before the first client and
+    /// `AddRegion` (74-86) subscribes `CanRezObject` (80) only when the module
+    /// is listed. The flag has no read-back getter — `Request::PrimLimitsModule`
+    /// writes `Scene::prim_limits_module` and `Scene::parcel_capacity_allows`
+    /// reads it — so, as for the dwell flag above, the load body's source is
+    /// what pins the wiring: the call is matched whole, argument included, and
+    /// installed once. The verdict the argument carries is pinned on the config
+    /// side by `the_prim_limits_module_follows_the_permission_modules_key`.
+    #[test]
+    fn load_terrain_installs_the_prim_limits_flag() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_prim_limits_module(config.prim_limits_module)"),
+            "the terrain load must install the resolved permissionmodules flag, argument whole"
+        );
+        assert_eq!(
+            body.matches("set_prim_limits_module(").count(),
+            1,
+            "load_terrain installs the prim limits flag once"
         );
     }
 
