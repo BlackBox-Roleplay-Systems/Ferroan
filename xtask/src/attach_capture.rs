@@ -112,37 +112,49 @@
 //! `ObjectUpdateCompressed` (13) would be taken apart the same way, but its
 //! blocks carry no local id of their own — `message_template.msg` gives them as
 //! `{UpdateFlags U32}{Data Variable 2}` — so there is nothing to name an entry
-//! by, and it stays refused below. No window measured produced one.
+//! by, and it stays refused below. None of the runs measured produced one.
 //!
 //! **The comparison leaves exact repeats out, and only of two types.** The
 //! published document carries every entry the window held, and the fixture is
-//! what one C# run at the pin wrote from it. Eight runs of this scenario at that
-//! pin were measured against it (`docs/found/Q571g.md`): four wrote these bytes
-//! and four did not, and all four differed in nothing but the `12`
-//! (`ObjectUpdate`) or the `16` (`KillObject`) group. Those are the two types
-//! the pin does not hold still about. `SceneObjectGroup.cs` 3043–3046 sends a
-//! kill at once *and* enqueues a delayed one, so the fixture's own `16` group
-//! carries two kills of each object and one run carried three of one; and three
-//! runs brought a `12` block back byte-identical 91 ms later under a different
-//! sequence number, which is not a circuit retransmission but the batcher's
-//! drain running a second time over blocks it had already sent. [`compared`]
-//! therefore drops an entry of those two types that is identical to an earlier
-//! entry of the same group of the same run, on both sides, and compares what is
-//! left. The other five received types are one per action, never differed across
-//! the eight runs, and are read with their multiplicity: a repeat of a `267` or
-//! a `270` is a difference and is reported as one. Two of the eight still differ
-//! after this rule and are not made to agree: `20480-2827589` drops a block the
-//! fixture carries, and `20480-2839829` carries two whose masked content no
-//! other run carried. Neither is a repeat.
+//! what one C# run at the pin wrote from it. The pin does not hold still about
+//! the two types named here and about nothing else.
+//! `SceneObjectGroup.cs` 3043–3046 sends a kill at once *and* enqueues a delayed
+//! one, so the fixture's own `16` group carries two kills of each object and one
+//! run carried three of one; and three runs brought a `12` block back
+//! byte-identical 91 ms later under a different sequence number, which is not a
+//! circuit retransmission but the batcher's drain running a second time over
+//! blocks it had already sent. [`compared`] therefore drops an entry of those two
+//! types that is identical to an earlier entry of the same group of the same
+//! run, on both sides, and compares what is left. The other five received types
+//! are one per action, never differed across the runs measured, and are read with
+//! their multiplicity: a repeat of a `267` or a `270` is a difference and is
+//! reported as one.
+//!
+//! **What the two rules together measure.** Every run directory this machine
+//! holds was re-derived from its own capture under the rule as it stands: 21
+//! directories, 19 with a readable capture, **15 green and 4 red**. Both runs
+//! made on this row's merged tip are among the green — the C# one `20480-4144110`
+//! and the Ferroan one `20480-4173289` — and so is the fixture's own run
+//! `20480-3621763`. The four red are all older than the fixture and than this
+//! row's fixes, and [docs/found/Q571g.md](../../docs/found/Q571g.md) carries
+//! each: one is an earlier shape of the scenario whose own walk reported three
+//! worn attachments where the current one reports one, so its capture carries six
+//! more entries than the window reads; three are Ferroan runs of 26 and 27
+//! December whose last `12` entry differs because the `112` step's
+//! `AttachItemID` named an id this side's copy had not published — the object's
+//! own `full_id` in one, and in the other two a uuid the token maps never
+//! registered, which the masking publishes as it stands because it registers an
+//! id only where a datagram announces it as a structured field. Neither the
+//! committed fixture nor any run of this row's tip carries a raw uuid.
 //!
 //! **The rule's own limit is the kill count.** Lowering the fixture's two
 //! identical kills of one object to one means the comparison does not witness how
 //! many kills a region sends, and a run sending a single kill per object would
 //! compare green. The published entry carries no time, so the 91 ms re-sends
-//! cannot be keyed apart from the designed pair, and the pin's own eight runs
-//! falsify a fixed count in either group, which is why the rule exempts them at
-//! all. This side's delete sends the pin's pair, so what the rule hides is a
-//! regression on this side and not a difference between the servers.
+//! cannot be keyed apart from the designed pair, and the pin's own runs falsify
+//! a fixed count in either group, which is why the rule exempts them at all. This
+//! side's delete sends the pin's pair, so what the rule hides is a regression on
+//! this side and not a difference between the servers.
 //!
 //! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
 //! rather than skipped, because neither carries a block layout this comparator
@@ -153,7 +165,7 @@
 //! `xtask/src/grid.rs` writes a key only for a stored scene or a prim capture,
 //! which `attach` is neither —
 //! its home store is `Standard` — so the run carries the pin's default. None of
-//! the nine windows measured produced one.
+//! the 19 runs measured produced one, so the guard has never fired.
 //!
 //! The capture is read whole through `records`, which bounds it at
 //! `MAX_CAPTURE` (64 MiB) and takes its complete prefix; no field of a decoded
@@ -1791,8 +1803,8 @@ mod tests {
 
     /// `SceneObjectGroup.cs` 3043–3046 sends a kill at once *and* enqueues a
     /// delayed one, so the fixture's own `16` group carries two kills of each
-    /// object, and one of the eight runs carried three of one. A repeat of a kill
-    /// is out of the comparison for the same reason.
+    /// object, and one run carried three of one. A repeat of a kill is out of the
+    /// comparison for the same reason.
     #[test]
     fn a_kill_a_run_already_sent_is_in_the_document_and_out_of_the_comparison() {
         let plain = document(Knobs::default(), 7);
@@ -1924,7 +1936,11 @@ mod tests {
             .expect("a list");
         let objects: Vec<u64> = entries
             .iter()
-            .map(|entry| entry["object"].as_u64().expect("an object block names its object"))
+            .map(|entry| {
+                entry["object"]
+                    .as_u64()
+                    .expect("an object block names its object")
+            })
             .collect();
         assert_eq!(objects.len(), entries.len(), "one number per block");
         let one = objects[0];
@@ -1952,8 +1968,8 @@ mod tests {
         }
     }
 
-    /// `270` is one per action, never differed across the eight runs measured and
-    /// is not exempt: a repeat of one is a difference the comparison reports.
+    /// `270` is one per action, never differed across the runs measured and is not
+    /// exempt: a repeat of one is a difference the comparison reports.
     #[test]
     fn a_repeat_in_a_group_the_pin_holds_still_about_is_a_difference() {
         let plain = read(&document(Knobs::default(), 7));
@@ -2106,7 +2122,10 @@ mod tests {
                 (0..kept.len()).all(|i| (0..i).all(|j| kept[i] != kept[j])),
                 "the comparison still holds a repeat of {name}"
             );
-            assert!(kept.len() < held.len(), "the rule left nothing out of {name}");
+            assert!(
+                kept.len() < held.len(),
+                "the rule left nothing out of {name}"
+            );
         }
 
         assert_eq!(view["sent"], stored["sent"], "the sent list is untouched");
