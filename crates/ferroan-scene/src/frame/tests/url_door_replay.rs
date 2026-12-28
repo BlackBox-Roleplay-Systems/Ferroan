@@ -152,8 +152,19 @@ const URL_DOOR_SCRIPT: &[u8] = b"default\n\
     }\n";
 
 /// Starts the script and returns its three say lines, waiting for them the way
-/// the fan-out run waits for its own: the start answers when the run finished,
-/// and the sink's last note can still be in flight.
+/// the fan-out run waits for its own: the sink's notes arrive a drive at a time
+/// and the last can still be in flight.
+///
+/// One drive is not the whole run, and this handler spans three: P4.23 (Q275)
+/// puts `ChatSleep` at the say (`executor.cpp`'s `ll_start_say` adds what
+/// `LSLSystemAPI.cs` 257-261 at Pin10 adds, `ScriptSleep(15)`), so each `llSay`
+/// parks the handler behind its 15 ms wake and the scheduler drives the rest —
+/// the shape `position_replay.rs`'s `start_position_script` carries for a pause
+/// of its own. `ran_state_entry` and `finished` are therefore that first drive's
+/// readout and are asserted as such below; a drive the engine does not park
+/// still reads `true` for both and loses nothing. What the three readings prove
+/// unconditionally is that the handler ran to its end, the third leaving only
+/// after the second's wake.
 fn url_door_says(frame: &TerrainFrame) -> Vec<String> {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(URL_DOOR_ITEM),
@@ -169,16 +180,21 @@ fn url_door_says(frame: &TerrainFrame) -> Vec<String> {
         .expect("the region start was accepted")
         .blocking_wait()
         .expect("the region start answered");
-    match outcome {
+    let (first_says, ran_state_entry, finished) = match outcome {
         RegionScriptOutcome::Started {
+            says,
             ran_state_entry,
             finished,
             ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-        }
+        } => (says, ran_state_entry, finished),
         other => panic!("the run did not start: {other:?}"),
+    };
+    assert!(
+        ran_state_entry || !first_says.is_empty(),
+        "state_entry did not run: the first drive left it unrun and said nothing"
+    );
+    if ran_state_entry {
+        assert!(finished, "the region start did not finish");
     }
     let mut says: Vec<String> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
