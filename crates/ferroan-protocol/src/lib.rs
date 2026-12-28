@@ -787,6 +787,110 @@ pub fn field_to_string(b: &[u8]) -> String {
     out
 }
 
+/// Read a uuid the way `OpenMetaverse.UUID`'s string constructor reads it, as
+/// measured on the `UtopiaSkye.OpenMetaverse` 1.2.9 assembly (1.2.0.0) the pin
+/// links, and not the way [`Uuid::parse_str`] reads it. Both of
+/// `PresenceModule.OnRequestOnlineNotification`'s walks build a uuid from text —
+/// `new UUID(pi.UserID)` at `PresenceModule.cs` 131 from the presence service's
+/// answer and `new UUID(s)` at 137 from the parameter the viewer sent — and the
+/// two disagree on inputs a viewer can send.
+///
+/// `fixtures/presence-module/observations.json`'s `uuid-ctor` case records
+/// thirty texts and the sixteen bytes each produced, or the word `throws`, and
+/// `uuid-ladder` carries the fourteen that went through the handler and the
+/// (323) each became. The rule they fit, and the only one any of them leaves:
+///
+/// 1. skip leading spaces — U+0020 and nothing else. A leading tab, CR, LF,
+///    vertical tab, form feed, U+00A0 or sign refuses, and a trailing one is
+///    ignored by step 2 or 3 rather than trimmed.
+/// 2. when thirty-six or more code units remain and the units at 8, 13, 18 and
+///    23 are all `-`, read the thirty-two hex digits at 0-7, 9-12, 14-17,
+///    19-22 and 24-35 and ignore everything past 35.
+/// 3. otherwise, when thirty-two or more remain, read the thirty-two hex digits
+///    at 0-31 and ignore everything past.
+/// 4. otherwise refuse. Any pair that is not two hex digits refuses, in either
+///    branch, so a `-` inside step 3's window refuses.
+///
+/// The rows that cut it apart: `0000-0000-0000-4000-8000-000000000861` refuses,
+/// which rules out stripping the dashes and reading what is left — that leaves
+/// thirty-two valid digits. Thirty-three hex digits are accepted as their first
+/// thirty-two and thirty-one are not, so the threshold is thirty-two and the
+/// tail is ignored. A thirty-six character all-hex string with no dashes is
+/// accepted by step 3, so step 2 needs the dashes and not merely the length.
+/// Thirty-five characters with the dashes in the dashed places refuse, so step 2
+/// needs the length as well.
+///
+/// [`Uuid::parse_str`] refuses the space-padded and tail-carrying forms the
+/// constructor accepts, and accepts the urn and brace forms it refuses, so
+/// neither is a port of this. The byte order is not in question: the recorded
+/// `AgentBlock` of a dashed row is `00 00 00 00 00 00 40 00 80 00 00 00 00 00
+/// 08 61`, which is [`Uuid::as_bytes`] order and `UUID.GetBytes()` order.
+///
+/// The constructor indexes UTF-16 code units, and so does this. Indexing `char`
+/// would give the same answer for every input, because a character outside ASCII
+/// is neither a hex digit nor a dash and therefore refuses wherever it lands in
+/// a window, and outside one the two index spaces agree on the window's own
+/// contents; the recording's emoji row measures that refusal. Reading the units
+/// keeps the equivalence an argument nobody has to make.
+pub fn uuid_from_text(text: &str) -> Option<Uuid> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut start = 0;
+    while units.get(start) == Some(&SPACE) {
+        start += 1;
+    }
+    let rest = &units[start..];
+    let dashed = rest.len() >= DASHED_LEN
+        && rest[DASHED_AT[0]] == DASH
+        && rest[DASHED_AT[1]] == DASH
+        && rest[DASHED_AT[2]] == DASH
+        && rest[DASHED_AT[3]] == DASH;
+    // The thirty-two hex digits in wire order: four bytes, two, two, two and
+    // six. Step 2's spans cover the whole array, so nothing is read unset.
+    let mut digits = [0u16; 32];
+    if dashed {
+        let mut at = 0;
+        for (span, len) in [(0usize, 8usize), (9, 4), (14, 4), (19, 4), (24, 12)] {
+            for offset in 0..len {
+                digits[at + offset] = *rest.get(span + offset)?;
+            }
+            at += len;
+        }
+    } else {
+        if rest.len() < BARE_LEN {
+            return None;
+        }
+        digits.copy_from_slice(&rest[..BARE_LEN]);
+    }
+    let mut bytes = [0u8; 16];
+    for (index, digit) in digits.iter().enumerate() {
+        let value = hex_value(*digit)?;
+        bytes[index / 2] |= value << (4 - (index % 2) * 4);
+    }
+    Some(Uuid::from_bytes(bytes))
+}
+
+/// The code unit `UUID`'s string constructor trims from the front and nothing
+/// else.
+const SPACE: u16 = 0x0020;
+/// The code unit the dashed form's four separators are.
+const DASH: u16 = 0x002D;
+/// The four indices the dashed form's separators sit at.
+const DASHED_AT: [usize; 4] = [8, 13, 18, 23];
+/// The shortest text the dashed form is read from.
+const DASHED_LEN: usize = 36;
+/// The shortest text either form is read from.
+const BARE_LEN: usize = 32;
+
+/// One hex code unit as its value, or `None` for anything else.
+fn hex_value(unit: u16) -> Option<u8> {
+    match unit {
+        0x30..=0x39 => Some((unit - 0x30) as u8),
+        0x41..=0x46 => Some((unit - 0x41 + 10) as u8),
+        0x61..=0x66 => Some((unit - 0x61 + 10) as u8),
+        _ => None,
+    }
+}
+
 /// The scrub's agent placeholder.
 pub(crate) const SCRUB_AGENT: Uuid = Uuid::from_u128(1);
 /// The scrub's session placeholder.

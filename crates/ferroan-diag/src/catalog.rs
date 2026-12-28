@@ -154,6 +154,16 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). Every Ferroan bridge holds one
+/// presence-service call with a 30 s timeout, so the per-circuit cap is much
+/// tighter, and it counts a different queue from `client.group-requests` and from
+/// `client.group-updates`: the two are never added together. A request past the
+/// cap is dropped with a readout and that message gets no reply, which is what
+/// the pin's 5000-job drop looks like from the viewer.
+pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -527,6 +537,26 @@ pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// far past any patrolled route and bounds the teleport chain's recursion
 /// (713–720) at the same number. Charged under the route `bot.navigation`.
 pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
+/// Bytes one profile text field may carry at the two bot profile doors (Q637).
+/// The pin reads no cap on any of the three: `BotManager.cs` 1547-1550 stores
+/// `aboutText`, `email` and `profileURL` as given, and only `NPCAvatar`'s own
+/// `profileAbout` setter cuts, to the first 255 characters (101-111), which is
+/// at most 765 UTF-8 bytes and is a cap on the copy the NPC keeps and not on
+/// the `BotData` field beside it. Nothing sends any of the three from Ferroan's
+/// side: the fields are written only here, read only by `GetBotProfile`
+/// (1573-1576), and Ferroan answers no avatar-properties request. At the pin the
+/// bot's own client sends nothing either — `NPCAvatar.SendAvatarProperties`
+/// (1001-1005) is empty — but the recipient of a viewer's request is not the bot:
+/// `UserProfileModule` (1650-1652) writes the about text and the image into a
+/// reply addressed to the client that asked, and the builder cuts the text on
+/// the way (`Util.StringToBytes1024` at `LLClientView.cs` 3387), so no packet
+/// field is sized from the stored copy. 1024 is therefore a bound on a stored
+/// string and it is the class the packet builder writes profile text in
+/// (`LLClientView.cs` 3380-3397, `Util.cs` 2905-2916) — above the pin's own
+/// 255-character cut, so a text the pin keeps whole this keeps whole too.
+/// Charged before any of the three is copied or kept, under the route
+/// `bot.profile`.
+pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -773,6 +803,20 @@ pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 /// never duplicate the text, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+/// The sim-wide prim count one parcel's land allows
+/// (`region.simwide-prims`, Q851). The bound is
+/// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at Pin10):
+/// the parcel's `SimwideArea` over the region's area, times
+/// `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`, then clamped
+/// to the region capacity. `PrimLimitsModule.DoCommonChecks` (197-198) refuses
+/// a ground rez whose part count plus the parcel owner's sim-wide tally is
+/// greater than it, while `PrimLimitsModule` is listed in the region's
+/// `permissionmodules` (56-68, 74-86). The pin sends this same number as the
+/// `SimWideMaxPrims` element (`LLClientView.cs` 6830) and Ferroan already
+/// computes it in `ParcelMap::parcel_properties`; this is the second reader,
+/// and a refusal here reports the capacity as configured and the wanted count
+/// as observed.
+pub const REGION_SIMWIDE_PRIMS: &str = "region.simwide-prims";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
@@ -1503,6 +1547,11 @@ pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 /// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
 /// it here, as `estate.floater-text` and `region.info-text` do.
 pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
+/// Bytes one script-supplied parcel URL may carry before the write refuses
+/// (Q521): `osSetParcelMusicURL` and `osSetParcelMediaURL` hand their text to
+/// `LandObject.SetMusicUrl`/`SetMediaUrl`, which store whatever the pin's
+/// absolute-`Uri` check accepts, and a script string has no length of its own.
+pub const PARCEL_SCRIPT_URL_BYTES: &str = "parcel.script-url-bytes";
 /// The rule the divide's metre walk runs under (Q649): the packet's four
 /// bounds inside the region, so the walk visits at most the region's square
 /// metres. The refusal reports the four bounds measured and the count that

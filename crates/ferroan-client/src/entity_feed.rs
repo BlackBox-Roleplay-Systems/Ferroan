@@ -416,6 +416,15 @@ pub enum AvatarPacket {
     /// `Task` (3364); and the packet carries no `AgentData`, so there is no
     /// session to stamp.
     ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
+    /// `SendAdminResponse` (Q858): the (258) `GrantGodlikePowers` that answers
+    /// this viewer's own `RequestGodlikePowers` (257), carrying the level the
+    /// region's `GodController` settled on. The circuit builds the packet and
+    /// narrows the level to its one `GodLevel` byte, as
+    /// `LLClientView.SendAdminResponse` (3514-3524) does at 3520, stamps its
+    /// own agent and session (3517-3518) and a nil token (`GodController.cs`
+    /// 219). `Task` (3523) and `Trusted Unencoded` (`message_template.msg`
+    /// 5727) make it reliable and not zero-coded.
+    GrantGodlikePowers(i32),
     /// `SendLoadURL` (Q368, `LLClientView.cs` 3246-3257): one viewer's
     /// `LoadURL` (194), built whole by the frame's dialog seat from that
     /// viewer's `llLoadURL`. The pin writes on the `Task` category (3256), the

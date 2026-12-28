@@ -1382,7 +1382,7 @@ fn seat(frame: &TerrainFrame, agent: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at(DETAILS_AVATAR_AT));

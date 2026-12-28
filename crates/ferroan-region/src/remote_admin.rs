@@ -6581,7 +6581,7 @@ mod p575b_rules {
             look: look(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(root, link)
@@ -6789,7 +6789,7 @@ mod p576_rules {
             look: look(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(root, link)
@@ -7382,7 +7382,7 @@ mod p576_rules {
             look: look(first),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(agent, link)
@@ -7715,7 +7715,7 @@ mod p575c_rules {
             look: look(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(root, link)
@@ -8837,7 +8837,7 @@ mod p575c_rules {
             look: look(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(root, link)

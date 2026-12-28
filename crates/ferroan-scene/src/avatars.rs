@@ -530,6 +530,21 @@ pub enum AvatarPacket {
     /// nothing deviates. The packet carries no `AgentData`, so there is no
     /// session to stamp.
     ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
+    /// `LLClientView.SendAdminResponse` (Q858): the (258) `GrantGodlikePowers`
+    /// that answers a viewer's own `RequestGodlikePowers` (257), carrying the
+    /// level [`crate::GodController::request_god_mode`] settled on as the pin
+    /// hands it over — `(uint)m_viewergodlevel`, an int (`GodController.cs`
+    /// 219). The narrowing to the packet's one `GodLevel` byte is the client
+    /// view's own cast (`LLClientView.cs` 3520), so it happens on the circuit
+    /// and not here: a scene-level test reads the level the controller keeps
+    /// rather than its truncated shadow. `SendAdminResponse` stamps the client
+    /// view's own agent and session (3517-3518) and writes `UUID.Zero` as the
+    /// token (`GodController.cs` 210, 219), which the circuit does from its
+    /// own two ids and the nil UUID; the template marks 258 `Trusted Unencoded`
+    /// (`message_template.msg` 5727), so the circuit carries it reliable and
+    /// plain. C# writes it on the `Task` category (3523), which this circuit
+    /// models, so nothing deviates.
+    GrantGodlikePowers { level: i32 },
     /// `LLClientView.SendLoadURL` (Q368, 3246-3257): one viewer's `LoadURL`
     /// (194), built by [`crate::dialog_wire::load_url`] from the `llLoadURL`
     /// handler's [`crate::dialog::UrlRequest`]. The pin takes all three text
