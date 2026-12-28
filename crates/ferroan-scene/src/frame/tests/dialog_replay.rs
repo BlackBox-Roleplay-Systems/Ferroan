@@ -1016,7 +1016,7 @@ fn dlg_link(feed: Arc<crate::terse::ViewerFeed>, first: &str, last: &str) -> Vie
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     }
 }
 
