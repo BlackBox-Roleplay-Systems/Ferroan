@@ -83,7 +83,7 @@ use super::*;
 
 use ferroan_scripting::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DetectRecord, NIL_KEY, ObjectEvent, ObjectPost,
-    ObjectTouchPart, ObjectTouchRoute, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
+    ObjectTouchPart, ObjectTouchRoute, SharedRuntime, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 
 /// The drag window a touch opens, in milliseconds: `GrabMovement`'s
@@ -92,6 +92,12 @@ use ferroan_scripting::{
 /// and `lastTouchTime` starts at 0 (4850), so the arithmetic is the pin's on a
 /// boot clock and a region less than this old refuses its first drag.
 const LAST_TOUCH_WINDOW_MS: i64 = 250;
+
+/// The displacement a group move must exceed for its scripts to hear it, in
+/// metres: `SceneObjectGroup.cs` 972's `ApproxEquals(val, 1e-3f)` at Pin10
+/// `7dbaf74dd6` (Q859). A move smaller than this on every axis is the pin's
+/// "did not move" and fires no `changed` event.
+const POSITION_EVENT_TOLERANCE: f32 = 1e-3;
 
 /// One `SurfaceInfo` block of a grab packet, the frame's copy of the
 /// circuit's `ferroan_client::ObjectSurface` (Q837): the face the viewer
@@ -283,7 +289,7 @@ impl Scene {
     /// root grab reports is zero-to-within-the-turn the group took rather than
     /// the whole delta.
     pub(super) fn apply_object_grab_update(
-        &self,
+        &mut self,
         agent: Uuid,
         object_id: Uuid,
         grab_position: [f32; 3],
@@ -419,7 +425,7 @@ impl Scene {
     /// `ProcessObjectGrabUpdate` behind `CanMoveObject`.
     ///
     /// The physical branch (4902–4913) is pending: it steers the root actor
-    /// with the pin's move-to-target through `SteerGrab` (4955–5036), which
+    /// with the pin's move-to-target through `SteerGrab` (4955–4977), which
     /// this scene has no actor for, and `IsPhysicalDragRefused` (4947–4949)
     /// with it. `EndGrab` at 4916 is the pin's first step there and the no-op
     /// [`Self::release_grab`] makes on a non-physical group.
@@ -428,12 +434,24 @@ impl Scene {
     /// trigger answers true — Ferroan holds no event fan-out, as every other
     /// trigger here does — and the group flag no row ports, so it reads false;
     /// `docs/found/Q859.md` names both.
-    fn grab_movement(&self, part: &ObjectPart, root: &ObjectPart, pos: [f32; 3]) {
+    fn grab_movement(&mut self, part: &ObjectPart, root: &ObjectPart, pos: [f32; 3]) {
         // 4891–4900: the grabbed part, which the handler resolved a moment ago,
         // and its own `BlockGrab` — the bit `llSetStatus`'s two grab bits hold
         // (`objects.rs` 259–265). A part that blocks a grab ends the hold and
         // moves nothing.
         if part.block_grab {
+            return;
+        }
+        // 4902–4916: the **root's** actor state selects the branch, and a
+        // physical root's drag is steered, not written: `SteerGrab` (4912) hands
+        // the body to the look-at controller, and a vehicle the engine refuses
+        // takes an `EndGrab` instead (4906–4910). Neither is ported — the
+        // steering is pending in `docs/found/Q859.md` — so the direct write at
+        // the end of this function is refused for a physical root. Taking it
+        // would set a pose Jolt is integrating and the body would fight the
+        // write on the next step; the refusal is what the pin's branch selection
+        // costs here, and the group stays where it is.
+        if self.objects.has_physical_actor(root.local_id) {
             return;
         }
         // 4918–4919: an attachment does not move by hand, and the pin returns
@@ -498,6 +516,14 @@ impl Scene {
     /// through `SteerSpin` (5237–5260), which this scene has no controller for.
     fn spin_movement(&self, root: u32, rotation: [f32; 4]) {
         if self.root_blocks_grab(root) {
+            return;
+        }
+        // 5284–5299: as the drag's, the root's actor state selects the branch
+        // and a physical root's turn is steered through `SteerSpin` (5298)
+        // rather than written. The steering is pending, so the non-physical
+        // write below is refused for a physical root: turning a body Jolt is
+        // integrating by setting its pose would be fought by the next step.
+        if self.objects.has_physical_actor(root) {
             return;
         }
         self.non_physical_spin_movement(root, rotation);
@@ -582,10 +608,20 @@ impl Scene {
     /// `ScriptSetPhysicsStatus(false)` and debug chat, which no row ports;
     /// `docs/found/Q859.md` names the gap, and the flag the script field edit
     /// stores (`objects.rs` 270) is read by nothing here. A move the cap leaves
-    /// past the region edge is refused by the crossing, which this `&self` path
-    /// does not start — the group stays and the viewers get the snap-back, the
-    /// gap `scene_position.rs` records for `llSetPos`.
-    fn update_group_position(&self, root: u32, pos: [f32; 3]) {
+    /// past the region edge is refused by the crossing, and this path now starts
+    /// that crossing with it: the group leaves for the neighbour and the viewers
+    /// get the snap-back, both from the one destination. `llSetPos` keeps its
+    /// own `&self` path and its recorded gap.
+    fn update_group_position(&mut self, root: u32, pos: [f32; 3]) {
+        // 968–972: the changed event is gated on the root having moved, and the
+        // pin reads that comparison before the write. Ferroan reads the field
+        // before and after instead, so a move the region refuses writes nothing
+        // here and fires nothing either — the setter's own order, where it
+        // returns at 954 before the comparison is reached — and the sandbox
+        // cap's refusal agrees. The pin's other half, `m_dupeInProgress ||
+        // IsDeleted`, has no state on this path: a duplicate in flight is not a
+        // dragged group, and a deleted one resolved a moment above.
+        let before = self.objects.script_part(root).map(|part| part.group_position);
         let applied = self.objects.apply_change(
             root,
             object_change::Change {
@@ -604,7 +640,55 @@ impl Scene {
                 can_entry: true,
             },
         );
+        // Read before the crossing below can move the group again.
+        let moved = self.root_moved(root, before.as_ref());
+        // 938–955: a destination outside the region starts the crossing and
+        // returns before the group moves, so the object leaves for the
+        // neighbour and the viewers get the snap-back the offer below carries.
+        // `start_crossing` ignores a root already in transit, as 945's
+        // `!inTransit` does, and deletes a `DIE_AT_EDGE` root with a kill
+        // instead, as 1192–1204 does. It is the call the ordinary edit's own
+        // crossing arm makes (`frame.rs` 23244–23252) on the same figure.
+        if let Some(target) = applied.cross {
+            self.start_crossing(root, target);
+        }
         self.offer_edit(&applied.offers);
+        // 991–996: the move tells every part of the linkset, the pin walking
+        // `m_parts.GetArray()` and firing `Changed.POSITION` on each. Its first
+        // gate is the displacement read above. Its second, the group's own
+        // `ScriptEvents & scriptEvents.changed`, is the subscription the frame
+        // does not track: it posts regardless and a script whose state declares
+        // no `changed` handler drops the post at its delivery, as
+        // [`Scene::post_part_changed`] records (D256). The per-part gate inside
+        // `TriggerScriptChangedEvent` (`SceneObjectPart.cs` 4754) is the same
+        // approximation one level down.
+        if moved {
+            if let Some((_, parts)) = self.objects.group_parts(root) {
+                for part in parts {
+                    self.post_part_changed(part.local_id, Self::CHANGED_POSITION);
+                }
+            }
+        }
+    }
+
+    /// Whether the root's group position moved by more than the pin's `1e-3f`,
+    /// the negation of `SceneObjectGroup.cs` 972's
+    /// `m_rootPart.GroupPosition.ApproxEquals(val, 1e-3f)`: every axis within
+    /// the tolerance counts as no move, which is the per-component reading the
+    /// pin's `ApproxEquals` call sites carry and the one Ferroan's own ports of
+    /// it use (`avatars.rs` 813). A reading the store cannot answer compares as
+    /// no move, so a move it does not hold fires nothing.
+    fn root_moved(&self, root: u32, before: Option<&[f32; 3]>) -> bool {
+        let Some(before) = before else {
+            return false;
+        };
+        let Some(part) = self.objects.script_part(root) else {
+            return false;
+        };
+        !before
+            .iter()
+            .zip(part.group_position)
+            .all(|(from, to)| (from - to).abs() <= POSITION_EVENT_TOLERANCE)
     }
 
     /// `SceneObjectGroup.SendGroupTerseUpdate` (4156–4174, Q859): the terse
@@ -615,11 +699,33 @@ impl Scene {
     ///
     /// 4158–4159: a deleted group is one the store does not hold, which the
     /// resolution above already refused, and `inTransit` is the group's stored
-    /// transit mark. 4161–4169 is the attachment branch, which sends the wearer
-    /// alone: Ferroan models no wearer (Q610 F1), so the offers fan out to every
-    /// open viewer as every other path's do, and the full-update spelling the
-    /// pin's `SendAttachmentUpdate` gives is what [`object_change::schedule`]
-    /// gives an attachment's terse offer.
+    /// transit mark. 4161–4169 is the attachment branch, and its flags are the
+    /// pin's `PrimUpdateFlags.TerseUpdate` (4166) and not a full update: a full
+    /// offer here sent the whole prim block — name, permissions and shape with
+    /// it — to every open viewer of a worn group, where the pin sends the wearer
+    /// the terse flags alone.
+    ///
+    /// The three recipient checks around that send stay departed from, and all
+    /// three key off `SceneObjectGroup.AttachedAvatar`: the wearer's own send
+    /// (`ScenePresence.cs` 6206–6207), the private-HUD stop before the fan-out
+    /// (6209) and the parcel-visibility skip (6218), which reads the *wearer's*
+    /// `ParcelHideThisAvatar` and `currentParcelUUID`. Ferroan's attachment
+    /// registry holds the point alone — `stored_scene.rs` 1355's
+    /// `HashMap<u32, u8>`, written by `set_attachment` at 10653 — and carries no
+    /// wearer on the group side. That is not this path's oversight but the
+    /// position the crate already records for the closest pin shape:
+    /// `avatars.rs` 391–396, on `SoundModule.PlayAttachedSound`'s
+    /// "the wearer alone at a private attachment point", answers "nobody at all
+    /// while Ferroan carries no wearer to look up", and Q610 F1 and Q571a record
+    /// the same for the attachment lists. The delete path gets round it by
+    /// taking the wearer as an argument its caller already has
+    /// (`scene_attachment_save.rs` 287's `wearer`, over `LLClientView.cs` 4905's
+    /// owner test); this path's caller has only the viewer that sent the packet,
+    /// and a group whose wearer is not found fails 4164's null test and falls
+    /// to the pin's own all-parts loop (4171–4173), so an owner stand-in would
+    /// not be a translation of
+    /// 6206–6218 but a third departure. The offers therefore fan out to every
+    /// open viewer as every other path's do, in the pin's own terse flags.
     ///
     /// [`SceneObjectPart.SendTerseUpdateToAllClientsInternal`] (3714–3736)
     /// sends at once and clears the part's queued flag; [`Self::offer_edit`]
@@ -634,16 +740,12 @@ impl Scene {
         let Some((_, parts)) = self.objects.group_parts(root) else {
             return;
         };
-        let attachment = self.objects.is_attachment(root);
+        // Terse for a worn group as for one on the ground: 4166 asks the
+        // wearer's update for `PrimUpdateFlags.TerseUpdate`, and the loop
+        // behind it (4171–4173) is terse for every part alike.
         let offers: Vec<Offer> = parts
             .iter()
-            .map(|part| {
-                if attachment {
-                    Offer::Full(part.local_id)
-                } else {
-                    Offer::Terse(part.local_id)
-                }
-            })
+            .map(|part| Offer::Terse(part.local_id))
             .collect();
         self.offer_edit(&offers);
     }
@@ -692,18 +794,36 @@ impl Scene {
         }
     }
 
-    /// Whether the part holds a script the pin's `ScriptEvents & anytouch`
-    /// would set (`SceneObjectGroup.cs` 4930, 2975, 2983). Ferroan holds no such
-    /// mask on the frame thread — `docs/found/Q466.md` records the gap and
-    /// [`crate::npc::touchable`]'s doc the stand-in — so a part answers true
-    /// when it holds an LSL task-inventory item, which is the list the pin's own
-    /// fan-out walk posts to (`PhloxEngine.cs` 2036–2044). Which of the three
-    /// events a script declares, and so whether a post is dropped, is the
-    /// engine's gate at delivery and not this one's.
+    /// Whether the part's scripts subscribe one of the touch trio — the pin's
+    /// `ScriptEvents & scriptEvents.anytouch`, tested on the root alone at
+    /// `SceneObjectGroup.cs` 2975, on the grabbed part or the root at 2983 and
+    /// again inside the admitted drag at 4930. The mask is the pin's
+    /// `AggregatedScriptEvents` (`SceneObjectPart.cs` 5451-5465), the OR of the
+    /// per-item words the engine writes at the reset (`XMRInstRun.cs` 888) and
+    /// at every state change (`XMRInstBackend.cs` 609). The script thread
+    /// publishes each one's current word to [`SharedRuntime`], which is the only
+    /// handle the frame thread has on it: the engine's own is not `Send`, and a
+    /// state change moves the word inside a drive.
+    ///
+    /// So a script that stopped, one that was never started and one whose state
+    /// declares no touch handler all answer false and the drag runs — the three
+    /// cases the inventory-presence test this replaces could not tell apart, and
+    /// the reason a timer-only script used to hold its group still. Which of the
+    /// three events a script declares, and so whether a *post* is dropped, stays
+    /// the engine's gate at delivery; `anytouch` is the union of the same three
+    /// bits the engine's mask carries (`SceneObjectGroup.cs` 155).
+    ///
+    /// With no script thread running nothing is held and a part answers false:
+    /// the pin's aggregate of an empty dictionary is zero, and a region that
+    /// started no engine holds no subscription.
     fn holds_anytouch(&self, local_id: u32) -> bool {
-        self.objects
-            .script_item_ids(local_id)
-            .is_some_and(|items| !items.is_empty())
+        let Some(runtime) = self.script_runtime.as_ref() else {
+            return false;
+        };
+        let Some(items) = self.objects.script_item_ids(local_id) else {
+            return false;
+        };
+        runtime.subscription_mask(&items) & SharedRuntime::ANYTOUCH != 0
     }
 
     /// The shared body of the three handlers (Q837): the route the pin's gate

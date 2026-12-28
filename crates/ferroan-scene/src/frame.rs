@@ -24976,7 +24976,7 @@ impl Scene {
     /// scripts never started — is dropped there too, as the pin's
     /// `PostScriptEvent` answers false and its lane ignores the answer.
     ///
-    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4754's
     /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
     /// script of the part subscribes to `changed`; the frame does not track
     /// the subscriptions, so it posts regardless and the deliveries drop —
@@ -93513,6 +93513,12 @@ mod tests {
 
         // The operation, resolved through the fixture's part names.
         let input = &case["input"];
+        // The two ops a viewer's hand drives, whose rows carry the restuff the
+        // members' own group positions are checked against below.
+        let by_hand = matches!(
+            input["op"].as_str().unwrap_or_else(|| panic!("{name}: op")),
+            "drag" | "turn"
+        );
         let agent = *agents
             .get(
                 input["agent"]
@@ -93675,6 +93681,7 @@ mod tests {
             &fixture_uuids,
             artifact.as_ref(),
             &mut ferroan_local_of,
+            by_hand,
         );
         // The pin's throw aborted the properties reply to the operating agent;
         // ferroan's dedupe completes the operation, so that one client holds
@@ -93694,7 +93701,8 @@ mod tests {
     }
 
     /// The scene: every fixture group matched to a ferroan group, then every
-    /// part compared field by field.
+    /// part compared field by field. `by_hand` marks the row a viewer's drag or
+    /// turn drove, whose parts also carry their own backup coordinates.
     fn compare_link_scene(
         frame: &TerrainFrame,
         name: &str,
@@ -93703,6 +93711,7 @@ mod tests {
         fixture_uuids: &HashSet<Uuid>,
         artifact: Option<&(Uuid, [f32; 3])>,
         ferroan_local_of: &mut HashMap<u32, u32>,
+        by_hand: bool,
     ) {
         // Ferroan's live groups: every true root among the runtime ids and the
         // admitted roots.
@@ -93869,6 +93878,45 @@ mod tests {
                     name,
                     artifact_offset,
                 );
+                // Every member's `group_position` column is its group's own, the
+                // pin's `GroupPosition` getter answering a child with its root's
+                // (`SceneObjectPart.cs` 873-897) and the recorder taking the
+                // getter's answer. The group's check above compares that figure
+                // against Ferroan's, so a per-member comparison of the column
+                // against the same figure adds nothing -- provided the column
+                // really is the group's, which is checked here rather than
+                // assumed.
+                assert!(
+                    link_fixture_near3(
+                        link_fixture_vec(&member["group_position"]),
+                        link_fixture_vec(&group["position"])
+                    ),
+                    "{name}: a member's group position against its group's"
+                );
+                // The part's own backup coordinates, read directly and not
+                // through the getter's answer above. `UpdateGroupPosition`
+                // restuffs the new position into every child SOP of the linkset
+                // (`SceneObjectGroup.cs` 976-984, "because physics may not have
+                // linksets but just loose SOPs in world") and the database writer
+                // binds each part's own column (`persist.rs` 1212), so a hand move
+                // that stopped at the root would save a child at the place it
+                // stood before. Only the two ops a viewer's hand drives say so:
+                // `LinkNonRootPart` leaves an absorbed child's own field at the
+                // world position it computed (`SceneObjectGroup.cs` 4810-4811) and the
+                // column above is the getter's answer over it, so a link row
+                // carries no restuff to compare and Ferroan's field is the pin's.
+                if by_hand {
+                    let own = frame
+                        .objects
+                        .view(ferroan_local)
+                        .unwrap_or_else(|| panic!("{name}: no part at {ferroan_local}"))
+                        .part
+                        .group_position;
+                    assert!(
+                        link_fixture_near3(own, link_fixture_vec(&group["position"])),
+                        "{name}: a part's own group position"
+                    );
+                }
             }
         }
         assert_eq!(
@@ -93978,40 +94026,43 @@ mod tests {
             link_fixture_near4(part.rotation, link_fixture_quat(&member["offset_rotation"])),
             "{name}: an offset rotation"
         );
-        // The C# `GroupPosition` getter reports a child's root position, and
-        // `GetWorldPosition`/`GetWorldRotation` compose through the root.
+        // The C# `GroupPosition` getter answers a child with its root's position
+        // and writes that into the child's field before returning it
+        // (`SceneObjectPart.cs` 873-897), and the oracle records the column
+        // through the getter (`tools/link-oracle/Program.cs` 1102), so the column
+        // is the root's for every member that is not the root. The children's own
+        // stored coordinates are compared directly on the drag and turn rows
+        // below, which is where a restuff has something to say.
+        // `GetWorldPosition`/`GetWorldRotation` compose through the root, and the
+        // root's rotation is the root's for both.
         let root_local = frame
             .objects
             .describe(local)
             .expect("part facts")
             .root_local_id;
         let root_view = frame.objects.view(root_local).expect("the part root");
-        let (root_position, root_rotation) = if root_local == local {
+        let (group_position, root_rotation) = if root_local == local {
             (part.group_position, part.rotation)
         } else {
             (root_view.part.group_position, root_view.part.rotation)
         };
-        assert!(
-            link_fixture_near3(root_position, link_fixture_vec(&member["group_position"])),
-            "{name}: a group position"
-        );
         let absolute = if root_local == local {
-            root_position
+            group_position
         } else {
             let rotated = link_fixture_quat_rotate(root_rotation, part.offset);
             [
-                root_position[0] + rotated[0],
-                root_position[1] + rotated[1],
-                root_position[2] + rotated[2],
+                group_position[0] + rotated[0],
+                group_position[1] + rotated[1],
+                group_position[2] + rotated[2],
             ]
         };
         let expected_absolute = match artifact_offset {
             Some(delta) => {
                 let rotated = link_fixture_quat_rotate(root_rotation, delta);
                 [
-                    root_position[0] + rotated[0],
-                    root_position[1] + rotated[1],
-                    root_position[2] + rotated[2],
+                    group_position[0] + rotated[0],
+                    group_position[1] + rotated[1],
+                    group_position[2] + rotated[2],
                 ]
             }
             None => link_fixture_vec(&member["absolute"]),

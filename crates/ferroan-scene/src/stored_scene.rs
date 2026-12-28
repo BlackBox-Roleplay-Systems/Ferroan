@@ -1689,26 +1689,38 @@ impl EditBack {
         }
     }
 
+    /// Paints the gathered links back onto the parts. The group position every
+    /// part takes is the group's own and not the root's alone: the pin's
+    /// `GroupPosition` getter answers a child with its root's and writes that
+    /// into the child's field before returning it (`SceneObjectPart.cs`
+    /// 873-897), and `UpdateGroupPosition` then restuffs the new value into
+    /// every child SOP of the linkset (`SceneObjectGroup.cs` 976-984), "because
+    /// physics may not have linksets but just loose SOPs in world". Ferroan has
+    /// no getter for its readers to fall back on — the prims row binds each
+    /// part's own column, the sit-target offset subtracts the field
+    /// (`ScenePresence.cs` 3917-3920, whose `part.GroupPosition` is the
+    /// getter's answer) and every update block reads it — so the writer keeps
+    /// the field true, the way the incoming-create path's placed-position loop
+    /// already does. A root takes its link's position and a child takes the
+    /// root's, which is the value the pin's getter would have answered and its
+    /// writer persisted.
     fn paint(&mut self, links: &[LinkPart]) {
+        let Some(root) = links.first() else {
+            return;
+        };
         match self {
-            Self::Runtime { part, .. } => {
-                if let Some(link) = links.first() {
-                    paint_part(part, link, true);
-                }
-            }
+            Self::Runtime { part, .. } => paint_part(part, root, root.position),
             Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
                 for (part, link) in parts.iter_mut().zip(links) {
-                    paint_part(part, link, part.local_id == links[0].local_id);
+                    paint_part(part, link, root.position);
                 }
             }
         }
     }
 }
 
-fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
-    if root {
-        part.group_position = link.position;
-    }
+fn paint_part(part: &mut ObjectPart, link: &LinkPart, group_position: [f32; 3]) {
+    part.group_position = group_position;
     part.offset = link.offset;
     part.rotation = link.rotation;
     part.shape.scale = link.scale;
@@ -3195,6 +3207,33 @@ impl StoredScene {
             };
             overrides.record(part, next, after_root.flags);
         }
+    }
+
+    /// Whether the part has a physics actor that is physical — the pin's
+    /// `pa is not null && pa.IsPhysical`, where `pa` is the **root's**
+    /// `PhysActor` and the test selects the drag's branch
+    /// (`SceneObjectGroup.cs` 4902-4904) and the turn's (5284-5286) alike.
+    ///
+    /// The root's flags alone do not answer it. A part that clamps no scale has
+    /// no actor at all — a region with collidable prims off, an attachment, a
+    /// flexible root, a phantom that is neither physical nor a volume detector
+    /// (`actor_clamps_scale`, 461-481) — and an actor whose state stopped
+    /// following its flags is tracked where the edit made it
+    /// ([`Self::track_actor_edits`]): held nonphysical while `physical_prim`
+    /// is off, or removed by a cleared physics flag. An unresolvable or hidden
+    /// part answers false, the null actor's stand-in.
+    pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
+        let Some(root) = self.script_part(local_id) else {
+            return false;
+        };
+        let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+        let had_actor =
+            actor_clamps_scale(&root, true, root.flags, attachment, self.collidable_prims);
+        let overrides = self.actor_overrides();
+        matches!(
+            overrides.actor(&root, had_actor, root.flags),
+            Actor::Physical { .. }
+        )
     }
 
     /// Link-order parts of every live group, for `CheckGroupsInView`.

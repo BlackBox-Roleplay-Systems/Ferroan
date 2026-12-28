@@ -15,15 +15,17 @@
 //! `SendGroupTerseUpdate` (4156–4174) outside the `CanMoveObject` gate at
 //! `Scene.PacketHandlers.cs` 366–375 and 460–468.
 //!
-//! These parts are non-physical and, but for two cases, carry no script. That
-//! is the half of the row this file closes and the half the pin takes the plain
-//! branch for: a physical root has a `PhysActor` and is steered instead (4904,
-//! 5286), and a scripted group is refused the turn by `ScriptCount` (5316). Two
-//! more cases wear the group, which `is_attachment` refuses ahead of either
-//! write (4918–4919, 5314–5318) and which `SendGroupTerseUpdate`'s attachment
-//! branch (4161–4169) offers in full rather than terse; the mark is the store's
-//! own setter and P2.13c owns the door that writes it. The physical half is
-//! pending in `docs/found/Q859.md`.
+//! These parts carry no script but for the cases that need one, and hold the
+//! PHYSICS bit for one. That is the half of the row this file closes and the
+//! half the pin takes the plain branch for: a scripted group is refused the turn
+//! by `ScriptCount` (5316). A physical root has a `PhysActor` and is steered
+//! instead (4904, 5286); the steering is pending in `docs/found/Q859.md`, and
+//! the one physical case below witnesses the refusal the pending steering leaves
+//! behind. Two more cases wear the group, which `is_attachment` refuses ahead of
+//! either write (4918–4919, 5314–5318) and whose offer `SendGroupTerseUpdate`'s
+//! attachment branch (4161–4169) sends to the wearer in `PrimUpdateFlags.
+//! TerseUpdate` (4166); the mark is the store's own setter and P2.13c owns the
+//! door that writes it.
 //!
 //! `the_link_fixture_matches_pin10` in the parent module replays the same
 //! nine operations against the pin's own recording (`fixtures/link/cases.json`);
@@ -49,11 +51,15 @@ const MOVE_ITEM: u128 = 0x859_0021;
 const MOVE_WORN_POINT: u8 = 1;
 
 /// The group's place before the drag, the place the packet asks for, the
-/// stranger's own place, and the child's offset from the root.
+/// stranger's own place, the child's offset from the root, and a destination
+/// past the region's east edge — `stored_scene.rs` 1559 gives the region as
+/// 256 m on both axes, so x = 300 is the figure `PositionIsInCurrentRegion`
+/// (`Scene.cs` 3074–3085) refuses.
 const MOVE_AT: [f32; 3] = [120.0, 64.0, 25.0];
 const MOVE_TO: [f32; 3] = [123.0, 64.0, 25.0];
 const MOVE_CHILD_OFFSET: [f32; 3] = [6.0, 0.0, 0.0];
 const MOVE_STRANGER_AT: [f32; 3] = [124.0, 64.0, 25.0];
+const MOVE_OVER: [f32; 3] = [300.0, 64.0, 25.0];
 
 /// A quarter turn about z, the rotation the fixture's turn cases carry. A
 /// unit quaternion about an axis, so one `Normalize`
@@ -90,8 +96,10 @@ fn move_turn_matches(got: [f32; 4], want: [f32; 4]) -> bool {
 
 /// One stored part: a blank box the given agent owns outright, at the given
 /// place, optionally blocking a grab and optionally holding one running LSL
-/// item — the stand-in [`Scene::holds_anytouch`] reads for the pin's
-/// `ScriptEvents` mask (`docs/found/Q466.md`).
+/// item. The item is an inventory row and not a subscription:
+/// `Scene::holds_anytouch` reads the word the script thread published for the
+/// item's session, so an item no thread holds subscribes to nothing and holds
+/// nothing (`an_item_alone_neither_stamps_the_touch_nor_holds_the_drag`).
 fn move_part(
     uuid: u128,
     at: [f32; 3],
@@ -225,7 +233,9 @@ fn move_spin_stop(frame: &TerrainFrame, agent: Uuid, uuid: Uuid) {
 /// The terse blocks one viewer was left holding, as sorted local ids. A drag
 /// offers one per part of the group and `SendGroupTerseUpdate`
 /// (`SceneObjectGroup.cs` 4171–4173) offers to every client, so a two-part
-/// linkset yields two ids per viewer.
+/// linkset yields two ids per viewer. A worn group is terse too — 4166 asks the
+/// wearer's own update for `PrimUpdateFlags.TerseUpdate` — so a full block
+/// reaching this reader is a failure and not merely an unexpected id.
 fn move_terse_ids(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
     let deadline = std::time::Instant::now() + MOVE_WAIT;
     let mut ids = Vec::new();
@@ -240,31 +250,6 @@ fn move_terse_ids(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
             None => assert!(
                 std::time::Instant::now() < deadline,
                 "the handler offered no terse update"
-            ),
-        }
-        if ids.len() < expected {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    ids.sort_unstable();
-    ids
-}
-
-/// The full blocks one viewer was left holding, as sorted local ids: the other
-/// queue [`move_terse_ids`] reads, and the one a worn group's offer takes.
-/// `SendGroupTerseUpdate`'s attachment branch (`SceneObjectGroup.cs`
-/// 4161–4169) offers every part of a worn group in full, the spelling
-/// `object_change::schedule` gives an attachment's terse offer anyway.
-fn move_full_ids(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
-    let deadline = std::time::Instant::now() + MOVE_WAIT;
-    let mut ids = Vec::new();
-    while ids.len() < expected {
-        match feed.take_update() {
-            Some(ViewerUpdate::Full { part, .. }) => ids.push(part.local_id),
-            Some(_) => panic!("the viewer was offered an update that was not a full block"),
-            None => assert!(
-                std::time::Instant::now() < deadline,
-                "the handler offered no full update"
             ),
         }
         if ids.len() < expected {
@@ -514,6 +499,58 @@ fn a_drag_on_a_child_moves_the_whole_group() {
     );
 }
 
+/// A drag restuffs every child's own place and not only the root's.
+/// `UpdateGroupPosition` writes the root (`SceneObjectGroup.cs` 5881) and the
+/// restuff behind it (977–985) carries the group's place into every part,
+/// "because physics may not have linksets but just loose SOPs in world";
+/// `SceneObjectPart.GroupPosition`'s getter (873–897) then reports the field it
+/// holds and writes that field on the way out, so a child the restuff missed
+/// reads back stale here and saves stale: `persist.rs` 1212 binds each part's
+/// own coordinates and not the root's. This checks the **stored** value and not
+/// the pose [`a_drag_on_a_child_moves_the_whole_group`] reads, because a
+/// computed world position can be right while the field the writer binds is
+/// behind — which is the whole of the defect, and the reason the fixture replay
+/// at `frame.rs` compares a child's place through the root's.
+#[test]
+fn a_drag_restuffs_every_childs_stored_group_position() {
+    let owner = move_agent(MOVE_OWNER);
+    let mut child = move_part(MOVE_CHILD_UUID, MOVE_AT, owner, false, false);
+    child.offset = MOVE_CHILD_OFFSET;
+    let frame = move_frame(
+        owner,
+        vec![
+            move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false),
+            child,
+        ],
+    );
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let child_local = move_local(&frame, MOVE_CHILD_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let stored = |local: u32| {
+        frame
+            .objects
+            .script_part(local)
+            .unwrap_or_else(|| panic!("part {local} is not live"))
+            .group_position
+    };
+    assert_eq!(
+        stored(root),
+        MOVE_TO,
+        "the drag did not write the group's place at all"
+    );
+    assert_eq!(
+        stored(child_local),
+        MOVE_TO,
+        "the child kept a stale group position: the root moved and the \
+         child's own field did not, so the row `persist.rs` binds is behind"
+    );
+}
+
 /// The degrab after a drag. `ReleaseGrab` and `ReleaseSpin`
 /// (`Scene.PacketHandlers.cs` 325–326, 408–409) end a hold, and a non-physical
 /// group holds none — `m_grabbed` is set only behind `pa.IsPhysical` at 4987 and
@@ -554,11 +591,12 @@ fn a_degrab_leaves_the_group_where_the_drag_put_it() {
 /// `now - lastTouchTime` is under 250 (`SceneObjectGroup.cs` 4921–4927) and
 /// re-stamps, so the window is measured from the refusal and not from the touch.
 /// `lastTouchTime` starts at 0 (4850), and on this unscripted part no grab ever
-/// stamps it — `Scene::stamp_last_touch` stamps only a part holding a script —
-/// so the first reading is the region's own age, and a region less than the
-/// window old refuses its first drag. This is the pin's arithmetic on a frozen
-/// clock; `docs/found/Q859.md` records that a real region reaches the window
-/// only through a scripted part's stamp.
+/// stamps it — `Scene::stamp_last_touch` stamps only a part whose script
+/// subscribes the touch trio — so the first reading is the region's own age, and
+/// a region less than the window old refuses its first drag. This is the pin's
+/// arithmetic on a frozen clock; the case below measures the same boundary from
+/// a touch timestamp, and `docs/found/Q859.md` records that a real region
+/// reaches the window only through a subscribed part's stamp.
 #[test]
 fn a_drag_inside_the_touch_window_is_refused_and_the_next_one_admitted() {
     let owner = move_agent(MOVE_OWNER);
@@ -608,14 +646,22 @@ fn a_drag_inside_the_touch_window_is_refused_and_the_next_one_admitted() {
 /// reachable: `lastTouchTime` stays 0 (4850), so the window is the region's own
 /// age and only a young region refuses — which is what the case above measures.
 ///
-/// The stamp is witnessed on the field the pin writes and not on the group's
-/// place, because both refusals leave the group where it was and the pose
-/// cannot tell them apart. `anytouch` is the stand-in `docs/found/Q859.md`
-/// records — "the part holds an LSL item" — so a scripted part is refused the
-/// drag whatever the clock says, and the window's re-stamp is what keeps the two
-/// refusals apart in time rather than in place.
+/// The decision is the subscription and not the inventory. This frame has no
+/// script thread — `TerrainFrame`'s harness installs none, and
+/// `start_region_script` is the door that would — so nothing is published, and
+/// the part's one LSL item decides nothing: 2973–2986 stamps nothing and the
+/// `anytouch` gate at 4929–4934 answers false. That is the defect this replaces
+/// witnessed at the packet door. The old version of this case read the item's
+/// presence as the subscription and so refused the drag whatever the clock
+/// said, which is how a stopped script and one declaring only `timer()` came to
+/// hold their group still.
+///
+/// The positive direction — a published `anytouch` mask stamps and refuses — is
+/// witnessed at the seam the frame reads, among `ferroan-scripting`'s own cases
+/// for `SharedRuntime::publish_subscription`, because the published word is
+/// what decides and the inventory is not consulted at all.
 #[test]
-fn a_scripted_part_stamps_the_touch_and_is_refused_both_ways() {
+fn an_item_alone_neither_stamps_the_touch_nor_holds_the_drag() {
     let owner = move_agent(MOVE_OWNER);
     let frame = move_frame(
         owner,
@@ -626,43 +672,80 @@ fn a_scripted_part_stamps_the_touch_and_is_refused_both_ways() {
     let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
     frame.set_collision_clock_override(Some(MOVE_AGE_MS));
 
-    // The hand lands on a part holding a script: 2973–2986 stamps the reading.
+    assert!(
+        frame
+            .objects
+            .script_item_ids(root)
+            .is_some_and(|items| !items.is_empty()),
+        "the part holds no LSL item, or this proves nothing"
+    );
+
+    // The hand lands: nothing is published, so 2973–2986 stamps nothing.
     move_grab(&frame, owner, root);
     assert_eq!(
         frame.objects.last_touch(root),
-        MOVE_AGE_MS,
-        "the grab did not stamp the scripted part's touch"
+        0,
+        "an item the part holds stamped the touch with no subscription"
     );
 
-    // The first drag is inside the window that stamp opened, so it refuses and
-    // re-stamps at the same reading (4921–4927).
+    // And the drag is admitted whatever the clock says: the region is old, the
+    // window never opened and `anytouch` answers false.
     move_grab_update(&frame, owner, uuid, MOVE_TO);
-    let (stamped, _rotation) = move_pose(&frame, root);
+    let (moved, _rotation) = move_pose(&frame, root);
     assert_eq!(
-        stamped, MOVE_AT,
-        "a drag inside the stamped window was admitted"
+        moved, MOVE_TO,
+        "an item the part holds refused the drag with no subscription"
+    );
+}
+
+/// The 250 ms window measured from a **touch** timestamp and not from a refusal.
+/// `GrabMovement` refuses while `now - lastTouchTime` is under 250
+/// (`SceneObjectGroup.cs` 4921–4927) and re-stamps at the reading, and the
+/// timestamp it measures from is the one `ObjectGrabHandler` wrote at the touch
+/// (2973–2986). On a part whose script subscribes nothing that stamp never
+/// happens, so this seeds the field the stamp would have written and measures
+/// the boundary on both sides of the pin's own `<`: 249 ms past the touch
+/// refuses, 250 does not.
+///
+/// Both halves are measured from the same touch. The first refusal re-stamps, so
+/// the second half re-seeds the field rather than advancing the clock past a
+/// stamp the refusal wrote — which would measure the window from a refusal and
+/// pass for the wrong reason.
+#[test]
+fn the_touch_window_closes_at_250_ms_past_a_touch_timestamp() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    const TOUCHED_MS: i64 = 4_000;
+
+    // 249 ms past the touch: inside the window, refused, re-stamped at 249.
+    frame.objects.set_last_touch(root, TOUCHED_MS);
+    frame.set_collision_clock_override(Some(TOUCHED_MS + 249));
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (inside, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        inside, MOVE_AT,
+        "a drag 249 ms past the touch was admitted"
     );
     assert_eq!(
         frame.objects.last_touch(root),
-        MOVE_AGE_MS,
-        "the window's refusal did not re-stamp"
+        TOUCHED_MS + 249,
+        "the window's refusal did not re-stamp at the reading"
     );
 
-    // 250 ms past the stamp — the window's own length — the window has passed
-    // and the refusal is `anytouch`'s, which re-stamps too (4929–4934). Had the
-    // group taken the position here, the drag would be admitted on a scripted
-    // part and the guard at 4929–4934 would be unreachable.
-    frame.set_collision_clock_override(Some(MOVE_AGE_MS + 250));
+    // The same touch one millisecond older: the window is 250 ms and closes.
+    frame.objects.set_last_touch(root, TOUCHED_MS);
+    frame.set_collision_clock_override(Some(TOUCHED_MS + 250));
     move_grab_update(&frame, owner, uuid, MOVE_TO);
-    let (old, _rotation) = move_pose(&frame, root);
+    let (outside, _rotation) = move_pose(&frame, root);
     assert_eq!(
-        old, MOVE_AT,
-        "anytouch did not refuse the drag past the window"
-    );
-    assert_eq!(
-        frame.objects.last_touch(root),
-        MOVE_AGE_MS + 250,
-        "the anytouch refusal did not re-stamp"
+        outside, MOVE_TO,
+        "a drag 250 ms past the touch was refused"
     );
 }
 
@@ -808,10 +891,12 @@ fn a_spin_stop_leaves_the_turn_standing() {
 /// write but this one test. The mark is the store's own setter,
 /// `StoredScene::set_attachment`, which `Scene::attach_to_agent` writes through;
 /// P2.13c owns the door and this case owns what a worn group answers. The
-/// handler's update still goes out, in the full spelling the attachment branch
-/// of `SendGroupTerseUpdate` (4161–4169) gives.
+/// handler's update still goes out, in the terse spelling the attachment branch
+/// of `SendGroupTerseUpdate` gives — 4166 asks the wearer's own update for
+/// `PrimUpdateFlags.TerseUpdate`, and a full block here would carry the worn
+/// group's name, permissions and shape to every open viewer.
 #[test]
-fn a_worn_group_refuses_the_drag_and_offers_in_full() {
+fn a_worn_group_refuses_the_drag_and_offers_terse() {
     let owner = move_agent(MOVE_OWNER);
     let frame = move_frame(
         owner,
@@ -832,9 +917,9 @@ fn a_worn_group_refuses_the_drag_and_offers_in_full() {
     let (position, _rotation) = move_pose(&frame, root);
     assert_eq!(position, MOVE_AT, "the drag moved a group the viewer wears");
     assert_eq!(
-        move_full_ids(&owner_feed, 1),
+        move_terse_ids(&owner_feed, 1),
         vec![root],
-        "a worn group's offer goes out in full, as 4161–4169 gives it"
+        "a worn group's offer goes out in terse flags, as 4166 gives it"
     );
 }
 
@@ -844,7 +929,7 @@ fn a_worn_group_refuses_the_drag_and_offers_in_full() {
 /// with the drag, the store would write — `update_rotation`
 /// (`object_change.rs`) tests only whether the rotation already equals the
 /// target — so the guard is the whole of the refusal, and the handler's update
-/// still follows at 468, in full as above.
+/// still follows at 468, in terse flags as above.
 #[test]
 fn a_worn_group_refuses_the_turn() {
     let owner = move_agent(MOVE_OWNER);
@@ -871,9 +956,102 @@ fn a_worn_group_refuses_the_turn() {
         "a worn group took the turn: {rotation:?}"
     );
     assert_eq!(
-        move_full_ids(&owner_feed, 1),
+        move_terse_ids(&owner_feed, 1),
         vec![root],
-        "a refused turn still offered, in full as 4161–4169 gives it"
+        "a refused turn still offered, in terse flags as 4166 gives it"
+    );
+}
+
+// ── The physical root ────────────────────────────────────────────────────────
+
+/// A physical root takes neither direct write. Both handlers select their branch
+/// on the root's own actor state — `SceneObjectGroup.cs` 4904 for the drag and
+/// 5286 for the turn — and the branch a physical root takes steers the body
+/// through `SteerGrab` (4912) and `SteerSpin` (5298) rather than writing a pose.
+/// That steering is pending in `docs/found/Q859.md`, so what this row owes is the
+/// refusal: a pose written under a body Jolt is integrating is fought by the next
+/// step, and the group would come to rest where neither branch puts it. The two
+/// admitted cases above run the same seat, the same clock and the same two
+/// packets on a root with no actor and move under them, so a physical frame that
+/// holds is the guard and not the harness.
+///
+/// The frame holds no physics worker — `Physics::start` belongs to the region's
+/// run loop (`frame/run.rs` 467) — so the actor is the store's own reading of the
+/// part's flags and nothing integrates the body underneath the assertion.
+#[test]
+fn a_physical_root_takes_neither_direct_write() {
+    let owner = move_agent(MOVE_OWNER);
+    let mut physical = move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false);
+    physical.flags |= crate::prim_flags::PHYSICS;
+    let frame = move_frame(owner, vec![physical]);
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    assert!(
+        frame.objects.has_physical_actor(root),
+        "the root holds no actor, or this proves nothing"
+    );
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "the drag wrote a physical root's pose");
+    assert!(
+        move_turn_matches(rotation, MOVE_UNTURNED),
+        "the turn wrote a physical root's rotation: {rotation:?}"
+    );
+}
+
+// ── The border ───────────────────────────────────────────────────────────────
+
+/// A drag past the border starts the crossing and leaves the group home. The
+/// `AbsolutePosition` setter returns before the write when the destination is
+/// outside the region (`SceneObjectGroup.cs` 931–957, whose 945 skips a group
+/// already in transit) and 952 starts the crossing with the target the setter
+/// handed back. The drag consumed only the viewer offers, so the target was
+/// dropped on the floor: the group neither moved nor left, and the snap-back was
+/// the only thing the viewer got. The frame's ordinary edit makes the same call
+/// on the same figure (`frame.rs` 23248).
+///
+/// What is observable here is the transit mark `begin_crossing` sets. The
+/// crossing worker belongs to the region's run loop, so in a frame built for a
+/// test nobody takes the inbox and the job rides the channel the frame holds; the
+/// mark is the pin's `inTransit` that 944 reads and that
+/// `SendGroupTerseUpdate` 4158 answers to.
+#[test]
+fn a_border_drag_starts_the_crossing_and_leaves_the_group_home() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    assert!(
+        !frame.objects.in_transit(root),
+        "the group already reads in transit, or this proves nothing"
+    );
+
+    move_grab_update(&frame, owner, uuid, MOVE_OVER);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(
+        position,
+        MOVE_AT,
+        "the border drag moved the group out of the region"
+    );
+    assert!(
+        move_turn_matches(rotation, MOVE_UNTURNED),
+        "the border drag turned the group: {rotation:?}"
+    );
+    assert!(
+        frame.objects.in_transit(root),
+        "the border drag lost its crossing target: the group stayed home and never left for the neighbour"
     );
 }
 
