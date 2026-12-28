@@ -3377,16 +3377,6 @@ pub(crate) enum Request {
         door: Option<Arc<dyn EstateExperienceDoor>>,
         reply: oneshot::Sender<()>,
     },
-    /// Tests run the estate Experience batch's idle flush so a drain can read
-    /// what one flush sent. It rides the same channel as the delta it follows, so
-    /// the flush lands after every request posted before it and before any posted
-    /// after. The pin's worker reaches its flush on a timeout and not on demand
-    /// (`EstateManagementModule.cs` 1329 at Pin10), which is why this is
-    /// test-only and [`TerrainFrame::experience_flush`] says so.
-    #[cfg(test)]
-    ExperienceFlush {
-        reply: oneshot::Sender<()>,
-    },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
     /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
@@ -3433,6 +3423,16 @@ pub(crate) enum Request {
     /// `update_estate` reloads the row.
     EstateStoreBase {
         row: Option<crate::estate_store::StoredEstate>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests run the estate Experience batch's idle flush so a drain can read
+    /// what one flush sent. It rides the same channel as the delta it follows, so
+    /// the flush lands after every request posted before it and before any posted
+    /// after. The pin's worker reaches its flush on a timeout and not on demand
+    /// (`EstateManagementModule.cs` 1329 at Pin10), which is why this is
+    /// test-only and [`TerrainFrame::experience_flush`] says so.
+    #[cfg(test)]
+    ExperienceFlush {
         reply: oneshot::Sender<()>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
@@ -12207,18 +12207,6 @@ fn answer(
             scene.experience_door = door;
             let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::ExperienceFlush { reply } => {
-            // Past the batch's own deadline whatever the last posted request set,
-            // so the flush runs here and now and not at the first tick the frame's
-            // clock reaches: the tests read what one flush sends, and the pin's
-            // worker reaches it on its `TryTake` timeout (1329) and not on a
-            // schedule a test can wait for cheaply.
-            scene.experience_flush_due(
-                Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
-            );
-            let _ = reply.send(());
-        }
         Request::EstateFlagWrite { input, reply } => {
             let _ = reply.send(scene.estate_flag_write(input));
         }
@@ -12241,6 +12229,18 @@ fn answer(
             // half and must not leave the base behind it, or the next write
             // would store the pre-reload experience lists and sun columns.
             scene.estate_base = row;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ExperienceFlush { reply } => {
+            // Past the batch's own deadline whatever the last posted request set,
+            // so the flush runs here and now and not at the first tick the frame's
+            // clock reaches: the tests read what one flush sends, and the pin's
+            // worker reaches it on its `TryTake` timeout (1329) and not on a
+            // schedule a test can wait for cheaply.
+            scene.experience_flush_due(
+                Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
+            );
             let _ = reply.send(());
         }
         #[cfg(test)]
