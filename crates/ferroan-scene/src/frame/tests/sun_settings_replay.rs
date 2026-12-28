@@ -7,8 +7,16 @@
 //!
 //! What is pinned here is the wiring, the gate's stances and the one write, and
 //! not the arithmetic: the day fraction is
-//! [`EnvironmentModule::get_day_fraction_time`] and its own unit tests fix it
-//! at the C# types, and no recording of the pin's answers stands here yet.
+//! [`EnvironmentModule::get_day_fraction_time`] and its own unit tests fix it at
+//! the C# types. The second half of this file is the recording —
+//! `fixtures/script-oracle/sun-settings.txt`, the pin's own engine answering all
+//! seven names through its own environment module — and the five tests at its
+//! end compare this rig's answers against it, seventeen reads, four frozen
+//! hours, four gate refusals and two admitted writes. What the recording cannot
+//! reach is the same list [docs/found/Q520.md] has always carried, plus one the
+//! rig's shape forces: the two rigs differ in geometry and the comparison is of
+//! answers and not of bands, which the recording's own note at
+//! [`SUN_SETTINGS_RECORDING`] states.
 //! [docs/found/Q520.md] records the readings, what no recording can reach, and
 //! the one point of this file the pin has no case for — a refused admission.
 //!
@@ -1391,4 +1399,1300 @@ fn the_owner_line_admits_the_calling_part_and_refuses_the_one_beside_it() {
         inbox.try_recv().is_err(),
         "the refused write admitted a save"
     );
+}
+
+// ── The recording of the seven names ────────────────────────────────────────
+
+/// `fixtures/script-oracle/sun-settings.txt` — the pin's own Phlox engine over
+/// the pin's own environment module, answering the seven names through the LSL
+/// prelude `tools/script-oracle/Program.cs` 765-779 spells into every set's
+/// script — and the digest beside it. `cargo xtask script-oracle verify --only
+/// sun-settings` reproduces the file byte for byte from the clean Pin10
+/// checkout, and the digest is what turns that from a claim in a log into a
+/// claim this test makes.
+///
+/// **What this adds to the tests above.** Those read the pin's C# and assert
+/// what the source says the engine does. These read the engine's own answers and
+/// assert what it gave: a handler that answered the source's reading and not the
+/// engine's behaviour passes the tests above and reddens here.
+///
+/// **What it does not claim.** The two rigs differ in shape, and what is
+/// compared is answers and not geometry. The set rezzes one part per section
+/// from three shapes over a two-band land channel it builds itself — band a
+/// 0-128 m, owned by one uuid and carrying a parcel environment, band b 128-256 m,
+/// owned by another and carrying a parcel with no environment cell on it — and
+/// the three shapes are the owner's part inside band a, the owner's part inside
+/// band b, which is a band its owner does not own, and the stranger's part inside
+/// band a. This replay's parts sit at [`SUN_SETTINGS_AT`] over a one-parcel test
+/// cover, or over no parcel map at all where no `day_length` is read. A parcel's
+/// day length ahead of the region's is the same fact whether the parcel is band a
+/// or the whole cover, and a part's owner is the same fact whether it was rezzed
+/// or stored. The section's own `band-a`, `band-b`, `band-a-land-object-is-stable`,
+/// `module-land-channel-is-the-scene-object`, `part-owner` and `part-position`
+/// lines are the set's record of its own rig; no test below reads them, and the
+/// uuids on both sides are four different sets of values whose *relationship* is
+/// what the comparison ties.
+///
+/// **The clock.** Each of the four frozen sections carries `clock t <before>
+/// <after> target <value> day-offset <n> [parcel-day-offset <m>]`: the two
+/// instants the pin's clock read either side of the run, the fraction it was
+/// pinned to, and the offsets that put `now + DayOffset` there with `DayLength`
+/// at `int.MaxValue` — Q547's technique, and `sun-hour-midnight`'s
+/// `day-offset -1798463169` is its midnight arm, `now + DayOffset` about −300 s,
+/// so the pin's `%` answers a negative remainder and `Utils.Clamp` maps it to
+/// `0.0f` rather than an exact zero. The tool masks every `clock ` line to
+/// `clock *` on both sides before it compares, so those numbers are the set's to
+/// vouch for and not the recording's to freeze; what *is* compared below is the
+/// arithmetic they stand on.
+const SUN_SETTINGS_RECORDING: &str =
+    include_str!("../../../../../fixtures/script-oracle/sun-settings.txt");
+const SUN_SETTINGS_DIGEST: &str =
+    include_str!("../../../../../fixtures/script-oracle/sun-settings.sha256");
+
+/// The pin the recording was written at: the same `7dbaf74dd6…` the tree's
+/// other recordings name and [`REFERENCES.md`] pins.
+const SUN_SETTINGS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The thirteen sections, in the order the set runs them. The list is a tie and
+/// not a curiosity: a section the set stops running leaves a hole the
+/// per-section tests below would each find by name in their own turn, and this
+/// one finds it first and says which.
+const SUN_SETTINGS_SECTIONS: [&str; 13] = [
+    "params-parcel",
+    "params-region-band",
+    "params-no-module",
+    "sun-hour-quarter",
+    "sun-hour-noon",
+    "sun-hour-afternoon",
+    "sun-hour-midnight",
+    "write-refused-region",
+    "write-refused-estate",
+    "write-owner-off",
+    "write-owner-wrap",
+    "write-owner-refused",
+    "switch-off",
+];
+
+/// The longest the two recorded clock instants of one frozen section may be
+/// apart. At `DayLength = int.MaxValue` the pinned fraction moves `dt / 2^31`,
+/// and an `f32` at 0.25 has a half-ulp of 1.49e-8, so the window in which the
+/// pinned fraction is still the same `f32` is about 32 s; at 0.5 and 0.75 it is
+/// about 64 s. The recorded pair is required inside the tightest of them, which
+/// is what makes reading the hour at `before` and comparing it to the answer the
+/// engine gave at `after` a sound comparison and not a coincidence.
+const SUN_SETTINGS_FROZEN_WINDOW: f64 = 30.0;
+
+/// The channel the pin's engine shouts a script's stop on. The set's `death`
+/// line carries it and no test compares the shout's own text, because the shout
+/// embeds the asset id `RezScriptInto` drew at random (`UUID.Random()` for both
+/// the item and the asset, which is also what keeps every section's bytecode
+/// cache key distinct) and so cannot be recorded byte for byte. The gate's words
+/// ride the `status` line's `terminated=` field instead, and that is compared.
+const SUN_SETTINGS_DEATH_CHANNEL: i32 = 2147483647;
+
+/// One `clock ` line's five numbers.
+struct SunClock {
+    before: f64,
+    after: f64,
+    target: f64,
+    day_offset: i64,
+    parcel_day_offset: Option<i64>,
+}
+
+/// One section of the recording: its name and its lines, in the order the set
+/// wrote them.
+struct SunRecorded {
+    name: &'static str,
+    lines: Vec<&'static str>,
+}
+
+impl SunRecorded {
+    /// The section's one `key value` line's value. Two, or none, is a panic and
+    /// not a null: a set that stops writing a line this comparison reads has to
+    /// fail here and not answer something quiet.
+    fn field(&self, key: &str) -> &str {
+        self.maybe(key)
+            .unwrap_or_else(|| panic!("the {} section carries no {key} line", self.name))
+    }
+
+    /// The section's one `key value` line, or nothing. `clock ` is the one line
+    /// not every section carries, and the four frozen ones are found by it and
+    /// not by name.
+    fn maybe(&self, key: &str) -> Option<&str> {
+        let mut found: Option<&str> = None;
+        for line in &self.lines {
+            if let Some(rest) = Self::value_of(line, key) {
+                assert!(
+                    found.is_none(),
+                    "the {} section carries two {key} lines",
+                    self.name
+                );
+                found = Some(rest);
+            }
+        }
+        found
+    }
+
+    /// Every `key value` line's value, in the order the set wrote them. The
+    /// lines are `'static` — the file is an `include_str!` — so the values are
+    /// too, and a section's cases can be held beside a test's own names without
+    /// borrowing the recording.
+    fn fields(&self, key: &str) -> Vec<&'static str> {
+        self.lines
+            .iter()
+            .filter_map(|line| Self::value_of(line, key))
+            .collect()
+    }
+
+    /// The section's `case` lines as `(name, hash)` pairs, in the order the set
+    /// wrote them. A `case` line carries the statement's text and its sha256, so
+    /// the name is one word and not the rest of the line, and the hash is
+    /// required to be sixty-four lower-case hex digits: a `case` line the set did
+    /// not write fails here rather than answering a name nobody can look up.
+    fn cases(&self) -> Vec<(&'static str, &'static str)> {
+        self.fields("case")
+            .into_iter()
+            .map(|line| {
+                let (name, hash) = line.split_once(' ').unwrap_or_else(|| {
+                    panic!(
+                        "the {} section's case line is {:?}, a name and nothing else",
+                        self.name, line
+                    )
+                });
+                assert_eq!(
+                    hash.len(),
+                    64,
+                    "the {} section's {} case hash is {} characters, not 64",
+                    self.name,
+                    name,
+                    hash.len()
+                );
+                assert!(
+                    hash.bytes()
+                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
+                    "the {} section's {} case hash is not lower-case hex: {hash}",
+                    self.name,
+                    name
+                );
+                (name, hash)
+            })
+            .collect()
+    }
+
+    /// One `key value` line's value, or nothing. The key has to be a whole word
+    /// at the start of the line, so `region-day-length` does not answer for a
+    /// line that merely begins with it.
+    fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+        line.strip_prefix(key)
+            .filter(|rest| rest.starts_with(' '))
+            .map(|rest| &rest[1..])
+    }
+
+    fn bool_word(word: &str, section: &str, key: &str) -> bool {
+        match word {
+            "true" => true,
+            "false" => false,
+            other => panic!("the {section} section's {key} is {other}, not a bool"),
+        }
+    }
+
+    fn number(&self, key: &str) -> i64 {
+        Self::integer(Some(self.field(key)), self.name, key)
+    }
+
+    /// One word as an integer, or a panic naming the line.
+    fn integer(word: Option<&str>, section: &str, key: &str) -> i64 {
+        let word = word.unwrap_or_else(|| panic!("the {section} section's {key} line is empty"));
+        word.parse()
+            .unwrap_or_else(|_| panic!("the {section} section's {key} is not an integer: {word}"))
+    }
+
+    /// One word as a real number, or a panic naming the line.
+    fn real(word: Option<&str>, section: &str, key: &str) -> f64 {
+        let word = word.unwrap_or_else(|| panic!("the {section} section's {key} is missing"));
+        word.parse()
+            .unwrap_or_else(|_| panic!("the {section} section's {key} is not a number: {word}"))
+    }
+
+    /// The `status` line's `terminated=` field: the gate's own words where the
+    /// script died and `-` where it did not. The harness writes the run state
+    /// and the termination reason into one line, so the reason has to be lifted
+    /// out of it rather than read as a line of its own.
+    fn terminated(&self) -> &str {
+        self.field("status")
+            .rsplit_once(" terminated=")
+            .map_or_else(
+                || {
+                    panic!(
+                        "the {} section's status line carries no terminated= field",
+                        self.name
+                    )
+                },
+                |(_, reason)| reason,
+            )
+    }
+
+    /// The `region-settings-<side>` line as the pin's three words, in the order
+    /// the set wrote them: `use-estate-sun <bool> fixed-sun <bool> sun-position
+    /// <number>`.
+    fn settings_words(&self, side: &str) -> (bool, bool, f64) {
+        let line = self.field(&format!("region-settings-{side}"));
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(
+            words.len(),
+            6,
+            "the {} section's region-settings-{side} line is not three key-value pairs: {line}",
+            self.name
+        );
+        assert_eq!(
+            words[0], "use-estate-sun",
+            "the {line} is not the pin's three words"
+        );
+        assert_eq!(
+            words[2], "fixed-sun",
+            "the {line} is not the pin's three words"
+        );
+        assert_eq!(
+            words[4], "sun-position",
+            "the {line} is not the pin's three words"
+        );
+        (
+            Self::bool_word(words[1], self.name, "use-estate-sun"),
+            Self::bool_word(words[3], self.name, "fixed-sun"),
+            Self::real(Some(words[5]), self.name, "sun-position"),
+        )
+    }
+
+    /// The `death <count> [<channel>]` line's two words. `death 0` is the live
+    /// section; `death 1 2147483647` is the one the engine stopped.
+    fn deaths(&self) -> (i64, Option<i32>) {
+        let mut words = self
+            .field("death")
+            .split(' ')
+            .filter(|word| !word.is_empty());
+        let count = Self::integer(words.next(), self.name, "death");
+        match words.next() {
+            None => {
+                assert_eq!(
+                    count, 0,
+                    "the {} section lost a script and names no channel",
+                    self.name
+                );
+                (count, None)
+            }
+            Some(channel) => {
+                assert!(
+                    count > 0,
+                    "the {} section names a death channel and lost nothing",
+                    self.name
+                );
+                assert!(
+                    words.next().is_none(),
+                    "the {} section's death line carries a third word",
+                    self.name
+                );
+                let channel = Self::integer(Some(channel), self.name, "death channel");
+                (
+                    count,
+                    Some(i32::try_from(channel).unwrap_or_else(|_| {
+                        panic!(
+                            "the {} section's death channel does not fit an i32: {channel}",
+                            self.name
+                        )
+                    })),
+                )
+            }
+        }
+    }
+
+    /// The `clock ` line, or nothing for a section that did not freeze one.
+    fn clock(&self) -> Option<SunClock> {
+        let words: Vec<&str> = self
+            .maybe("clock")?
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut words = words.into_iter();
+        let section = self.name;
+        assert_eq!(
+            words.next(),
+            Some("t"),
+            "the {section} section's clock line is not a `t` clock"
+        );
+        let before = Self::real(words.next(), section, "clock before");
+        let after = Self::real(words.next(), section, "clock after");
+        assert_eq!(
+            words.next(),
+            Some("target"),
+            "the {section} section's clock line has no target"
+        );
+        let target = Self::real(words.next(), section, "clock target");
+        assert_eq!(
+            words.next(),
+            Some("day-offset"),
+            "the {section} section's clock line has no day-offset"
+        );
+        let day_offset = Self::integer(words.next(), section, "clock day-offset");
+        let parcel_day_offset = match words.next() {
+            None => None,
+            Some(name) => {
+                assert_eq!(
+                    name, "parcel-day-offset",
+                    "the {section} section's clock line carries {name} after day-offset"
+                );
+                Some(Self::integer(
+                    words.next(),
+                    section,
+                    "clock parcel-day-offset",
+                ))
+            }
+        };
+        assert!(
+            words.next().is_none(),
+            "the {section} section's clock line carries a word past its offsets"
+        );
+        Some(SunClock {
+            before,
+            after,
+            target,
+            day_offset,
+            parcel_day_offset,
+        })
+    }
+
+    /// Every `said <channel> <hex>` line, decoded. The hex is the set's own
+    /// UTF-8 encoding of what the script said, and channel 0 is the only channel
+    /// this set says on: a script that shouted on 2147483647 is a death and not
+    /// a say, and [`SunRecorded::deaths`] counts those instead.
+    fn says(&self) -> Vec<String> {
+        self.fields("said")
+            .iter()
+            .map(|line| {
+                let (channel, hex) = line.split_once(' ').unwrap_or_else(|| {
+                    panic!(
+                        "the {} section carries a said line with no channel",
+                        self.name
+                    )
+                });
+                assert_eq!(
+                    channel, "0",
+                    "the {} section said on channel {channel}, which no test here reads",
+                    self.name
+                );
+                let bytes: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|at| {
+                        let pair = hex.get(at..at + 2).unwrap_or_else(|| {
+                            panic!("the {} section's said line ends mid-pair", self.name)
+                        });
+                        u8::from_str_radix(pair, 16).unwrap_or_else(|_| {
+                            panic!("the {} section's said line is not hex", self.name)
+                        })
+                    })
+                    .collect();
+                String::from_utf8(bytes).unwrap_or_else(|_| {
+                    panic!("the {} section's said line is not utf-8", self.name)
+                })
+            })
+            .collect()
+    }
+}
+
+/// The recording and its thirteen sections, with the digest and the pin tied in
+/// the parse: a file that is not the one the set wrote, or that moved under this
+/// round, fails every test below at once rather than one at a time.
+struct SunRecording {
+    pin: &'static str,
+    sections: Vec<SunRecorded>,
+}
+
+impl SunRecording {
+    /// One section by name, or a panic naming what the recording holds instead.
+    fn section(&self, name: &str) -> &SunRecorded {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| {
+                let held: Vec<&str> = self.sections.iter().map(|section| section.name).collect();
+                panic!("the recording holds no {name} section; it holds {held:?}")
+            })
+    }
+
+    /// One recorded case paired with the text its own `said` line carries after
+    /// the case name: the float `F(…)` spelled for a read, and `done` for one of
+    /// the five writes, whose script says a word and not a number.
+    fn answers(&self, name: &str) -> Vec<SunAnswered> {
+        let section = self.section(name);
+        let cases = section.cases();
+        let says = section.says();
+        assert_eq!(
+            cases.len(),
+            says.len(),
+            "the {} section carries {} cases and {} says",
+            name,
+            cases.len(),
+            says.len()
+        );
+        cases
+            .into_iter()
+            .zip(says)
+            .map(|((case, _hash), text)| {
+                let (said, value) = text.split_once(' ').unwrap_or_else(|| {
+                    panic!(
+                        "the {} section's say {:?} is a name and nothing else",
+                        name, text
+                    )
+                });
+                assert_eq!(
+                    said, case,
+                    "the {} section's says are not in its case order: {said} answered for {case}",
+                    name
+                );
+                SunAnswered {
+                    case,
+                    value: value.to_owned(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// One recorded case and what the engine said for it.
+struct SunAnswered {
+    case: &'static str,
+    value: String,
+}
+
+/// The recording, its pin and its sections. The digest is checked here and not
+/// in a test, so no test below can run against a file the digest does not cover.
+fn sun_recording() -> SunRecording {
+    assert_eq!(
+        sun_sha256(SUN_SETTINGS_RECORDING.as_bytes()),
+        SUN_SETTINGS_DIGEST.trim(),
+        "the digest does not cover the recording"
+    );
+
+    let mut pin: Option<&'static str> = None;
+    let mut sections: Vec<SunRecorded> = Vec::new();
+    for line in SUN_SETTINGS_RECORDING.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("pin ") {
+            assert!(pin.is_none(), "the recording carries two pin lines");
+            pin = Some(rest);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("section ") {
+            assert!(
+                !rest.is_empty(),
+                "the recording carries a section line with no name"
+            );
+            sections.push(SunRecorded {
+                name: rest,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        assert!(
+            !sections.is_empty(),
+            "the recording carries {line:?} before its first section"
+        );
+        sections
+            .last_mut()
+            .expect("a section was pushed above")
+            .lines
+            .push(line);
+    }
+    SunRecording {
+        pin: pin.unwrap_or_else(|| panic!("the recording carries no pin line")),
+        sections,
+    }
+}
+
+fn sun_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// One float as the recording's LSL prelude spells it — the same `F` above at
+/// [`velocity_mass_exact`]'s source, and decoded the same way there: `+0`, `-0`,
+/// `nan`, `+inf`, `-inf`, or a sign, a significand below 2^24 and a power of two
+/// (`tools/script-oracle/Program.cs` `ExactText` 758-775, whose `F` halves a
+/// value at or above 2 and doubles one below 1, so no bit is lost and the
+/// significand is an integer). The exponents this recording carries are the ones
+/// a day length, an hour and a hundredfold product land in, well inside the
+/// range where `2f32.powi` is the exact power of two it names.
+fn sun_exact(text: &str, what: &str) -> f32 {
+    if text == "nan" {
+        return f32::NAN;
+    }
+    let (sign, rest) = if let Some(rest) = text.strip_prefix('+') {
+        (1.0, rest)
+    } else if let Some(rest) = text.strip_prefix('-') {
+        (-1.0, rest)
+    } else {
+        panic!("the {what} number carries no sign: {text}")
+    };
+    if rest == "inf" {
+        return sign * f32::INFINITY;
+    }
+    if rest == "0" {
+        // The prelude reads the sign of a zero with `llAtan2`, so `-0` and `+0`
+        // are two different recorded answers and the decode keeps them apart.
+        // The midnight section's `+0` is that arm, and not a clamped negative:
+        // a negative hour would arrive here as `-<significand>p<exponent>`.
+        return sign * 0.0;
+    }
+    let (mantissa, exponent) = rest
+        .split_once('p')
+        .unwrap_or_else(|| panic!("the {what} number has no exponent: {text}"));
+    let mantissa: i64 = mantissa
+        .parse()
+        .unwrap_or_else(|_| panic!("the {what} significand is an integer: {text}"));
+    let exponent: i32 = exponent
+        .parse()
+        .unwrap_or_else(|_| panic!("the {what} exponent is an integer: {text}"));
+    assert!(
+        mantissa.unsigned_abs() < 1 << 24,
+        "the {what} significand is not 24 bits: {text}"
+    );
+    sign * (mantissa as f32) * 2f32.powi(exponent)
+}
+
+/// The sixteen recorded parameter reads: the case the set named it, the parameter
+/// name it asks for, and which of the two getter twins it goes through —
+/// `osSunGetParam` (`LSLSystemAPI.cs` 13587) or the one the row names first,
+/// `osGetSunParam` (13584). The two share one body (13568-13581) and part
+/// company only on the gate's threat level, both of them `TlNone` and both
+/// admitted at the ceiling Ferroan ships, so the pair is one parameter read
+/// twice and the recording says so: `parcel-day-length` and
+/// `parcel-deprecated-day-length` answer the same number.
+const SUN_SETTINGS_PARAM_READS: [(&str, &str, bool); 16] = [
+    ("parcel-day-length", "day_length", false),
+    ("parcel-year-length", "year_length", false),
+    ("parcel-day-night-offset", "day_night_offset", false),
+    ("parcel-update-interval", "update_interval", false),
+    ("parcel-day-time-scale", "day_time_sun_hour_scale", false),
+    ("parcel-unknown-name", "no-such-parameter", false),
+    ("parcel-upper-case-name", "DAY_LENGTH", false),
+    ("parcel-empty-name", "", false),
+    ("parcel-deprecated-day-length", "day_length", true),
+    ("parcel-deprecated-year-length", "year_length", true),
+    ("region-band-day-length", "day_length", false),
+    ("region-band-deprecated-day-length", "day_length", true),
+    ("region-band-year-length", "year_length", false),
+    ("no-module-day-length", "day_length", false),
+    ("no-module-deprecated-day-length", "day_length", true),
+    ("no-module-year-length", "year_length", false),
+];
+
+/// The calls one recorded case posts, in the order the set's own script states
+/// them. Every case posts one call whose answer the script said, except the two
+/// in `params-parcel` that write a parameter and then read it back: those post
+/// the write first and the read last, and the recorded answer is the last
+/// one's.
+///
+/// The key is the section and the case together, because `write` is one name in
+/// five sections and each section's own call is what its own LSL says
+/// (`fixtures/script-oracle/sun-settings-write-owner-wrap.lsl` posts
+/// `osSetRegionSunSettings(1, 1, 30.0)` where `write-owner-off` posts
+/// `(0, 0, 6.0)`). A case the recording names and this table does not panics,
+/// and [`the_recording_holds_every_case_this_table_names`] walks the file's
+/// cases through it in both directions, so the two cannot drift without
+/// reddening.
+fn sun_recorded_calls(section: &str, case: &str) -> Vec<(i32, SceneArgs)> {
+    if let Some((_, param, deprecated)) = SUN_SETTINGS_PARAM_READS
+        .iter()
+        .find(|(name, _, _)| *name == case)
+    {
+        let func = if *deprecated {
+            SCENE_SUN_GET_PARAM
+        } else {
+            SCENE_GET_SUN_PARAM
+        };
+        return vec![(func, name_args(param))];
+    }
+    match (section, case) {
+        ("params-parcel", "set-sun-param") => vec![
+            (SCENE_SET_SUN_PARAM, param_args("day_length", 1000.0)),
+            (SCENE_GET_SUN_PARAM, name_args("day_length")),
+        ],
+        ("params-parcel", "set-sun-param-deprecated") => vec![
+            (SCENE_SUN_SET_PARAM, param_args("year_length", 500.0)),
+            (SCENE_SUN_GET_PARAM, name_args("year_length")),
+        ],
+        // The six hour reads: the four frozen sections' `t`, the no-module
+        // section's `no-module-sun-hour`, whose body holds no clock and answers
+        // the `0f` fallback, and the master switch's `hour`.
+        (_, "t") | (_, "hour") | (_, "no-module-sun-hour") => {
+            vec![(SCENE_GET_CURRENT_SUN_HOUR, no_args())]
+        }
+        ("write-refused-region", "write") => {
+            vec![(SCENE_SET_REGION_SUN_SETTINGS, region_args(1, 0, 6.0))]
+        }
+        ("write-refused-estate", "write") => {
+            vec![(SCENE_SET_ESTATE_SUN_SETTINGS, estate_args(0, 6.0))]
+        }
+        ("write-owner-off", "write") => {
+            vec![(SCENE_SET_REGION_SUN_SETTINGS, region_args(0, 0, 6.0))]
+        }
+        ("write-owner-wrap", "write") => {
+            vec![(SCENE_SET_REGION_SUN_SETTINGS, region_args(1, 1, 30.0))]
+        }
+        ("write-owner-refused", "write") => {
+            vec![(SCENE_SET_REGION_SUN_SETTINGS, region_args(1, 0, 6.0))]
+        }
+        (section, case) => panic!(
+            "the {section} section's {case} case has no call in this replay's table, or the \
+             table names a case the recording does not hold"
+        ),
+    }
+}
+
+/// One case's recorded answer as a float, or a panic naming the case.
+fn sun_recorded_float(answers: &[SunAnswered], case: &str, section: &str) -> f32 {
+    let answered = answers
+        .iter()
+        .find(|answered| answered.case == case)
+        .unwrap_or_else(|| panic!("the {section} section answers no {case} case"));
+    sun_exact(&answered.value, &format!("{section}/{case}"))
+}
+
+/// The frame a `params-*` section ran on: the module installed with the
+/// section's own region day where its `module` line says `installed`, and the
+/// clock frozen at the instant the rest of the tree's rigs freeze to.
+///
+/// The three `params-*` sections read no hour but `no-module-sun-hour`, whose
+/// body holds no clock at all and answers the `0f` fallback with no module
+/// installed, so the instant below is not the recording's and nothing compared
+/// here depends on it.
+fn sun_params_frame(
+    section: &SunRecorded,
+    parcels: Option<crate::parcels::ParcelMap>,
+) -> TerrainFrame {
+    let frame = sun_frame(parcels, SUN_SETTINGS_SHIPPED_INI);
+    let module = section.field("module");
+    if module == "installed" {
+        install(
+            &frame,
+            region_module(
+                i32::try_from(section.number("region-day-length"))
+                    .expect("the recorded region day length fits an i32"),
+                i32::try_from(section.number("region-day-offset"))
+                    .expect("the recorded region day offset fits an i32"),
+            ),
+        );
+    } else {
+        assert_eq!(
+            module, "none",
+            "the {} section's module line is {module}",
+            section.name
+        );
+    }
+    freeze(&frame, SUN_SETTINGS_NOON);
+    frame
+}
+
+/// The frame's three sun words against the recording's, on one side.
+fn sun_recorded_settings(frame: &TerrainFrame, section: &SunRecorded, side: &str) {
+    let (estate, fixed, position) = section.settings_words(side);
+    let model = frame
+        .region_info_state()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answers")
+        .0;
+    assert_eq!(
+        model.settings.use_estate_sun, estate,
+        "the {} section's {side} use-estate-sun is not the recording's",
+        section.name
+    );
+    assert_eq!(
+        model.settings.fixed_sun(),
+        fixed,
+        "the {} section's {side} fixed-sun is not the recording's",
+        section.name
+    );
+    assert_eq!(
+        model.settings.sun_position(),
+        position,
+        "the {} section's {side} sun-position is not the recording's",
+        section.name
+    );
+}
+
+/// A stopped section's other three witnesses: the script died on the engine's
+/// shout channel, the run state is the pin's `Killed`, nothing was said, and —
+/// where the set watched it, which `switch-off` did not — the model moved
+/// nothing between the two sides.
+fn sun_refused(frame: &TerrainFrame, section: &SunRecorded, watched: bool) {
+    let (deaths, channel) = section.deaths();
+    assert_eq!(
+        (deaths, channel),
+        (1, Some(SUN_SETTINGS_DEATH_CHANNEL)),
+        "the {} section's death is not one script on the engine's shout channel",
+        section.name
+    );
+    assert_eq!(
+        section.field("state"),
+        "Killed",
+        "the {} section's run state is not the pin's Killed",
+        section.name
+    );
+    assert!(
+        section.says().is_empty(),
+        "the {} section said something after its script was stopped",
+        section.name
+    );
+    if watched {
+        sun_recorded_settings(frame, section, "before");
+        sun_recorded_settings(frame, section, "after");
+        assert_eq!(
+            section.settings_words("before"),
+            section.settings_words("after"),
+            "a refused write moved the model"
+        );
+    } else {
+        assert!(
+            section.maybe("region-settings-before").is_none()
+                && section.maybe("region-settings-after").is_none(),
+            "the {} section watched its model and the set says it did not",
+            section.name
+        );
+    }
+}
+
+/// The recording's shape, and the table's completeness in both directions.
+///
+/// Thirteen sections in the set's own order, each on the pin's Phlox engine,
+/// each's death agreeing with its run state and with whether anything was said,
+/// each's queue empty, and every one of its 29 cases carrying a call in
+/// [`sun_recorded_calls`]. The last is the tie that keeps the two from drifting:
+/// a case added to the set without a call reddens the panic in that function,
+/// and a call left there after its case went reddens the walk back over the
+/// table below.
+#[test]
+fn the_recording_holds_every_case_this_table_names() {
+    let recording = sun_recording();
+    assert_eq!(
+        recording.pin, SUN_SETTINGS_PIN,
+        "sun-settings.txt is not the recording at the pin"
+    );
+    let names: Vec<&str> = recording
+        .sections
+        .iter()
+        .map(|section| section.name)
+        .collect();
+    assert_eq!(
+        names, SUN_SETTINGS_SECTIONS,
+        "the recording's sections are not the thirteen the set runs, in the set's order"
+    );
+
+    let mut held: Vec<(&str, &str)> = Vec::new();
+    let mut reads = 0;
+    for name in SUN_SETTINGS_SECTIONS {
+        let section = recording.section(name);
+        assert_eq!(
+            section.field("engine"),
+            "InWorldz.Phlox",
+            "the {name} section did not run the pin's Phlox engine"
+        );
+        let module = section.field("module");
+        assert!(
+            module == "installed" || module == "none",
+            "the {name} section's module line is {module}"
+        );
+        assert_eq!(
+            section.field("on-run-queue"),
+            "false",
+            "the {name} section's script was not on the run queue"
+        );
+        assert_eq!(
+            section.number("queue"),
+            0,
+            "the {} section's run queue is not empty",
+            name
+        );
+
+        let (deaths, channel) = section.deaths();
+        match (deaths, channel) {
+            (0, None) => {
+                assert_eq!(
+                    section.field("state"),
+                    "Waiting",
+                    "the {} section lost nothing and did not wait",
+                    name
+                );
+                assert_eq!(
+                    section.terminated(),
+                    "-",
+                    "the {} section lost nothing and carries a termination reason",
+                    name
+                );
+                assert!(
+                    !section.says().is_empty(),
+                    "the {} section ran to the end and said nothing",
+                    name
+                );
+            }
+            (1, Some(SUN_SETTINGS_DEATH_CHANNEL)) => {
+                assert_eq!(
+                    section.field("state"),
+                    "Killed",
+                    "the {} section lost a script and did not die",
+                    name
+                );
+                assert_ne!(
+                    section.terminated(),
+                    "-",
+                    "the {} section lost a script with no reason recorded",
+                    name
+                );
+            }
+            (lost, other) => panic!(
+                "the {name} section lost {lost} scripts on channel {other:?}, which is neither \
+                 the live shape nor the stopped one"
+            ),
+        }
+
+        for (case, _hash) in section.cases() {
+            held.push((name, case));
+            reads += usize::from(
+                SUN_SETTINGS_PARAM_READS
+                    .iter()
+                    .any(|(named, _, _)| *named == case),
+            );
+        }
+    }
+
+    assert_eq!(
+        reads,
+        SUN_SETTINGS_PARAM_READS.len(),
+        "the recording holds {reads} parameter reads and the table names {}",
+        SUN_SETTINGS_PARAM_READS.len()
+    );
+    assert_eq!(
+        held.len(),
+        29,
+        "the recording holds {} cases and the set's case list names 29",
+        held.len()
+    );
+    for (case, _, _) in &SUN_SETTINGS_PARAM_READS {
+        assert!(
+            held.iter().any(|(_, named)| named == case),
+            "the table names a {case} read the recording does not hold"
+        );
+    }
+    for (section, case) in [
+        ("params-parcel", "set-sun-param"),
+        ("params-parcel", "set-sun-param-deprecated"),
+        ("params-no-module", "no-module-sun-hour"),
+        ("sun-hour-quarter", "t"),
+        ("sun-hour-noon", "t"),
+        ("sun-hour-afternoon", "t"),
+        ("sun-hour-midnight", "t"),
+        ("write-refused-region", "write"),
+        ("write-refused-estate", "write"),
+        ("write-owner-off", "write"),
+        ("write-owner-wrap", "write"),
+        ("write-owner-refused", "write"),
+        ("switch-off", "hour"),
+    ] {
+        assert!(
+            held.contains(&(section, case)),
+            "the table names a {section}/{case} the recording does not hold"
+        );
+    }
+}
+
+/// The seventeen recorded reads of the three `params-*` sections, against the
+/// frame each section ran on.
+///
+/// **What this says that the tests above do not.** They say the handler answers
+/// what the pin's C# says; these say the handler answered what the engine
+/// answered, at the numbers the engine's own rig held. `day_length` reaching the
+/// parcel's `86400` and not the region's `7200` is a fact the pin stated in
+/// source and the engine gave; so is the fold answering `86400` for `DAY_LENGTH`
+/// and `0f` for the unknown and the empty name; so is the pair of deprecated
+/// twins answering beside their own names; and so is the two-value write that
+/// the read after it does not carry.
+#[test]
+fn the_recorded_reads_are_what_the_frame_answers() {
+    let recording = sun_recording();
+    let mut compared = 0;
+    for name in ["params-parcel", "params-region-band", "params-no-module"] {
+        let section = recording.section(name);
+        // The parcel map is the test's and not the recording's, for the reason
+        // the recording's own note gives: band a is a parcel carrying an
+        // environment cell and band b a parcel carrying none, and this cover
+        // differs the same way. `params-no-module` holds no parcel map at all,
+        // because with no module the `14400f` arm is reached before the land
+        // channel is.
+        let parcels = match name {
+            "params-parcel" => Some(parcel_cell(&format!(
+                r#"{{"day_length":{},"day_offset":{}}}"#,
+                section.number("parcel-day-length"),
+                section.number("parcel-day-offset")
+            ))),
+            "params-region-band" => Some(crate::parcels::ParcelMap::test_cover(Uuid::nil(), 0)),
+            _ => None,
+        };
+        let frame = sun_params_frame(section, parcels);
+
+        for answered in recording.answers(name) {
+            // Every case posts the calls its own script states, in order, and
+            // the recorded `said` line answers the **last** of them. The two
+            // `set-sun-param` cases are the only ones that post more than one:
+            // a write and then a read of the name it wrote, and the write is the
+            // one that has to answer void.
+            let outcomes: Vec<SceneAnswer> = sun_recorded_calls(name, answered.case)
+                .into_iter()
+                .map(|(func, args)| sun_answer(&frame, func, SUN_SETTINGS_ROOT, args))
+                .collect();
+            let (answer, before) = outcomes
+                .split_last()
+                .expect("every recorded case posts at least one call");
+            let want = sun_exact(&answered.value, &format!("{name}/{}", answered.case));
+            assert_eq!(
+                want_float(answer, name),
+                want,
+                "{name} answered {} {want} and the pin answered {}",
+                answered.case,
+                answered.value
+            );
+
+            if let [write] = before {
+                want_void(write, answered.case);
+                let written = if answered.case == "set-sun-param" {
+                    1000.0
+                } else {
+                    500.0
+                };
+                assert_ne!(
+                    want, written,
+                    "the {} case read back the {written} it wrote, so the setter is not the \
+                     pin's no-op over an interface no class implements",
+                    answered.case
+                );
+            }
+            compared += 1;
+        }
+    }
+    // Nineteen: `params-parcel`'s twelve (the eight fold names, the two
+    // deprecated ones and the two setters), `params-region-band`'s three and
+    // `params-no-module`'s four. The literal is the point of the assertion — the
+    // loop above walks whatever the file holds, so a set that grew or lost a case
+    // would still pass without it.
+    assert_eq!(
+        compared, 19,
+        "the three params sections answer 19 cases — 12, 3 and 4 — and {compared} were compared"
+    );
+}
+
+/// The four frozen hours, against the pin's own four.
+///
+/// Each section's `clock ` line carries the offset the set put on the region's
+/// clock and the two instants it read either side of the run. This replay
+/// freezes its own rig at the integer second of the first, installs a module
+/// carrying that offset and the pin's `int.MaxValue` day length, and requires
+/// the frame's hour to be the float the engine said. The recorded `target` is
+/// tied to the recorded answer by the `24f` the pin's body multiplies by
+/// (`LSLSystemAPI.cs` 13560-13565), so a section whose target and answer
+/// disagree reddens before the frame is even built.
+///
+/// **What this witnesses and what it does not.** It sets
+/// [`EnvironmentModule::get_day_fraction_time`] against the pin at four points
+/// on one scale — a quarter, a half, three quarters and the midnight the clamp
+/// makes — and it ties the two rigs' instants together through
+/// [`SUN_SETTINGS_FROZEN_WINDOW`]. It does not witness the offsets' own
+/// arithmetic: the set solves them against the wall clock it ran under and this
+/// replay is given the same offset at the same instant, so the two agree by
+/// construction on the instant and by comparison on the answer. The `after`
+/// instant is read for that window and for nothing else; the post-pump check
+/// that vouches for it is the set's, and this replay has no pump.
+///
+/// **The midnight arm is the one worth the four.** `now + DayOffset` is about
+/// −300 s there, the pin's `%` answers a negative remainder, `Utils.Clamp` maps
+/// it to `0.0f` and the answer is `+0` and not a negative hour. Rust's `%` on
+/// `f64` keeps the sign as C#'s does, so the port's own `clamp_unit`
+/// (`environment_module.rs` 921-927) is the same arm, and a port that used
+/// `rem_euclid` would answer `23.999996` here — two `f32` ulps below 24, the
+/// complement of a fraction the clamp would have taken to zero — and redden
+/// against the recorded `+0`.
+#[test]
+fn the_frozen_hours_are_the_targets_scaled_by_24() {
+    let recording = sun_recording();
+    let mut frozen = 0;
+    for name in SUN_SETTINGS_SECTIONS {
+        let Some(clock) = recording.section(name).clock() else {
+            continue;
+        };
+        frozen += 1;
+
+        let answers = recording.answers(name);
+        let said = sun_recorded_float(&answers, "t", name);
+        assert!(
+            (clock.target * 24.0 - f64::from(said)).abs() < 1e-4,
+            "the {name} section pinned {:.6} and answered {said}",
+            clock.target
+        );
+        assert!(
+            clock.after > clock.before && clock.after - clock.before < SUN_SETTINGS_FROZEN_WINDOW,
+            "the {name} section's two instants are {} s apart, which is outside the window the \
+             pinned fraction holds its f32 in",
+            clock.after - clock.before
+        );
+        // Only `sun-hour-quarter` froze a parcel as well, and the head line that
+        // says so is the one the set writes beside it.
+        assert_eq!(
+            clock.parcel_day_offset.is_some(),
+            section_froze_a_parcel(&recording, name),
+            "the {name} section's clock line and its head lines disagree on the parcel"
+        );
+
+        let frame = sun_frame(None, SUN_SETTINGS_SHIPPED_INI);
+        install(
+            &frame,
+            region_module(
+                i32::MAX,
+                i32::try_from(clock.day_offset).unwrap_or_else(|_| {
+                    panic!("the {name} section's day offset does not fit an i32")
+                }),
+            ),
+        );
+        freeze(&frame, clock.before as i64);
+        assert_eq!(
+            want_float(
+                &sun_answer(
+                    &frame,
+                    SCENE_GET_CURRENT_SUN_HOUR,
+                    SUN_SETTINGS_ROOT,
+                    no_args()
+                ),
+                "osGetCurrentSunHour"
+            ),
+            said,
+            "the {name} section's hour is not what the pin answered at offset {} and t {}",
+            clock.day_offset,
+            clock.before
+        );
+    }
+    assert_eq!(
+        frozen, 4,
+        "the recording froze the clock in {frozen} sections and the set runs four"
+    );
+}
+
+/// Whether the section froze a parcel environment as well as the region's, read
+/// from its head lines rather than from the clock line, so the two are compared
+/// and not taken from one another.
+fn section_froze_a_parcel(recording: &SunRecording, name: &str) -> bool {
+    let section = recording.section(name);
+    let head = section.maybe("parcel-environment-frozen-target").is_some();
+    let offset = section
+        .clock()
+        .and_then(|clock| clock.parcel_day_offset)
+        .is_some();
+    assert_eq!(
+        head, offset,
+        "the {name} section's frozen-parcel head line and its clock line disagree"
+    );
+    head
+}
+
+/// The four sections the gate stopped, against the gate's own words in both
+/// trees.
+///
+/// Three of them are stopped by the handler's own `OsslCheck(Tl…, name)`, which
+/// this replay runs, and the fourth — `switch-off` — stops `osGetCurrentSunHour`,
+/// whose bare `OsslCheck()` the Rust handler does not run and the generated shim
+/// arm in front of it does; the witness that it does is
+/// `crates/ferroan-scripting/tests/sun_settings_bindings.rs`, which drives a real
+/// script with the switch off. What is compared for that section is therefore the
+/// text and not the handler's answer: the engine's stop and Ferroan's gate's
+/// answer are the same words character for character, and the recording says
+/// which of the gate's three refusals each section met — the threat-level
+/// sentence, the owner-list one with no sentence, or the master switch's.
+#[test]
+fn the_gate_refused_what_the_pin_refused_with_the_gates_own_words() {
+    let recording = sun_recording();
+
+    // The two TlHigh writes under the shipped ini, which carries no `[OSSL]` key
+    // and so leaves the maximum at the gate's own `VeryLow`.
+    for (name, func, args, want) in [
+        (
+            "write-refused-region",
+            SCENE_SET_REGION_SUN_SETTINGS,
+            region_args(1, 0, 6.0),
+            sun_high_refusal("osSetRegionSunSettings"),
+        ),
+        (
+            "write-refused-estate",
+            SCENE_SET_ESTATE_SUN_SETTINGS,
+            estate_args(0, 6.0),
+            sun_high_refusal("osSetEstateSunSettings"),
+        ),
+    ] {
+        let section = recording.section(name);
+        assert_eq!(
+            section.terminated(),
+            want,
+            "the {name} section's stop is not the threat-level refusal"
+        );
+        let frame = sun_frame(None, SUN_SETTINGS_SHIPPED_INI);
+        want_refusal(
+            &sun_answer(&frame, func, SUN_SETTINGS_ROOT, args),
+            name,
+            section.terminated(),
+        );
+        sun_refused(&frame, section, true);
+    }
+
+    // The owner line naming one part and the part beside it. The gate reads
+    // `host.OwnerID` and not the part's uuid (`OsslGate.cs` 216-218), so the
+    // stranger's part is refused by the owner test at 240-241 and not by the
+    // threat test, and its words carry no threat-level sentence.
+    let section = recording.section("write-owner-refused");
+    assert_eq!(
+        section.terminated(),
+        sun_stranger_refusal("osSetRegionSunSettings"),
+        "the write-owner-refused section's stop is not the owner-list refusal"
+    );
+    let frame = sun_parts_frame(
+        None,
+        &sun_owner_ini(&["osSetRegionSunSettings"]),
+        vec![sun_owned_part(
+            SUN_SETTINGS_STRANGERS_PART,
+            SUN_SETTINGS_STRANGER,
+        )],
+    );
+    want_refusal(
+        &sun_answer(
+            &frame,
+            SCENE_SET_REGION_SUN_SETTINGS,
+            SUN_SETTINGS_STRANGERS_PART,
+            region_args(1, 0, 6.0),
+        ),
+        "write-owner-refused",
+        section.terminated(),
+    );
+    sun_refused(&frame, section, true);
+
+    // The master switch off, which the pin's `Check` tests before the
+    // per-function one (`OsslGate.cs` 121-123) and so answers with the switch's
+    // own words and not a threat level.
+    let section = recording.section("switch-off");
+    assert_eq!(
+        section.terminated(),
+        SUN_SETTINGS_SWITCH_OFF_REFUSAL,
+        "the switch-off section's stop is not the master switch's words"
+    );
+    assert!(
+        !section.terminated().contains("threat level"),
+        "the switch-off section met the threat test and not the master switch"
+    );
+    let frame = sun_frame(None, SUN_SETTINGS_SWITCH_OFF_INI);
+    for name in SUN_SETTINGS_GATED {
+        want_refusal(
+            &sun_answer(
+                &frame,
+                sun_gated_func(name),
+                SUN_SETTINGS_ROOT,
+                sun_gated_args(name),
+            ),
+            name,
+            section.terminated(),
+        );
+    }
+    assert_eq!(
+        section.deaths(),
+        (1, Some(SUN_SETTINGS_DEATH_CHANNEL)),
+        "the switch-off section's death is not one script on the shout channel"
+    );
+    assert_eq!(
+        section.field("state"),
+        "Killed",
+        "the switch-off section did not die"
+    );
+    assert!(
+        section.says().is_empty(),
+        "the switch-off section said something"
+    );
+}
+
+/// The two writes the owner line admitted, and the one bool between them.
+///
+/// `write-owner-off` passes `osSetRegionSunSettings(0, 0, 6.0)` and the model's
+/// estate-sun flag goes from the pin's `true` initializer to `false`;
+/// `write-owner-wrap` passes `(1, 1, 30.0)` and it stays `true`. In both,
+/// `fixed-sun` stays `false` and `sun-position` stays `0`, which is the finding
+/// this row records: `rs.FixedSun` and `rs.SunPosition` are constant getters
+/// over empty setters (`LSLSystemAPI.cs` 13547-13548), so the second argument
+/// and the third are computed, passed and thrown away. The recording witnesses
+/// all three words on both sides of both writes and this replay is required to
+/// agree with all six, and with the one the engine's own model moved.
+#[test]
+fn the_admitted_write_moved_the_bool_and_nothing_else() {
+    let recording = sun_recording();
+    for (name, args, estate) in [
+        ("write-owner-off", region_args(0, 0, 6.0), false),
+        ("write-owner-wrap", region_args(1, 1, 30.0), true),
+    ] {
+        let section = recording.section(name);
+        let (before_estate, before_fixed, before_position) = section.settings_words("before");
+        let (after_estate, after_fixed, after_position) = section.settings_words("after");
+        assert!(
+            before_estate,
+            "the {name} section's region did not start on the pin's true initializer"
+        );
+        assert_eq!(
+            after_estate, estate,
+            "the {name} section's recorded bool is not the first argument its script passed"
+        );
+        assert_eq!(
+            (after_fixed, after_position),
+            (before_fixed, before_position),
+            "the {name} section moved a word the pin's setters cannot move"
+        );
+        assert!(
+            !after_fixed && after_position == 0.0,
+            "the {name} section's fixed-sun or sun-position is not the pin's constant"
+        );
+        assert_eq!(
+            section.deaths(),
+            (0, None),
+            "the {name} section lost a script"
+        );
+        assert_eq!(
+            section.field("state"),
+            "Waiting",
+            "the {name} section did not finish"
+        );
+
+        let frame = sun_parts_frame(
+            None,
+            &sun_owner_ini(&["osSetRegionSunSettings"]),
+            vec![sun_owned_part(SUN_SETTINGS_OWNED_PART, SUN_SETTINGS_OWNER)],
+        );
+        sun_recorded_settings(&frame, section, "before");
+        want_void(
+            &sun_answer(
+                &frame,
+                SCENE_SET_REGION_SUN_SETTINGS,
+                SUN_SETTINGS_OWNED_PART,
+                args,
+            ),
+            name,
+        );
+        sun_recorded_settings(&frame, section, "after");
+        assert_eq!(
+            use_estate_sun(&frame),
+            after_estate,
+            "the {name} section's model moved"
+        );
+    }
 }
