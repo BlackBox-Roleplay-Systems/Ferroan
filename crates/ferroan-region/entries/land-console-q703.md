@@ -39,23 +39,65 @@ answers a read that cannot reach the scene. A scene holding no parcel map answer
 the pin's module always holds a land list and the window Ferroan leaves is the
 shutdown's.
 
-`land show` ports its two argument legs and not its two report legs. `args.Length
+`land show` ports its two argument legs and both its report legs. `args.Length
 <= 2` (2741) is the summary leg; `ConsoleUtil.TryParseConsoleInt`
 (`ConsoleUtil.cs` 182-193) never throws and its complaint carries the **raw** text,
 not the trimmed one, so `ERROR: {0} is not a valid integer` is printed with what the
 operator typed; and 2751-2757's `m_landList.TryGetValue` answers
-`No parcel found with local ID {0}` for an id the region does not hold. The two
-report legs — `AppendParcelsSummaryReport` (2770-2804), the `ConsoleDisplayTable`
-over every parcel, and `AppendParcelReport` (2806-2878), the 45-row
-`ConsoleDisplayList` — need the parcel's start and end points, which
-`ferroan_scene`'s `Parcel` does not carry, the three OpenMetaverse enum spellings
-(`ParcelFlags`, `LandingType`, `ParcelStatus`) with `Vector3.ToString`, and the six
-prim counts; no recording at the pin gives any of them. Both legs therefore answer
-with no line at all — the console writes nothing for an empty answer — and record
-what they left at debug, below the level `ferroan-log` mirrors into the console, so
-that the gap adds no line to an operator's scrollback either. That is a gap and not
-an answer, and [docs/found/Q703.md](../../../docs/found/Q703.md) names it as the
-item's proposed split.
+`No parcel found with local ID {0}` for an id the region does not hold. 2766 is one
+`MainConsole.Instance.Output(report.ToString())` of the whole report and not one call
+per row, so a report arrives as one line and the newlines inside it are the report's
+own.
+
+`AppendParcelsSummaryReport` (2770-2804) writes 2772's `Land information for {0}`
+over the scene's name and then a `ConsoleDisplayTable` of seven columns — parcel
+name, ID, area, start point, end point, owner and fake ID, the widths 2775-2781 pass
+to `AddColumn`, three of them the pin's own literals and four `ConsoleDisplayUtil`
+constants. Ferroan prints five. The start and end points (2778-2779) are cut from
+the parcel's bitmap, which `ferroan_scene`'s `Parcel` does not carry and Q656
+(P5.12f) owns; the other five keep the pin's widths and its `DefaultTableSpacing`
+(43), `GetFormatString` (105-123) laying a row out as `Indent` spaces and then, for
+every column but the first, that spacing before `{i,-width}`. That format does not
+truncate, so a cell longer than its column takes the room it needs and every column
+after it starts later: the recording's name is 55 characters over a 40-wide column,
+and Ferroan's owner cell is the owner's 36-character id over the stand-in's 35, so
+the parcel's row is longer than the header's for two reasons and not one.
+
+`AppendParcelReport` (2806-2878) writes a `ConsoleDisplayList` of the parcel's name,
+local and fake ID, description, snapshot ID, area, both bounding-box corners, owner,
+group ownership, status, flags, landing type, the user's location and look-at, media
+settings, claim and sale information and eight prim-count rows — 44 rows in the
+recording. Ferroan prints every one but the eight (2842-2850), which are two the land
+object computes off the region's capacity and object bonus and six an `IPrimCounts`
+answers, and Q656 owns them with. The key column is `GetFormatString`'s (86-102)
+longest key over the rows the list holds, left-aligned and followed by
+`DefaultKeyValueDivider` (43), `" : "`; the pin's list holds all 44 rows, so its
+width is `Simwide Max Prims (owner)` at 25 and the capture's divider sits at 25,
+while Ferroan's 36 are shorter — `Authorized Buyer ID` at 19 is its longest. 25 is
+therefore the pin's number and not one taken from what Ferroan happens to print, and
+it stays the number when Q656 lands the eight, because `GetFormatString` would still
+find the same longest key. The tests witness it twice: by comparing the whole report
+with the capture's text byte for byte, the capture's own padding included, and by
+reading the width off the capture's longest key and not off 25. The five boolean rows
+(2830, 2853, 2856, 2862, 2864) go through `AddRow` (104-107) and .NET's
+`bool.ToString()`, which answers `True` and `False` and not Rust's two words.
+
+The four enum rows are the assembly's spellings and not a reading of a declaration
+order. 2833 passes `ld.Status` and 2866 passes `ld.Category`, both already the enum,
+while 2834 casts `ld.Flags`, a `uint`, and 2836 casts `ld.LandingType`, a `byte`
+(`LandData.cs` 290, 410, 426, 456), so all four reach `Enum.ToString()`: the
+member's name for an exact match, the names of the set bits joined `", "` in
+increasing bit order while every set bit is one the assembly names, and the whole
+value's number as soon as one is not. `tools/god-land-oracle` reads all four tables
+off the assembly the pin binds and records what each answers for a value it does not
+name, and the bit field's unnamed bit is the surprise: 2^24 is a gap the assembly
+leaves between 8388608 and 33554432, so `1 | (1 << 24)` answers `16777217` and not
+the names of the bits beside it. An earlier draft read `ParcelStatus` off
+`LandData.cs` 454's comment, which names three members and puts two of the numbers
+somewhere else — the assembly has `Leased` 0, `LeasePending` 1, `Abandoned` 2 and
+`None` -1, and no `ForSale` at all — printed `UrlWebPage` and `UrlRawHtml` as
+`URLWebPage` and `URLRawHTML`, and printed `ParcelCategory` as a bare number. All
+four tables and all four unnamed legs are pinned by tests that read the recording.
 
 The words each command is registered under are the pin's command strings already
 split the way the pin's console splits a line: `ferroan-log` matches a command by
@@ -66,15 +108,23 @@ The two help trees are the pin's own text in the shape
 (290-330) — `Module` the registration's category, `Shared` false, `HelpText` the
 `help` argument, `LongHelp` the `longhelp` one and `Description` the
 `descriptivehelp` one, with the pin's escaped `&lt;local-land-id&gt;` and its own
-newline inside the second's description. They are read and not measured: no oracle
-runs the pin's `AddCommand` and `ProcessTreeLevel`, which is the reason
-`estate_console.rs` gives for the same two of its own.
+newline inside the second's description. They are read and not measured:
+`tools/god-land-oracle` does install the pin's real `CommandConsole`, so `AddCommand`
+and `ProcessTreeLevel` run for both commands beside it, but it records neither the
+tree nor the help text either one builds, which is the reason `estate_console.rs`
+gives for the same two of its own.
 
-The eight tests in `src/land_console.rs` carry the strings and the grammar and not
-the reset: the question, the two output lines and the default, that only a typed `y`
-confirms, the three argument legs and that words after the local id are ignored, and
-the two help trees against the pin's text. The reset, the two queues, the sends and
-the restart are witnessed in ferroan-scene, where the frame's own door is.
+The seventeen tests in `src/land_console.rs` carry the strings, the grammar, the two
+reports and not the reset. Eight are the first three: the question, the two output
+lines and the default, that only a typed `y` confirms, the three argument legs and
+that words after the local id are ignored, and the two help trees against the pin's
+text. The other nine are over the `landConsole` recording — both report builders
+against the text the pin wrote, the captured table rebuilt from the captured columns,
+cells, indent and spacing so that the offsets every comparison reads are the pin's
+and not a re-implementation's, the four name tables member by member, what each
+answers for a value the assembly does not name, and the five boolean rows. The reset,
+the two queues, the sends
+and the restart are witnessed in ferroan-scene, where the frame's own door is.
 
 `tests/land_console_dispatch.rs` is the wiring between the two, in the shape
 `tests/estate_console_dispatch.rs` (Q727) set: the registration, a live
@@ -83,8 +133,21 @@ that each help tree is served exactly once and that the two registrations each c
 their own, that `land clear` asks the question over the name the registration
 captured, that an `n` takes 2732's leg and a `y` reaches the frame, that a frame
 holding no parcel map answers the refusal and warns rather than claiming a clear,
-that `land show`'s summary leg serves no line, and that its bad-text, not-found and
-extra-word legs serve 2748-2749, 2751-2757 and the ignored remainder. Its frame
-holds no parcel map — `TerrainFrame::start_without_map` is the constructor an
-integration test can reach — so the id the lookup answers for is the scene file's
-and not this one's.
+that `land show`'s summary leg serves 2772's header and the table header with no
+parcel under them, and that its bad-text, not-found and extra-word legs serve
+2748-2749, 2751-2757 and the ignored remainder.
+
+`tests/land_console_parcels.rs` is the same wiring over a frame that holds the
+recording's parcel, and it is the one that drives the detail report through
+production: `land show` serves the pin's summary table with a parcel under its
+header, `land show 1` serves the pin's detail list less the eight rows Q656 owns and
+with the Owner cell answered by Ferroan's fallback, `land show 99` serves the
+recording's not-found, and the words after an id the region does hold are ignored the
+way 2748-2750 ignore them. Neither frame is a production one and the two differ on
+purpose: the first holds no parcel map, which is its own witness for the refusal
+above, and the second holds the parcel the pin was handed, under the recording's
+region name and its region handle, so 2772's header and 2813's fake ID are the
+recording's too. The second builds its frame before its runtime, because
+`Pending::blocking_wait` refuses a thread that is driving asynchronous tasks, while
+production's handler runs on the `spawn_blocking` thread the console dispatch puts it
+on — the door the port waits through.
