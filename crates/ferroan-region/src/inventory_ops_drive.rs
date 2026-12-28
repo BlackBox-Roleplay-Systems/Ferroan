@@ -487,6 +487,14 @@ mod tests {
         folder_status: Arc<Mutex<u16>>,
         item_delete_status: Arc<Mutex<u16>>,
         folder_answer: Arc<Mutex<bool>>,
+        /// The literal body the `DELETEFOLDERS` test injected, which replaces
+        /// [`result_reply`] under the same status, for the reason [`move_body`]
+        /// gives: the two knobs above reach the transport road and the served
+        /// answer, and neither reaches the third road this leg's decode is
+        /// strict for, a status 200 carrying a document the reader cannot
+        /// parse. [`MALFORMED_MOVE_REPLY`] is the body, and the pin's answer to
+        /// it is recorded at `MoveItems` and not at `DeleteFolders`.
+        folder_body: Arc<Mutex<Option<String>>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
         /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
         /// and `METHOD=DELETEITEMS` for Q855's two deletes, and
@@ -507,6 +515,7 @@ mod tests {
                 folder_status: Arc::new(Mutex::new(200)),
                 item_delete_status: Arc::new(Mutex::new(200)),
                 folder_answer: Arc::new(Mutex::new(true)),
+                folder_body: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -564,13 +573,15 @@ mod tests {
                     } else if body.contains("METHOD=DELETEFOLDERS") {
                         // Q855's `DELETEFOLDERS` (1874): the answer the pin
                         // discards, turned into a refusal by the `folder_answer`
-                        // knob and into the failure the connector rethrows by
-                        // the `folder_status` one.
+                        // knob, into the transport failure the connector rethrows
+                        // by the `folder_status` one, and into a document the
+                        // reader cannot parse by the `folder_body` one.
                         lock(&mock.timeline).push("METHOD=DELETEFOLDERS".to_owned());
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.folder_status))
                             .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         let answer = *lock(&mock.folder_answer);
-                        (status, result_reply(answer))
+                        let injected = lock(&mock.folder_body).clone();
+                        (status, injected.unwrap_or_else(|| result_reply(answer)))
                     } else if body.contains("METHOD=DELETEITEMS") {
                         // Q855's `DELETEITEMS` (1862), the same two roads. The
                         // answer is always `True` here: nothing reads it, and
@@ -1904,6 +1915,43 @@ mod tests {
             mock.timeline(),
             ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
             "the refusal deletes what the walk admits and is told to no one, and the job carries on to the items"
+        );
+    }
+
+    /// The third road, and the one this leg's decode is strict for. A status 200
+    /// carrying a document the reader cannot parse is neither the transport
+    /// failure above nor the served refusal: `delete_folders` reads the reply
+    /// through `post_raw_stream`, so the body leaves it an `Err` and the job ends
+    /// before the items, as it does at the pin, where `DeleteFolders` (385-404)
+    /// calls `MakeRequest` (697), which calls `MakePostDicRequest` (791), whose
+    /// `catch` (844) logs at 846 and rethrows at 847 over the parse at 841. A leg
+    /// that took `post_raw` instead would swallow the body into an
+    /// empty map, answer `Ok(false)` — the served refusal — and carry on to the
+    /// items, which is the one thing this test says did not happen. The bytes are
+    /// [`MALFORMED_MOVE_REPLY`]'s, which `fixtures/inventory-move-reply` recorded
+    /// against the pin's own connector at `MoveItems` and not at `DeleteFolders`:
+    /// what this test pins is Ferroan's strict decode and its consequence for the
+    /// job, and not the pin's recorded answer to these bytes at this call site,
+    /// which nothing records.
+    #[tokio::test]
+    async fn a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items() {
+        let mock = MockMove::new();
+        // The items leg is left servable, so the only thing that stops it is the
+        // folders call's own undecodable reply at a healthy status.
+        *lock(&mock.folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS"],
+            "the job ends where the pin's rethrow escapes, before the items"
         );
     }
 
