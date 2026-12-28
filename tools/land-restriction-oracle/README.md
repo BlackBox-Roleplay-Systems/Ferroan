@@ -120,9 +120,18 @@ What it does, and where each piece comes from:
   object.** `in_x`/`in_y` is the position the case hands the rule or the door;
   `end_x`/`end_y` on a `rule` row is the two `ref` parameters after it, and on a
   `door` row is `OffsetPosition` (`m_pos`, 856-858) before and after the call
-  (`start_x`/`start_y` is the seat, 50 128 2, inside the west band and clear of
-  both clamps). Z is recorded on no row: 1949-1953 raises it to the ground height
-  plus half the avatar's height, and that is the local-teleport row's subject.
+  (`start_x`/`start_y`/`start_z` is the seat, 50 128 2, inside the west band and
+  clear of both clamps). The height is recorded on a `door` row and dashed on a
+  `rule` row, whose rule has no height parameter at all: 1941 returns before any
+  write, so the refused row keeps the seat's `2` and an admitted row carries what
+  1949-1953 left in it, which on these four is the request's own `40`. The limit
+  that raises it - the flat ground at 20 m plus half the avatar's height plus a
+  tenth - is below 40 on all four, so 1953's `<` leaves them alone and no row in
+  this fixture witnesses the raise; the script-oracle's `crossing` section asks 5
+  m over the same ground and its recording is the raised figure. `door-refused`
+  is the one row whose
+  request is not over its seat, (60, 140, 40), so those six figures also refuse a
+  handler that wrote the requested position and suppressed the packet.
   Floats are the round-trippable `R` format, so a figure records as the number
   the pin's own formatting produces.
 

@@ -500,11 +500,23 @@ internal static class Program
         //
         // Refused: the rule answers false at 1940, the method returns at 1941 before
         // 1991's write, so the avatar stands where it stood and no packet goes out.
+        //
+        // The request is deliberately **not** over the seat. `door-moved`,
+        // `door-god-banned` and `door-no-fly-bit` all ask for the seat's own X and Y,
+        // so on those a handler that wrote the requested position and suppressed the
+        // packet would answer the recording exactly; this one asks for (60, 140, 40)
+        // from a seat at (50, 128, 2), so writing the request moves the avatar and the
+        // recorded `end_x`/`end_y`/`end_z` refuse it. Both bands ban the agent, so the
+        // answer is a refusal on either pair of coordinates and the row says the same
+        // thing it said before, with a target the recording can tell apart.
+        // `door-outside-region` asks off the seat too, at (300, 300, 40), but it is
+        // admitted and narrowed to (255.9, 255.9, 40), so a handler that wrote the
+        // request is caught by its own `end` and not by this row's.
         new()
         {
             Kind = "door",
             Name = "door-refused",
-            At = new(50f, 128f, 40f),
+            At = new(60f, 140f, 40f),
             Bands = AllSame(Banned((Agent, 0))),
         },
         // Moved: west bans the agent, so 4618-4624 ranks and 4639-4643 narrows the
@@ -594,8 +606,8 @@ internal static class Program
         body.Append("# Regenerate with `cargo xtask land-restriction generate`; verify with\n");
         body.Append("# `cargo xtask land-restriction verify`.\n");
         body.Append("# pin ").Append(revision).Append('\n');
-        body.Append("# columns: kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y end_x end_y\n");
-        body.Append("# Every row carries fifteen fields, both kinds, in that order.\n");
+        body.Append("# columns: kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y start_z end_x end_y end_z\n");
+        body.Append("# Every row carries seventeen fields, both kinds, in that order.\n");
         body.Append("# `kind` is `rule` or `door`. A `rule` row calls\n");
         body.Append("# `Scene.TestLandRestrictions(agentID, out reason, ref posX, ref posY)` directly and\n");
         body.Append("# records the rule's own answer: `allowed` is its return, `end_x`/`end_y` are the two\n");
@@ -604,10 +616,12 @@ internal static class Program
         body.Append("# 4637 return without touching them again - and `reason` is the hex of the UTF-8\n");
         body.Append("# bytes of its `out`, `-` where the reason is empty (4605 and 4645 both leave it\n");
         body.Append("# empty, so the `allowed` column is what tells the two apart). `flags`, `look_x`,\n");
-        body.Append("# `look_y`, `look_z`, `start_x` and `start_y` are `-` on every rule row: the rule\n");
-        body.Append("# reads none of the six and writes none of them.\n");
-        body.Append("# A `door` row seats a presence with a real `TestClient`, puts it on `start_x`/\n");
-        body.Append("# `start_y` and calls `LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is\n");
+        body.Append("# `look_y`, `look_z`, `start_x`, `start_y`, `start_z` and `end_z` are `-` on every\n");
+        body.Append("# rule row: the rule reads and writes none of the eight, and its own signature has no\n");
+        body.Append("# height in it at all.\n");
+        body.Append("# A `door` row seats a presence with a real `TestClient`, puts it on\n");
+        body.Append("# `start_x`/`start_y`/`start_z` and calls\n");
+        body.Append("# `LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is\n");
         body.Append("# the `tpflags` the pin's own `SendLocalTeleport` (1988) received, in decimal, or `-`\n");
         body.Append("# where no packet went out: 1941's return leaves the avatar unmoved and sends nothing,\n");
         body.Append("# so a `-` beside an unmoved avatar is a refusal and a number beside one is a god or\n");
@@ -616,10 +630,18 @@ internal static class Program
         body.Append("# out. `allowed` and `reason` are `-` on every door row, because\n");
         body.Append("# `LocalTeleport` takes the reason in a discarded `out` (1940) and records nothing of\n");
         body.Append("# the rule's answer; the rule row beside each door row carries the same configuration's\n");
-        body.Append("# answer. `end_x`/`end_y` are the avatar's X and Y after the call, read off\n");
-        body.Append("# `OffsetPosition` (`m_pos`, 856-858); Z is not recorded, because 1949-1953 raises it\n");
-        body.Append("# to the ground height plus half the avatar's height and that is the local-teleport\n");
-        body.Append("# row's subject and not this one's.\n");
+        body.Append("# answer. `start_x`/`start_y`/`start_z` and `end_x`/`end_y`/`end_z` are the avatar's\n");
+        body.Append("# position before and after the call, all three components each, read off\n");
+        body.Append("# `OffsetPosition` (`m_pos`, 856-858). The height is recorded because the two legs part\n");
+        body.Append("# company on it: 1941 returns before any write, so the one refused row keeps its seat's\n");
+        body.Append("# 2, and an admitted row carries the height 1949-1953 left in it, which on these four is\n");
+        body.Append("# the request's own 40. The limit that raises it is the flat ground at 20 m plus half\n");
+        body.Append("# the avatar's height plus a tenth, and that is below 40 on all four, so 1953's `<` leaves\n");
+        body.Append("# them alone: no row in this fixture witnesses the raise. The script-oracle's `crossing`\n");
+        body.Append("# section asks 5 m over the same ground and its recording is the raised figure.\n");
+        body.Append("# `door-refused` is the one row whose request is not over its seat, (60, 140, 40) from\n");
+        body.Append("# (50, 128, 2), so those six figures also refuse a handler that wrote the requested\n");
+        body.Append("# position and suppressed the packet.\n");
         body.Append("# The region is 256 m on both axes (`SceneHelpers.cs` 124 hands `Constants.RegionSize`\n");
         body.Append("# to `SetupScene`, which sets `RegionInfo.RegionSizeX/Y` at 149-150) and the ground is\n");
         body.Append("# flat at 20 m. Three bands cover it: west 0-100 m, middle 100-200 m, east 200-256 m,\n");
@@ -836,15 +858,18 @@ internal static class Program
         float y = c.At.Y;
         bool allowed = scene.TestLandRestrictions(c.Who, out string reason, ref x, ref y);
 
-        // Six dashes for the six columns a rule row does not carry: the packet flags,
-        // the three look components and the seat. The door rows beside these carry
-        // them, and the rule reads and writes none of the six.
+        // Eight dashes for the eight columns a rule row does not carry: the packet
+        // flags, the three look components, the seat's three components and the height
+        // after the call. The door rows beside these carry them, and the rule reads and
+        // writes none of the eight. `TestLandRestrictions` has no height parameter at
+        // all (`Scene.cs` 4593, `out string reason, ref float posX, ref float posY`),
+        // so `end_z` is a dash beside the two `ref` parameters the rule does answer.
         return string.Join(' ', new[]
         {
             "rule", c.Name, c.God ? "1" : "0", Num(c.At.X), Num(c.At.Y),
             allowed ? "1" : "0", reason.Length == 0 ? "-" : Hex(reason),
-            "-", "-", "-", "-", "-", "-",
-            Num(x), Num(y),
+            "-", "-", "-", "-", "-", "-", "-",
+            Num(x), Num(y), "-",
         });
     }
 
@@ -854,7 +879,10 @@ internal static class Program
     /// records nothing of the rule's answer; the rule row beside it carries the same
     /// configuration's. `flags` is the `tpflags` 1962-1964 built and 1988 sent, or a
     /// dash where 1941's return sent nothing, and the three look components are the
-    /// vector 1966-1973 may have replaced.
+    /// vector 1966-1973 may have replaced. The seat and the position after the call
+    /// are recorded with all three components each. The height is the one figure the
+    /// two legs part company on: 1941 returns before any write, so a refused row keeps
+    /// its seat's, and an admitted row carries what 1949-1953 left in it.
     /// </summary>
     private static string DoorRow(Case c, ScenePresence presence)
     {
@@ -886,8 +914,10 @@ internal static class Program
 
         tokens.Add(Num(before.X));
         tokens.Add(Num(before.Y));
+        tokens.Add(Num(before.Z));
         tokens.Add(Num(after.X));
         tokens.Add(Num(after.Y));
+        tokens.Add(Num(after.Z));
         return string.Join(' ', tokens);
     }
 

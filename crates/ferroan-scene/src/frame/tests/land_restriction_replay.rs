@@ -39,7 +39,9 @@
 //! The door's rows are held through `Scene::scene_call` on the binding's own
 //! arm, which is stronger than the pin's rig: it witnesses the pose, the packet
 //! and the `tpflags` the arm writes and not only the presence's
-//! `OffsetPosition`. The arm's four permission legs are the pin's
+//! `OffsetPosition`. The seat and the pose are compared with all three
+//! components each, the height being the figure 1941's return and 1949-1953 part
+//! company on. The arm's four permission legs are the pin's
 //! `osLocalTeleportAgent` body's and not `LocalTeleport`'s, so the rig gives
 //! them something to admit on — the script's part is owned by the avatar it
 //! moves, which is 4501's first leg — and a refusal of any of them answers
@@ -293,7 +295,7 @@ enum Kind {
 }
 
 /// One recorded row of `fixtures/land-restriction/land-restriction.txt`:
-/// fifteen fields, both kinds, in the order the fixture's header lists them.
+/// seventeen fields, both kinds, in the order the fixture's header lists them.
 struct Row {
     kind: Kind,
     name: String,
@@ -321,6 +323,17 @@ struct Row {
     /// Both kinds' narrowed or moved X and Y: the rule's two `ref` parameters
     /// after it, and the door's `OffsetPosition` after it.
     end: [f32; 2],
+    /// The door row's `start_z`, the seat's height, and `None` on a rule row,
+    /// whose rule has no height parameter at all (`Scene.cs` 4593). A hand-built
+    /// rig row carries [`SEAT_Z`] here, which is this file's own figure and not a
+    /// recorded one; [`door_world_owned`] seeds the seat from it.
+    start_z: Option<f32>,
+    /// The door row's `end_z`, the height after the call, and `None` on a rule
+    /// row and on a hand-built rig row, whose height nothing below reads. On a
+    /// recorded row this is the figure that tells the two legs apart: 1941
+    /// returns before any write, so a refusal keeps the seat's, and an admitted
+    /// row carries the one 1949-1953 left in it.
+    end_z: Option<f32>,
 }
 
 /// `-`, the fixture's dash for a column the row does not carry.
@@ -358,7 +371,7 @@ fn rows() -> Vec<Row> {
             continue;
         }
         let columns: Vec<&str> = line.split(' ').collect();
-        assert_eq!(columns.len(), 15, "the row carries 15 columns: {line:?}");
+        assert_eq!(columns.len(), 17, "the row carries 17 columns: {line:?}");
         let name = columns[1];
         let kind = match columns[0] {
             "rule" => Kind::Rule,
@@ -370,12 +383,14 @@ fn rows() -> Vec<Row> {
             figure(columns[4], name, "in_y"),
         ];
         let end = [
-            figure(columns[13], name, "end_x"),
-            figure(columns[14], name, "end_y"),
+            figure(columns[14], name, "end_x"),
+            figure(columns[15], name, "end_y"),
         ];
-        // A rule row carries six dashes and a door row carries two; the six are
+        // A rule row carries eight dashes, at 7 to 13 and at 16; they are
         // asserted absent below rather than parsed, so a row that grew a figure
-        // in one of them reddens here.
+        // in one of them reddens here. A door row always dashes two, at 5 and 6,
+        // because `LocalTeleport` records nothing of the rule's answer (1940),
+        // and dashes 8 to 10 as well when no packet went out.
         let dash = |index: usize| -> bool {
             assert_eq!(
                 columns[index], DASH,
@@ -383,9 +398,9 @@ fn rows() -> Vec<Row> {
             );
             true
         };
-        let (allowed, reason, flags, look, start) = match kind {
+        let (allowed, reason, flags, look, start, start_z, end_z) = match kind {
             Kind::Rule => {
-                for index in [7, 8, 9, 10, 11, 12] {
+                for index in [7, 8, 9, 10, 11, 12, 13, 16] {
                     dash(index);
                 }
                 (
@@ -400,6 +415,11 @@ fn rows() -> Vec<Row> {
                         unhex(columns[6], name)
                     },
                     None,
+                    None,
+                    None,
+                    // The rule's own signature has no height in it at all —
+                    // `Scene.cs` 4593, `out string reason, ref float posX, ref
+                    // float posY` — so neither column exists on this kind.
                     None,
                     None,
                 )
@@ -432,7 +452,9 @@ fn rows() -> Vec<Row> {
                     figure(columns[11], name, "start_x"),
                     figure(columns[12], name, "start_y"),
                 ]);
-                (None, String::new(), flags, look, start)
+                let start_z = Some(figure(columns[13], name, "start_z"));
+                let end_z = Some(figure(columns[16], name, "end_z"));
+                (None, String::new(), flags, look, start, start_z, end_z)
             }
         };
         rows.push(Row {
@@ -450,6 +472,8 @@ fn rows() -> Vec<Row> {
             look,
             start,
             end,
+            start_z,
+            end_z,
         });
     }
     assert_eq!(rows.len(), ROWS, "the recording carries twenty-six cases");
@@ -801,7 +825,16 @@ fn door_world_owned(row: &Row, config: &Config, seen: &Seen, part_owner: Uuid) -
     // whose packet carries a look of `0 0 0` recorded: 1966 reads `Lookat` and
     // 1971 normalises it, and a presence that never sampled a camera answers the
     // zero vector.
-    let avatar = Avatar::new(the_agent(), pose_at([start[0], start[1], SEAT_Z]), false);
+    // The seat's height is the recording's own column and not this file's. The
+    // rig used to seed `SEAT_Z` here and then read that same constant back as
+    // "the rig's own" figure in the comparison below, which left one number in
+    // this file that the fixture also carries and no way to tell the two apart.
+    let seat = [
+        start[0],
+        start[1],
+        row.start_z.expect("a door row carries its seat's height"),
+    ];
+    let avatar = Avatar::new(the_agent(), pose_at(seat), false);
     scene.presences.insert(the_agent(), avatar);
     scene
 }
@@ -936,6 +969,11 @@ fn every_recorded_door_matches_the_pin() {
         }
         let name = row.name.as_str();
         let start = *row.start.as_ref().expect("a door row carries its seat");
+        let seat = [
+            start[0],
+            start[1],
+            row.start_z.expect("a door row carries its seat's height"),
+        ];
         let seen = recorder();
         let mut scene = door_world(&row, &config, &seen);
         let stood = {
@@ -943,13 +981,8 @@ fn every_recorded_door_matches_the_pin() {
             avatar.pose.position
         };
         assert_eq!(
-            [stood[0], stood[1]],
-            start,
-            "the {name} row's seat: the recording says the avatar stood at {start:?}"
-        );
-        assert_eq!(
-            stood[2], SEAT_Z,
-            "the {name} row's rig: the recording carries no Z column, so the seat's height is this file's own and the comparison below reads it"
+            stood, seat,
+            "the {name} row's seat: the recording says the avatar stood at {seat:?}"
         );
         let answer = scene.scene_call(&door_call(&row, &config), None, None);
         assert_eq!(
@@ -964,21 +997,26 @@ fn every_recorded_door_matches_the_pin() {
             row.end,
             "the {name} row's position after the call"
         );
+        assert_eq!(
+            after[2],
+            row.end_z
+                .expect("a door row carries the height after the call"),
+            "the {name} row's height after the call: 1941 returns before any write, \
+             so a refusal stands at the seat's, and an admitted row carries the one \
+             1949-1953 left in it"
+        );
         if row.flags.is_none() {
             // No packet went out, so 1941 returned before 1991's write and the
             // avatar has not moved at all — which is the row's pass condition
             // (`TASKS.md` 734: "a target position the land rule refuses, the
-            // avatar unmoved"). The comparison is over all three components and
-            // not over the two the recording carries, because on every door row
-            // the request's X and Y **are** the seat's: `door-refused` asks for
-            // (50, 128, 40) from a seat at (50, 128, 2), so a handler that wrote
-            // the destination and suppressed the packet would answer these two
-            // columns exactly and only the Z would show it. The oracle records
-            // `before.X, before.Y, after.X, after.Y` and no height
-            // (`LandRestrictionOracle/Program.cs` 887-890), so the Z half of this
-            // witness is the rig's own seat rather than a recorded figure, and it
-            // is the one thing the pin's control flow settles: 1941 returns
-            // before any write, so there is no figure for it to disagree with.
+            // avatar unmoved"). All six figures this compares are recorded ones:
+            // `start_x`/`start_y`/`start_z` for the seat and
+            // `end_x`/`end_y`/`end_z` for the pose after the call. `door-refused`
+            // is the row this witness is for and it asks for (60, 140, 40) from a
+            // seat at (50, 128, 2), so a handler that wrote the requested
+            // position and suppressed the packet moves the avatar and reddens all
+            // six. The other four door rows are admitted and carry a `tpflags`,
+            // so this branch runs once over the recording.
             assert_eq!(
                 after, stood,
                 "the {name} row's pose after a refusal: nothing is written at 1941, so the avatar has not moved"
@@ -1015,9 +1053,15 @@ fn every_recorded_door_matches_the_pin() {
                 );
                 assert_eq!(*look_at, look, "the {name} row's look vector");
                 assert_eq!(
-                    [position[0], position[1]],
-                    row.end,
-                    "the {name} row's packet carries the position the arm wrote"
+                    *position,
+                    [
+                        row.end[0],
+                        row.end[1],
+                        row.end_z
+                            .expect("a door row carries the height after the call"),
+                    ],
+                    "the {name} row's packet carries the position the arm wrote, the \
+                     height 1988 sends with it and not the request's own"
                 );
             }
             other => panic!(
@@ -1100,6 +1144,11 @@ fn a_non_finite_velocity_is_refused_and_counted() {
         look: None,
         start: Some([128.0, 128.0]),
         end: [128.0, 128.0],
+        // A rig row, so neither height is a recorded figure and nothing below
+        // reads either: the seat is this file's own and the pose after a
+        // refused call is compared against the seat directly.
+        start_z: Some(SEAT_Z),
+        end_z: None,
     };
     let seen = recorder();
     let mut scene = door_world(&row, &config, &seen);
@@ -1228,6 +1277,12 @@ fn the_script_permission_leg_refuses_a_part_the_avatar_does_not_own() {
         look: None,
         start: Some([128.0, 128.0]),
         end: [150.0, 150.0],
+        // The seat's height is the one this row mirrors: `fixtures/script-oracle/
+        // local-teleports.txt` 205-219 records `seat 128 128 25` and the avatar
+        // after the refusal at `128 128 25`. The height after the call is not in
+        // that recording and nothing below reads it.
+        start_z: Some(25.0),
+        end_z: None,
     };
 
     // The half that admits: the avatar owns the part, so 4501 answers true.
@@ -1343,6 +1398,10 @@ fn the_packet_carries_the_flight_state_and_not_the_requested_bit() {
         look: None,
         start: Some([128.0, 128.0]),
         end: [150.0, 150.0],
+        // A rig row, so neither height is a recorded figure and nothing below
+        // reads either; this test compares the flag word the packet carries.
+        start_z: Some(SEAT_Z),
+        end_z: None,
     };
 
     // With the actor: the setter writes, the getter answers, and the packet
@@ -1460,6 +1519,10 @@ fn a_held_movement_request_survives_a_momentum_write() {
         look: None,
         start: Some([128.0, 128.0]),
         end: [150.0, 150.0],
+        // A rig row, so neither height is a recorded figure and nothing below
+        // reads either; this test compares the two velocities the call leaves.
+        start_z: Some(SEAT_Z),
+        end_z: None,
     };
     let seen = recorder();
     let mut scene = door_world(&row, &config, &seen);

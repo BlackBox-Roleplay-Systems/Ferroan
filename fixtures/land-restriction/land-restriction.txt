@@ -5,8 +5,8 @@
 # Regenerate with `cargo xtask land-restriction generate`; verify with
 # `cargo xtask land-restriction verify`.
 # pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-# columns: kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y end_x end_y
-# Every row carries fifteen fields, both kinds, in that order.
+# columns: kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y start_z end_x end_y end_z
+# Every row carries seventeen fields, both kinds, in that order.
 # `kind` is `rule` or `door`. A `rule` row calls
 # `Scene.TestLandRestrictions(agentID, out reason, ref posX, ref posY)` directly and
 # records the rule's own answer: `allowed` is its return, `end_x`/`end_y` are the two
@@ -15,10 +15,12 @@
 # 4637 return without touching them again - and `reason` is the hex of the UTF-8
 # bytes of its `out`, `-` where the reason is empty (4605 and 4645 both leave it
 # empty, so the `allowed` column is what tells the two apart). `flags`, `look_x`,
-# `look_y`, `look_z`, `start_x` and `start_y` are `-` on every rule row: the rule
-# reads none of the six and writes none of them.
-# A `door` row seats a presence with a real `TestClient`, puts it on `start_x`/
-# `start_y` and calls `LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is
+# `look_y`, `look_z`, `start_x`, `start_y`, `start_z` and `end_z` are `-` on every
+# rule row: the rule reads and writes none of the eight, and its own signature has no
+# height in it at all.
+# A `door` row seats a presence with a real `TestClient`, puts it on
+# `start_x`/`start_y`/`start_z` and calls
+# `LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is
 # the `tpflags` the pin's own `SendLocalTeleport` (1988) received, in decimal, or `-`
 # where no packet went out: 1941's return leaves the avatar unmoved and sends nothing,
 # so a `-` beside an unmoved avatar is a refusal and a number beside one is a god or
@@ -27,10 +29,18 @@
 # out. `allowed` and `reason` are `-` on every door row, because
 # `LocalTeleport` takes the reason in a discarded `out` (1940) and records nothing of
 # the rule's answer; the rule row beside each door row carries the same configuration's
-# answer. `end_x`/`end_y` are the avatar's X and Y after the call, read off
-# `OffsetPosition` (`m_pos`, 856-858); Z is not recorded, because 1949-1953 raises it
-# to the ground height plus half the avatar's height and that is the local-teleport
-# row's subject and not this one's.
+# answer. `start_x`/`start_y`/`start_z` and `end_x`/`end_y`/`end_z` are the avatar's
+# position before and after the call, all three components each, read off
+# `OffsetPosition` (`m_pos`, 856-858). The height is recorded because the two legs part
+# company on it: 1941 returns before any write, so the one refused row keeps its seat's
+# 2, and an admitted row carries the height 1949-1953 left in it, which on these four is
+# the request's own 40. The limit that raises it is the flat ground at 20 m plus half
+# the avatar's height plus a tenth, and that is below 40 on all four, so 1953's `<` leaves
+# them alone: no row in this fixture witnesses the raise. The script-oracle's `crossing`
+# section asks 5 m over the same ground and its recording is the raised figure.
+# `door-refused` is the one row whose request is not over its seat, (60, 140, 40) from
+# (50, 128, 2), so those six figures also refuse a handler that wrote the requested
+# position and suppressed the packet.
 # The region is 256 m on both axes (`SceneHelpers.cs` 124 hands `Constants.RegionSize`
 # to `SetupScene`, which sets `RegionInfo.RegionSizeX/Y` at 149-150) and the ground is
 # flat at 20 m. Three bands cover it: west 0-100 m, middle 100-200 m, east 200-256 m,
@@ -46,29 +56,29 @@
 # Every case builds its own scene, so a case is not affected by the one before it, and
 # its region is named `Land-<name>` because the access-list sentence carries the region
 # name (4634-4635).
-rule clamp-low-x 0 -50 128 1 - - - - - - - 0 128
-rule clamp-high-x 0 300 128 1 - - - - - - - 255.5 128
-rule clamp-low-y 0 128 -50 1 - - - - - - - 128 0
-rule clamp-high-y 0 128 300 1 - - - - - - - 128 255.5
-rule clamp-band-kept 0 255.7 128 1 - - - - - - - 255.7 128
-rule clamp-then-refuse 0 -50 128 0 43616e6e6f7420726567696f6e63726f737320696e746f2062616e6e65642070617263656c2e - - - - - - 0 128
-rule god-banned 1 50 128 1 - - - - - - - 50 128
-rule god-no-parcel 1 50 128 1 - - - - - - - 50 128
-rule no-parcel 0 50 128 0 - - - - - - - 50 128
-rule banned-neighbour 0 50 128 1 - - - - - - - 100.5 128.5
-rule banned-neighbour-ranks-by-distance 0 150 128 1 - - - - - - - 200.5 128.5
-rule banned-no-neighbour 0 50 128 0 43616e6e6f7420726567696f6e63726f737320696e746f2062616e6e65642070617263656c2e - - - - - - 50 128
-rule ban-expired-row 0 50 128 1 - - - - - - - 50 128
-rule ban-row-other-agent 0 50 128 1 - - - - - - - 50 128
-rule owner-exempt 0 50 128 1 - - - - - - - 50 128
-rule access-list-neighbour-west-closer 0 110 128 1 - - - - - - - 99.5 128.5
-rule access-list-refused 0 150 128 0 44656e6965642061636365737320746f207072697661746520726567696f6e204c616e642d6163636573732d6c6973742d726566757365643a20596f7520617265206e6f74206f6e2074686520616363657373206c69737420666f72207468617420726567696f6e2e - - - - - - 150 128
-rule access-list-admitted 0 150 128 1 - - - - - - - 150 128
-rule access-list-expired-row 0 110 128 1 - - - - - - - 99.5 128.5
-rule taxfree-exempt 0 50 128 1 - - - - - - - 50 128
-rule estate-manager-exempt 0 50 128 1 - - - - - - - 50 128
-door door-refused 0 50 128 - - - - - - 50 128 50 128
-door door-moved 0 50 128 - - 8208 0 0 0 50 128 100.5 128.5
-door door-god-banned 1 50 128 - - 8208 0 0 0 50 128 50 128
-door door-no-fly-bit 0 50 128 - - 16 0 1 0 50 128 100.5 128.5
-door door-outside-region 0 300 300 - - 8208 0 0 0 50 128 255.9 255.9
+rule clamp-low-x 0 -50 128 1 - - - - - - - - 0 128 -
+rule clamp-high-x 0 300 128 1 - - - - - - - - 255.5 128 -
+rule clamp-low-y 0 128 -50 1 - - - - - - - - 128 0 -
+rule clamp-high-y 0 128 300 1 - - - - - - - - 128 255.5 -
+rule clamp-band-kept 0 255.7 128 1 - - - - - - - - 255.7 128 -
+rule clamp-then-refuse 0 -50 128 0 43616e6e6f7420726567696f6e63726f737320696e746f2062616e6e65642070617263656c2e - - - - - - - 0 128 -
+rule god-banned 1 50 128 1 - - - - - - - - 50 128 -
+rule god-no-parcel 1 50 128 1 - - - - - - - - 50 128 -
+rule no-parcel 0 50 128 0 - - - - - - - - 50 128 -
+rule banned-neighbour 0 50 128 1 - - - - - - - - 100.5 128.5 -
+rule banned-neighbour-ranks-by-distance 0 150 128 1 - - - - - - - - 200.5 128.5 -
+rule banned-no-neighbour 0 50 128 0 43616e6e6f7420726567696f6e63726f737320696e746f2062616e6e65642070617263656c2e - - - - - - - 50 128 -
+rule ban-expired-row 0 50 128 1 - - - - - - - - 50 128 -
+rule ban-row-other-agent 0 50 128 1 - - - - - - - - 50 128 -
+rule owner-exempt 0 50 128 1 - - - - - - - - 50 128 -
+rule access-list-neighbour-west-closer 0 110 128 1 - - - - - - - - 99.5 128.5 -
+rule access-list-refused 0 150 128 0 44656e6965642061636365737320746f207072697661746520726567696f6e204c616e642d6163636573732d6c6973742d726566757365643a20596f7520617265206e6f74206f6e2074686520616363657373206c69737420666f72207468617420726567696f6e2e - - - - - - - 150 128 -
+rule access-list-admitted 0 150 128 1 - - - - - - - - 150 128 -
+rule access-list-expired-row 0 110 128 1 - - - - - - - - 99.5 128.5 -
+rule taxfree-exempt 0 50 128 1 - - - - - - - - 50 128 -
+rule estate-manager-exempt 0 50 128 1 - - - - - - - - 50 128 -
+door door-refused 0 60 140 - - - - - - 50 128 2 50 128 2
+door door-moved 0 50 128 - - 8208 0 0 0 50 128 2 100.5 128.5 40
+door door-god-banned 1 50 128 - - 8208 0 0 0 50 128 2 50 128 40
+door door-no-fly-bit 0 50 128 - - 16 0 1 0 50 128 2 100.5 128.5 40
+door door-outside-region 0 300 300 - - 8208 0 0 0 50 128 2 255.9 255.9 40

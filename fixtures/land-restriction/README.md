@@ -12,10 +12,10 @@ committed file after a CRLF normalisation — so a pin move fails until someone
 re-runs `generate` and confirms the figures still match.
 
 `land-restriction.txt` carries twenty-six rows — 21 `rule` rows and 5 `door`
-rows — of 15 space-separated fields, both kinds in one order:
+rows — of 17 space-separated fields, both kinds in one order:
 
 ```
-kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y end_x end_y
+kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_y start_z end_x end_y end_z
 ```
 
 `kind` is `rule` or `door`. A `rule` row calls
@@ -24,21 +24,32 @@ kind name god in_x in_y allowed reason flags look_x look_y look_z start_x start_
 and `reason` is the hex of the UTF-8 bytes of its `out`, `-` where the reason is
 empty. 4605 and 4645 both leave the reason empty, so an admission and the
 no-parcel refusal carry the same `-` and it is `allowed` that tells them apart.
-The six fields `flags look_x look_y look_z start_x start_y` are `-` on every
-`rule` row: the rule reads none of the six and writes none of them. A `door` row
-seats a presence with a real `TestClient`, puts it on `start_x`/`start_y` and
-calls `LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is the
+The eight fields `flags look_x look_y look_z start_x start_y start_z end_z` are
+`-` on every `rule` row: the rule reads and writes none of the eight, and its own
+signature has no height parameter at all. A `door` row seats a presence with a
+real `TestClient`, puts it on `start_x`/`start_y`/`start_z` and calls
+`LocalTeleport(in_x, in_y, 40, zero, look, flags)`. `flags` is the
 `tpflags` the pin's own `SendLocalTeleport` (1988) received, in decimal, or `-`
 where no packet went out; `look_x`/`look_y`/`look_z` are the look vector 1988
 sent, which 1966-1973 may have replaced before sending it, or three dashes where
 no packet went out. `allowed` and `reason` are `-` on every `door` row, because
 `LocalTeleport` takes the reason in a discarded `out` at 1940 and records nothing
 of the rule's answer — the `rule` row beside each door row carries the same
-configuration's. `end_x`/`end_y` are the avatar's X and Y after the call, read
-off `OffsetPosition` (`m_pos`, 856-858); Z is recorded on no row, because
-1949-1953 raises it to the ground height plus half the avatar's height and that
-is the local-teleport row's subject. Floats are the round-trippable `R` format.
-The header names the revision the rows ran at.
+configuration's. `start_x`/`start_y`/`start_z` and
+`end_x`/`end_y`/`end_z` are the avatar's position before and after the call, all
+three components each, read off `OffsetPosition` (`m_pos`, 856-858). The height
+is the figure the two legs part company on: 1941 returns before any write, so the
+one refused row keeps its seat's `2`, and an admitted row carries what
+1949-1953 left in it, which on these four is the request's own `40`. The limit
+that raises it — the flat ground at 20 m plus half the avatar's height plus a
+tenth — is below 40 on all four, so 1953's `<` leaves them alone and **no row in
+this fixture witnesses the raise**; the script-oracle's `crossing` section asks
+5 m over the same ground and its recording is the raised figure. `door-refused`
+is the one row whose
+request is not over its seat, `(60, 140, 40)` from `(50, 128, 2)`, so those six
+figures also refuse a handler that wrote the requested position and suppressed
+the packet. Floats are the round-trippable `R` format. The header names the
+revision the rows ran at.
 
 **The narrowing is the subject of the first six rows and `end_*` is where it
 shows.** A position outside the region is narrowed to `0` and to
