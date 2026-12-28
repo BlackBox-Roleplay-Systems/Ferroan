@@ -26,6 +26,10 @@ static class Cases
         void XmlParse(string id, string raw) =>
             cases.Add(new Case(id, "xml-parse", raw, null));
 
+        void XmlStreamParse(string id, string raw) =>
+            cases.Add(new Case(id, "xml-stream-parse", raw, null));
+
+
         QueryParse("query-empty", "");
         QueryParse("query-one", "a=1");
         QueryParse("query-two", "a=1&b=2");
@@ -124,6 +128,62 @@ static class Cases
         XmlParse("xml-cdata-then-sibling", "<ServerResponse><a><![CDATA[x<y]]></a><b>2</b></ServerResponse>");
         XmlParse("xml-attribute-control", "<ServerResponse><a type=\"\u0001\">x</a></ServerResponse>");
         XmlParse("xml-attribute-list-control", "<ServerResponse><a type=\"List\" note=\"\u0001\"><b>1</b></a></ServerResponse>");
+
+        // Q854. `ServerUtils` has two `ParseXmlResponse` overloads and they do
+        // not answer the same for the same bytes. The `string` one (509-526)
+        // wraps the reader in `try`/`catch` and returns an empty map at 525, so
+        // an undecodable document is logged and dropped. The `Stream` one
+        // (537-545) has no `catch` and so lets whatever `ScanXmlResponse`
+        // raised at 477 reach its caller. Each case below records both readings
+        // of one input, which is what makes the difference measured rather than
+        // asserted: the move's decode keeps the `Stream` one's, every other
+        // connector reply keeps the `string` one's.
+        //
+        // The first is the body Q854's independent review posted at a healthy
+        // `MOVEITEMS`: a `ServerResponse` whose `RESULT` is opened and never
+        // closed.
+        XmlStreamParse("xml-stream-truncated-result", "<ServerResponse><RESULT>");
+        XmlStreamParse("xml-stream-mismatched-end", "<ServerResponse><RESULT>1</wrong>");
+        XmlStreamParse("xml-stream-garbage", "not xml");
+        XmlStreamParse("xml-stream-bad-child", "<ServerResponse><a>1<b>2</b></a></ServerResponse>");
+        XmlStreamParse("xml-stream-no-server-response", "<other>a</other>");
+        XmlStreamParse("xml-stream-empty", "");
+        // The controls: bytes both overloads read, recorded so that a reader can
+        // tell a case above apart from a case where neither throws.
+        XmlStreamParse("xml-stream-result-true", "<ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-result-false", "<ServerResponse><RESULT>False</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-list", "<ServerResponse><item type=\"List\"><ID>1</ID></item></ServerResponse>");
+
+        // Q854. `ReadToFollowing` at 541 is a forward scan over nodes and not a
+        // parse of the whole document, so what it throws on is narrower than
+        // "the document is not well formed": it reads past character data and
+        // past elements that are not the root. These four measure where the
+        // scan stops throwing, which is what decides whether Ferroan's scan
+        // skips text or refuses it.
+        XmlStreamParse("xml-stream-leading-text", "hello <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-root-after-element", "<other>a</other><ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-broken-tag", "<ServerResponsed");
+        XmlStreamParse("xml-stream-mismatched-root", "<a></b>");
+        // The scan's two ends: an element it never sees closed, and a document
+        // type declaration, which the reader's settings prohibit. Neither is
+        // character data a forward scan reads past, and which of the two the
+        // pin refuses is measured here rather than assumed.
+        XmlStreamParse("xml-stream-unterminated-element", "<other>a");
+        XmlStreamParse("xml-stream-doctype", "<!DOCTYPE x><ServerResponse><RESULT>1</RESULT></ServerResponse>");
+        // And the same question inside the root, where the scan has stopped and
+        // `ScanXmlResponse` reads children: character data before the first
+        // child and between two. The reader's `IgnoreWhitespace` (530) trims
+        // what is only whitespace; whether it reads past what is not is measured
+        // here, because a strict caller has to know which.
+        XmlStreamParse("xml-stream-text-before-child", "<ServerResponse>text<a>1</a></ServerResponse>");
+        XmlStreamParse("xml-stream-text-between-children", "<ServerResponse><a>1</a>text</ServerResponse>");
+
+        // The connector-level answer to the same bytes — what the pin's own
+        // `XInventoryServicesConnector` returns or throws for each — is
+        // recorded separately, under `fixtures/inventory-move-reply`, by
+        // MoveReplyCases.cs. It is a different suite because it calls a
+        // different pinned file over a loopback responder, as
+        // `fixtures/map-upload` does for the map connector.
 
         return cases;
     }

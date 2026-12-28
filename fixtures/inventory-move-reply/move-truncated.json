@@ -1,0 +1,22 @@
+{
+  "kind": "move-reply",
+  "call": "move",
+  "principal": "00000000-0000-4000-8000-0000000000a1",
+  "item": "00000000-0000-4000-8000-0000000000b1",
+  "folder": "00000000-0000-4000-8000-0000000000c1",
+  "injected_response": {
+    "status": 200,
+    "content_type": "application/xml",
+    "body": "\u003CServerResponse\u003E\u003CRESULT\u003E"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/xinventory",
+    "body": "METHOD=MOVEITEMS\u0026PRINCIPAL=00000000-0000-4000-8000-0000000000a1\u0026IDLIST[]=00000000-0000-4000-8000-0000000000b1\u0026DESTLIST[]=00000000-0000-4000-8000-0000000000c1",
+    "body_bytes": 157
+  },
+  "outcome": {
+    "threw": true,
+    "exception": "XmlException"
+  }
+}
