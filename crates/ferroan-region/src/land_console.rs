@@ -93,7 +93,11 @@
 //!
 //! The owner cell is the pin's two legs (2791-2796 and 2822-2829): a group-owned
 //! parcel prints its group's record name or `Unknown Group`, every other parcel
-//! prints its owner's resident name or `UnknownUMM2 <uuid>`. Both names arrive
+//! prints its owner's resident name or `UnknownUMM2 <uuid>`, and an id neither
+//! service holds prints `UnknownUMM2 <uuid>` on the row that first meets it and
+//! `Unknown <uuid>` on every row after it, 1080 having left the record 1010-1018
+//! builds in the cache with 1076's flag set for 1006 to answer 402's join over.
+//! Both names arrive
 //! through the [`LandConsole::owner_names`] and [`LandConsole::group_names`] seams,
 //! which [`name_seams`] installs at the registration over the region's own
 //! owner-identity reach — the same two services, the same four configuration
@@ -1005,8 +1009,50 @@ const UNKNOWN_GROUP: &str = "Unknown Group";
 /// user-management module knows nothing about. Ferroan ports no user-management
 /// module, so the miss is this function's own and the same miss `estate_console`
 /// answers with, which is why the text is the pin's.
+///
+/// This is 403's leg, and 403 answers it only when 401's `GetUser` returns false —
+/// which happens once per id, on the row that first meets it. Every later row for
+/// the same id is served by [`unknown_record_name`] instead, because 1080 caches
+/// the miss record and 1006 then returns true.
 fn unknown_owner_name(owner: Uuid) -> String {
     format!("UnknownUMM2 {owner}")
+}
+
+/// What 402 joins out of the record 1010-1018 builds for an id both services
+/// refuse: `Unknown` (1013's `FirstName`) and the id itself (1014's `LastName`),
+/// with the one space 402 puts between them.
+///
+/// The pin prints this for every row after the first. 1080's
+/// `m_userCacheByID.Add(uuid, userdata, 1800000)` sits after both legs and outside
+/// either's `if`, so a miss is cached with 1076's `HasGridUserTried = true` already
+/// set, and the next row's 1003 finds that record and returns at 1006 **before**
+/// 1024 reads the account again. 401 therefore answers true the second time and 402
+/// runs instead of 403: `user.FirstName + " " + user.LastName`, which for the record
+/// 1010-1018 built is `Unknown <uuid>` and not `UnknownUMM2 <uuid>`. The two
+/// spellings are the pin's own and not a Ferroan invention, so
+/// [`ResolvedNames`] holds the record and not one printed text — see its own note.
+fn unknown_record_name(owner: Uuid) -> String {
+    format!("Unknown {owner}")
+}
+
+/// One resident entry of [`ResolvedNames`], in the shape 1010-1018's record and
+/// 1080's `Add` give the pin's cache: the two spellings 402 and 403 answer are
+/// different strings for the same id, and which one a row is served depends on
+/// whether this call is the one that met the id or a later one.
+#[derive(Clone)]
+enum ResidentRecord {
+    /// 1024's account or 1045's grid user answered a pair, so `IsUnknownUser` is
+    /// false (1030 or 1061/1069), 1081 returns true and 402 joins that pair. The
+    /// served text is the pair joined and is held here, because no later row can
+    /// change it and 402 would join the same two halves again.
+    Named(String),
+    /// Both legs answered null, so `IsUnknownUser` is still true as 1016 set it,
+    /// 1081 returns false and 403 prints on **this** row — [`unknown_owner_name`] —
+    /// while every later row is served 1006's true and 402's join of 1013 and 1014,
+    /// [`unknown_record_name`]. Nothing else about the entry is worth holding: 1076's
+    /// `HasGridUserTried` is what makes 1005 answer, and this variant *is* that the
+    /// flag is set, because 1080 only runs after it.
+    UnknownUser,
 }
 
 /// The Owner cell's value for every id one report has resolved.
@@ -1024,9 +1070,16 @@ fn unknown_owner_name(owner: Uuid) -> String {
 /// would answer a group-owned parcel's row with a resident's name for as long as
 /// the two ids were equal.
 ///
-/// The value is the cell's printed text and not the seam's answer, so an id both
-/// services refuse is resolved once here too and the pin's miss text stays a pure
-/// function of the id rather than a second lookup per row.
+/// The resident value is the pin's [`ResidentRecord`] and not the cell's printed
+/// text, and the difference is two characters of the pin's output rather than a
+/// detail of the representation. An id both services refuse is resolved once here
+/// too — the seam is not consulted a second time for it — but the row that first
+/// met it is served 403's [`unknown_owner_name`] and every row after it is served
+/// 402's join of the record 1010-1018 built, [`unknown_record_name`], because 1080
+/// caches that record with 1076's flag set and 1006 then answers true. A map of
+/// printed texts cannot tell those two rows apart: it holds one string per id and
+/// serves it twice, which is the defect [Q703](../../../docs/found/Q703.md)'s fifth
+/// review round records.
 ///
 /// # What one report retains
 ///
@@ -1039,7 +1092,12 @@ fn unknown_owner_name(owner: Uuid) -> String {
 /// name stales across one and the map needs no capacity row of its own.
 #[derive(Default)]
 struct ResolvedNames {
-    residents: HashMap<Uuid, String>,
+    residents: HashMap<Uuid, ResidentRecord>,
+    /// The group leg's value stays the printed text and not a record, because no
+    /// second row is served a different string than the first: 2792 and 2823 print
+    /// `Unknown Group` for a group the grid holds no record of, the pin's module
+    /// caches nothing on that leg (1080 belongs to the resident module), and the two
+    /// connectors behind it cache a record whose absence prints the same text.
     groups: HashMap<Uuid, String>,
 }
 
@@ -1059,8 +1117,11 @@ struct ResolvedNames {
 ///
 /// `resolved` is the one report's [`ResolvedNames`], and it is what keeps a region
 /// of many parcels belonging to a few owners from costing one lookup per parcel: the
-/// pin's `m_userCacheByID` answers the repeat and so does this. The detail report
-/// hands over an empty one, because it walks one parcel and has nothing to repeat.
+/// pin's `m_userCacheByID` answers the repeat and so does this, entry for entry and
+/// spelling for spelling. The detail report hands over an empty one, because it
+/// walks one parcel and has nothing to repeat, so its Owner row is the one a report
+/// always serves 403 for an id no service holds — which is also what the pin serves
+/// for an id its cache holds nothing for yet.
 fn owner_name_for_parcel(
     console: &LandConsole,
     parcel: &ferroan_scene::parcels::Parcel,
@@ -1078,16 +1139,33 @@ fn owner_name_for_parcel(
         resolved.groups.insert(parcel.group, name.clone());
         return name;
     }
-    if let Some(name) = resolved.residents.get(&parcel.owner) {
-        return name.clone();
+    // 1003-1006: the record this report already holds for the id answers the row,
+    // and which of 402 and 403 prints depends on the record's own shape. A named one
+    // is 1081's true and 402's join, held as the text it joined. An unknown one is
+    // 1081's *false* — which is why the row that wrote it was served 403 — and 1006's
+    // true on every row after, so 402 joins 1013's `Unknown` with 1014's id.
+    if let Some(record) = resolved.residents.get(&parcel.owner) {
+        return match record {
+            ResidentRecord::Named(name) => name.clone(),
+            ResidentRecord::UnknownUser => unknown_record_name(parcel.owner),
+        };
     }
-    let name = console
+    let answer = console
         .owner_names
         .as_ref()
-        .and_then(|names| names(parcel.owner))
-        .unwrap_or_else(|| unknown_owner_name(parcel.owner));
-    resolved.residents.insert(parcel.owner, name.clone());
-    name
+        .and_then(|names| names(parcel.owner));
+    // 1080's `Add` runs after both legs and outside either's `if`, so the entry is
+    // written for a miss no less than for a name, and 1081's `!IsUnknownUser` decides
+    // this row's spelling: false is 403's line, true is the pair 402 joins.
+    let (record, served) = match answer {
+        Some(name) => (ResidentRecord::Named(name.clone()), name),
+        None => (
+            ResidentRecord::UnknownUser,
+            unknown_owner_name(parcel.owner),
+        ),
+    };
+    resolved.residents.insert(parcel.owner, record);
+    served
 }
 
 /// A `[f32; 2]` as OpenMetaverse's `Vector2.ToString()` prints it: the two
@@ -2026,6 +2104,22 @@ mod tests {
         format!("UnknownUMM2 {owner}")
     }
 
+    /// 402's join of the record 1010-1018 builds for an id both services refuse,
+    /// spelled here and not read off [`unknown_record_name`], for the reason
+    /// [`pin_miss_text`] gives. 1013 is `FirstName = "Unknown"`, 1014 is
+    /// `LastName = uuid.ToString()` and 402 is `user.FirstName + " " +
+    /// user.LastName`.
+    ///
+    /// This is the text a **cached** miss is served, and it is a different string
+    /// from [`pin_miss_text`] for the same id: 1081's `!IsUnknownUser` answers false
+    /// on the row that first meets the id, so that row is 403's, while 1080 has
+    /// cached the record with 1076's `HasGridUserTried` already set, so every row
+    /// after it is served 1006's true and 402's join. The two spellings are why
+    /// [`ResolvedNames`] holds a [`ResidentRecord`] and not one printed text.
+    fn pin_unknown_record_text(owner: Uuid) -> String {
+        format!("Unknown {owner}")
+    }
+
     /// A current-thread runtime, and nothing in it: the seams' lookups are the
     /// stub's own ready answers, and the handle exists because
     /// [`name_seams`]'s closures drive them to completion on the thread the
@@ -2062,6 +2156,39 @@ mod tests {
             unknown_owner_name(UNRESOLVED),
             "UnknownUMM2 00000000-0000-0000-0000-0000000000c3",
             "the same answer for an id no service holds"
+        );
+    }
+
+    /// The two spellings one unresolved id is served, as literals, for the reason
+    /// [`the_miss_text_is_what_403_answers_and_not_what_this_crate_prints`] gives: a
+    /// formatter that drifts together with its test-side copy leaves every report
+    /// test green, and this is the layer that reads the strings out rather than
+    /// building them.
+    ///
+    /// They differ in the prefix and in nothing else. 403 is
+    /// `"UnknownUMM2 " + uuid.ToString()`, and it answers the row whose own `GetUser`
+    /// call returned false at 1081 because `IsUnknownUser` was still true as 1016 set
+    /// it. 402 is `user.FirstName + " " + user.LastName` over the record 1010-1018
+    /// built — `Unknown` at 1013 and the id at 1014 — and it answers every row after,
+    /// because 1080 cached that record with 1076's `HasGridUserTried` set and 1006
+    /// returns true before 1024 reads the account again.
+    #[test]
+    fn the_two_spellings_of_an_unresolved_owner_are_the_pins_and_not_one_text() {
+        assert_eq!(
+            unknown_owner_name(UNRESOLVED),
+            "UnknownUMM2 00000000-0000-0000-0000-0000000000c3",
+            "403's leg, on the row that first met the id"
+        );
+        assert_eq!(
+            unknown_record_name(UNRESOLVED),
+            "Unknown 00000000-0000-0000-0000-0000000000c3",
+            "402's join of 1013 and 1014, on the rows after it"
+        );
+        assert_ne!(
+            unknown_owner_name(UNRESOLVED),
+            unknown_record_name(UNRESOLVED),
+            "the two legs are different answers for one id, which is why \
+             [`ResolvedNames`] holds a record and not a printed text"
         );
     }
 
@@ -2403,12 +2530,18 @@ mod tests {
     /// owners therefore cost two reads of the account and one of the grid-user
     /// service, and the five rows still print.
     ///
-    /// The expectation is a count and not a string. What the report prints is the
-    /// capture's business and `mod capture` compares it against the pin's text; what
-    /// this witnesses is the number of service calls that text cost, which no
-    /// captured cell can carry. [`UNRESOLVED`] owns two of the five parcels so the
-    /// second value [`ResolvedNames`] holds — 403's miss text, which the pin's cache
-    /// holds no less than a name — is a repeat too and not a fresh lookup per row.
+    /// The expectation is a count and not a string for the resident's name, and two
+    /// counts in order for [`UNRESOLVED`]'s. What the report prints is the capture's
+    /// business and `mod capture` compares it against the pin's text; what this
+    /// witnesses is the number of service calls that text cost, which no captured
+    /// cell can carry. [`UNRESOLVED`] owns two of the five parcels, so the second
+    /// value [`ResolvedNames`] holds — the miss record 1010-1018 builds, which the
+    /// pin's cache holds no less than a name — is a repeat too and not a fresh lookup
+    /// per row. The two rows are **not** served the same text, and that is the point
+    /// of counting them separately: 1081's `!IsUnknownUser` answers false on the row
+    /// whose own call built and cached the record, so 403 prints there, and 1080 has
+    /// left that record in the cache with 1076's `HasGridUserTried` set, so 1006
+    /// answers the next row and 402 joins 1013 and 1014.
     #[test]
     fn one_land_show_spends_one_lookup_per_distinct_owner() {
         let runtime = test_runtime();
@@ -2439,9 +2572,31 @@ mod tests {
         );
         assert_eq!(
             report.matches(&pin_miss_text(UNRESOLVED)).count(),
-            2,
-            "403's miss text prints for both parcels the services hold no record \
-             of: {report}"
+            1,
+            "403 answers the one row whose own 401 call returned false at 1081, and \
+             that is the first of the two parcels the services hold no record of: \
+             {report}"
+        );
+        assert_eq!(
+            report.matches(&pin_unknown_record_text(UNRESOLVED)).count(),
+            1,
+            "1080 cached the miss record with 1076's flag set, so 1006 answers the \
+             second row and 402 joins 1013's `Unknown` with 1014's id: {report}"
+        );
+        // The two served rows in order: 403's line on the row that first met the id
+        // and 402's join on the row after it. `find` reads the first of each, and the
+        // two strings cannot overlap — 403's holds `UnknownUMM2 ` and 402's
+        // `Unknown ` — so each offset is its own row's.
+        let miss_at = report
+            .find(&pin_miss_text(UNRESOLVED))
+            .expect("403's line printed once above");
+        let record_at = report
+            .find(&pin_unknown_record_text(UNRESOLVED))
+            .expect("402's join printed once above");
+        assert!(
+            miss_at < record_at,
+            "the unresolved rows are served in walk order, 403's first and 402's \
+             after: {miss_at} against {record_at}"
         );
         assert_eq!(
             legs.calls(),
@@ -2449,6 +2604,67 @@ mod tests {
             "1003-1006 answers the repeats, so 1024 is read once for \
              [`RESIDENT`] and once for [`UNRESOLVED`], and 1043-1050's grid-user leg \
              once for the id 1024 held no record of and [`RESIDENT`] never reached"
+        );
+    }
+
+    /// A third row for one unresolved owner is served 402's join as well, and the
+    /// seam is still consulted once for the id.
+    ///
+    /// [`one_land_show_spends_one_lookup_per_distinct_owner`] holds two parcels of
+    /// [`UNRESOLVED`], where a count of one could still be a count of two rows served
+    /// differently for another reason; this holds three, so 403 prints once and 402's
+    /// join twice, in that order, over `(0, 2, 1)` service calls. 1006 answers every
+    /// row after the first, and nothing in the pin re-reads the account for an id
+    /// whose record is cached with 1076's flag set.
+    #[test]
+    fn every_row_after_the_first_for_one_unresolved_owner_is_served_402() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            account: Some((RESIDENT_FIRST.to_owned(), RESIDENT_LAST.to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            bands_frame(&[
+                band(0, 64, RESIDENT, GROUP, "Home"),
+                band(64, 128, UNRESOLVED, GROUP, "Two"),
+                band(128, 192, UNRESOLVED, GROUP, "Three"),
+                band(192, 256, UNRESOLVED, GROUP, "Four"),
+            ]),
+            runtime.handle(),
+            Arc::clone(&legs),
+            false,
+            true,
+            true,
+        );
+        let report = show(&console, &[]);
+        assert_eq!(
+            report.matches(&pin_miss_text(UNRESOLVED)).count(),
+            1,
+            "403 answers the row that first met the id and no other: {report}"
+        );
+        assert_eq!(
+            report.matches(&pin_unknown_record_text(UNRESOLVED)).count(),
+            2,
+            "1006 answers both rows after it and 402 joins the cached record twice: \
+             {report}"
+        );
+        let miss_at = report
+            .find(&pin_miss_text(UNRESOLVED))
+            .expect("403's line printed once above");
+        let joined: Vec<usize> = report
+            .match_indices(&pin_unknown_record_text(UNRESOLVED))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(joined.len(), 2, "two rows carry 402's join: {report}");
+        assert!(
+            miss_at < joined[0] && joined[0] < joined[1],
+            "403's row is served before both of 402's: {miss_at} against {joined:?}"
+        );
+        assert_eq!(
+            legs.calls(),
+            (0, 2, 1),
+            "one read of 1024 per distinct id and one of 1043-1050 behind the account's \
+             miss, however many rows share the id"
         );
     }
 
