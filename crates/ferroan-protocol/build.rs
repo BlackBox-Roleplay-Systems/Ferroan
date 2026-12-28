@@ -1014,14 +1014,22 @@ fn split_method_code(s: &mut String, m: &Message) -> BuildResult<()> {
     for block in &m.blocks {
         if block.count == Count::Variable {
             let field = member(&block.name);
+            // The section bound is spent before the copy, and the datagram
+            // bound after it: a section the budget cannot carry is refused
+            // with no block encoded, and one that fits the section bound but
+            // needs more than `MAX_DATAGRAMS` datagrams is refused with at
+            // most that many allocated (Q884).
             writeln!(
                 s,
-                "            crate::split::section_bytes(&self.{field}, |block, bw| block.encode(bw)),"
+                "            crate::split::section_bytes(&self.{field}, crate::split::MAX_SECTION_BLOCKS, |block, bw| block.encode(bw))?,"
             )?;
         }
     }
     writeln!(s, "        ];")?;
-    writeln!(s, "        crate::split::pack(&prefix, &sections)")?;
+    writeln!(
+        s,
+        "        crate::split::pack(&prefix, &sections, crate::split::MAX_DATAGRAMS)"
+    )?;
     writeln!(s, "    }}")?;
     Ok(())
 }

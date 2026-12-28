@@ -8526,18 +8526,26 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
 /// later datagram takes 65 ids to 1105 and 1195, and the last takes the
 /// remaining 57 to 1059. 69 + 65 + 65 + 57 is 256.
 ///
-/// **No recorded row witnesses this layout**, and the gap is stated rather
-/// than papered over: the split family fills each variable parameter with four
-/// sample bytes and the method with raw ASCII (`SplitCases.cs` 271 and 281),
-/// and adding the sender's own shape means `cargo xtask oracle generate`,
-/// which needs `.scratch/oracle-sources/libopenmetaverse` — absent from
-/// `FERROAN_REF` on this host, which holds only `OpenSim-Tranquillity`, so the
-/// row cannot be recorded here. The share is therefore the rule the record
-/// witnesses applied to a layout read from the pin, not a recording of it.
-/// What is not derived is checked below: the five leading parameters and the
-/// three ordered id lists come back off the wire in the pin's order, the count
-/// byte counts the blocks its own datagram carries, and no datagram is past
-/// the split size.
+/// **The layout is recorded now**, and the comparison below reads the recording
+/// rather than a derivation from it. `SplitCases.cs`'s
+/// `AddSenderShapedEstateReply` builds this same packet through the pinned
+/// assembly — the terminated method, the five parameters 6589-6594 fills, the
+/// three lists 6598, 6604 and 6610 write in that order — and
+/// `cargo xtask oracle generate` writes what `LLUDPServer.SendPacket` left for
+/// it to `fixtures/oracle/split/EstateOwnerMessage-256-*.bin`.
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` holds the same four
+/// datagrams against `Msg::split_datagrams`; what is added here is that a
+/// *running circuit* leaves those bytes, and that the five leading parameters
+/// and the three ordered id lists come back off the wire in the pin's order,
+/// that the count byte counts the blocks its own datagram carries, and that no
+/// datagram is past the split size.
+///
+/// The matrix rows the recording does not replace still fill each variable
+/// parameter with four sample bytes and the method with raw ASCII
+/// (`SplitCases.cs`'s `IndexedData` and `Encoding.ASCII.GetBytes`): they witness
+/// `ToBytesMultiple`'s budget at counts the sender never writes, and the estate
+/// counts 256 to 258 stay unrecorded there because under the trigger the pin
+/// writes one datagram whose count byte wraps (TB455).
 ///
 /// The share is pinned off `split_datagrams` and not off the socket, because
 /// what leaves the socket is not the share: `build_raw` zero-codes a datagram
@@ -8742,6 +8750,44 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
         got, expected,
         "the three lists in the order the pin writes them"
     );
+
+    // The four datagrams the pinned assembly wrote for this reply, recorded by
+    // `cargo xtask oracle generate` from `SplitCases.cs`'s
+    // `AddSenderShapedEstateReply`. The sequence is the circuit's own and the
+    // recording's is zero, so what is compared is the message, the flags and
+    // the whole zero-coded body: every byte of the share, the count bytes and
+    // the ids in the order the pin wrote them. A datagram the packing reaches
+    // differently — another budget, another section order, a dropped or
+    // repeated block, a method without its terminator — does not compare equal.
+    let recorded: Vec<Vec<u8>> = (0..4)
+        .map(|index| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!(
+                        "../../fixtures/oracle/split/EstateOwnerMessage-256-{index}.bin"
+                    )),
+            )
+            .expect("the split oracle fixture")
+        })
+        .collect();
+    assert_eq!(
+        replies.len(),
+        recorded.len(),
+        "the circuit left as many datagrams as the pin wrote"
+    );
+    for (index, (bytes, want)) in replies.iter().zip(&recorded).enumerate() {
+        let sent = parse_packet(bytes).expect("the circuit's datagram");
+        let pinned = parse_packet(want).expect("the recorded datagram");
+        assert_eq!(sent.id, pinned.id, "datagram {index}: the message");
+        assert_eq!(
+            sent.flags, pinned.flags,
+            "datagram {index}: the flags the pin sent it under"
+        );
+        assert_eq!(
+            sent.body, pinned.body,
+            "datagram {index}: the whole body the pinned assembly wrote"
+        );
+    }
 }
 
 /// The real serving loop over `io`, stopped once a datagram carrying `want` has
@@ -9178,16 +9224,25 @@ async fn a_split_message_the_window_cannot_carry_is_refused_whole() {
     assert!(state.peer.is_some(), "the circuit is still seated");
 }
 
-/// One free window slot must not admit an entire split reply.
+/// One free window slot must not admit an entire split reply, and must not lose
+/// it either.
 ///
 /// The room is counted in datagrams and spent in source messages, so before
 /// Q884 a batch taken for the whole room appended every datagram each message
 /// became: with one slot free the pin's four-datagram estate reply queued four,
 /// and a feed full of them queued the room's worth of replies at four datagrams
 /// each. The feed is taken one packet at a time now and the window is checked
-/// once for the message, so the reply is refused whole with `udp.unacked`,
-/// nothing of it queues, and the message behind it stays in the feed in the
-/// order the region sent it rather than being passed.
+/// once for the message, so the reply does not queue whole, and the message
+/// behind it stays in the feed in the order the region sent it rather than being
+/// passed.
+///
+/// Refusing it whole was the first answer to that and it lost a valid reply:
+/// the feed's slot is spent either way, so the acknowledgement that frees the
+/// room finds a message that is already gone and the viewer never learns the
+/// estate's ids. The reply therefore waits instead — one message in the
+/// circuit's `held_avatar` slot, reported as a delay on `udp.avatar-hold` and
+/// not as a refusal — and what the wait lets it reach the peer as, ahead of its
+/// successor, is the test below.
 ///
 /// The window is filled the way the test above fills it — single-datagram
 /// replies, as the datagrams of a viewer that stopped acknowledging would — and
@@ -9196,13 +9251,13 @@ async fn a_split_message_the_window_cannot_carry_is_refused_whole() {
 /// ping or the drain that follow it in a frame. The serving loop over a refused
 /// batch is the two tests above.
 ///
-/// `udp.unacked` is read as a lower bound and not as an exact delta. The
-/// registry behind `limit_hits` is process-wide and the suite runs in parallel,
-/// so a sibling test's own refusal lands in the same counter between the two
-/// reads; an exact delta here fails on a test that has nothing to do with this
-/// one, which is what it did on the first run. A refusal that stopped reporting
-/// fails the lower bound just the same, and what the finding is about — the
-/// four datagrams that no longer queue — is asserted exactly below.
+/// The counter is read as a lower bound and not as an exact delta. The registry
+/// behind `limit_hits` is process-wide and the suite runs in parallel, so a
+/// sibling test's own hit lands in the same counter between the two reads; an
+/// exact delta here fails on a test that has nothing to do with this one, which
+/// is what it did on the first run. A hold that stopped reporting fails the
+/// lower bound just the same, and what the finding is about — the four
+/// datagrams that no longer queue — is asserted exactly below.
 #[tokio::test(start_paused = true)]
 async fn one_free_slot_does_not_admit_an_entire_split_reply() {
     let estate = |count: usize| {
@@ -9246,10 +9301,10 @@ async fn one_free_slot_does_not_admit_an_entire_split_reply() {
     assert_eq!(state.unacked.len(), MAX_UNACKED - 1);
     assert_eq!(state.task_room(), 1, "one slot free, as the finding names");
 
-    let before = limit_hits(UDP_UNACKED, "refuse");
+    let before = limit_hits(UDP_AVATAR_HOLD, "delay");
     state
         .take_avatar_packets()
-        .expect("the refusal is a value the batch acts on, not an error");
+        .expect("the hold is a value the batch acts on, not an error");
     assert_eq!(
         state.pending_task.len(),
         0,
@@ -9258,14 +9313,14 @@ async fn one_free_slot_does_not_admit_an_entire_split_reply() {
     // The outbox first and the readout after, so a failure names the datagrams
     // that queued rather than the counter that did not move.
     assert!(
-        limit_hits(UDP_UNACKED, "refuse") > before,
-        "the refusal reported udp.unacked"
+        limit_hits(UDP_AVATAR_HOLD, "delay") > before,
+        "the wait reported udp.avatar-hold as a delay"
     );
     let left = source.packets.lock().unwrap();
     assert_eq!(
         left.len(),
         1,
-        "the message behind the refused one stayed in the feed, in order"
+        "the message behind the held one stayed in the feed, in order"
     );
     assert!(
         matches!(left[0], crate::AvatarPacket::EstateOwnerMessage(_)),
@@ -9274,20 +9329,260 @@ async fn one_free_slot_does_not_admit_an_entire_split_reply() {
     assert!(state.peer.is_some(), "the circuit is still seated");
 }
 
-/// A reply more datagrams than the whole window is refused and the batch goes
-/// on, because no window will ever carry it.
+/// A valid reply must not disappear because the window is temporarily short of
+/// slots (Q884).
 ///
-/// `MAX_UNACKED` (256) is the largest room the feed path can ever see, so a
-/// message past it can never be admitted whole: waiting for room would stall
-/// the avatar queue behind a message that can only ever be refused, and the
-/// feed's own bound would then drop the updates behind it. A 16,641-parameter
-/// estate reply is 257 datagrams — 65 sixteen-byte ids to a datagram at
-/// `Packet.MTU` 1200 behind the 89-byte fixed part, the share the test above
-/// pins — so one past the window by a single datagram. The single-datagram
-/// reply behind it is still taken, which is what separates this branch from the
-/// one above: there the batch stops to keep the order, here it does not.
+/// One free slot cannot carry the pin's four-datagram estate reply, and the
+/// feed's slot is spent either way, so the reply was dropped at that refusal
+/// and a later acknowledgement freed room for a message that was already gone:
+/// the viewer never learned the estate's ids. The head is held on the circuit
+/// now, the message behind it stays in the feed, and an acknowledgement lets
+/// the held reply reach the peer **before** its successor — the order the
+/// region sent it in — rather than being passed by it.
+///
+/// The window is filled the way the two tests above fill it, single-datagram
+/// replies as the datagrams of a viewer that stopped acknowledging would, and
+/// the batch is taken through `take_avatar_packets` itself rather than through
+/// `maintain`, so what is asserted is the admission and not the throttle, the
+/// ping or the drain that follow it in a frame. The wire is read through
+/// `drain_task`, the drain a frame runs, with the task bucket's clock advanced
+/// so the throttle does not decide what the order was.
 #[tokio::test(start_paused = true)]
-async fn a_reply_past_the_whole_window_is_refused_and_the_batch_goes_on() {
+async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successor() {
+    let estate = |count: usize| {
+        let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+        message.method_data.method = b"setexperience".to_vec();
+        for index in 0..count {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: Uuid::from_u128(index as u128).as_bytes().to_vec(),
+                });
+        }
+        message
+    };
+    // What the circuit queues for each message, taken from the encoder and not
+    // typed to fit the answer: 251 ids are the pin's four datagrams and one is
+    // a single datagram under `SendPacket`'s trigger.
+    let head = estate(251);
+    let successor = estate(1);
+    let head_bytes: Vec<Vec<u8>> = encode_payload(&head)
+        .expect("251 ids are the pin's four datagrams")
+        .into_iter()
+        .map(|payload| payload.bytes)
+        .collect();
+    assert_eq!(head_bytes.len(), 4, "the reply the finding names");
+    let successor_bytes: Vec<Vec<u8>> = encode_payload(&successor)
+        .expect("one id is a single datagram")
+        .into_iter()
+        .map(|payload| payload.bytes)
+        .collect();
+    assert_eq!(successor_bytes.len(), 1);
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::EstateOwnerMessage(Box::new(head)));
+        packets.push(crate::AvatarPacket::EstateOwnerMessage(Box::new(successor)));
+    }
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    while state.unacked.len() + 1 < MAX_UNACKED {
+        state
+            .send_message(&io, peer(), &estate(1), true)
+            .await
+            .expect("a slot left is room for one datagram");
+    }
+    assert_eq!(state.task_room(), 1, "one slot free, as the finding names");
+
+    state
+        .take_avatar_packets()
+        .expect("the hold is a value the batch acts on, not an error");
+    assert_eq!(
+        state.pending_task.len(),
+        0,
+        "the four datagrams did not queue behind the one slot"
+    );
+    assert_eq!(
+        source.packets.lock().unwrap().len(),
+        1,
+        "the message behind the held one stayed in the feed, in order"
+    );
+
+    // The acknowledgement that frees the room. The window empties, so the held
+    // reply has all four slots it needs and nothing else competes for them.
+    let held: Vec<u32> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|bytes| parse_packet(bytes).ok())
+        .map(|packet| packet.sequence)
+        .collect();
+    state.unacked.acknowledge(held);
+    assert_eq!(state.task_room(), MAX_UNACKED);
+
+    state
+        .take_avatar_packets()
+        .expect("the held reply now fits the window");
+    let queued: Vec<Vec<u8>> = state
+        .pending_task
+        .iter()
+        .map(|payload| payload.bytes.clone())
+        .collect();
+    let expected = [head_bytes.as_slice(), successor_bytes.as_slice()].concat();
+    assert_eq!(
+        queued, expected,
+        "the held reply reached the outbox ahead of its successor"
+    );
+
+    // What leaves is not the queued body. `EstateOwnerMessage` is `Zerocoded`
+    // in the template (`crates/ferroan-protocol/message_template.msg` 5764), so
+    // the send path writes the zero-coded form of each payload and the two are
+    // different bytes: the queued ids are `Uuid::from_u128(index)`, fifteen NUL
+    // bytes and a short tail, which zero coding compresses. The byte-exact
+    // witness of *what* queued is the comparison above; this one is about *when*
+    // each datagram left and in what order, so its expectation is built the way
+    // the send path builds it, from the same outbox, before the drain empties
+    // it. The pin has no counterpart to compare against here — it never holds a
+    // message back, which is what `udp.avatar-hold` records.
+    let expected_wire: Vec<Vec<u8>> = state
+        .pending_task
+        .iter()
+        .map(|payload| super::wire(payload, 0, payload.reliable, false))
+        .map(|raw| parse_packet(&raw).expect("the send path's own framing").body.to_vec())
+        .collect();
+    assert_eq!(
+        expected_wire.len(),
+        expected.len(),
+        "the drain leaves every datagram the outbox held"
+    );
+
+    // The task throttle decides how much leaves in one frame, so the drain is
+    // run until the outbox empties and the wire is read across the frames: what
+    // is asked is the order the five left in, not that one frame carried them.
+    // The fill's own datagrams carry the same message number, so the wire is
+    // read from where the drain starts and not from the whole log.
+    let drained_at = io.sent.lock().unwrap().len();
+    for _ in 0..64 {
+        if state.pending_task.is_empty() {
+            break;
+        }
+        state
+            .throttle_clock
+            .advance(std::time::Duration::from_secs(60));
+        state
+            .drain_task(&io, peer())
+            .await
+            .expect("the drain writes what queued");
+    }
+    assert!(
+        state.pending_task.is_empty(),
+        "the outbox emptied within the frames the drain was given"
+    );
+    let on_the_wire: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()[drained_at..]
+        .iter()
+        .filter_map(|bytes| {
+            let packet = parse_packet(bytes).ok()?;
+            (packet.id == ferroan_protocol::MsgId::Low(260)).then(|| packet.body.to_vec())
+        })
+        .collect();
+    assert_eq!(
+        on_the_wire, expected_wire,
+        "the held reply's four datagrams reached the peer first, ahead of the \
+         single-datagram successor, in the order the outbox held them"
+    );
+    assert!(state.peer.is_some(), "the circuit is still seated");
+}
+
+/// Every queued datagram is accounted for (Q884).
+///
+/// A message that leaves as one datagram was admitted whatever the room, so
+/// while the task throttle stalled and `drain_task` put the head back, ordinary
+/// replies accumulated in the outbox with no bound and no readout: the
+/// wearables reply and the forced-zerocode reply append through the same gate.
+/// The outbox now holds at most 1,024 datagrams per circuit — the count
+/// `region.name-replies` already uses, so that limit stays reachable — and
+/// reports `udp.task-outbox` when a message would push it past.
+///
+/// Four times the bound are offered, so the run witnesses growth and not a
+/// boundary, and the window is full first: zero room is the case the review
+/// named, where the one-datagram admission was the only thing left holding the
+/// queue together.
+#[tokio::test(start_paused = true)]
+async fn the_outbox_counts_every_queued_datagram_and_reports_its_own_bound() {
+    let estate = |count: usize| {
+        let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+        message.method_data.method = b"setexperience".to_vec();
+        for index in 0..count {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: Uuid::from_u128(index as u128).as_bytes().to_vec(),
+                });
+        }
+        message
+    };
+    let message = estate(1);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    while state.unacked.len() + 1 < MAX_UNACKED {
+        state
+            .send_message(&io, peer(), &estate(1), true)
+            .await
+            .expect("a slot left is room for one datagram");
+    }
+    assert_eq!(state.task_room(), 1, "one slot free");
+    let before = limit_hits("udp.task-outbox", "refuse");
+
+    for _ in 0..4096 {
+        state
+            .enqueue_task(&message)
+            .expect("a refusal is reported, not returned as an error");
+    }
+    assert_eq!(
+        state.pending_task.len(),
+        1024,
+        "the outbox holds the bound and no more, however many one-datagram \
+         replies arrive with no room left"
+    );
+    assert!(
+        limit_hits("udp.task-outbox", "refuse") > before,
+        "the refusal reported udp.task-outbox"
+    );
+    assert_eq!(
+        state.unacked.len(),
+        MAX_UNACKED - 1,
+        "and the window is untouched"
+    );
+}
+
+/// The splitter stops at the window's worth of datagrams instead of allocating
+/// the excess (Q884).
+///
+/// `Packet.ToBytesMultiple` loops until every block is written, so a message
+/// the pin splits answered as many datagrams as it needed and the circuit then
+/// refused the whole message: 16,641 ids left the splitter as 257 datagrams
+/// before any admission saw them. The packing now stops at `MAX_DATAGRAMS`,
+/// the reliable window's 256 and the most any admission can ever take, and a
+/// section too long to leave in that many datagrams is refused before a block
+/// is copied at all.
+#[test]
+fn the_splitter_stops_at_the_window_and_refuses_a_section_it_cannot_carry() {
     let estate = |count: usize| {
         let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
         message.method_data.method = b"setexperience".to_vec();
@@ -9306,12 +9601,83 @@ async fn a_reply_past_the_whole_window_is_refused_and_the_batch_goes_on() {
     let per_datagram = (ferroan_protocol::split::PACKET_MTU - 89) / 17;
     assert_eq!(per_datagram, 65);
     let past = MAX_UNACKED * per_datagram + 1;
-    let datagrams = estate(past).split_datagrams();
-    let parts = datagrams.expect("the packing carries it");
-    assert_eq!(
-        parts.len(),
-        MAX_UNACKED + 1,
-        "the reply is one datagram past the whole window"
+    let error = estate(past)
+        .split_datagrams()
+        .expect_err("257 datagrams are past the window no admission can take");
+    assert!(
+        matches!(error, split::SplitError::TooManyDatagrams { .. }),
+        "the packing stopped at the budget instead of allocating the 257th: {error:?}"
+    );
+
+    // A section the budget cannot carry is refused before its blocks are
+    // copied: one block past 256 datagrams at the 255 the count byte carries
+    // is 65,281 blocks, and the copy is the work the finding names.
+    let long = ferroan_protocol::split::MAX_SECTION_BLOCKS + 1;
+    let error = estate(long)
+        .split_datagrams()
+        .expect_err("the section is past what the budget can carry");
+    match error {
+        split::SplitError::SectionTooLong { count, max } => {
+            assert_eq!(count, long, "the refusal names the section's own length");
+            assert_eq!(
+                max,
+                ferroan_protocol::split::MAX_SECTION_BLOCKS,
+                "and the budget it exceeded"
+            );
+        }
+        other => panic!("the section refusal names the section: {other:?}"),
+    }
+}
+
+/// A reply more datagrams than the whole window is refused by the splitter and
+/// the batch goes on, because no window will ever carry it.
+///
+/// `MAX_UNACKED` (256) is the largest room the feed path can ever see, so a
+/// message past it can never be admitted whole: waiting for room would stall
+/// the avatar queue behind a message that can only ever be refused, and the
+/// feed's own bound would then drop the updates behind it. A 16,641-parameter
+/// estate reply is 257 datagrams — 65 sixteen-byte ids to a datagram at
+/// `Packet.MTU` 1200 behind the 89-byte fixed part, the share the test above
+/// pins — so one past the window by a single datagram.
+///
+/// The refusal is the splitter's and not the circuit's, which is the second
+/// half of what the finding names: the pin's loop answered all 257 and allocated
+/// them, 36 MB of datagrams for a 2,000,000-parameter message, before any
+/// admission saw the count. The packing now stops at `split::MAX_DATAGRAMS` —
+/// the window's 256, the most any admission can take — and answers
+/// `SplitError::TooManyDatagrams`, which the circuit reports as
+/// `udp.split-datagrams`. The single-datagram reply behind it is still taken,
+/// which is what separates this branch from the hold above: there the batch
+/// stops to keep the order, here it does not, because a message no window can
+/// carry is not waiting for one.
+#[tokio::test(start_paused = true)]
+async fn a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_goes_on(
+) {
+    let estate = |count: usize| {
+        let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+        message.method_data.method = b"setexperience".to_vec();
+        for index in 0..count {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: Uuid::from_u128(index as u128).as_bytes().to_vec(),
+                });
+        }
+        message
+    };
+    // The share is the packing's, not a number typed to fit the answer: 89
+    // fixed and 65 * 17 variable is 1194, under 1200, and one more id reaches
+    // 1211.
+    let per_datagram = (ferroan_protocol::split::PACKET_MTU - 89) / 17;
+    assert_eq!(per_datagram, 65);
+    let past = MAX_UNACKED * per_datagram + 1;
+    assert!(
+        matches!(
+            estate(past).split_datagrams(),
+            Err(split::SplitError::TooManyDatagrams { max }) if max == MAX_UNACKED
+        ),
+        "the reply is one datagram past the whole window and the packing refuses \
+         it at the budget rather than answering the 257th"
     );
 
     let source = Arc::new(BlockFeed::default());
@@ -9332,7 +9698,7 @@ async fn a_reply_past_the_whole_window_is_refused_and_the_batch_goes_on() {
     let mut state = State::new(captured_config(), arrival);
     state.peer = Some(peer());
 
-    let before = limit_hits(UDP_UNACKED, "refuse");
+    let before = limit_hits(UDP_SPLIT_DATAGRAMS, "refuse");
     state
         .take_avatar_packets()
         .expect("the refusal does not end the circuit");
@@ -9344,8 +9710,12 @@ async fn a_reply_past_the_whole_window_is_refused_and_the_batch_goes_on() {
     // A lower bound, for the reason the test above names, and after the
     // outbox so a failure names the datagrams that queued.
     assert!(
-        limit_hits(UDP_UNACKED, "refuse") > before,
-        "the refusal reported udp.unacked"
+        limit_hits(UDP_SPLIT_DATAGRAMS, "refuse") > before,
+        "the refusal reported udp.split-datagrams"
+    );
+    assert!(
+        state.held_avatar.is_none(),
+        "a message no window can carry is refused, not held"
     );
     assert!(
         source.packets.lock().unwrap().is_empty(),
@@ -9362,8 +9732,8 @@ async fn a_reply_past_the_whole_window_is_refused_and_the_batch_goes_on() {
 /// rather than by building a baked snapshot large enough to split: 255
 /// acknowledged datagrams leave one slot, and the four-datagram estate reply
 /// joins the outbox whole or not at all. This is the property
-/// [`Self::admits_whole`] states, on the path the review named and the feed
-/// path above does not reach.
+/// `State::admits_whole` states, on the path the review named and the feed path
+/// above does not reach.
 #[tokio::test(start_paused = true)]
 async fn a_split_task_reply_needs_the_whole_message_to_fit_the_window() {
     let estate = |count: usize| {
@@ -21712,6 +22082,14 @@ fn recorded_notices(case: &serde_json::Value) -> Option<ScenePresenceNotificatio
 /// with the recording's own `sent` rows, flags and all but the four sequence
 /// bytes the circuit's counter supplies.
 ///
+/// A row the pin's `SendPacket` would have split is the one exception, and it is
+/// an exception the recording forces: `TestLLUDPServer`'s override records the
+/// packet and never calls the base, so the row is the packet the pin built and
+/// not the datagrams it would have left (Q862, and the oracle's own README).
+/// Those rows are compared as the packet they are — the fixed part repeated,
+/// each datagram's own count, and the blocks in the order the pin built them —
+/// which is what the split leaves below witnesses.
+///
 /// `record` is a case or one of `uuid-ladder`'s rows, and both carry the six
 /// fields this reads: the datagram the pin's send path wrote (`in`), the service
 /// call that came of it (`calls`), the rows the stub service answered (`answer`),
@@ -21849,14 +22227,39 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
         })
         .collect();
     let wanted = record["sent"].as_array().unwrap();
+    // One entry per notification the circuit left, grouped by the message it
+    // carries: a row the pin's `SendPacket` would have split answers with more
+    // than one datagram, and grouping is what lets the row be read as the
+    // packet it is rather than as a datagram.
+    let mut grouped: Vec<(&'static str, Vec<&Vec<u8>>)> = Vec::new();
+    for (sent_name, raw) in &notifications {
+        match grouped.last_mut() {
+            Some((carried, datagrams)) if *carried == *sent_name => datagrams.push(raw),
+            _ => grouped.push((sent_name, vec![*raw])),
+        }
+    }
     assert_eq!(
-        notifications.len(),
+        grouped.len(),
         wanted.len(),
-        "{name}: {} notification for {} recorded",
-        notifications.len(),
+        "{name}: {} notifications for {} recorded",
+        grouped.len(),
         wanted.len()
     );
-    for ((sent_name, raw), row) in notifications.iter().zip(wanted) {
+    // Where a notification's body carries its own block count and where its
+    // blocks start, and how wide one is. All three are the pin's and all three
+    // are witnessed by the recording this test replays: the `long-list` row is
+    // 1,382 bytes of body whose count byte reads 86 and whose remaining 1,376
+    // are 86 sixteen-byte ids, and the pinned split of the same message at the
+    // same block count carries the same six-byte fixed part, the same count byte
+    // at the same offset and the same widths in both of its datagrams
+    // (`fixtures/oracle/split/OnlineNotification-86-0.bin` and `-86-1.bin`,
+    // which `crates/ferroan-protocol`'s `oracle_fixtures` test compares against
+    // the splitter byte for byte). Every assertion below re-derives them from
+    // the row, so a wrong number here fails rather than passing quietly.
+    const COUNT: usize = 5;
+    const FIXED: usize = 6;
+    const BLOCK: usize = 16;
+    for ((sent_name, datagrams), row) in grouped.iter().zip(wanted) {
         let recorded = hex_bytes(row["bytes"].as_str().unwrap());
         assert_eq!(
             *sent_name,
@@ -21865,8 +22268,53 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
         );
         // The flags and everything after the sequence, on the same
         // exception the pinned-datagram tests above make.
-        assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
-        assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
+        assert_eq!(recorded[0], datagrams[0][0], "{name}: the flags byte");
+        if datagrams.len() == 1 {
+            assert_eq!(datagrams[0][5..], recorded[5..], "{name}: the id and body");
+            continue;
+        }
+        // `LLUDPServer.SendPacket` (687-709) splits a variable-block packet
+        // whose length is past `MTU` 1400, and `TestLLUDPServer`'s override
+        // records the packet and never calls the base, so this row is the one
+        // packet the pin built and not the datagrams it would have left (Q862,
+        // and the oracle's own README). The circuit's send path splits now —
+        // the shared splitter Q884 put there — so the row is read as the packet
+        // it is: the fixed part is repeated, every datagram carries its own
+        // count, and the blocks leave in the order the pin built them.
+        let body = &recorded[5..];
+        let count = body[COUNT] as usize;
+        let blocks = &body[FIXED..];
+        assert_eq!(
+            blocks.len(),
+            count * BLOCK,
+            "{name}: the row's own count and block width agree"
+        );
+        let mut carried = 0;
+        for (index, raw) in datagrams.iter().enumerate() {
+            let part = &raw[5..];
+            assert_eq!(
+                &part[..FIXED - 1],
+                &body[..FIXED - 1],
+                "{name} datagram {index}: the fixed part is the pin's"
+            );
+            let share = part[COUNT] as usize;
+            assert!(
+                share > 0 && carried + share <= count,
+                "{name} datagram {index}: its count is a share of the packet's own"
+            );
+            assert_eq!(
+                &part[FIXED..],
+                &blocks[carried * BLOCK..(carried + share) * BLOCK],
+                "{name} datagram {index}: the blocks leave in the order the pin \
+                 built them"
+            );
+            carried += share;
+        }
+        assert_eq!(
+            carried, count,
+            "{name}: every block the pin built left, and not one datagram \
+             carried a block the recording does not have"
+        );
     }
 }
 

@@ -100,8 +100,9 @@ use crate::world_map::{
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_COUNT_BYTE,
-    UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_PREFIX, UDP_UNACKED,
+    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD,
+    UDP_CIRCUIT_INBOX, UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
+    UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED,
     UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
@@ -235,6 +236,23 @@ const MAX_PENDING_TELEPORTS: usize = 256;
 /// A name reply is dropped when this many task packets already wait.
 /// C#'s task outbox has no bound.
 pub const MAX_NAME_REPLIES: usize = 1024;
+/// The datagrams the task outbox holds waiting to be sent, every queued
+/// datagram counted (`udp.task-outbox`). C#'s outgoing queue bounds nothing
+/// (`LLUDPServer.cs` 763-830 hands each datagram to `EnqueueOutgoing`), and
+/// the reliable window's 256 cannot bound this one: a message that leaves as a
+/// single datagram joins the outbox whatever room the window leaves, because
+/// that is the entry the window's own sends already count slot by slot and
+/// refusing it would drop the local teleport a backlog is queued behind
+/// (`State::admits_whole`). While the task throttle stalls and
+/// `State::drain_task` puts the head back, those replies otherwise accumulate
+/// with no bound and no readout.
+///
+/// The count is [`MAX_NAME_REPLIES`]'s and not `MAX_UNACKED`'s so the two
+/// bounds meet rather than compete: a name reply reaching 1,024 waiting
+/// packets is dropped by `region.name-replies` first, and any other message
+/// that would push the outbox past it is refused here. A smaller cap would
+/// make that documented limit unreachable.
+const MAX_TASK_OUTBOX: usize = 1024;
 /// Group bridges one circuit may have in flight. C# runs the 386 handler on
 /// the client's async job queue, bounded at 5000 jobs per client and dropped
 /// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
@@ -1901,6 +1919,18 @@ impl DatagramIo for CountingSocket {
         result
     }
 }
+/// Which of the task outbox's two bounds refused a message that would have
+/// joined it whole. They are separate entries because they answer different
+/// questions: the window's is a debt a draining viewer pays off, the outbox's
+/// is a queue that grows only while the task throttle stalls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OutboxBound {
+    /// The reliable window cannot carry every datagram the message leaves as.
+    Window,
+    /// The outbox already holds [`MAX_TASK_OUTBOX`] queued datagrams.
+    Depth,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Coding {
     Plain,
@@ -2092,6 +2122,20 @@ struct State {
     /// on this queue, behind terse updates already built, so a moving avatar
     /// cannot snap back to the pre-teleport position.
     pending_task: VecDeque<Payload>,
+    /// One whole avatar message waiting for the reliable slots it needs, with
+    /// the flag that says whether it belongs on `pending_land` or
+    /// `pending_task` (`udp.avatar-hold`).
+    ///
+    /// A split reply leaves only when every one of its datagrams fits, so the
+    /// first reply that does not fit stops the pass and waits here while the
+    /// messages behind it stay in the region's feed. Holding one message and
+    /// not a queue is what keeps this bounded, and it is why the held reply
+    /// leaves before anything the region sends next: a head that is passed by
+    /// its own successor would deliver the estate's ids after the update that
+    /// already replaced them. The feed cannot put the packet back —
+    /// `EntityUpdates::take_avatar_packets` takes `&self` and hands the packet
+    /// over for good — so the hold is circuit-side (docs/found/Q884.md).
+    held_avatar: Option<(bool, Payloads)>,
     /// Unsent TeleportLocal replies in the Task FIFO.
     pending_teleports: usize,
     /// Accepted logins acquire their chat queue only once the viewer connects.
@@ -2313,6 +2357,7 @@ impl State {
             staged_overlay,
             staged_land,
             pending_task: VecDeque::new(),
+            held_avatar: None,
             pending_teleports: 0,
             pending_chat: None,
             chat: None,
@@ -2511,69 +2556,102 @@ impl State {
     ///
     /// The room is counted in datagrams and a message leaves as many as the
     /// split makes of it, so the feed is taken one packet at a time and each
-    /// message is admitted whole or refused whole. A batch taken for the whole
-    /// room spends the room in messages and then appends every datagram each
-    /// became, which is how one free slot came to admit an entire split reply
-    /// (Q884).
+    /// message is admitted whole or held whole. A message that does not fit
+    /// stops the pass and waits in [`Self::held_avatar`] for the slots it
+    /// needs, and leaves before anything the region sends next: a whole
+    /// refusal of a valid reply loses it, because the feed's slot is spent
+    /// either way and a later acknowledgement frees room for a message that
+    /// is already gone (Q884). A message no window will ever carry never
+    /// reaches this loop — the splitter refuses it first (`udp.split-datagrams`)
+    /// — so what stops the pass here is room a draining window can still give.
     fn take_avatar_packets(&mut self) -> Result<(), CircuitError> {
         let Some(updates) = self.feed.as_ref().map(|feed| Arc::clone(&feed.updates)) else {
             return Ok(());
         };
         let mut room = self.task_room();
-        if room == 0 {
-            return Ok(());
+        // The held head goes first, ahead of everything the region sends next.
+        // When the slots it needs are still short it goes back and this pass
+        // takes nothing else, so the feed's order holds and the reply is not
+        // passed by its own successor. The hold was reported when it was taken
+        // and is not reported again: it is one episode, not a new one per frame.
+        if let Some((to_land, payloads)) = self.held_avatar.take() {
+            if payloads.0.len() <= room {
+                room -= payloads.0.len();
+                self.avatar_message(payloads, to_land);
+            } else {
+                self.held_avatar = Some((to_land, payloads));
+            }
         }
-        while room > 0 {
+
+        while room > 0 && self.held_avatar.is_none() {
             let Some(packet) = updates.take_avatar_packets(1).into_iter().next() else {
                 break;
             };
-            let payloads = match self.avatar_payloads(&packet) {
-                Ok(payloads) => payloads,
-                // A message this circuit cannot carry — a list past the
-                // count byte, a fixed part at the split size, or one
-                // datagram past `MAX_DATAGRAM` — is dropped with the
-                // readout `encode_payload` already reported, and the batch
-                // goes on. The feed's slot is spent either way, so a
-                // refusal must not end the serving loop or discard the
-                // updates waiting behind it (Q884).
-                Err(CircuitError::TooLarge | CircuitError::Split(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            // The window is checked once for the message and not between its
-            // datagrams, the policy [`Self::send_message`] already follows and
-            // [`docs/found/Q884.md`](../../../docs/found/Q884.md) records. A
-            // message with more datagrams than the whole window is refused and
-            // the batch goes on, because no window will ever carry it and
-            // waiting for one would stall the queue behind it; one a window
-            // could carry once it drains stops the batch here, so the messages
-            // behind it keep the order the region sent them.
-            if payloads.0.len() > MAX_UNACKED {
-                self.refuse_whole_message();
-                continue;
-            }
-            if payloads.0.len() > room {
-                self.refuse_whole_message();
-                break;
-            }
-            room -= payloads.0.len();
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
             // `LLClientView.cs` 4437-4450), so it joins the land bucket the
             // arrival's land packets use; the other avatar packets ride the
             // task outbox. `drain_land` gates the bucket on its own throttle
-            // and reliable window, as the pin's Land category does.
+            // and reliable window, as the pin's Land category does. The flag
+            // is taken before the encoding so a message held here leaves on
+            // the same category the next one would.
+            let to_land = matches!(packet, AvatarPacket::ParcelDwellReply(_));
+            let payloads = match self.avatar_payloads(&packet) {
+                Ok(payloads) => payloads,
+                // A message this circuit cannot carry — a list past the
+                // count byte, a fixed part at the split size, a section or a
+                // message past the split budget, or one datagram past
+                // `MAX_DATAGRAM` — is dropped with the readout
+                // `encode_payload` already reported, and the batch goes on.
+                // The feed's slot is spent either way, so a refusal must not
+                // end the serving loop or discard the updates waiting behind
+                // it (Q884).
+                Err(CircuitError::TooLarge | CircuitError::Split(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            // The window is checked once for the message and not between its
+            // datagrams, the policy [`Self::send_message`] already follows and
+            // [`docs/found/Q884.md`](../../../docs/found/Q884.md) records. The
+            // message cannot carry more datagrams than the whole window: the
+            // splitter stops at `split::MAX_DATAGRAMS`, which is
+            // `reliability::MAX_UNACKED` and the most any admission can take,
+            // and answers `SplitError::TooManyDatagrams` before it allocates
+            // the excess (`udp.split-datagrams`, Q884). What is left is room
+            // that only a draining window can give, so a message that does not
+            // fit waits and the messages behind it keep the order the region
+            // sent them instead of being passed by it.
+            if payloads.0.len() > room {
+                self.held_avatar = Some((to_land, payloads));
+                ferroan_diag::hit(&ferroan_diag::Hit {
+                    id: UDP_AVATAR_HOLD,
+                    kind: Kind::Soft,
+                    configured: 1,
+                    observed: 1,
+                    action: ferroan_diag::Action::Delay,
+                    route: "udp",
+                    agent_id: None,
+                });
+                break;
+            }
             // A message the pin splits queues as one entry per datagram, so
             // the window, the throttle and the resend count each of them on
             // its own, as `SendPacketData` counts each datagram it sends
             // (`LLUDPServer.cs` 763-830), and `room` is spent by every one of
             // them before the next message is taken from the feed.
-            if matches!(packet, AvatarPacket::ParcelDwellReply(_)) {
-                self.pending_land.extend(payloads);
-            } else {
-                self.pending_task.extend(payloads);
-            }
+            room -= payloads.0.len();
+            self.avatar_message(payloads, to_land);
         }
+
         Ok(())
+    }
+
+    /// Queue one admitted avatar message on the bucket the pin writes it to.
+    fn avatar_message(&mut self, payloads: Payloads, to_land: bool) {
+        if to_land {
+            self.pending_land.extend(payloads);
+        } else {
+            self.pending_task.extend(payloads);
+        }
     }
 
     /// `BeginFireQueueEmpty` for the task category: when its outbox holds
@@ -2894,10 +2972,11 @@ impl State {
     fn enqueue_task<M: Msg>(&mut self, message: &M) -> Result<(), CircuitError> {
         let payloads = encode_payload(message)?;
         // A message the pin splits joins the outbox whole or is refused whole,
-        // as [`Self::admits_whole`] says. The wearables reply the login fires
-        // is the message on this path that grows.
-        if !self.admits_whole(payloads.0.len()) {
-            self.refuse_whole_message();
+        // and the outbox holds at most [`MAX_TASK_OUTBOX`] queued datagrams, as
+        // [`Self::admits_whole`] says. The wearables reply the login fires is
+        // the message on this path that grows.
+        if let Err(bound) = self.admits_whole(payloads.0.len()) {
+            self.refuse_whole_message(bound);
             return Ok(());
         }
         self.pending_task.extend(payloads);
@@ -3040,12 +3119,13 @@ impl State {
                 reliable: true,
             });
         }
-        // The reply joins the outbox whole or not at all, as
-        // [`Self::admits_whole`] says of every message the pin splits: the
-        // coding is read out of each datagram's own flags byte, but the window
-        // is one bound for the whole reply (Q884).
-        if !self.admits_whole(payloads.len()) {
-            self.refuse_whole_message();
+        // The reply joins the outbox whole or not at all, and the outbox holds
+        // at most [`MAX_TASK_OUTBOX`] queued datagrams, as [`Self::admits_whole`]
+        // says of every message the pin splits: the coding is read out of each
+        // datagram's own flags byte, but the window and the queue's own depth
+        // are one bound for the whole reply (Q884).
+        if let Err(bound) = self.admits_whole(payloads.len()) {
+            self.refuse_whole_message(bound);
             return Ok(());
         }
         self.pending_task.extend(payloads);
@@ -3809,31 +3889,57 @@ impl State {
         MAX_UNACKED.saturating_sub(self.pending_task.len() + self.unacked.len())
     }
 
-    /// True when the task outbox can take a message that leaves as `count`
-    /// datagrams. The reliable window is one bound for the whole message, so a
-    /// message the pin splits joins the outbox whole or is refused whole: one
-    /// free slot must not admit an entire split reply, which is how a
-    /// four-datagram estate reply came to spend four window slots (Q884).
+    /// Which bound, if any, stops the task outbox taking a message that leaves
+    /// as `count` datagrams.
     ///
-    /// A message that leaves as one datagram is admitted whatever the room,
-    /// because that is the entry the window's own sends already account for
-    /// slot by slot and it is what every caller of this path sent before the
-    /// split. Refusing it there would drop the local teleport a task backlog is
-    /// queued behind, which [`Self::send_payload`] and the teleport bound both
-    /// keep.
-    fn admits_whole(&self, count: usize) -> bool {
-        count <= 1 || count <= self.task_room()
+    /// The reliable window is one bound for the whole message, so a message the
+    /// pin splits joins the outbox whole or is refused whole: one free slot must
+    /// not admit an entire split reply, which is how a four-datagram estate
+    /// reply came to spend four window slots (Q884).
+    ///
+    /// The outbox's own depth is the second, and it is checked first because it
+    /// does not depend on the window. A message that leaves as one datagram is
+    /// admitted whatever room the window leaves, because that is the entry the
+    /// window's own sends already account for slot by slot and it is what every
+    /// caller of this path sent before the split: refusing it there would drop
+    /// the local teleport a task backlog is queued behind, which
+    /// [`Self::send_payload`] and the teleport bound both keep. That bypass is
+    /// exactly why the outbox needs a bound of its own — while the task throttle
+    /// stalls and [`Self::drain_task`] puts the head back, those replies
+    /// accumulated past every bound with no readout (Q884).
+    fn admits_whole(&self, count: usize) -> Result<(), OutboxBound> {
+        if self.pending_task.len() + count > MAX_TASK_OUTBOX {
+            return Err(OutboxBound::Depth);
+        }
+        if count > 1 && count > self.task_room() {
+            return Err(OutboxBound::Window);
+        }
+        Ok(())
     }
 
-    /// `udp.unacked` on a message the outbox and the window cannot carry
-    /// whole. The slots already held are the value reported, as
-    /// [`Self::check_reliable_room_for`] reports them, and the message leaves
-    /// nothing queued: a split reply joins the outbox whole or not at all, the
-    /// policy the direct reliable send already follows (Q884).
-    fn refuse_whole_message(&self) {
-        let held = (self.pending_task.len() + self.unacked.len()) as u64;
-        ferroan_diag::observe(UDP_UNACKED, MAX_UNACKED as u64, held, "udp");
-        ferroan_diag::refuse(UDP_UNACKED, Kind::Soft, MAX_UNACKED as u64, held, "udp");
+    /// The readout for a message the outbox refused whole. The window reports
+    /// the slots already held, as [`Self::check_reliable_room_for`] reports
+    /// them, and the outbox reports the datagrams already queued; either way
+    /// the message leaves nothing queued, which is the policy the direct
+    /// reliable send already follows (Q884).
+    fn refuse_whole_message(&self, bound: OutboxBound) {
+        match bound {
+            OutboxBound::Window => {
+                let held = (self.pending_task.len() + self.unacked.len()) as u64;
+                ferroan_diag::observe(UDP_UNACKED, MAX_UNACKED as u64, held, "udp");
+                ferroan_diag::refuse(UDP_UNACKED, Kind::Soft, MAX_UNACKED as u64, held, "udp");
+            }
+            OutboxBound::Depth => {
+                let queued = self.pending_task.len() as u64;
+                ferroan_diag::refuse(
+                    UDP_TASK_OUTBOX,
+                    Kind::Hard,
+                    MAX_TASK_OUTBOX as u64,
+                    queued,
+                    "udp",
+                );
+            }
+        }
     }
 
     fn check_reliable_room(&self) -> Result<(), CircuitError> {
@@ -7500,6 +7606,24 @@ fn split_refusal(error: split::SplitError) -> CircuitError {
             Kind::Hard,
             split::PACKET_MTU as u64,
             *fixed as u64,
+            "udp",
+        ),
+        // The budget was spent and blocks were left, so the reported value is
+        // the budget itself: the error carries the bound it ran into, not a
+        // count of what the message would have needed, and inventing one here
+        // would put a number in the readout no measurement made.
+        split::SplitError::TooManyDatagrams { max } => ferroan_diag::refuse(
+            UDP_SPLIT_DATAGRAMS,
+            Kind::Hard,
+            *max as u64,
+            *max as u64,
+            "udp",
+        ),
+        split::SplitError::SectionTooLong { count, max } => ferroan_diag::refuse(
+            UDP_SPLIT_SECTION,
+            Kind::Hard,
+            *max as u64,
+            *count as u64,
             "udp",
         ),
     };
