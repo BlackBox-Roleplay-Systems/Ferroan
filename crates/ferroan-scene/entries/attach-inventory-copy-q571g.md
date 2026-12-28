@@ -63,29 +63,47 @@ rather than pointing `FromItemID` and the record at an item the inventory does n
 hold. Both belong to Q512's door as much as to this row's, and
 [docs/found/Q571g.md](../../../docs/found/Q571g.md) carries the first.
 
-A third divergence on the same door is recorded and **not closed**. At the bound
-the hold's refusal (`src/frame/scene_attachments.rs` 1177, inside
-`update_user_inventory_with_attachment` 1169) publishes no id, and the caller at
-1038 seats the group anyway, so a worn object can carry a nil `FromItemID`. That
-is Q512's shape and not an oversight:
-[region.attach-copy-waits](../../../docs/limits/region.attach-copy-waits.md) says
-the group "seats as a temporary attachment", and its witness
-`src/frame/tests/attach_copy_handoff.rs` 296 asserts `is_attachment(local)`. It
-is defended by the pin's 845 `if (inventoryID.IsZero()) return;`, which sits in
-`DetachSingleAttachmentToGround` (826) and so covers the drop door only. The
-pin's other nil-id path is the one that witness leaves open: 932–950 inside
-`DetachSingleAttachmentToInv` (916) deletes the scene object and disposes the
-group, and `src/frame/scene_attachment_save.rs` 419–439 ports it, so a `113` on
-such a group destroys it with no row behind it. The pin cannot put an inventory
-object in that state, its copy being synchronous with no failure its caller can
-test, so the bound is what creates it here. The review of 27 December asked for
-the wear to be refused before it changes the scene; that shape was committed, and
-the merge of 28 December took Q512's side, which 296 forbids, so the two cannot
-both stand. Which one lands is the manager's to rule, and it is left standing here
-rather than resolved in either direction.
+A third divergence on the same door was recorded and **left open**, and the
+review of 28 December closed it. At the bound the hold's refusal
+(`src/frame/scene_attachments.rs` 1239, inside `update_user_inventory_with_attachment`
+1195) published no id, and the caller at 1050 still ran the seat at 728, so a worn
+object carried a nil `FromItemID`. That was left as Q512's shape and not an
+oversight, on the strength of
+[region.attach-copy-waits](../../../docs/limits/region.attach-copy-waits.md)
+saying the group "seats as a temporary attachment" and of its witness
+`src/frame/tests/attach_copy_handoff.rs` 237 asserting `is_attachment(local)`; the
+defense was the pin's 845 `if (inventoryID.IsZero()) return;`, which sits in
+`DetachSingleAttachmentToGround` (826) and so covers the drop door only. The pin's
+other nil-id path is the one that witness leaves open: 932–950 inside
+`DetachSingleAttachmentToInv` (916) deletes the scene object and disposes the group,
+and `src/frame/scene_attachment_save.rs` 419–439 ports it, so a `113` on such a group
+destroys it with no row behind it — and with it the resident's only copy, the copy
+the wear needed being the one that was refused. The review asked for the wear to be
+refused before it changes the scene; that shape was committed on 27 December, the
+merge of 28 December took Q512's side, which the witness forbids, and the two could
+not both stand.
+
+**The refusal of the seat is what landed.** `update_user_inventory_with_attachment`
+now answers whether the copy this wear needs was admitted, both of its refusals
+carry — the hold full and the take queue closed — and the caller at 1050 returns
+false on that answer before 728 runs, so the group stays on the ground unworn. That
+follows the pin's own copy-then-seat order rather than diverging from it: the item
+is admitted at `InventoryAccessModule.cs` 631 and its id written at
+`AttachmentsModule.cs` 1205 before the seat at 728, so the pin never reaches the
+seat with a nil id from a copy that was refused, and the only nil it reaches is one
+whose copy ran and made no item. The witness is the other way now: the bound's case
+drives `113` after the refused wear and requires the group to survive it, because a
+wear that was refused never wore, 918's `holds` is false and the door returns without
+touching it; and the limits entry's "seats as a temporary attachment" is corrected
+with it, 844–846 being named there as the drop door's guard and not as what keeps
+this safe. The pin cannot put an inventory object in that state, its copy being
+synchronous with no failure its caller can test, so the bound is what would have
+created it here and the refusal is what keeps it from being created.
 
 The witnesses are Q512's four in
-`src/frame/tests/attach_copy_handoff.rs`, its end-to-end in
+`src/frame/tests/attach_copy_handoff.rs` — the bound's own among them, which now
+drives `113` after the refused wear and requires the group to survive it — its
+end-to-end in
 `crates/ferroan-region/src/take_drive.rs`, and the two in `src/stored_scene.rs`
 over the slot's order against the clear; this row's own are the three save-leg
 cases in `src/frame/tests/attach.rs` — an arrival with no rows to read arms a save
