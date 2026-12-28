@@ -253,9 +253,9 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 /// The bot record: `BotData`'s session fields (`BotManager.cs` 63–66) as the
 /// create stores them (541–547), the navigation and follow state Q634 adds
 /// (76–91, 108–121), and the wander, pause, speed and teleport-fallback state
-/// Q635 adds (68, 75, 92–99, 111–114). The tag, profile and collision-host
-/// fields the same class carries (67, 69–72, 103, 123–134) belong to P5.47
-/// and P5.47b and are not here.
+/// Q635 adds (68, 75, 92–99, 111–114) and the four profile fields Q637 adds
+/// (69–72). The tag and the collision-host fields the same class carries (67,
+/// 103, 123–134) belong to P5.47b and are not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -391,15 +391,39 @@ pub struct BotRecord {
     /// clock with it (1291), which is what keeps the paused time out of the
     /// teleport count.
     pub nav_last_poll: i64,
+    // ── Q637 (P5.47a): the four profile fields `SetBotProfile` writes ───────
+    /// `BotData.AboutText` (69): the about text `SetBotProfile` (1547) stores
+    /// when its argument is not null, the empty string otherwise (69). Nothing
+    /// cuts it here. The pin's cut runs on the NPC's own copy
+    /// (`NPCAvatar.cs` 101–111, kept as [`crate::npc::NpcRecord::profile_about`])
+    /// and not on this field, so the two differ for a text past 255 code units
+    /// and only this one survives the NPC's removal. `GetBotProfile` (1575)
+    /// reads it and lets the NPC's value over it (1584) while the NPC exists.
+    pub about_text: String,
+    /// `BotData.Email` (70): the email `SetBotProfile` (1548) stores when its
+    /// argument is not null. `INPC` carries no email field, so nothing overwrites
+    /// it and `GetBotProfile` (1573) is its only reader.
+    pub email: String,
+    /// `BotData.ImageID` (71): the profile image `SetBotProfile` (1549) stores
+    /// when its argument has a value, the zero id otherwise (71). As with the
+    /// about text, `GetBotProfile` reads it (1576) and lets `npc.profileImage`
+    /// over it (1585) while the NPC exists.
+    pub image_id: Uuid,
+    /// `BotData.ProfileURL` (72): the profile URL `SetBotProfile` (1550) stores
+    /// when its argument is not null. `INPC` carries no profile-url field, so
+    /// `GetBotProfile` (1574) is its only reader.
+    pub profile_url: String,
 }
 
 impl BotRecord {
     /// A record the create stores (541–550): the three session fields the door
     /// gives and the empty path-event list, with the navigation, follow, wander,
-    /// pause, speed and teleport-fallback fields at the pin's field initials
-    /// (68, 75–91, 94–99, 108–121, 113–114) — the waypoint list at the pin's
-    /// null, the mode list empty, the follow distances at the pin's zeroes,
-    /// which only `StartFollowingAvatar`'s option read (1121) gives meaning to,
+    /// pause, speed, teleport-fallback and profile fields at the pin's field
+    /// initials (68–72, 75–91, 94–99, 108–121, 113–114) — the four profile fields
+    /// at the pin's three empty strings and zero id (69–72), the waypoint list at
+    /// the pin's null, the mode list empty, the follow distances at the pin's
+    /// zeroes, which only `StartFollowingAvatar`'s option read (1121) gives
+    /// meaning to,
     /// the teleport-after at the 60 s default (81), the speed at the pin's 1.0
     /// (68) and the wander mode at the pin's `Walk` (98).
     pub(crate) fn new(bot_id: Uuid, owner: Uuid, script_item: Uuid) -> Self {
@@ -441,6 +465,10 @@ impl BotRecord {
             wander_wait: 0.0,
             nav_elapsed_ms: 0,
             nav_last_poll: 0,
+            about_text: String::new(),
+            email: String::new(),
+            image_id: Uuid::nil(),
+            profile_url: String::new(),
         }
     }
 }

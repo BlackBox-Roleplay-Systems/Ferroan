@@ -412,6 +412,32 @@ pub struct RegionConfig {
     /// physics worker; with it disabled the stored flags still land and the
     /// worker keeps stepping, as P3.58 records.
     pub scene_commands_module: bool,
+    /// Whether the region loaded `PresenceModule`, the shared module that
+    /// registers `requestonlinenotification` (`PresenceModule.cs` 111-114) (Q862).
+    /// `setup_module_enabled` answers `[Modules] Setup_PresenceModule` as
+    /// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284)
+    /// answers it for every discovered node: 259-260 reads
+    /// `modulesConfig.GetString("Setup_" + node.ID, string.Empty)`, 263 loads the
+    /// module on an empty value, 267 unloads it on the one word `disabled`
+    /// compared ordinally, and 271-280 then takes the class after the first
+    /// slash — or the whole value when there is none — and accepts only an empty
+    /// class or the module's exact full type name, the one
+    /// `Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60 registers
+    /// under the id `PresenceModule`. A stock region names no key and has the
+    /// module, so the (322) and (323) notices go out; with it unloaded the method
+    /// is unregistered, `HandleGenericMessage` returns at `LLClientView.cs`
+    /// 8985-8986 before it reads the packet, and the presence service is asked
+    /// nothing.
+    ///
+    /// The class comparison is exact, so `Disabled` and `no` unload the module
+    /// here as they do at the pin. Every other `Setup_` read in this crate still
+    /// compares only that one word, the scene-commands, default-permissions,
+    /// prim-limits and groups gates and the groups service connector's among
+    /// them: a value that is neither absent, empty nor exactly `disabled` leaves
+    /// those modules loaded here and unloads them at the pin, which compares the
+    /// value's class part against `node.Type.ToString()` too.
+    /// [Q862](../../../docs/found/Q862.md) records that.
+    pub presence_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
     /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
     /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
@@ -1108,6 +1134,10 @@ impl RegionConfig {
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             scene_commands_module: server.get("Modules", "Setup_SceneCommandsModule")
                 != Some("disabled"),
+            presence_module: setup_module_enabled(
+                server.get("Modules", "Setup_PresenceModule"),
+                PRESENCE_MODULE_CLASS,
+            ),
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
@@ -1208,6 +1238,55 @@ pub fn prioritization_scheme_differs(scheme: Option<&str>) -> bool {
             .trim()
             .eq_ignore_ascii_case("BestAvatarResponsiveness")
     })
+}
+
+/// The full type name `PluginRegistration.cs` 60 registers `PresenceModule`
+/// under, and the string `CheckModuleEnabled` 279 compares a selector's class
+/// part against. The pin declares one class of that simple name
+/// (`Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/PresenceModule.cs`
+/// 39), so this is the only spelling that matches.
+const PRESENCE_MODULE_CLASS: &str =
+    "OpenSim.Region.CoreModules.Avatar.InstantMessage.PresenceModule";
+
+/// Whether `[Modules] Setup_<id>` loads the module it names, answered as
+/// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284) answers
+/// it for every region module the plugin discovered, a shared module included.
+///
+/// An absent key takes `GetString`'s empty default at 259-260 and loads the
+/// module, and so does a key present and empty (263). The one word `disabled`,
+/// compared ordinally, unloads it (267). Any other value is `[port/][class]`
+/// split at the first slash (271-277), where an empty class loads the module and
+/// a class that is not the module's own full type name unloads it (278-280). The
+/// comparison is the pin's string `==`: exact and case-sensitive.
+///
+/// `value` is what [`Config::get`] answers, which is the text Nini delivers —
+/// `ferroan-config`'s parser skips leading whitespace, trims trailing
+/// whitespace and strips the quotes — so nothing is trimmed here.
+///
+/// Q862's review of 27 December 2026 found the presence gate reading only the
+/// one word, which loaded a handler the pin leaves unregistered for `Disabled`
+/// and for a class that is not the module's. Every other `Setup_` read in this
+/// crate still reads only the word, the review naming this one setting alone;
+/// [Q862](../../../docs/found/Q862.md) records that.
+fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
+    match value {
+        // 263: an absent key answers the empty default, and a key present and
+        // empty leaves `moduleString` empty. Both load the module.
+        None | Some("") => true,
+        // 267: the one word, compared ordinally. `Disabled` is not it and falls
+        // through to the class branch below, which refuses it as a class that
+        // is not the module's.
+        Some("disabled") => false,
+        Some(value) => {
+            // 271-277: the class after the first slash, or the whole value when
+            // there is none. C#'s `Split('/', 2)` leaves its second part holding
+            // every later slash, and `split_once`'s rest does the same.
+            let class = value.split_once('/').map_or(value, |(_, class)| class);
+            // 278-280: an empty class loads the module, and so does the module's
+            // own full type name; anything else does not.
+            class.is_empty() || class == module_class
+        }
+    }
 }
 
 fn login_connect_wait(server: &Config) -> Result<std::time::Duration, RegionConfigError> {
@@ -6825,6 +6904,116 @@ mod tests {
                     .unwrap()
                     .scene_commands_module,
                 "{value:?} is not the word the pin refuses"
+            );
+        }
+    }
+
+    /// The presence module's gate (Q862), walked through the region's own config
+    /// pass. `RegionModulesControllerPlugin.cs` 256-284's `CheckModuleEnabled`
+    /// answers `[Modules] Setup_PresenceModule` for every shared module the
+    /// plugin discovered, and the review of 27 December 2026 found this gate
+    /// carrying only its first branch — the one word `disabled` at 267 — so
+    /// `Disabled` and `no`, which are neither that word nor the module's class,
+    /// loaded a handler the pin leaves unregistered. They unload it here now, and
+    /// a region that names no key still loads it: the stock region, and the
+    /// control the (322) and (323) notices depend on.
+    #[test]
+    fn the_presence_module_gate_carries_the_pins_class_branch() {
+        // 263: an absent key, and a key present and empty.
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            config.presence_module,
+            "a region that names no key loads the module"
+        );
+        let mut source = server();
+        source.set("Modules", "Setup_PresenceModule", "");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module,
+            "an empty value is the pin's empty moduleString and loads the module"
+        );
+        // Another module's key leaves this one alone.
+        let mut source = server();
+        source.set("Modules", "Setup_GroupsModule", "disabled");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module
+        );
+        // 267, then 278-280 for every value that names no class the module has.
+        // The last is the module's own simple name under the namespace OpenSim
+        // carried before the reorganisation the pin's tree records, which is the
+        // mistake an operator's old ini makes.
+        for value in [
+            "disabled",
+            "Disabled",
+            "no",
+            "OPENSIM.REGION.COREMODULES.AVATAR.INSTANTMESSAGE.PRESENCEMODULE",
+            "PresenceModule",
+            "8002/SomeOtherModule",
+            "OpenSim.Region.OptionalModules.Presence.PresenceModule",
+        ] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                !RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} is not the word 267 refuses and not the class 279 \
+                 accepts, so the pin does not load the module"
+            );
+        }
+        // 271-277 and 279: the module's own full type name, with and without a
+        // port in front of it.
+        let ported = format!("8002/{PRESENCE_MODULE_CLASS}");
+        for value in [PRESENCE_MODULE_CLASS, ported.as_str()] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} names the class the pin registers at 279"
+            );
+        }
+    }
+
+    /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
+    /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
+    /// every later slash, so a value with two slashes compares the whole tail and
+    /// not its last part, and 278 accepts an empty class with or without a port.
+    /// `late_class` is the row that witnesses the first slash and not the last:
+    /// 271 refuses it although the module's own type name is its final part, and
+    /// a reading that split at the last slash would load it.
+    #[test]
+    fn the_module_selector_takes_the_class_after_the_first_slash() {
+        let class = PRESENCE_MODULE_CLASS;
+        let ported = format!("8002/{class}");
+        let empty_port = format!("/{class}");
+        let tail = format!("{class}/extra");
+        let two_slashes = format!("8002/{class}/extra");
+        let late_class = format!("8002/extra/{class}");
+        for (value, loaded) in [
+            (None, true),
+            (Some(""), true),
+            (Some("disabled"), false),
+            (Some("disabled/8002"), false),
+            (Some(class), true),
+            (Some(&ported), true),
+            (Some(&empty_port), true),
+            (Some("/"), true),
+            (Some("8002/"), true),
+            (Some("a/b"), false),
+            (Some(&tail), false),
+            (Some(&two_slashes), false),
+            (Some(&late_class), false),
+            (Some("8002/other"), false),
+        ] {
+            assert_eq!(
+                setup_module_enabled(value, class),
+                loaded,
+                "{value:?} is answered as CheckModuleEnabled answers it"
             );
         }
     }
