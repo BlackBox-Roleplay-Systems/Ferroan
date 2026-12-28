@@ -331,26 +331,46 @@ impl OwnerNameReach {
     pub fn installed(&self) -> bool {
         self.groups.is_some() || self.account.is_some()
     }
-}
 
-impl OwnerNames for OwnerNameReach {
-    fn owner_name(
+    /// One group's record name, the leg 2791 and 2822 read (Q703).
+    ///
+    /// `m_groupManager` is `RequestModuleInterface<IGroupsModule>()`
+    /// (`LandManagementModule.cs` 187), and the implementation Ferroan's
+    /// [`GroupsClient`] talks to is the XML-RPC one at
+    /// `Source/OpenSim.Region.OptionalModules/Avatar/XmlRpcGroups/GroupsModule.cs`
+    /// 820-823 — the same call [`group_name`] runs for the text box's group leg,
+    /// and the same one 2422's god-parcel rule reads. A null record and a null
+    /// module are one answer here, `None`, because 2792 and 2823 print the same
+    /// text for both.
+    pub fn group_record_name(&self, group: Uuid) -> OwnerNameFuture<'_, Option<String>> {
+        Box::pin(async move {
+            match &self.groups {
+                Some(groups) => groups.group_name(group).await,
+                None => None,
+            }
+        })
+    }
+
+    /// One resident's pair, the leg 2796 and 2827 read (Q703).
+    ///
+    /// This is [`OwnerNames::owner_name`]'s individual leg and **not** that
+    /// method. 2796 and 2827 reach it from the `else` of `ld.IsGroupOwned`, a
+    /// `LandData` field, so the `owner == group` test at 6977 is not in front of
+    /// it here: a parcel that is neither group owned nor owned by anybody reads
+    /// the account for the nil key, as `GetUserName` does. What runs is `GetUser`
+    /// over the region's two services in the pin's order — the account at 1024,
+    /// and the grid user at 1040-1077 behind that account's miss — and nothing
+    /// else. `UserManagementModule.GetUserName` (399-404) joins the pair with one
+    /// space and answers `"UnknownUMM2 " + uuid` where this answers `None`; the
+    /// join is the caller's, because this answers the pair
+    /// [`OwnerNames::owner_name`] answers and the two callers print it
+    /// differently.
+    pub fn resident_name(
         &self,
         scope: Uuid,
         owner: Uuid,
-        group: Uuid,
     ) -> OwnerNameFuture<'_, Option<(String, String)>> {
         Box::pin(async move {
-            if group_owned(owner, group) {
-                // 6977-6997: the group leg, and no account leg behind it. The
-                // first name is empty and the group's name is the last, which
-                // is what `SendTextBoxRequest` (13463-13464) writes.
-                let last = match &self.groups {
-                    Some(groups) => groups.group_name(group).await,
-                    None => None,
-                };
-                return last.map(|last| (String::new(), last));
-            }
             // 1021-1038 over 1040-1077: the account, and on its null the grid
             // user. A pair from either sets `IsUnknownUser` false, which 1081
             // answers as true; both missing leaves it true and the send is not
@@ -365,6 +385,47 @@ impl OwnerNames for OwnerNameReach {
                 Some(grid_user) => grid_user.grid_user_name(owner).await,
                 None => None,
             }
+        })
+    }
+
+    /// A reach over legs a test supplies.
+    ///
+    /// Test-only and crate-private. Production builds one through [`Self::new`],
+    /// which gates each leg on the region's own configuration and holds concrete
+    /// clients; the three traits are crate-private for the same reason, so the
+    /// door a console test needs — a reach over stub services, to drive the
+    /// production seams [`crate::land_console::name_seams`] installs — opens
+    /// inside the crate and not on its public API.
+    #[cfg(test)]
+    pub(crate) fn from_test_legs(
+        groups: Option<Arc<dyn GroupRecords>>,
+        account: Option<Arc<dyn AccountRecords>>,
+        grid_user: Option<Arc<dyn GridUserRecords>>,
+    ) -> Self {
+        Self {
+            groups,
+            account,
+            grid_user,
+        }
+    }
+}
+
+impl OwnerNames for OwnerNameReach {
+    fn owner_name(
+        &self,
+        scope: Uuid,
+        owner: Uuid,
+        group: Uuid,
+    ) -> OwnerNameFuture<'_, Option<(String, String)>> {
+        Box::pin(async move {
+            if group_owned(owner, group) {
+                // 6977-6997: the group leg, and no account leg behind it. The
+                // first name is empty and the group's name is the last, which
+                // is what `SendTextBoxRequest` (13463-13464) writes.
+                let last = self.group_record_name(group).await;
+                return last.map(|last| (String::new(), last));
+            }
+            self.resident_name(scope, owner).await
         })
     }
 }

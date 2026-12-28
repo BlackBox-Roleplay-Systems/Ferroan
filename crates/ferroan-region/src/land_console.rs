@@ -95,10 +95,14 @@
 //! parcel prints its group's record name or `Unknown Group`, every other parcel
 //! prints its owner's resident name or `UnknownUMM2 <uuid>`. Both names arrive
 //! through the [`LandConsole::owner_names`] and [`LandConsole::group_names`] seams,
-//! which `startup.rs` installs as `None` for the reason `estate_console.rs`
-//! records — Ferroan ports no user-management module and holds no groups client at
-//! the registration site — so a running region answers the pin's own miss text and
-//! not a UUID.
+//! which [`name_seams`] installs at the registration over the region's own
+//! owner-identity reach — the same two services, the same four configuration
+//! values and the same gates as the frame's text-box path — so a running region
+//! resolves a resident and a group the grid holds a record of and answers the pin's
+//! miss text for an id neither holds one of. Ferroan ports no user-management
+//! module and no groups module of its own; the two seams are where the pin's
+//! `m_userManager` (186) and `m_groupManager` (187) land, and `estate_console.rs`
+//! records the one call it does not yet install.
 //!
 //! The four OpenMetaverse enum spellings the two print — `ParcelFlags` (2834),
 //! `LandingType` (2836), `ParcelStatus` (2833) and `ParcelCategory` (2866) — are
@@ -132,6 +136,8 @@ use ferroan_log::{Answer, ConsoleHandle};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::land_console::{LandClearRefusal, LandCleared, LandSnapshot};
 use uuid::Uuid;
+
+use crate::owner_name_drive::OwnerNameReach;
 
 /// `land clear`'s help tree (2702-2707), the shape
 /// `CommandConsole.ProcessTreeLevel` (545-589) writes: `Module` the
@@ -168,12 +174,13 @@ const CLEAR_DEFAULT: &str = "n";
 pub struct LandConsole {
     frame: Arc<TerrainFrame>,
     region: Arc<str>,
-    /// [`Self::owner_names`] is `None` when the region ports no user-management
-    /// module, which is every region today; see the module note and
+    /// The pin's `m_userManager` leg (2796 and 2827), installed by [`name_seams`]
+    /// where the region holds an account service and `None` where it holds neither
+    /// that nor a groups connector; see the module note and
     /// [`unknown_owner_name`].
     owner_names: Option<NameLookup>,
     /// The pin's `m_groupManager` leg (2791 and 2822), installed the same way and
-    /// answered by [`UNKNOWN_GROUP`] when the region ports no groups module.
+    /// answered by [`UNKNOWN_GROUP`] when the region holds no groups connector.
     group_names: Option<NameLookup>,
     /// The pin's `m_primCounts` leg (2845), and the one of the three no region
     /// installs: production reads the frame's live tally through
@@ -213,17 +220,17 @@ impl Clone for LandConsole {
 }
 
 impl LandConsole {
-    /// One console surface over the region's frame and name, with both name
-    /// seams empty.
+    /// One console surface over the region's frame and name, with all three seams
+    /// empty.
     ///
     /// `LandManagementModule.AddRegion` (186-188) takes the three modules the two
     /// reports read — `IUserManagement`, `IGroupsModule` and `IPrimCountModule` —
     /// from `RequestModuleInterface`, and Ferroan ports none of the three. The
-    /// prim counts come off the frame's own tally instead and the two names come
-    /// off the seams below, which a region installs when it grows one of those
-    /// modules. `startup.rs` installs neither today. The third seam,
-    /// [`Self::with_prim_counts`], no region installs at all: it is a console
-    /// test's door over the tally, and [`Self::new`] leaves it empty.
+    /// prim counts come off the frame's own tally instead, and the two names come
+    /// off the seams below, which [`name_seams`] installs at the registration from
+    /// the region's own two services. The third seam, [`Self::with_prim_counts`],
+    /// no region installs at all: it is a console test's door over the tally, and
+    /// [`Self::new`] leaves all three empty.
     pub fn new(frame: Arc<TerrainFrame>, region: &str) -> Self {
         Self {
             frame,
@@ -301,6 +308,77 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
     });
     let showing = console.clone();
     log_guard.register_console_command(SHOW_WORDS, SHOW_HELP, move |args| show(&showing, args));
+}
+
+/// The two name seams a running region installs at the registration above (Q703),
+/// over the owner-identity reach the start already builds for the frame's
+/// text-box path.
+///
+/// [`OwnerNameReach`] is the reach `startup.rs` builds once per region for
+/// `llTextBox` and installs on the frame; the two cells 2791-2796 and 2822-2829
+/// read are the same two services seen from the console, so the start builds a
+/// second one from the same configuration and installs what this answers beside
+/// the two commands. A region with neither service installs neither seam, which
+/// is the pin's null-module-and-null-service region and answers
+/// [`UNKNOWN_GROUP`] and [`unknown_owner_name`] exactly as a region with no
+/// modules at all did before.
+///
+/// # The two closures block
+///
+/// Both are synchronous because [`NameLookup`] is, and the pin's two calls are
+/// synchronous too: 2791 and 2796 run on the console's own thread inside the lock
+/// at 2783. The console dispatches a registered command on a `spawn_blocking`
+/// thread (`ferroan-log`'s `console.rs` 913-928), which is not a runtime worker,
+/// so each closure drives its lookup to completion on the region's runtime handle
+/// — the shape [`crate::grid::LaneSimulatorGrid`] carries for the pin's
+/// service-thread lookup on the lane worker, and the reason
+/// [`ferroan_scene::Pending::blocking_wait`] is safe in [`read_snapshot`] and
+/// [`read_cleared`].
+///
+/// # What one report spends
+///
+/// One lookup per parcel row and a second where the account answers no record:
+/// the summary walks every parcel the region holds (2783) and the detail walks
+/// one. Each lookup is bounded by the account and grid-user clients' own 30 s
+/// transport deadline, and the number of rows is the region's parcel count, which
+/// the pin walks the same way and bounds by nothing either.
+///
+/// The pin answers a second lookup for a resident it has already resolved out of
+/// `m_userCacheByID` (`UserManagementModule.cs` 1003-1007: a cached record with
+/// `HasGridUserTried` set returns at 1006 without reading the account, and the
+/// cache is an `ExpiringCacheOS` of 120000 ms at 65), so a report over many
+/// parcels of a few owners spends one call per distinct owner there and one per
+/// row here. [`OwnerNameReach`] holds no cache because the path it was built for
+/// is one call per send, and a cache would stale a name for that path on a
+/// question this one does not ask. docs/found/Q703.md records the difference and
+/// its arithmetic.
+pub fn name_seams(
+    reach: OwnerNameReach,
+    scope: Uuid,
+    runtime: &tokio::runtime::Handle,
+) -> (Option<NameLookup>, Option<NameLookup>) {
+    if !reach.installed() {
+        // Neither leg can answer, so both seams would answer `None` on every id:
+        // installing them would spend the two `Option`s and nothing else, and
+        // `None` is the shape the miss text already reads.
+        return (None, None);
+    }
+    // Two handles and two reaches, because a closure takes what it captures: the
+    // resident leg owns the account and grid-user pair and the group leg owns the
+    // group connector, and `Handle` is a cheap `Arc` over the runtime.
+    let residents_runtime = runtime.clone();
+    let groups_runtime = runtime.clone();
+    let residents = reach.clone();
+    let groups = reach;
+    let owners: NameLookup = Arc::new(move |owner: Uuid| {
+        // `UserManagementModule.GetUserName` (399-404): `GetUser`'s pair joined
+        // with one space, and the miss text is [`unknown_owner_name`]'s.
+        let (first, last) = residents_runtime.block_on(residents.resident_name(scope, owner))?;
+        Some(format!("{first} {last}"))
+    });
+    let group_names: NameLookup =
+        Arc::new(move |group: Uuid| groups_runtime.block_on(groups.group_record_name(group)));
+    (Some(owners), Some(group_names))
 }
 
 /// `HandleClearCommand` (2718-2735).
@@ -895,12 +973,13 @@ fn unknown_owner_name(owner: Uuid) -> String {
 /// its owner's resident name, and neither prints a UUID.
 ///
 /// Both names come from [`LandConsole::owner_names`] and
-/// [`LandConsole::group_names`], the two seams installed as `None` at
-/// `startup.rs`'s registration. `estate_console.rs` made the same call and
-/// recorded why, and it holds here for a third reason the estate console does not
-/// have: the pin dereferences `m_userManager` and `m_groupManager` at 2791, 2796,
-/// 2822 and 2827 with no null check — unlike 750 and 2420, which do — so the pin
-/// has no defined answer for a region with neither module and there is nothing to
+/// [`LandConsole::group_names`], the two seams [`name_seams`] installs at
+/// `startup.rs`'s registration and `None` on a region holding neither service.
+/// `estate_console.rs` made the same call and installs no seam at all; the reason
+/// it recorded holds here for a third reason the estate console does not have: the
+/// pin dereferences `m_userManager` and `m_groupManager` at 2791, 2796, 2822 and
+/// 2827 with no null check — unlike 750 and 2420, which do — so the pin has no
+/// defined answer for a region with neither module and there is nothing to
 /// reproduce. A seam answers `None` and the pin's own miss text prints.
 fn owner_name_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
     if parcel.group_owned {
@@ -1049,6 +1128,8 @@ fn read_cleared(console: &LandConsole) -> Result<LandCleared, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_scene::owner_names::OwnerNameFuture;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const REGION: &str = "Ferroan Test";
 
@@ -1597,6 +1678,379 @@ mod tests {
         assert!(
             logged.contains("no cell for local id 0"),
             "the direct call logged what the summary's walk did not reach: {logged}"
+        );
+    }
+
+    /// The owner id the oracle's `IUserManagement` stand-in answers
+    /// `parcelOwnerName` for: `fixtures/god-land/observations.json` 325, over the
+    /// proxy `tools/god-land-oracle/Program.cs` 839-843 registers, and the same id
+    /// the fixture's parcel record carries at 343. Written as the big-endian
+    /// integer 325 spells, which is what `Uuid::from_u128` reads. The account leg
+    /// below is seeded with the two halves of 326's name so that the cell these
+    /// tests assert is the cell the pin's own console wrote and not a name
+    /// assembled here.
+    const RESIDENT: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_00a1);
+    /// 326's `parcelOwnerName`, and what 2796 and 2827 print for 325's id once
+    /// `UserManagementModule.GetUserName` (399-404) has joined the two halves with
+    /// one space.
+    const RESIDENT_NAME: &str = "Resident One";
+    /// The account service's two halves of [`RESIDENT_NAME`]. 402 is
+    /// `user.FirstName + " " + user.LastName` and nothing else, so the pair is
+    /// what the service answers and the space is the pin's.
+    const RESIDENT_FIRST: &str = "Resident";
+    const RESIDENT_LAST: &str = "One";
+    /// A group the fixture carries no record of — its parcel is individually owned
+    /// (344-345) and the oracle installs no `IGroupsModule` — so the group leg's
+    /// name is the pin's own line at 2792 and not a captured cell. `mod capture`
+    /// records the same gap.
+    const GROUP: Uuid = Uuid::from_u128(0xb2);
+    const GROUP_NAME: &str = "Test Group";
+    /// A resident the account service holds no record of, which the grid-user leg
+    /// answers. The pair is 1057-1058's shape — a resident of this grid, whose
+    /// `first` and `last` 1049 parsed out unchanged — and not 1063-1070's remote
+    /// one. What this test witnesses is that the leg is read where the account
+    /// answered no record and that 402 joins whatever pair comes back.
+    const GRID_FIRST: &str = "Grid";
+    const GRID_LAST: &str = "Visitor";
+    /// `RegionConfig::scope_id`, which 1024's `GetUserAccount` reads and the group
+    /// leg does not.
+    const NAME_SCOPE: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0703_0001);
+
+    /// [`OwnerNameReach`]'s three legs over one stub, seeded the way that module's
+    /// own tests seed one and with the three counters that say which leg a served
+    /// name came from. The traits are crate-private, so the stub lives inside the
+    /// crate and [`OwnerNameReach::from_test_legs`] is the door over it.
+    #[derive(Default)]
+    struct NameLegs {
+        group: Option<String>,
+        account: Option<(String, String)>,
+        grid_user: Option<(String, String)>,
+        group_calls: AtomicUsize,
+        account_calls: AtomicUsize,
+        grid_user_calls: AtomicUsize,
+    }
+
+    impl NameLegs {
+        fn calls(&self) -> (usize, usize, usize) {
+            (
+                self.group_calls.load(Ordering::SeqCst),
+                self.account_calls.load(Ordering::SeqCst),
+                self.grid_user_calls.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl crate::owner_name_drive::GroupRecords for NameLegs {
+        fn group_name(&self, group: Uuid) -> OwnerNameFuture<'_, Option<String>> {
+            self.group_calls.fetch_add(1, Ordering::SeqCst);
+            let answer = if group == GROUP {
+                self.group.clone()
+            } else {
+                None
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    impl crate::owner_name_drive::AccountRecords for NameLegs {
+        fn account_name(
+            &self,
+            scope: Uuid,
+            owner: Uuid,
+        ) -> OwnerNameFuture<'_, Option<(String, String)>> {
+            self.account_calls.fetch_add(1, Ordering::SeqCst);
+            let answer = if scope == NAME_SCOPE && owner == RESIDENT {
+                self.account.clone()
+            } else {
+                None
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    impl crate::owner_name_drive::GridUserRecords for NameLegs {
+        fn grid_user_name(&self, owner: Uuid) -> OwnerNameFuture<'_, Option<(String, String)>> {
+            self.grid_user_calls.fetch_add(1, Ordering::SeqCst);
+            let answer = if owner == RESIDENT {
+                self.grid_user.clone()
+            } else {
+                None
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    /// One frame holding the fixture's parcel, and the region handle 323 records.
+    /// `group_owned` is the parcel's own flag and not a second test of the owner
+    /// and the group: 2790 and 2821 read `ld.IsGroupOwned`, a `LandData` field,
+    /// and the two legs are the pin's.
+    fn named_parcel_frame(group_owned: bool) -> Arc<TerrainFrame> {
+        let mut parcel = ferroan_scene::parcels::test_parcel_blank();
+        parcel.owner = RESIDENT;
+        parcel.group = GROUP;
+        parcel.group_owned = group_owned;
+        parcel.local_id = 1;
+        parcel.area = 256 * 256;
+        parcel.simwide_area = parcel.area;
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover_with(parcel)),
+            )
+            .expect("a region with no heightmap still starts a frame"),
+        );
+        frame
+            .set_region_handle(4398046513152)
+            .expect("the frame admits the handle")
+            .blocking_wait()
+            .expect("the frame installs it");
+        frame
+    }
+
+    /// The console the registration installs, over one seeded leg set: the reach,
+    /// [`name_seams`] and the two builders `startup.rs` chains. Everything between
+    /// the region's configuration and the served cell is production's here, and
+    /// the only test-built part is the reach's legs.
+    fn installed_console(
+        frame: Arc<TerrainFrame>,
+        runtime: &tokio::runtime::Handle,
+        legs: Arc<NameLegs>,
+        with_group: bool,
+        with_account: bool,
+        with_grid_user: bool,
+    ) -> LandConsole {
+        let reach = OwnerNameReach::from_test_legs(
+            with_group.then(|| Arc::clone(&legs) as Arc<dyn crate::owner_name_drive::GroupRecords>),
+            with_account
+                .then(|| Arc::clone(&legs) as Arc<dyn crate::owner_name_drive::AccountRecords>),
+            with_grid_user
+                .then(|| Arc::clone(&legs) as Arc<dyn crate::owner_name_drive::GridUserRecords>),
+        );
+        let (owner_names, group_names) = name_seams(reach, NAME_SCOPE, runtime);
+        LandConsole::new(frame, REGION)
+            .with_owner_names(owner_names)
+            .with_group_names(group_names)
+    }
+
+    /// One row's value out of the detail text `land show <id>` serves, read the
+    /// way `ConsoleDisplayList.GetFormatString` (86-102) writes it: the key left
+    /// aligned to the longest key the list's own rows hold and then
+    /// `DefaultKeyValueDivider` (43), `" : "`. The divider's column is read off
+    /// the served text as the smallest offset any row's divider sits at, the way
+    /// `mod capture` reads it off the pin's, and not assumed to be 25.
+    fn served_detail_value(report: &str, key: &str) -> String {
+        const DIVIDER: &str = " : ";
+        let at = report
+            .lines()
+            .filter_map(|line| line.find(DIVIDER))
+            .min()
+            .expect("every row carries the divider");
+        for line in report.lines() {
+            if line[..at].trim_end() == key {
+                return line[at + DIVIDER.len()..].to_owned();
+            }
+        }
+        panic!("the served detail has no {key:?} row: {report}");
+    }
+
+    /// A current-thread runtime, and nothing in it: the seams' lookups are the
+    /// stub's own ready answers, and the handle exists because
+    /// [`name_seams`]'s closures drive them to completion on the thread the
+    /// console dispatch puts the handler on.
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a test runtime")
+    }
+
+    /// 2796 and 2827's resident leg through the seams the registration installs:
+    /// the served cell is the fixture's own recorded name, in both reports, and
+    /// the account is read once per report and not once per parcel column.
+    ///
+    /// The expectation is `fixtures/god-land/observations.json` 326 and not a name
+    /// worked out here: 325's id is the parcel this frame holds, the account leg
+    /// answers the two halves of 326's text, and `UserManagementModule.GetUserName`
+    /// (399-404) joins them with the one space 401 puts between them.
+    #[test]
+    fn the_installed_resident_seam_answers_the_name_the_grid_holds() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            account: Some((RESIDENT_FIRST.to_owned(), RESIDENT_LAST.to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            named_parcel_frame(false),
+            runtime.handle(),
+            Arc::clone(&legs),
+            false,
+            true,
+            false,
+        );
+
+        let summary = show(&console, &[]);
+        assert!(
+            summary.contains(RESIDENT_NAME),
+            "2798-2799's owner cell did not carry the name the grid holds: {summary}"
+        );
+        assert!(
+            !summary.contains("UnknownUMM2"),
+            "403's miss text printed beside a record the account answered: {summary}"
+        );
+        let detail = show(&console, &["1"]);
+        assert_eq!(
+            served_detail_value(&detail, "Owner"),
+            RESIDENT_NAME,
+            "2829's row is 402's join and not a UUID: {detail}"
+        );
+        assert_eq!(
+            legs.calls(),
+            (0, 2, 0),
+            "the account is read once per report leg and the group leg is not read \
+             for a parcel 2790 says is not group owned"
+        );
+    }
+
+    /// The grid-user leg behind the account's miss (1040-1077), and the A/B that
+    /// says the name came from it: the same parcel, the same console shape, one
+    /// reach holding the leg and one not. The reach without it answers 403's miss
+    /// text for the same parcel and the same console shape, so the cell asserted
+    /// below is the leg's answer and not a name the report hard-coded.
+    #[test]
+    fn a_resident_the_account_does_not_hold_falls_through_to_the_grid_user() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            grid_user: Some((GRID_FIRST.to_owned(), GRID_LAST.to_owned())),
+            ..NameLegs::default()
+        });
+        let frame = named_parcel_frame(false);
+        let console = installed_console(
+            Arc::clone(&frame),
+            runtime.handle(),
+            Arc::clone(&legs),
+            false,
+            true,
+            true,
+        );
+
+        let detail = show(&console, &["1"]);
+        assert_eq!(
+            served_detail_value(&detail, "Owner"),
+            format!("{GRID_FIRST} {GRID_LAST}"),
+            "1057-1058's pair did not come through the account's miss: {detail}"
+        );
+        assert_eq!(
+            legs.calls(),
+            (0, 1, 1),
+            "the account was read and then the grid user, in 1024-then-1040's order"
+        );
+
+        // The control: the same frame, the same parcel, and a reach holding no
+        // grid-user leg. The account answers no record for it in both, so the only
+        // difference is the leg and the served cell is the difference.
+        let bare = installed_console(
+            frame,
+            runtime.handle(),
+            Arc::new(NameLegs::default()),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(
+            served_detail_value(&show(&bare, &["1"]), "Owner"),
+            unknown_owner_name(RESIDENT),
+            "the miss text printed for a resident the grid-user leg had answered"
+        );
+    }
+
+    /// 2791-2792 and 2822-2823's group leg: the record's name, and no account read
+    /// behind it. The account is seeded and installed beside the groups leg so that
+    /// a dispatch which fell through would be visible rather than merely absent,
+    /// which is the counter's whole claim — 2790's `else` is the only door to
+    /// 2796 and a group-owned parcel does not go through it.
+    #[test]
+    fn a_group_owned_parcel_answers_the_groups_leg_and_reads_no_account() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            group: Some(GROUP_NAME.to_owned()),
+            account: Some((RESIDENT_FIRST.to_owned(), RESIDENT_LAST.to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            named_parcel_frame(true),
+            runtime.handle(),
+            Arc::clone(&legs),
+            true,
+            true,
+            false,
+        );
+
+        let summary = show(&console, &[]);
+        assert!(
+            summary.contains(GROUP_NAME),
+            "2798-2799's owner cell did not carry the record's name: {summary}"
+        );
+        assert_eq!(
+            served_detail_value(&show(&console, &["1"]), "Owner"),
+            GROUP_NAME,
+            "2823's record name is 2829's row: "
+        );
+        let (group_calls, account_calls, grid_user_calls) = legs.calls();
+        assert_eq!(
+            (group_calls, account_calls, grid_user_calls),
+            (2, 0, 0),
+            "the groups leg was read once per report and neither user service was"
+        );
+
+        // The miss leg: a region holding no groups connector answers
+        // `UNKNOWN_GROUP`, which is 2792's and 2823's own text and not a refusal.
+        let bare = installed_console(
+            named_parcel_frame(true),
+            runtime.handle(),
+            Arc::new(NameLegs::default()),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(
+            served_detail_value(&show(&bare, &["1"]), "Owner"),
+            UNKNOWN_GROUP,
+            "a group the grid holds no record of is a name and not a miss line"
+        );
+    }
+
+    /// The branch [`name_seams`] holds: a region with neither service installs
+    /// neither seam, which is the pin's null-module-and-null-service region and
+    /// the answer every report gave before the registration was connected. The
+    /// reach is the one `OwnerNameReach::new` answers for a config with no
+    /// `[UserAccountService] UserAccountServerURI` and no groups connector, and
+    /// both cells read 403's, 2792's and 2823's miss text.
+    #[test]
+    fn a_region_holding_neither_service_installs_no_seam() {
+        let runtime = test_runtime();
+        let reach = OwnerNameReach::from_test_legs(None, None, None);
+        assert!(
+            !reach.installed(),
+            "a reach with no leg read as installed, which would install a seam that \
+             can never answer"
+        );
+        let (owner_names, group_names) = name_seams(reach, NAME_SCOPE, runtime.handle());
+        assert!(
+            owner_names.is_none() && group_names.is_none(),
+            "a region holding neither service installed a seam"
+        );
+        let console = LandConsole::new(named_parcel_frame(false), REGION)
+            .with_owner_names(owner_names)
+            .with_group_names(group_names);
+
+        assert_eq!(
+            served_detail_value(&show(&console, &["1"]), "Owner"),
+            unknown_owner_name(RESIDENT),
+            "403's miss text is the answer for a region holding no user-management \
+             module"
+        );
+        assert!(
+            show(&console, &[]).contains(&unknown_owner_name(RESIDENT)),
+            "2798-2799's owner cell did not carry the miss text"
         );
     }
 }

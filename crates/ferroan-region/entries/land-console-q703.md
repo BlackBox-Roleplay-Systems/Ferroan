@@ -140,19 +140,38 @@ could not witness outside the recorded magnitudes.
 The Owner cell is the pin's two legs and not one id. 2789-2797 and 2820-2828 answer
 `m_userManager.GetUserName(ld.OwnerID)` (2796, 2827) for a parcel a user owns, and
 for a group-owned one `m_groupManager.GetGroupRecord(ld.GroupID)`'s `GroupName`, or
-`"Unknown Group"` when there is no record (2791-2792, 2822-2823). Ferroan ports no
-user-management module and holds no groups client at the registration site, so
+`"Unknown Group"` when there is no record (2791-2792, 2822-2823). `AddRegion`
+(186-188) resolves both modules off the scene and Ferroan ports neither, so
 `owner_name_for_parcel` takes both legs through the two seams
 `LandConsole::with_owner_names` and `LandConsole::with_group_names` carry — the shape
-and the reason `estate_console.rs` gives for its own two — which `startup.rs`
-installs as `None`. A running region therefore answers the pin's own miss text,
-`UnknownUMM2 <uuid>` from `UserManagementModule.GetUserName` (399-404), and
-`Unknown Group`, and not a UUID or `Group {uuid}`, which is what an earlier draft
-printed. Neither miss is in the capture — the oracle's stand-in answers a name for
-every uuid and the fixture's parcel is individually owned — so the tests reproduce
-that stand-in exactly in the seam and compare the cell byte for byte, and drive the
-two misses and the group record's name against the pin's own lines in the tests
-named for them.
+and the reason `estate_console.rs` gives for its own two — and
+`land_console::name_seams` installs them at the registration over an
+`OwnerNameReach` built from the same four configuration values the start already
+builds for the frame's text-box path: the groups connector, `[UserAccountService]
+UserAccountServerURI`, the grid-user service and `[GridHome]`, each leg gated inside
+`OwnerNameReach::new`, so a region holding neither installs neither seam. The two
+closures block on the region's runtime handle, which is legal where a console handler
+runs because `ferroan-log` dispatches one on a `spawn_blocking` thread
+(`console.rs` 914-928) and not on a runtime worker. An id the grid holds no record of
+still answers the pin's own miss text, `UnknownUMM2 <uuid>` from
+`UserManagementModule.GetUserName` (399-404) and `Unknown Group`, and not a UUID or
+`Group {uuid}`, which is what an earlier draft printed. One divergence is recorded and
+not hidden: the reach holds no cache and the pin's does — `m_userCacheByID`
+(`UserManagementModule.cs` 1003-1007, an `ExpiringCacheOS` of 120000 ms at 65) answers
+a cached record at 1006 without reading the account — so a report over many parcels of
+a few owners spends one call per row here and one per distinct owner there. Neither
+miss is in the capture: the oracle's stand-in answers a name for every uuid and the
+fixture's parcel is individually owned, so the tests reproduce that stand-in exactly in
+the seam and compare the cell byte for byte, and drive the two misses and the group
+record's name against the pin's own lines in the tests named for them. Four further
+tests in `src/land_console.rs` drive the installed seams over a reach built from stub
+legs — the fixture's own recorded name for the resident cell (326 over 325's id,
+joined by 402's one space), the grid-user leg behind the account's miss (1040-1077),
+the group leg's zero account reads for a group-owned parcel, and `(None, None)` for a
+reach holding neither service. The registration site is a local of `stage_http` and no
+test reaches it, so `startup.rs`'s `stage_http_hands_the_land_console_the_regions_own_legs`
+reads the block's own source, in the shape `stage_listeners_hands_the_authentication_client_over`
+carries for the same reason, and nothing drives a real account service through it.
 
 The four enum rows are the assembly's spellings and not a reading of a declaration
 order. 2833 passes `ld.Status` and 2866 passes `ld.Category`, both already the enum,
