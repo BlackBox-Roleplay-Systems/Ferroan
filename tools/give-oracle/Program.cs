@@ -547,6 +547,99 @@ static class Program
         new("move-no-blocks", [], []),
     ];
 
+    /// <summary>
+    /// Q855 (P5.102): one removal the viewer's own packets raised, recorded at
+    /// <c>Scene.RemoveInventoryItem</c> (1855-1863) and
+    /// <c>Scene.RemoveInventoryFolder</c> (1871-1875) — the two methods
+    /// <c>Scene.SubscribeToClientInventoryEvents</c> (3670-3690) binds
+    /// <c>OnRemoveInventoryItem</c> and <c>OnRemoveInventoryFolder</c> to — over
+    /// a fake inventory service.
+    ///
+    /// The recording starts where the pin's packet handlers end.
+    /// <c>LLClientView.HandleRemoveInventoryItem</c>
+    /// (<c>Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs</c>
+    /// 10547-10559), <c>HandleRemoveInventoryFolder</c> (10561-10573) and
+    /// <c>HandleRemoveInventoryObjects</c> (10575-10590) have already built one
+    /// <c>List&lt;UUID&gt;</c> per packet block and raised the events; the decode
+    /// from the wire to those lists is Ferroan's circuit's and is proved by
+    /// <c>the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids</c>,
+    /// not here. What follows is the scene's half, which is the half Ferroan's
+    /// region ports: one <c>DeleteItems</c> or <c>DeleteFolders</c> call for the
+    /// whole list, with <c>remoteClient.AgentId</c> as its principal, and nothing
+    /// sent to the viewer.
+    /// </summary>
+    record RemoveCase(
+        string Name,
+        /// The <c>FolderData.FolderID</c> ids the packet carried, in packet
+        /// order, and nil among them.
+        string[] Folders,
+        /// The <c>ItemData.ItemID</c> ids the packet carried, in packet order.
+        string[] Items,
+        /// Whether the packet raises the folder event. 270 does not, 276 and 284
+        /// do.
+        bool RaiseFolder = true,
+        /// Whether the packet raises the item event. 276 does not, 270 and 284
+        /// do; 284 raises the folder one first and clears its one list between
+        /// the two (10586).
+        bool RaiseItem = true);
+
+    // Q855's ids, declared above `Removals` for the reason `MoveAsset` above
+    // records: a static field's initialiser runs before the next one's in textual
+    // order, so an id declared below the array would read as `UUID.Zero` inside
+    // it and a case meant to carry a nil folder id would be indistinguishable
+    // from one that lost its id.
+    //
+    // `B0`-`B3` and not the next free run after Q854's `90`-`94`: `UUID.Parse`
+    // is case-insensitive, so `A0`-`A3` would have been the same ids as the rig's
+    // own `a0`-`a2` (the object folder, the trash folder and the destination),
+    // and a removal case would have been indistinguishable from a give case that
+    // happened to name the same id.
+    static readonly UUID RemoveFolderA = new("00000000-0000-4000-8000-0000000000B0");
+    static readonly UUID RemoveFolderB = new("00000000-0000-4000-8000-0000000000B1");
+    static readonly UUID RemoveItemA = new("00000000-0000-4000-8000-0000000000B2");
+    static readonly UUID RemoveItemB = new("00000000-0000-4000-8000-0000000000B3");
+
+    static readonly RemoveCase[] Removals =
+    [
+        // 284, `RemoveInventoryObjects`: both lists in one packet. One call per
+        // list and not one per id, folders first — the order 10584 and 10589
+        // raise the two events in.
+        new(
+            "remove-two-folders-and-two-items",
+            [RemoveFolderA.ToString(), RemoveFolderB.ToString()],
+            [RemoveItemA.ToString(), RemoveItemB.ToString()]),
+        // 270, `RemoveInventoryItem`: the items leg alone.
+        new(
+            "remove-items-only",
+            [],
+            [RemoveItemA.ToString(), RemoveItemB.ToString()],
+            RaiseFolder: false),
+        // 276, `RemoveInventoryFolder`: the folders leg alone.
+        new(
+            "remove-folders-only",
+            [RemoveFolderA.ToString(), RemoveFolderB.ToString()],
+            [],
+            RaiseItem: false),
+        // A nil folder id, which the packet carries and the pin does not check.
+        // It reaches `DeleteFolders` and the fake records it, because at the pin
+        // the service's trash walk is what passes it over
+        // (`XInventoryService.cs` 608-609) and silently. Ferroan filters it out
+        // before the call and reports it under `inventory.remove-nil-folder`, so
+        // this row is the divergence and the replay asserts it.
+        new(
+            "remove-a-nil-folder-id",
+            [RemoveFolderA.ToString(), UUID.Zero.ToString(), RemoveFolderB.ToString()],
+            [],
+            RaiseItem: false),
+        // No ids at all: 270 with no `InventoryData`, 276 with no `FolderData`
+        // and 284 with neither list. The handlers build their list outside the
+        // `foreach` and raise the event whatever the packet carried, so the pin
+        // still makes the call — with no ids in it. Ferroan makes none; the
+        // divergence is recorded here, in docs/found/Q855.md and in
+        // docs/limits/inventory.remove-nil-folder.md, and the replay asserts it.
+        new("remove-no-ids", [], []),
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -568,6 +661,9 @@ static class Program
         // seen: a move element the CRC check did not cover would leave
         // `crc.element.elements` short of the recording's own elements.
         var moveRows = Moves.Select(input => new { input, expected = ObserveMove(input) }).ToArray();
+        // Q855: the viewer's own inventory removals. Neither scene method sends
+        // the viewer anything, so these leave `Crc()` below untouched.
+        var removeRows = Removals.Select(input => new { input, expected = ObserveRemove(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -595,6 +691,9 @@ static class Program
                     // Q854: the viewer's own inventory moves, each an input case
                     // beside what the pinned scene produced.
                     moves = moveRows,
+                    // Q855: the viewer's own inventory removals, each an input
+                    // case beside what the pinned scene produced.
+                    removals = removeRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -632,7 +731,7 @@ static class Program
             }
         }
         Console.WriteLine(
-            $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves {args[0]} passed");
+            $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals {args[0]} passed");
         return 0;
     }
 
@@ -738,6 +837,13 @@ static class Program
         // `SendInventoryItemCreateUpdate`, and the folder the folder branch's
         // bulk walk was called with (its transaction, the folder's own id).
         public List<string> Moved { get; } = [];
+
+        // Q855 (P5.102): the two ids a removal deletes, one entry per id and in
+        // the packet's order, each naming the call it came from. Its own list and
+        // not `Deleted`, whose `principal:id` shape the give cases' recordings
+        // already carry and which says nothing about which of the two deletes an
+        // id came from.
+        public List<string> Removed { get; } = [];
         public List<InventoryItemBase> CreateUpdates { get; } = [];
         public List<uint> CallbackIds { get; } = [];
         public UUID? BulkTransaction;
@@ -1035,6 +1141,144 @@ static class Program
             rig.Moved.Add($"moveItems:{principal}:{item.ID}:{item.Folder}");
         }
         return !refused;
+    }
+
+    /// <summary>
+    /// Q855 (P5.102): what <c>Scene.RemoveInventoryItem</c> (1855-1863) and
+    /// <c>Scene.RemoveInventoryFolder</c> (1871-1875) do with the lists
+    /// <c>HandleRemoveInventoryItem</c>, <c>HandleRemoveInventoryFolder</c> and
+    /// <c>HandleRemoveInventoryObjects</c> raised, over a fake inventory service:
+    /// one <c>DeleteFolders</c> for the whole folder list and one
+    /// <c>DeleteItems</c> for the whole item list, each with
+    /// <c>remoteClient.AgentId</c> as its principal, and nothing sent to the
+    /// viewer.
+    ///
+    /// The two methods are <c>private</c>, so this reaches them by name over the
+    /// pinned <c>Scene</c> — the same <see cref="MethodInfo"/> the pin's own
+    /// <c>SubscribeToClientInventoryEvents</c> (3670-3690) binds to
+    /// <c>OnRemoveInventoryFolder</c> and <c>OnRemoveInventoryItem</c>, and
+    /// <see cref="RemoveSceneMethod"/> fails the run if a pin move renames or
+    /// drops either rather than recording nothing.
+    ///
+    /// The fake stands in for the whole inventory service and not for its
+    /// connector, so what this records is the scene's half and the ids the
+    /// service is asked for. The connector behind it
+    /// (<c>Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs</c>
+    /// 375-404, 516-534) sends every id in one list either way and checks none,
+    /// and the service's own trash walk is what passes a nil folder id over
+    /// (<c>Source/OpenSim.Services.InventoryService/XInventoryService.cs</c> 608-609),
+    /// silently: the loop's one log line at 610 is commented out. Ferroan filters
+    /// the nil ids out before the call and reports them under
+    /// <c>inventory.remove-nil-folder</c>, so the recording carries the nil and
+    /// the replay asserts that Ferroan does not — the divergence
+    /// <c>docs/found/Q855.md</c> records.
+    ///
+    /// The scene is the pinned one; the inventory service and the remover's
+    /// viewer are recording fakes, and an unstubbed method fails the run.
+    /// </summary>
+    static object ObserveRemove(RemoveCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene };
+
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "DeleteFolders" => DeleteFoldersCall(rig, (UUID)a[0], (List<UUID>)a[1]),
+            "DeleteItems" => DeleteItemsCall(rig, (UUID)a[0], (List<UUID>)a[1]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        // The remover. Both methods read `remoteClient.AgentId` (1862, 1874) and
+        // send the viewer nothing, so the agent the recording carries is the
+        // circuit's and not one the packet named: neither handler reads past
+        // `NeedValidateIDs`, which dropped a mismatched packet before it ran.
+        var remover = Client(rig, Sender, "Fixture Remover", "Fixture");
+
+        // 10575-10590: the two events in the order the packet's handlers raise
+        // them, folders first, with one list cleared between the two (10586).
+        if (c.RaiseFolder)
+        {
+            RemoveSceneMethod(scene, "RemoveInventoryFolder", remover, c.Folders);
+        }
+        if (c.RaiseItem)
+        {
+            RemoveSceneMethod(scene, "RemoveInventoryItem", remover, c.Items);
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            removed = rig.Removed.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Invoke one of the two private removal methods on the pinned scene. The
+    /// lookup is over <see cref="Scene"/> and not over <see cref="FixtureScene"/>
+    /// because the methods are declared on the partial class in
+    /// <c>Scene.Inventory.cs</c> (42) and not in the rig's subclass, and the
+    /// throw is the point: a pin move that renames, removes or makes public
+    /// either method stops the recording instead of silently recording an empty
+    /// one that every Ferroan replay would then match.
+    /// </summary>
+    static void RemoveSceneMethod(Scene scene, string method, IClientAPI remover, string[] ids)
+    {
+        var found = typeof(Scene).GetMethod(
+                method,
+                BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException(
+                $"the pinned Scene declares no private {method}(IClientAPI, List<UUID>)");
+        var list = new List<UUID>();
+        foreach (var id in ids)
+        {
+            list.Add(UUID.Parse(id));
+        }
+        found.Invoke(scene, [remover, list]);
+    }
+
+    /// <summary>
+    /// <c>InventoryService.DeleteFolders(principal, folders)</c> (1874): one call
+    /// for the whole list, and the recording keeps the two facts apart — one
+    /// <c>deleteFolders</c> entry in <c>calls</c> for the call itself and one
+    /// <c>deleteFolders:&lt;principal&gt;:&lt;id&gt;</c> entry in <c>removed</c>
+    /// per id — so a reader can tell one call for N ids from a call per id. The
+    /// pin discards the answer, so this always returns true and a case cannot
+    /// turn it into a refusal.
+    /// </summary>
+    static bool DeleteFoldersCall(Rig rig, UUID principal, List<UUID> folders)
+    {
+        rig.Calls.Add("deleteFolders");
+        foreach (var folder in folders)
+        {
+            rig.Removed.Add($"deleteFolders:{principal}:{folder}");
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// <c>InventoryService.DeleteItems(principal, items)</c> (1862): the same
+    /// shape and the same discarded answer. The pin's service also drops each id
+    /// from its item cache behind the connector
+    /// (<c>XInventoryService.cs</c> 724-753), which is the store's own work and
+    /// not something this recording can see through a fake.
+    /// </summary>
+    static bool DeleteItemsCall(Rig rig, UUID principal, List<UUID> items)
+    {
+        rig.Calls.Add("deleteItems");
+        foreach (var item in items)
+        {
+            rig.Removed.Add($"deleteItems:{principal}:{item}");
+        }
+        return true;
     }
 
     /// <summary>
