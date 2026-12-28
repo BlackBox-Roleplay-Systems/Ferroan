@@ -788,6 +788,21 @@ unjudged here and not passed",
             ),
         );
     }
+    // Naming a row a face reaches would otherwise read as though the run judged
+    // it. A pose-samples file carries a stamp, three position floats and sixteen
+    // plane bytes and nothing a collision was had *with*, so two of the table's
+    // claims are outside what any recording here can carry and are said outright
+    // rather than left to a reader to infer from the file's columns.
+    report.push(
+        Verdict::Print,
+        "coverage",
+        "a pose-samples file carries a stamp, three position floats and sixteen plane bytes and \
+no collider, no recipient, no support class and no step-up verdict, so of \"obstacle \
+collision\" only the sample at which the transition happens is witnessed here and the four \
+exactness claims beside it are unjudged; and \"feet height / walking\"'s 2 percent on steady \
+horizontal speed is a speed and not a per-sample difference, so it is unjudged here too"
+            .to_string(),
+    );
 }
 
 /// The rows of Q153d's table a surface class reaches.
@@ -1555,6 +1570,19 @@ carried, in hex, unnormalised\n\
                 lines.iter().any(|line| line.contains(&format!("{face}:"))
                     && line.contains("unjudged here and not passed")),
                 "{face} was not marked unjudged:\n{}",
+                transcript(&report)
+            );
+        }
+        // The two claims a pose-samples file cannot carry are said outright, so
+        // naming a row a face reaches is not read as though the run judged it.
+        for claim in [
+            "no collider, no recipient, no support class and no step-up verdict",
+            "the four exactness claims beside it are unjudged",
+            "2 percent on steady horizontal speed is a speed and not a per-sample difference",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(claim)),
+                "the coverage section does not say {claim:?}:\n{}",
                 transcript(&report)
             );
         }
