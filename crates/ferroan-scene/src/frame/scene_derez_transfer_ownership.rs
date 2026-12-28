@@ -135,7 +135,7 @@ impl Scene {
     /// ([`crate::npc::NpcRecord::active_group_id`]), written from the NPC's own
     /// create input at `create_npc`; a viewer's is `Avatar.active_group`
     /// (`frame/scene_active_group.rs`), written from the 387 the region's
-    /// circuit sends it and the group `group_bridge.rs` 79 resolved for it
+    /// circuit sends it and the group `group_bridge.rs` 86 resolved for it
     /// before it built that packet. The record is read first and the presence
     /// second, so an NPC keeps the group it arrived with whether or not a 387
     /// ever named one for it, and a viewer keeps the group its circuit last

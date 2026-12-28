@@ -21,7 +21,7 @@
 //! at the zero id as a fresh client view's does. The writer is the circuit's
 //! one 387 builder — `State::send_agent_data_update` is the only place in
 //! `ferroan-client` that builds an `AgentDataUpdate`, so the (368) activate's
-//! and the (386) request's both pass through it, and `group_bridge.rs` 79 is
+//! and the (386) request's both pass through it, and `group_bridge.rs` 86 is
 //! where the viewer's chosen group is resolved before it does. That posts
 //! `SceneCall::ActiveGroup` beside the packet, the region dispatches it to
 //! `TerrainFrame::active_group`, and this row stores it. The reader is
