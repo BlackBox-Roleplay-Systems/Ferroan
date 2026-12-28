@@ -194,6 +194,7 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
+use crate::god_mode::GodController;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
 use crate::http_request::{
@@ -818,6 +819,29 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
+// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
+// parcel id the viewer's lure names, parsed with the pin's non-validating
+// read, and the `ServerTeleport::Region` spec Q482c's far-handle forms already
+// ride. New methods of this row land there and not in this file, which is busy;
+// what this file carries is the `mod` declaration, the two `Request` variants
+// the row adds — `LureModule`, which the region's `[Messaging]` selection posts
+// through `set_lure_module`, and `TeleportLureRequest`, which the door posts
+// and the frame thread answers by parsing — their two dispatch arms in name
+// order, and the field the test module's two `Scene` literals set.
+// `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
+// `TeleportCancel` (72) and `TeleportProgress`.
+mod scene_lure;
+// Q858's god row (P5.105), not a Q795 move: the viewer's own
+// `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
+// handler, the three gates the pin's method has and the two sends are in their
+// own `impl Scene`, and this file carries only this declaration, the
+// `TerrainFrame::request_godlike_powers` push wrapper below and the
+// `Inbound::RequestGodlikePowers` post and its apply arm in `inbound.rs`. The
+// levels the toggle moves are `crate::god_mode`'s, which the region builds at
+// attach and the viewer's link carries; `docs/found/Q858.md` records the three
+// of the pin's tests that have no counterpart here.
+mod scene_god_mode;
 // Q758's group-title row (P5.24a, activate): the frame half of
 // `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
 // group title's store on the presence's look and the full-update broadcast
@@ -2605,15 +2629,60 @@ pub struct ViewerLink {
     /// attach. `is_god` and `friend_roots` stay unset in production, as in
     /// Pin8: god mode is not granted, and the friend path is dead through TB96.
     pub rights: DeleteRights,
-    /// `ScenePresence.IsViewerUIGod`, the viewer's parcel-hide exception
-    /// (`GodController.cs` 129): the region sets it at attach from the
-    /// controller's initial `viewergodlevel`, which `automatic_gods` without
-    /// `implicit_gods` fills with the rights level. A viewer marked here is
-    /// never hidden from, and a subject marked here crosses a border without
-    /// losing the avatars on its parcels. The runtime viewer toggle
-    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
-    /// are not ported on this row; they stay with a GodController row.
-    pub viewer_god: bool,
+    /// The viewer's `GodController` (Q858): `ScenePresence.IsViewerUIGod`,
+    /// the parcel-hide exception (`GodController.cs` 129), and the level the
+    /// viewer is told when it asks for god mode. The region builds it at
+    /// attach from the rights level and the two config keys
+    /// (`StaffGate::god_controller`), and the viewer's own
+    /// `RequestGodlikePowers` moves it from here on
+    /// (`GodController::request_god_mode`). A viewer whose controller reads
+    /// `viewer_ui_god` is never hidden from, and a subject marked so crosses
+    /// a border without losing the avatars on its parcels. The child `GodData`
+    /// sync and `IsGod`'s readers outside the frame are not ported on this
+    /// row; they stay with the rest of the controller.
+    pub god: GodController,
+}
+
+/// The live god flags the frame publishes for the region to read (Q858 FIX 3
+/// and FIX 4). The frame thread writes this at attach, toggle and departure;
+/// the region reads it for the god-mark pre-check and the group profile
+/// override. The pin reads `sp.IsGod` and `sp.IsViewerUIGod` from the attached
+/// presence at the time of the check, not from the initial settings, so the
+/// region needs a window into the frame's live controller state.
+#[derive(Clone, Debug, Default)]
+pub struct LiveGodFlags {
+    flags: Arc<std::sync::Mutex<HashMap<Uuid, (bool, bool)>>>,
+}
+
+impl LiveGodFlags {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Write the flags for `agent`. Called at attach and at every toggle.
+    pub fn set(&self, agent: Uuid, is_god: bool, is_viewer_ui_god: bool) {
+        if let Ok(mut map) = self.flags.lock() {
+            map.insert(agent, (is_god, is_viewer_ui_god));
+        }
+    }
+
+    /// Remove the flags for `agent`. Called at departure.
+    pub fn remove(&self, agent: Uuid) {
+        if let Ok(mut map) = self.flags.lock() {
+            map.remove(&agent);
+        }
+    }
+
+    /// Read the flags for `agent`. Returns `None` if the agent is not attached
+    /// or the lock is poisoned.
+    #[must_use]
+    pub fn get(&self, agent: Uuid) -> Option<(bool, bool)> {
+        self.flags
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&agent).copied())
+    }
 }
 
 /// God, group powers and friend modify grants for `CanDeleteObject`.
@@ -3821,6 +3890,14 @@ pub(crate) enum Request {
         health: f32,
         caller: ThreadId,
         reply: Sender<Option<DamageWait>>,
+    },
+    /// The resolved `[Messaging]` lure selection, installed before logins
+    /// (Q863): `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` transfer leg (74-96) read the section before the first
+    /// client, and the region folds both into the one boolean.
+    LureModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
     },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
@@ -5032,6 +5109,24 @@ pub(crate) enum Request {
         request: LocalTeleport,
         reply: oneshot::Sender<TeleportStored>,
     },
+    /// One `TeleportLureRequest` (71) the region's arm posted (Q863), as
+    /// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192-201) runs it on
+    /// the frame thread behind the module's own gate. It carries no reply, as
+    /// [`Request::Wake`] and [`Request::SetViewerAddress`] do not: the pin's
+    /// handler is void and its refusals are packets, so there is nothing for
+    /// the region to carry back.
+    ///
+    /// The variant keeps the packet's name rather than the queue's: the same
+    /// three words name `SceneCall::TeleportLureRequest` in `ferroan-client`
+    /// and `TerrainFrame::teleport_lure_request` beside it, so
+    /// `clippy::enum_variant_names` is allowed here and not answered by
+    /// renaming one layer out of the other two.
+    #[allow(clippy::enum_variant_names)]
+    TeleportLureRequest {
+        agent: Uuid,
+        lure_id: Uuid,
+        flags: u32,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -5713,6 +5808,11 @@ pub struct TerrainFrame {
     /// `m_firstHeartbeat` and a query outside the thread reads them without
     /// waiting on a frame. [`Self::health`] hands it out.
     health: Arc<crate::frame_health::FrameHealth>,
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure. [`Self::live_god_flags`] hands it
+    /// out.
+    live_god_flags: LiveGodFlags,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -6805,6 +6905,24 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` leg (74-96): the `[Messaging]` section's `LureModule`
+    /// key and the message transfer module's own selection of it, as the
+    /// region's config resolved both — on when the section is present, the
+    /// key is `LureModule` or absent, and `[Messaging] MessageTransferModule`
+    /// is absent or names one of the two modules that register
+    /// `IMessageTransferModule`; off without the section, with any other
+    /// `LureModule`, or with a `MessageTransferModule` neither transfer module
+    /// accepts, where the pin's `RegionLoaded` clears `m_Enabled` (89) and
+    /// unsubscribes (91-93). The region calls this once at startup, before
+    /// logins, as the pin's `Initialise` runs before the first client; false
+    /// until then, as `m_Enabled`'s field initializer (46) is false.
+    pub fn set_lure_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LureModule { enabled, reply })?;
         Ok(answer)
     }
 
@@ -8596,6 +8714,18 @@ impl TerrainFrame {
             owner_exists,
             group_exists,
         })
+    }
+
+    /// `RequestGodlikePowers` (Q858): the viewer's own god-mode toggle, as the
+    /// circuit posts it once `NeedValidateIDs` has proved both of the packet's
+    /// ids. `godlike` is the packet's `RequestBlock.Godlike`; the token the
+    /// viewer packs is not read — `GodsModule.cs` 167 hands it to
+    /// `GrantGodlikePowers`, which drops it on the floor, and the answer's own
+    /// token is `UUID.Zero` (`GodController.cs` 219). One inbound slot, no
+    /// answer: the pin's method returns `void`, and what the viewer hears is
+    /// the (258) on its own feed.
+    pub fn request_godlike_powers(&self, agent: Uuid, godlike: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestGodlikePowers { agent, godlike })
     }
 
     /// `ObjectDeselect`. One inbound slot, no answer.
@@ -10662,10 +10792,13 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `ScenePresence.IsViewerUIGod` as the attach path stored it on the
-    /// viewer's link; the frame's hide checks read the same flag
-    /// (`viewer_is_god`). `None` when no viewer carries that agent. This
-    /// does not take an inbound slot.
+    /// `ScenePresence.IsViewerUIGod`, read live off the viewer's
+    /// [`GodController`] (Q858): the attach path builds it from the rights
+    /// level and the two config keys, and the viewer's own
+    /// `RequestGodlikePowers` moves it from there on, so this read answers
+    /// whatever the toggle last settled on and not the constructor's value.
+    /// The frame's hide checks read the same flag (`viewer_is_god`). `None`
+    /// when no viewer carries that agent. This does not take an inbound slot.
     pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ViewerGod { agent, reply })?;
@@ -11833,6 +11966,19 @@ fn answer(
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
+            // Q858 FIX 1: SyncViewerState at root arrival (`ScenePresence.cs`
+            // 2478). The pin calls this after MakeRootAgent (1484) clears
+            // IsChildAgent and before SendLayerData (2482) and
+            // SendInitialAvatarDataToAllAgents (2492). The viewer is always
+            // root here; NPCs bypass this arm entirely.
+            let arrival_level = if let Some(viewer) = scene.viewers.get_mut(&agent) {
+                viewer.link.god.sync_viewer_state(false)
+            } else {
+                None
+            };
+            if let Some(level) = arrival_level {
+                scene.send(&agent, AvatarPacket::GrantGodlikePowers { level });
+            }
             scene.announce(agent);
             // The parcel element follows `AgentMovementComplete`. The circuit
             // posts `InitialLand` after that datagram (`ScenePresence.cs` 2441,
@@ -11846,6 +11992,13 @@ fn answer(
             };
             link.feed.configure_culling(scene.interest);
             link.feed.set_viewer(agent);
+            // Q858 FIX 3 and FIX 4: publish the live god flags at attach so the
+            // region's god-mark pre-check and group profile override read the
+            // controller's current state, not the initial settings. They are read
+            // off `link` here and not off the map after the insert, because the
+            // insert moves `link` into the record: one lookup instead of three,
+            // and no indexing of an entry this same arm has just written.
+            let (is_god, viewer_ui_god) = (link.god.is_god(), link.god.viewer_ui_god());
             // Q368's dialog seat: the feed the family's four sends write to,
             // cloned out of the link before the link moves into the viewer.
             scene.dialog_seats.seat(agent, Arc::clone(&link.feed));
@@ -11862,6 +12015,7 @@ fn answer(
                     cache_empty: true,
                 },
             );
+            scene.live_god_flags.set(agent, is_god, viewer_ui_god);
             let _ = reply.send(local_id);
         }
         Request::AttachmentCopyUnmade { agent, item } => {
@@ -12194,6 +12348,10 @@ fn answer(
             if let Some(departure) = &mut departure {
                 departure.attachments = scene.crossing_attachments(agent);
             }
+            // Q858 FIX 3 and FIX 4: remove the live god flags at departure so
+            // the region's god-mark pre-check and group profile override do not
+            // read stale state for an agent that has left.
+            scene.live_god_flags.remove(agent);
             let _ = reply.send(departure);
         }
         Request::DerezScript { id, reply } => {
@@ -12772,6 +12930,10 @@ fn answer(
         } => {
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
+        }
+        Request::LureModule { enabled, reply } => {
+            scene.lure_module = enabled;
+            let _ = reply.send(());
         }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -14265,6 +14427,18 @@ fn answer(
             });
         }
 
+        Request::TeleportLureRequest {
+            agent,
+            lure_id,
+            flags,
+        } => {
+            // Q863: the pin's `LureModule.OnTeleportLureRequest` (192-201),
+            // which runs on the region's thread behind the module's own
+            // subscription. The body is `frame/scene_lure.rs`, beside the
+            // gate it reads.
+            scene.lure_request(agent, lure_id, flags);
+        }
+
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -14352,7 +14526,7 @@ fn answer(
                 scene
                     .viewers
                     .get(&agent)
-                    .map(|viewer| viewer.link.viewer_god),
+                    .map(|viewer| viewer.link.god.viewer_ui_god()),
             );
         }
         Request::Wake => {}
@@ -21628,7 +21802,9 @@ impl Scene {
     /// `DefaultPermissionsModule.IsAdministrator` (PermissionsModule.cs 257,
     /// 617-631), and the mode the region installed decides its shape before any
     /// rule: [`Self::permissions_is_god`]. The mark's gate at 2398 is a
-    /// different predicate and reads no mode ([`Self::is_god_mode`]).
+    /// different predicate again, and reads neither the administrator rule nor
+    /// a mode: it reads the live `GodController` on the viewer's link
+    /// ([`Self::apply_god_mark`]).
     fn apply_god_force_owner(&mut self, agent: Uuid, local_id: i32, owner: Uuid) {
         if !self.permissions_is_god(agent) {
             return;
@@ -21673,20 +21849,34 @@ impl Scene {
     /// `Permissions.IsGod`, which 1731 reads and [`Self::is_administrator`]
     /// carries. The constructor fills `m_godlevel` from the rights level under
     /// `implicit_gods` (116-120) and under `automatic_gods` (122-126) and
-    /// leaves it at zero with neither, so [`Self::is_god_mode`] — the rule the
-    /// region installs from `StaffGate::is_god_mode`, the same predicate its
-    /// pre-check reads — is that value: on the shipped `[Permissions]` section
-    /// (`implicit_gods` and `automatic_gods` both false,
+    /// leaves it at zero with neither, so on the shipped `[Permissions]`
+    /// section (`implicit_gods` and `automatic_gods` both false,
     /// `fixtures/config/region-shipped/resolved.txt` 517-519) it is false for
     /// everyone, and a grid administrator who has not turned god mode on gets
     /// the alert and no write, as the pin does.
     ///
-    /// What is not ported is the toggle that moves the flag afterwards:
-    /// `RequestGodlikePowers` reaches `UpdateGodLevels` (161-198) through
-    /// `RequestGodMode` (213-222), and [`ViewerLink`]'s `viewer_god` carries
-    /// the constructor's *other* flag, `IsViewerUIGod`, which this gate does
-    /// not read. [docs/found/Q706.md](../../../../docs/found/Q706.md) records
-    /// both halves.
+    /// Q858 FIX 3 reads that flag where the pin reads it: off the live
+    /// controller at the time of the mark, and not off the constructor's value
+    /// folded through a rule. The pin's `IsGod` is a field on the presence,
+    /// written when its `GodController` is built and moved by every later
+    /// `UpdateGodLevels` (161-198), which `RequestGodlikePowers` reaches
+    /// through `RequestGodMode` (213-222); Ferroan hangs that controller off
+    /// [`ViewerLink::god`](crate::GodController), so this gate reads
+    /// `viewer.link.god.is_god()`. A viewer who toggled god mode off is
+    /// refused here even if the settings would admit them, and
+    /// [`Self::is_god_mode`] — the settings rule the region installs from
+    /// `StaffGate::is_god_mode` — is no longer read on this path.
+    ///
+    /// The frame holds no viewer for an agent that never attached one, and this
+    /// gate refuses that agent with the same alert. The pin's 2394-2395 returns
+    /// silently when `TryGetScenePresence` fails, but a pin presence always
+    /// carries its controller, so that branch has no counterpart here: a
+    /// `ParcelGodMark` reaches the frame from the circuit of a connected
+    /// viewer, and the region's pre-check reads the mirror of this flag the
+    /// frame publishes at attach, toggle and departure, so the two gates cannot
+    /// disagree about a mark that arrived through the circuit.
+    /// [docs/found/Q706.md](../../../docs/found/Q706.md) records the mark's
+    /// own four gates.
     fn apply_god_mark(
         &mut self,
         agent: Uuid,
@@ -21703,7 +21893,13 @@ impl Scene {
         if child || npc {
             return;
         }
-        if !self.is_god_mode(agent) {
+        // Q858 FIX 3: 2398's `sp.IsGod`, read off the live controller on the
+        // viewer's link and not off the settings rule the region installs.
+        let is_god = self
+            .viewers
+            .get(&agent)
+            .is_some_and(|viewer| viewer.link.god.is_god());
+        if !is_god {
             self.send(
                 &agent,
                 AvatarPacket::Alert(crate::parcels::god::NOT_PRIVILEGED.to_owned()),
@@ -22172,7 +22368,7 @@ impl Scene {
     fn viewer_is_god(&self, agent: Uuid) -> bool {
         self.viewers
             .get(&agent)
-            .is_some_and(|viewer| viewer.link.viewer_god)
+            .is_some_and(|viewer| viewer.link.god.viewer_ui_god())
     }
 
     /// `ParcelHideThisAvatar` with the viewer's god exception: the hide bit
@@ -39107,11 +39303,16 @@ impl Scene {
         }
     }
 
-    /// `ScenePresence.IsGod` (`GodController.cs` 128), the god mark's gate
-    /// (2398), and not [`Self::is_administrator`]: the region installs this
-    /// from `StaffGate::is_god_mode`, the same predicate its own pre-check
-    /// reads, so a mark it refuses spends no lookup slot and a mark it admits
-    /// is admitted here.
+    /// `ScenePresence.IsGod` (`GodController.cs` 128) folded from the
+    /// configuration, which is all it ever was: the constructor's value and not
+    /// the live flag. Q858's FIX 3 took the god mark's gate at 2398 off it —
+    /// `apply_god_mark` reads the viewer's own `GodController` — and the region's
+    /// pre-check reads the frame's `LiveGodFlags` mirror of it, so the one
+    /// production reader left is the object-owner walk's `is_god` flag. The
+    /// parcel freeze-eject gate is not one: 2562 tests the account number alone
+    /// and reads `user_level`. `is_administrator` is 1731's rule and a different
+    /// predicate, and the two disagree for a grid god who has not toggled god
+    /// mode on.
     fn is_god_mode(&self, agent: Uuid) -> bool {
         self.parcels
             .as_ref()
@@ -40350,6 +40551,7 @@ mod tests {
     mod forces_and_torque_replay;
     mod frame_names_replay;
     mod gltf_replay;
+    mod god_mode;
     mod grid_info_replay;
     mod ground_edits_replay;
     mod ground_replay;
@@ -40593,6 +40795,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
@@ -40612,6 +40815,7 @@ mod tests {
             frame_count: 0,
             unix_start: 0,
             health: Arc::new(crate::frame_health::FrameHealth::new()),
+            live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
@@ -40820,7 +41024,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -40867,7 +41071,7 @@ mod tests {
             look: look_of_height(&agent.as_u128().to_string(), height),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -47436,7 +47640,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
@@ -51991,7 +52195,7 @@ mod tests {
             look: look_of(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(root, link).unwrap().wait().await.unwrap();
         frame
@@ -63758,6 +63962,13 @@ mod tests {
                 // the packet's `AlertInfo` carries the region name and the
                 // rung's seconds.
                 | AvatarPacket::RestartNotice { .. }
+                // The (258) `GrantGodlikePowers` (Q858) names no agent id and
+                // has two senders, each carrying the one level field the god
+                // tests read straight off the feed: the toggling viewer's own
+                // `RequestGodlikePowers` (`GodsModule.cs` 167) and the
+                // `Request::Arrive` arm's `SyncViewerState`
+                // (`ScenePresence.cs` 2478).
+                | AvatarPacket::GrantGodlikePowers { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
                 // The dialog family's four sends (Q368) fall on the one viewer
                 // the handler named, never on an arrival, and none of the four
@@ -65464,18 +65675,24 @@ mod tests {
         second_seeds.store(true, Ordering::Release);
         let before = frames(&frame);
         frame.handshake_reply(second, 0x7).unwrap();
+        // The three do not land in one read. `SendInitialData` queues the
+        // full update, the appearance and the animations across ticks, so a
+        // feed polled once on a loaded host can hold the first alone — which
+        // is what the Windows leg saw. Collect over several reads until all
+        // three have come; the deadline then names what did.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let sent = loop {
-            let kinds = packet_kinds(&second_feed);
-            if !kinds.is_empty() {
-                break kinds;
+        let mut sent = Vec::new();
+        while sent.len() < 3 {
+            sent.extend(packet_kinds(&second_feed));
+            if sent.len() >= 3 {
+                break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "SendInitialData never ran"
+                "SendInitialData never ran to the end, and sent {sent:?}"
             );
             std::thread::sleep(Duration::from_millis(5));
-        };
+        }
         let seen = frames(&frame);
         assert_eq!(sent, [('F', 60), ('A', 60), ('M', 60)]);
         assert!(
@@ -65707,6 +65924,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
@@ -65726,6 +65944,7 @@ mod tests {
             frame_count: 0,
             unix_start: 0,
             health: Arc::new(crate::frame_health::FrameHealth::new()),
+            live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
@@ -65925,7 +66144,11 @@ mod tests {
         open_viewer_flags(scene, agent, open, 1 << 7)
     }
 
-    /// A viewer attached with `IsViewerUIGod`: the parcel-hide exception.
+    /// A viewer attached with both `GodController` flags at the rights level:
+    /// `automatic_gods` fills `m_godlevel` and `m_viewergodlevel` together
+    /// (`GodController.cs` 122-126), so this is the viewer 2398's `sp.IsGod`
+    /// admits and the parcel-hide exception reads. The arrival arm's
+    /// `SyncViewerState` answers the level once here, as the pin's does.
     fn open_viewer_god(
         scene: &mut Scene,
         agent: Uuid,
@@ -65959,7 +66182,11 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags,
             rights: DeleteRights::default(),
-            viewer_god: god,
+            god: if god {
+                crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+            } else {
+                crate::GodController::default()
+            },
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -67705,12 +67932,16 @@ mod tests {
         map
     }
 
-    /// A parcel map a god mark runs on: both rules name `agent`, the
-    /// administrator rule 1731 reads and the `IsGod` rule 2398 reads, which the
-    /// region installs from one gate. The force owner's tests keep [`god_map`],
-    /// which installs only the first, and
+    /// A parcel map a god mark runs on: both rules name `agent`. 1731's
+    /// administrator rule is still read off this map
+    /// ([`Self::is_administrator`]); 2398's `sp.IsGod` is not, since Q858 FIX 3
+    /// reads it off the viewer's own `GodController`, so a test that means a god
+    /// attaches one with [`open_viewer_god`] and the rule installed here is what
+    /// the remaining reader of `is_god_mode` reads — the object-owner walk. The
+    /// force owner's tests keep [`god_map`], which
+    /// installs only the first, and
     /// `the_mark_refuses_a_grid_administrator_who_has_not_toggled` keeps it on
-    /// purpose: that test's agent is an administrator and not a god.
+    /// purpose: neither of that test's agents is a god at its mark.
     fn god_mark_map(
         parcels: &Arc<crate::parcels::ParcelMap>,
         agent: Uuid,
@@ -68005,7 +68236,7 @@ mod tests {
         let map = god_mark_map(&parcels, god);
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
-        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (feed, _) = open_viewer_god(&mut scene, god, true);
         arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
         let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
         let (reply, _answer) = oneshot::channel();
@@ -68128,50 +68359,64 @@ mod tests {
     /// write, which is what the pin does on the shipped `[Permissions]` section
     /// where neither `implicit_gods` nor `automatic_gods` is on
     /// (`GodController.cs` 116-128, `fixtures/config/region-shipped/resolved.txt`
-    /// 517-519). The viewer's own god flag is not the gate either: the first
-    /// viewer carries `IsViewerUIGod` false and the second true, and both are
-    /// refused the same way. `the_mark_alerts_a_god_with_no_configured_owner_or_group`
-    /// is the other half — with the `IsGod` rule answering yes the same agent
-    /// reaches the ini alert — so neither rule alone can keep this suite green.
+    /// 517-519). The second agent is the same gate read live, and is the one
+    /// Q858 FIX 3 turns on: it arrives at the level under `automatic_gods` and
+    /// then turns god mode off, so 2398's `sp.IsGod` is false at the mark even
+    /// though the administrator rule still admits it. The map's `IsGod` rule
+    /// names neither agent, so a gate left on the settings could not tell the
+    /// two apart; what the second agent does rule out is a gate on a god flag
+    /// the toggle does not move — the attach-time value, true for an agent
+    /// that arrived under `automatic_gods` — and the toggle's own move of
+    /// both levels (182-195), read live off the controller, is what turns it
+    /// false at the mark. An `IsViewerUIGod` gate is not one this suite can
+    /// rule out at all: no state of the controller puts that flag true where
+    /// `IsGod` is false, so it refuses these two agents exactly as `IsGod`
+    /// does.
+    /// `the_mark_alerts_a_god_with_no_configured_owner_or_group` is the third
+    /// half — with the controller answering yes the same agent reaches the ini
+    /// alert — so no single rule keeps this suite green.
     #[tokio::test]
     async fn the_mark_refuses_a_grid_administrator_who_has_not_toggled() {
         let parcels = loaded_region_parcels().await;
         let administrator = Uuid::from_u128(71);
-        let viewer_god_agent = Uuid::from_u128(72);
-        // The administrator rule 1731 reads answers yes for both. The `IsGod`
-        // rule 2398 reads is left at its installed default, false, which is
-        // what the region installs from a shipped section.
+        let toggled_off = Uuid::from_u128(72);
+        // The administrator rule 1731 reads answers yes for both. The map's
+        // `IsGod` rule names neither, which is what the region installs from a
+        // shipped section.
         let map = Arc::clone(&parcels);
         map.set_administrator(Arc::new(move |asked| {
-            asked == administrator || asked == viewer_god_agent
+            asked == administrator || asked == toggled_off
         }));
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
         let (plain_feed, _) = open_viewer_flags(&mut scene, administrator, true, 1 << 7);
-        let (ui_god_feed, _) =
-            open_viewer_god_flags(&mut scene, viewer_god_agent, true, 1 << 7, true);
+        let (toggled_feed, _) = open_viewer_god(&mut scene, toggled_off, true);
         arrive_in(&mut scene, administrator, [128.0, 128.0, 25.0]);
-        arrive_in(&mut scene, viewer_god_agent, [6.0, 2.0, 30.0]);
+        arrive_in(&mut scene, toggled_off, [6.0, 2.0, 30.0]);
+        // 5128's toggle, off. `UpdateGodLevels` 182-195 takes both levels to
+        // zero for a viewer below the rights level of god mode, so the agent
+        // that arrived at 200 is no longer a god at the mark.
+        scene.apply_request_godlike_powers(toggled_off, false);
         assert!(
-            map.is_administrator(administrator) && map.is_administrator(viewer_god_agent),
+            map.is_administrator(administrator) && map.is_administrator(toggled_off),
             "the premise: 1731's rule admits both"
         );
         assert!(
-            !map.is_god_mode(administrator) && !map.is_god_mode(viewer_god_agent),
-            "and 2398's refuses both"
+            !map.is_god_mode(administrator) && !map.is_god_mode(toggled_off),
+            "and neither is a god on the map's rule either"
         );
         assert!(
             !scene.viewer_is_god(administrator),
-            "the first viewer carries IsViewerUIGod false"
+            "the administrator never carried IsViewerUIGod"
         );
         assert!(
-            scene.viewer_is_god(viewer_god_agent),
-            "the second carries it true, and is still refused"
+            !scene.viewer_is_god(toggled_off),
+            "and the toggled-off viewer no longer does"
         );
         let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
         let before = map.by_local_id(local_id).cloned().unwrap();
 
-        for agent in [administrator, viewer_god_agent] {
+        for agent in [administrator, toggled_off] {
             apply(
                 Inbound::ParcelGodMark {
                     agent,
@@ -68186,7 +68431,7 @@ mod tests {
 
         for (feed, label) in [
             (&plain_feed, "the administrator"),
-            (&ui_god_feed, "the viewer god"),
+            (&toggled_feed, "the viewer who toggled off"),
         ] {
             let (chunks, texts) = drain(feed);
             assert_eq!(
@@ -68220,7 +68465,7 @@ mod tests {
         let map = god_mark_map(&parcels, god);
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
-        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (feed, _) = open_viewer_god(&mut scene, god, true);
         arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
         let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
         let before = map.by_local_id(local_id).cloned().unwrap();
@@ -68267,7 +68512,7 @@ mod tests {
         let map = god_mark_map(&parcels, god);
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
-        let (god_feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (god_feed, _) = open_viewer_god(&mut scene, god, true);
         let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
         arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
         arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
@@ -68345,6 +68590,85 @@ mod tests {
         assert_eq!(queued.len(), 1);
     }
 
+    /// 2398's `sp.IsGod` and 129's `IsViewerUIGod` part company under
+    /// `implicit_gods`: the constructor's first branch (`GodController.cs`
+    /// 116-120) fills `m_godlevel` with the rights level and leaves
+    /// `m_viewergodlevel` at zero, so the agent is a god on the flag the mark
+    /// reads and not on the flag it does not. Every other mark row seats a
+    /// viewer whose two flags agree — `open_viewer_god` for both true,
+    /// `open_viewer_flags` for both false, and the toggled-off agent in
+    /// `the_mark_refuses_a_grid_administrator_who_has_not_toggled` for both
+    /// false at its mark — so a gate reading the viewer-ui half instead of
+    /// 2398's would pass all of them. This row seats the disagreeing shape,
+    /// the one `fixtures/permissions/objects.json`'s `grid-god-implicit` case
+    /// attaches, and drives a passing mark: the viewer-ui gate answers 2400's
+    /// alert and writes nothing, while the god flag the pin reads lets the
+    /// mark through to the store. It is the frame-side twin of the region's
+    /// `the_mirror_pair_disagrees_and_each_region_reader_takes_its_own_half`,
+    /// which closes the same hole for the mirror's two readers.
+    #[tokio::test]
+    async fn the_mark_admits_a_viewer_who_is_god_outside_god_mode() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(76);
+        let map = god_mark_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        // The attach `serve_agent` makes in `circuit_dispatch.rs`, in the
+        // `grid-god-implicit` shape: the rights level with `implicit_gods` on
+        // and `automatic_gods` off, which leaves IsGod true and IsViewerUIGod
+        // false (116-120).
+        scene.viewers.get_mut(&god).unwrap().link.god =
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, true, false);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        let controller = scene.viewers.get(&god).unwrap().link.god;
+        assert!(
+            controller.is_god() && !controller.viewer_ui_god(),
+            "the premise: 116-120 left IsGod true and IsViewerUIGod false"
+        );
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let config = crate::parcels::god::LandManagementConfig {
+            god_parcel_owner: Uuid::from_u128(0xc0),
+            god_parcel_group: Uuid::nil(),
+            god_parcel_name: "Admin Parcel".into(),
+        };
+
+        apply(
+            Inbound::ParcelGodMark {
+                agent: god,
+                local_id,
+                config,
+                owner_exists: true,
+                group_exists: false,
+            },
+            &mut scene,
+        );
+
+        let (chunks, texts) = drain(&feed);
+        assert!(
+            texts.is_empty(),
+            "2398 reads m_godlevel, which implicit_gods fills, so no 2400 alert"
+        );
+        assert!(
+            !chunks.is_empty(),
+            "2486's overlay reaches the god, which the alert's return would not"
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.owner, Uuid::from_u128(0xc0), "2468: the mark stored");
+        let queued = sent.lock().unwrap();
+        assert!(
+            queued.iter().all(|(to, _)| *to == god),
+            "the properties go to the god alone"
+        );
+        assert_eq!(queued.len(), 1);
+    }
+
     /// An unknown local id: both handlers return before they store and before
     /// they send, and the mark returns *before* its configuration gate. The
     /// force owner is 1737-1738 (`TryGetValue` and a silent return, after the
@@ -68368,7 +68692,7 @@ mod tests {
         let map = god_mark_map(&parcels, god);
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
-        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (feed, _) = open_viewer_god(&mut scene, god, true);
         arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
         let absent = 12_345;
         assert!(
@@ -68432,7 +68756,7 @@ mod tests {
         let sent = record_parcels_by_agent(&mut scene);
         let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         let (npc_feed, _) = open_viewer_flags(&mut scene, npc, true, 1 << 7);
-        let (god_feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (god_feed, _) = open_viewer_god(&mut scene, god, true);
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
             Request::ViewChild {
@@ -79676,7 +80000,7 @@ mod tests {
             look: look_of("closed"),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed
@@ -98053,7 +98377,7 @@ mod tests {
                 groups,
                 ..DeleteRights::default()
             },
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed

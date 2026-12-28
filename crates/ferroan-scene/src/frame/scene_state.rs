@@ -194,6 +194,22 @@ pub(super) struct Scene {
     /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
     /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
     pub(super) dwell_module: bool,
+    /// `LureModule.m_Enabled` (`LureModule.cs` 46, 48-58), as the region's
+    /// config resolved the `[Messaging]` section's `LureModule` key and the
+    /// message transfer module's own selection of it (`MessageTransferModule.cs`
+    /// 74-77, `HGMessageTransferModule.cs` 65-77). False until the region
+    /// installs it before logins, as the pin's `Initialise` runs before the
+    /// first client; while it is false `AddRegion` (62-63) subscribes no
+    /// client, so `OnNewClient` (110-115) never wires the viewer's
+    /// `OnTeleportLureRequest` and a `TeleportLureRequest` (71) moves nobody.
+    /// The pin reaches the same field a second way: `RegionLoaded` (74-96)
+    /// clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what neither transfer module registers for once
+    /// `[Messaging] MessageTransferModule` names a third module. The region
+    /// folds both legs into the one boolean, as `hg_arrival.rs` folds the
+    /// transfer gate for the Hypergrid arrival.
+    pub(super) lure_module: bool,
     /// `PrimLimitsModule.m_enabled` (`PrimLimitsModule.cs` 49, 56-68), as the
     /// region's config resolved the `permissionmodules` key: on only when the
     /// list names `PrimLimitsModule` and `[Modules]` does not set
@@ -348,6 +364,10 @@ pub(super) struct Scene {
     /// reads. The two packet stamps are written by the circuit's counting
     /// socket, not from here.
     pub(super) health: Arc<crate::frame_health::FrameHealth>,
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    pub(super) live_god_flags: crate::frame::LiveGodFlags,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and

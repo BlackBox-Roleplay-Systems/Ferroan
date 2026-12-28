@@ -122,13 +122,14 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, ViewerEffect, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
+    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    ViewerEffect, agent_group_data_update, force_object_select, group_profile_reply,
+    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -510,6 +511,19 @@ pub enum SceneCall {
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
+    /// `TeleportLureRequest`, the arrival half of a lure (Q863). The `LureID`
+    /// is a fake parcel id the luring region packed with
+    /// `Util.BuildFakeParcelID(handle, x, y, z)`
+    /// (`Source/OpenSim.Framework/Util.cs` 2497-2507 at Pin10
+    /// `7dbaf74dd6`); the frame unpacks it with the pin's non-validating
+    /// five-argument read (`Util.cs` 2521-2528) and turns the handle and the
+    /// three coordinates into the region's own server-teleport spec, so this
+    /// post carries the two fields the packet's `Info` block has and nothing
+    /// else. One inbound slot and no answer: `LureModule.OnTeleportLureRequest`
+    /// (`Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs` 192-201)
+    /// returns void and every refusal is a teleport packet the circuit sends
+    /// later.
+    TeleportLureRequest { lure_id: Uuid, flags: u32 },
     /// Hop completion with the returning `UpdateAgent`.
     Complete(crate::return_hop::ReturnPose),
     /// `ScenePresence.Flying` and the pose `CopyTo` sends, for a source hop.
@@ -758,6 +772,18 @@ pub enum SceneCall {
     /// frame sees it, because the account service and the groups connector are
     /// not the frame's to call.
     ParcelGodMark { local_id: i32 },
+    /// `RequestGodlikePowers` (Q858), the (257) a viewer sends to toggle its
+    /// own god mode. `godlike` is the packet's `RequestBlock.Godlike`, the one
+    /// field `LLClientView.HandleRequestGodlikePowers` (11368-11378) reads
+    /// past the two ids. The circuit's own agent travels beside it and not in
+    /// the call, because the packet's `AgentData` already carried the agent and
+    /// the session and the template's id check covers both
+    /// (`message_template.msg` 5709-5720): that gate is the pin's own
+    /// `NeedValidateIDs` check at 11372, and `GodsModule.cs` 164-165's second
+    /// session comparison has no counterpart on this side
+    /// (`docs/found/Q858.md`). One post, no answer: the pin's method returns
+    /// `void` and the viewer hears the (258) on its own feed.
+    RequestGodlikePowers { godlike: bool },
     /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
     /// answer on the circuit — the reply is the requester's own avatar packet,
     /// and a refused caller gets nothing. The pin registers this handler
@@ -2877,6 +2903,25 @@ impl State {
                     payload.reliable = false;
                     payload
                 }
+                // `SendAdminResponse` (Q858) answers this viewer's own
+                // `RequestGodlikePowers` with the (258), written through
+                // `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 3523) and marked `Trusted Unencoded`
+                // (`message_template.msg` 5727), so `encode_payload`'s two
+                // rules give the wire's bytes. The level is the region's
+                // `(uint)m_viewergodlevel` (`GodController.cs` 219) and 3520's
+                // `(byte)AdminLevel` narrows it to the packet's one `GodLevel`
+                // field; the two ids are the client view's own (3517-3518) and
+                // the token is the `UUID.Zero` both callers of
+                // `SendAdminResponse` pass (`GodController.cs` 210, 219).
+                AvatarPacket::GrantGodlikePowers(level) => {
+                    let mut message = ferroan_protocol::msgs::GrantGodlikePowers::default();
+                    message.agent_data.agent_id = self.viewer_agent;
+                    message.agent_data.session_id = self.viewer_session;
+                    message.grant_data.god_level = *level as u8;
+                    message.grant_data.token = uuid::Uuid::nil();
+                    encode_payload(&message)?
+                }
                 // `SendLoadURL` (Q368) ends with `OutPacket(loadURL,
                 // ThrottleOutPacketType.Task)` (`LLClientView.cs` 3256) and the
                 // template marks 194 `Trusted Unencoded`
@@ -4032,6 +4077,36 @@ impl State {
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
+            }
+        } else if packet.id == TeleportLureRequest::ID {
+            // HandleTeleportLureRequest (LLClientView.cs 12280-12287) reads the
+            // two ids and the LureID off the `Info` block, raises
+            // OnTeleportLureRequest with the lure id and the teleport flags,
+            // and returns. It compares neither id, and the pin's one general
+            // comparison is conditional: `LLUDPServer.cs` 1327-1331 validates a
+            // packet only `if (packet.NeedValidateIDs)`, and
+            // `TeleportLureRequestPacket`'s constructor leaves that false
+            // (OpenMetaverse `_Packets_.cs` 10682, confirmed against the 1.2.9
+            // assembly the pin references). So the packet is not one the pin
+            // identity-checks, and this arm must not either: who the client is,
+            // the circuit's own endpoint and session already say, and the post
+            // names `expect.agent_id` whatever the packet's `Info` block holds.
+            // A wrong embedded id therefore still posts, for the circuit's own
+            // agent, which is the pin's outcome and not a gap here.
+            //
+            // `LureModule.OnTeleportLureRequest` (192-201) then parses the lure
+            // id and calls `Scene.RequestTeleportLocation`; both halves are the
+            // frame's, so the post carries the lure id and the flags and no
+            // more. The packet has no variable-length field, so `udp.datagram`
+            // is the only bound and no limit id of its own is needed.
+            if let Ok(request) = packet.decode::<TeleportLureRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TeleportLureRequest {
+                        lure_id: request.info.lure_id,
+                        flags: request.info.teleport_flags,
+                    },
+                );
             }
         } else if packet.id == ParcelPropertiesUpdate::ID {
             // HandleParcelPropertiesUpdate drops a session or agent mismatch
@@ -5585,6 +5660,27 @@ impl State {
             // permission of its own (8527 registers it for every UDP client).
             if packet.decode::<RequestRegionInfo>().is_ok() {
                 self.post_scene(expect.agent_id, SceneCall::RequestRegionInfo);
+            }
+        } else if packet.id == RequestGodlikePowers::ID {
+            // `HandleRequestGodlikePowers` (`LLClientView.cs`
+            // 11368-11378) casts the packet, checks both of its ids and invokes
+            // `OnRequestGodlikePowers` with the agent, the session, the token
+            // and the `Godlike` flag. The ids were already checked: the
+            // template gives this message both of them at the two offsets it
+            // marks, so `valid_packet_ids` above dropped a mismatched packet
+            // before this arm, and that gate is the pin's own `NeedValidateIDs`
+            // check. `GodsModule.RequestGodlikePowers` (157-171) reads the flag
+            // and drops the token, and 164-165's second session comparison has
+            // no counterpart here (`docs/found/Q858.md`). The decode is the
+            // cast: a body that does not decode posts nothing, as a packet the
+            // pin could not deserialize never reaches its handler.
+            if let Ok(request) = packet.decode::<RequestGodlikePowers>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestGodlikePowers {
+                        godlike: request.request_block.godlike,
+                    },
+                );
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -9890,6 +9986,7 @@ mod tests {
                         draw_distance: LOGIN_DRAW_DISTANCE,
                     }))
                 }
+                SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {
@@ -9971,6 +10068,10 @@ mod tests {
                 | SceneCall::ChangeEstateCovenant(_)
                 | SceneCall::EstateCovenantRequest
                 | SceneCall::RequestRegionInfo
+                // Q858's god toggle is a post with no answer too: the pin's
+                // delegate returns void and the viewer's reply is the (258)
+                // the frame puts on this client's feed.
+                | SceneCall::RequestGodlikePowers { .. }
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
