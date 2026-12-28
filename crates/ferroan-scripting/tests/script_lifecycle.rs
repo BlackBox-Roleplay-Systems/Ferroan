@@ -71,7 +71,9 @@
 //! [`a_compilation_refusal_of_a_load_writes_no_item_flag`] is its other half —
 //! the pin's `StateLoadFailed` arm (376-381) returns before `TerminateWithError`
 //! and writes nothing, so a rule that wrote on every refused load is red here.
-//! The frame's own door over the same kill is
+//! [`a_faulted_document_start_writes_the_items_flag_off_too`] is the same kill
+//! through the other door, `Command::RegionStartDocument`, whose block the two
+//! above leave undriven. The frame's own door over the same kill is
 //! `crates/ferroan-scene`'s `frame/tests/held_region_start.rs`.
 //!
 //! The kill's own readout is the decision Q799's brief settled: a script the
@@ -1889,6 +1891,132 @@ fn a_compilation_refusal_of_a_load_writes_no_item_flag() {
         "a compilation refusal wrote the item's flag, which the pin's \
          StateLoadFailed arm (376-381) never does: {:?}",
         recorder.writes()
+    );
+    thread.stop().unwrap();
+}
+
+/// The document door's own write. FIX 2 put the kill's flag write in
+/// `Command::RegionStart` and in `Command::RegionStartDocument`, and the two
+/// witnesses above drive only the first arm: the second is the same code for the
+/// same reason and had no run of its own, so deleting its block left every test
+/// in this file green. This is that run.
+///
+/// A restored start runs on the script thread's document command, and a script
+/// the engine ends inside its own first drive there is the pin's
+/// `TerminateWithError` on a script with no saved state — the pin's reader
+/// deletes the state file and runs the fresh default start
+/// (`XMRInstCtor.cs` 376-440), which an empty document takes here as well — so
+/// 3463's write is the same write, the gate on `fault.killed` the same gate, and
+/// the order ahead of the shout the same.
+///
+/// No capture records a document start that faults: the pin's harness starts an
+/// item whose saved state imports, and a faulted restore is the region's own.
+/// The source is the capture's `crashed-in-entry` and the flag figure is its
+/// `killed-item-flag no`; what no capture carries is held from the C#, at 3463
+/// and 376-440.
+#[test]
+fn a_faulted_document_start_writes_the_items_flag_off_too() {
+    let recorder = Arc::new(ActBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    let trace = scenario("crashed-in-entry");
+    let item = Uuid::from_u128(0x0878_0062);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let (done_tx, done_rx) = mpsc::channel();
+    thread.set_region_clock(Some(T0)).unwrap();
+    thread
+        .region_start_document_async(
+            item,
+            Uuid::from_u128(0x0878_0062u128.wrapping_add(0x0878_0000)),
+            trace.source_text().as_bytes(),
+            // No saved state: the pin's reader runs the fresh default start on
+            // an empty or deleted state file, and so does this door.
+            &[],
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            HELD_LOCAL,
+            None,
+            Box::new(move |result| {
+                let _ = done_tx.send(result);
+            }),
+        )
+        .expect("the document start was admitted");
+    let error = done_rx
+        .recv()
+        .expect("the thread answered the document start")
+        .expect_err("the crasher must end the document start");
+    assert!(
+        matches!(error, ScheduleError::Engine(_)),
+        "the document start answered something other than the engine's error: {error:?}"
+    );
+
+    // The kill is the start's own and not a later drive's, and it carries the
+    // engine's message the same way the plain door's does.
+    let mut said = Vec::new();
+    let mut shouted = Vec::new();
+    let mut killed = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(says) => {
+                for say in says {
+                    let text = String::from_utf8_lossy(&say.message).into_owned();
+                    if say.channel == DEBUG_CHANNEL {
+                        shouted.push(text);
+                    } else {
+                        assert_eq!(say.channel, 0, "the script spoke off channel 0");
+                        said.push(text);
+                    }
+                }
+            }
+            RegionNote::Killed { message } => killed.push(message),
+            RegionNote::Ran(_) => {}
+            RegionNote::Fault(message) => {
+                panic!("the document start faulted without a kill: {message}")
+            }
+        }
+    }
+    assert_eq!(
+        killed,
+        vec![CRASH_MESSAGE.to_owned()],
+        "the document start did not carry the engine's message as its kill"
+    );
+    assert!(
+        shouted.iter().any(|shout| shout.contains(CRASH_MESSAGE)),
+        "the kill's shout, carrying the engine's message, is not among {shouted:?}"
+    );
+
+    // The FIX: the document arm's write, with the part the start carried, ahead
+    // of the shout as 3463 is ahead of 3475.
+    assert_eq!(
+        recorder.writes(),
+        vec![FlagCall {
+            local: HELD_LOCAL,
+            item,
+            running: pin_bool(&trace, "killed-item-flag"),
+        }],
+        "the kill in a document start's first slice did not write the item's \
+         flag the capture recorded (PhloxExecutionScheduler.cs 3463)"
+    );
+    assert_eq!(
+        said,
+        vec!["crasher up".to_owned()],
+        "the document start did not run the load's own first slice"
+    );
+
+    // The session's divergence, held as the plain door's is: the fault arm
+    // answers without inserting, so the reads that would answer a session find
+    // nothing. `docs/found/Q878.md` records it.
+    assert!(
+        thread.region_state(item).unwrap().is_none(),
+        "the faulted document start left a session behind, which no read here claims"
     );
     thread.stop().unwrap();
 }
