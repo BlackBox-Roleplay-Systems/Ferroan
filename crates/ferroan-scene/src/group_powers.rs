@@ -27,7 +27,7 @@
 //! arrival fetch, an `Inbound::DeleteRights` role-change push, the (386)
 //! `AgentDataUpdateRequest`'s own read, and the revalidation below. This module
 //! is the last of those: when a read finds the copy past
-//! `GROUP_POWERS_MAX_AGE` (`frame/scene_permission_facts.rs` 81) the frame
+//! `GROUP_POWERS_MAX_AGE` (`frame/scene_permission_facts.rs` 89) the frame
 //! posts one [`GroupPowersJob`] here instead of fetching, and the
 //! region's `group_powers_drive` worker takes it, reads
 //! `GroupsClient::memberships(agent)` — the pin's `GetAgentGroupMemberships`

@@ -7,8 +7,8 @@
 //! posts the answer back through [`TerrainFrame::group_powers_updated`].
 //!
 //! The pin needs no such worker. `PermissionsModule.GroupMemberPowers`
-//! (`Addons/OpenSim.Addons.Groups/PermissionsModule.cs` 546-560 at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) reaches
+//! (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs`
+//! 546-560 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) reaches
 //! `GroupsModule.GetMembershipData` (552) and blocks on it inside the check, and
 //! the addon's own cache serves that call for
 //! `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
