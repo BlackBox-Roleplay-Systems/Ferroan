@@ -278,6 +278,12 @@ fn seat_parcel(scene: &Scene) -> Option<&crate::parcels::Parcel> {
 /// fixture: `permissions-bypassed` (bypass, every decision true) and
 /// `unregistered-handler-missing-object` (no module, every decision true but
 /// the selection one). Red on the old code at both ends: it enforced.
+///
+/// The twelfth gate is driven here too. `allows_permission_change` never
+/// reaches `ActionPermissions` — the pin's `CanEditObjectPerms` (1362–1388)
+/// hand-rolls its own terms — so it takes the door's `mode()` and
+/// `bypass_value()` accessors and is the only reader of either, and a gate that
+/// stopped reading the region's mode left every other case in this file green.
 #[test]
 fn the_region_mode_switches_the_object_gates_off() {
     let (mut scene, ids) = region(0, false, OWNER, GROUP, 1, STRANGER_GETS_NOTHING);
@@ -286,6 +292,10 @@ fn the_region_mode_switches_the_object_gates_off() {
     assert!(
         !scene.allows_edit(AGENT, ids[0]),
         "the masks give a stranger nothing to enforce"
+    );
+    assert!(
+        !scene.allows_permission_change(AGENT, ids[0]),
+        "and the twelfth gate refuses a stranger on the region's own mode"
     );
 
     scene.permission_mode = PermissionMode::Bypass;
@@ -297,11 +307,19 @@ fn the_region_mode_switches_the_object_gates_off() {
         scene.allows_by_id(AGENT, ids[0], ObjectAction::EditById),
         "and the by-id actions take it too"
     );
+    assert!(
+        scene.allows_permission_change(AGENT, ids[0]),
+        "the twelfth gate reads the same value at 1365, ahead of every term"
+    );
 
     scene.permission_mode = PermissionMode::NoModule;
     assert!(
         scene.allows_edit(AGENT, ids[0]),
         "a region with no permissions module answers true for every agent"
+    );
+    assert!(
+        scene.allows_permission_change(AGENT, ids[0]),
+        "and the twelfth gate answers true with no module at all"
     );
 }
 
@@ -417,6 +435,50 @@ fn the_group_powers_copy_dies_with_its_viewer() {
         "the departure drops the copy beside the viewer"
     );
     assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// A deeded group's `ObjectManipulate` in the group service's copy opens the
+/// permission gate, at [`Scene::allows_permission_change`].
+///
+/// The twelfth gate hand-rolls the pin's `CanEditObjectPerms`
+/// (`PermissionsModule.cs` 1362–1388): the region's settings at 1365, then the
+/// owner, then a deeded group's `EffectiveOwnerPerms` modify at 1373–1378, and
+/// only then the group service's `ObjectManipulate` power at 1381. That last
+/// term is the service read at 973 and not the client's cache at 1028, which is
+/// why the gate takes the door's `group_powers(group)` accessor and is its only
+/// reader. The object has to be deeded for the gate to reach that term at all:
+/// an undeeded object is refused two terms earlier, and the case would then
+/// witness the refusal and not the powers.
+///
+/// Red on a `group_powers` that stopped reading the copy, and red on a gate that
+/// dropped the `ObjectManipulate` term.
+#[test]
+fn a_deeded_groups_manipulate_in_the_service_copy_opens_the_permission_gate() {
+    let (mut scene, ids) = region(0, false, GROUP, GROUP, 1, STRANGER_GETS_NOTHING);
+    member(&mut scene, AGENT, HashMap::new(), &[]);
+    scene.permission_mode = PermissionMode::Enforce;
+    assert!(
+        !scene.allows_permission_change(AGENT, ids[0]),
+        "the object is deeded, so the answer turns on the copy alone"
+    );
+
+    // A role change pushes the new answer through the stamp both doors call, and
+    // the login map is still empty: the gate reads the copy and not the cache.
+    let mut manipulated = HashMap::new();
+    manipulated.insert(GROUP, crate::client_flags::OBJECT_MANIPULATE);
+    scene.note_group_powers(AGENT, &manipulated);
+    assert!(
+        scene.viewers[&AGENT].link.rights.groups.is_empty(),
+        "the login map stays empty, as the arrival's fetch left it"
+    );
+    assert!(
+        scene.allows_permission_change(AGENT, ids[0]),
+        "the service's answer opens the gate"
+    );
+
+    // The reverse of the same push takes the right back.
+    scene.note_group_powers(AGENT, &HashMap::new());
+    assert!(!scene.allows_permission_change(AGENT, ids[0]));
 }
 
 /// The refusals counted off the diag metrics for the age bound's own id (Q876),
