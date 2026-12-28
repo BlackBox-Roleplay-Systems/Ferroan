@@ -120,6 +120,23 @@ const PER_SAMPLE_METRES: f32 = 0.001;
 /// window narrower than the clock drift would judge the clock and not the
 /// physics.
 const MOMENT_SAMPLES: u64 = 1;
+/// The thickness `tools/bot/src/scenario/physics_course.rs` 168 rezzes the
+/// course's step at, in metres. It is the only piece of the course whose top a
+/// walker reaches without leaving the ground, and so the only step a change
+/// between two flat supports can be.
+const COURSE_STEP_METRES: f32 = 0.4;
+/// The rise, in metres, that makes a change between two flat supports a step and
+/// not the ground's own drift: half the course's step.
+///
+/// Derived from the scenario and from nothing either server measured, the same
+/// way [`RAMP_SPLIT_DEGREES`] is. It sits far above the drift the ground itself
+/// shows. Over the four recordings this row was built on, the largest upward
+/// per-sample change in the support elevation is 1.4 mm, at Ferroan leg B's
+/// sample 3, and that one is undone at samples 5 to 8 and so is not a step under
+/// any threshold; the largest downward change is 35 mm, on flat ground that is
+/// not level to the millimetre. A rise of 0.2 m is the course's step and not
+/// terrain, and a threshold anywhere between the two would separate them.
+const STEP_RISE_METRES: f32 = COURSE_STEP_METRES / 2.0;
 
 /// The line of the dispatch that answers Q153d's second gap, cited by every
 /// arrival finding because the table has no row of its own to cite.
@@ -159,6 +176,32 @@ impl Sample {
     /// or `None` when the block carried no plane.
     fn depth(&self) -> Option<f32> {
         self.plane.above(self.position)
+    }
+
+    /// The Z of the point of this sample's plane directly below it, or `None`
+    /// when the block carried no plane, the plane is not a support, or the number
+    /// is not finite.
+    ///
+    /// This is the support elevation. For a flat support it is the plane's height
+    /// term, and for a tilted one it is the height of the surface directly under
+    /// the avatar and not the perpendicular distance [`Sample::depth`] measures,
+    /// which is why a step cannot be read off the depth alone: two samples at
+    /// different depths on faces of different tilt can sit on the same level.
+    ///
+    /// The recording's own header says the plane column is unnormalised, so the
+    /// normal's length is not one and the division is guarded twice - by the
+    /// support check, which at the pin's `MaxSlopeAngle` puts at least its cosine
+    /// of the normal's length in the vertical component, and by the finite check,
+    /// which catches a column whose normal and depth are both large enough to make
+    /// the quotient infinite or the difference NaN. A rise read out of either
+    /// would otherwise compare as larger than every threshold in this file.
+    fn support_elevation(&self) -> Option<f32> {
+        let (normal, _) = self.plane.measured()?;
+        if self.plane.walkable() != Some(true) || normal[2].abs() <= f32::EPSILON {
+            return None;
+        }
+        let elevation = self.position[2] - self.depth()? / normal[2];
+        elevation.is_finite().then_some(elevation)
     }
 }
 
@@ -226,13 +269,84 @@ struct Recording {
     samples: Vec<Sample>,
 }
 
-/// One change of surface class inside one recording, and the sample it happens at.
+/// One change of state inside one recording, and the sample it happens at.
 struct Moment {
-    /// The index of the first sample carrying the new class.
+    /// The index of the first sample carrying the new state.
     at: usize,
     at_ms: u64,
     from: Face,
     to: Face,
+    /// What kind of change this is, and the key the two sides' moments are matched
+    /// on. It carries no numbers: a flat landing on one side and a flat landing on
+    /// the other are the same transition whatever their sizes, and the table's row
+    /// judges the step-up verdict and the transition sample and not the height.
+    change: Change,
+    /// The before and after state the table's step row asks to have recorded, and
+    /// `None` for every other kind of change.
+    step: Option<Step>,
+}
+
+impl Moment {
+    /// The recorded before and after state, or nothing for a change of class: the
+    /// rise first, then the two elevations and the two heights the rise is read
+    /// from, because "one heartbeat either side on the transition sample, with the
+    /// before and after state recorded" asks for the state beside the window.
+    fn state(&self) -> String {
+        match self.step {
+            Some(step) => format!(
+                ", its support elevation rising {:.4} m from {:.4} m to {:.4} m and its position \
+Z from {:.4} m to {:.4} m",
+                step.elevation.1 - step.elevation.0,
+                step.elevation.0,
+                step.elevation.1,
+                step.height.0,
+                step.height.1
+            ),
+            None => String::new(),
+        }
+    }
+}
+
+/// The clause an unmatched moment carries, and nothing for one that is not a step.
+///
+/// The table's row for a step and a landing says "step-up or no-step exact", so a
+/// side that stepped up while the other held the level below it is a difference
+/// the exit code carries and not a note. Every other unmatched contact gets no
+/// clause, since the table has no row whose exactness a class moment alone breaks.
+fn unmatched_tail(moment: &Moment, other: &str) -> String {
+    match moment.change {
+        Change::StepUp => format!(
+            "; against \"obstacle collision / a step and a landing\": step-up or no-step exact, \
+and this side's step up is not {other}'s{}",
+            moment.state()
+        ),
+        Change::Class => String::new(),
+    }
+}
+
+/// What kind of change a moment is.
+///
+/// A recording carries no case label and no step verdict, so the kind is read off
+/// the two samples' own planes: a change of surface class, or a change between two
+/// flat supports whose support elevation and position both rise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Change {
+    /// The surface class changed.
+    Class,
+    /// Flat ground to flat ground with the support and the avatar both higher:
+    /// the avatar stepped up and is still up.
+    StepUp,
+}
+
+/// The before and after state of a step, which the table's step row asks to have
+/// recorded beside the window: "one heartbeat either side on the transition
+/// sample, with the before and after state recorded".
+#[derive(Clone, Copy)]
+struct Step {
+    /// The support elevation before and after.
+    elevation: (f32, f32),
+    /// The position Z before and after.
+    height: (f32, f32),
 }
 
 /// What a comparison does with a difference: fails on it, reports it, or prints
@@ -860,32 +974,45 @@ has no envelope, so it is printed and never judged",
     for index in 0..moments_a.len().max(moments_b.len()) {
         match (moments_a.get(index), moments_b.get(index)) {
             (Some(left), Some(right)) => judge_moment(report, a, b, left, right),
+            // An unmatched step-up fails and every other unmatched contact is
+            // reported; which of the two it is, and the state that goes with it, is
+            // `unmatched_tail`'s decision and not this loop's.
             (Some(left), None) => report.push(
-                Verdict::Report,
+                if left.change == Change::StepUp {
+                    Verdict::Fail
+                } else {
+                    Verdict::Report
+                },
                 "contact moment",
                 format!(
                     "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
-has no such change",
+has no such change{}",
                     index + 1,
                     side_a,
                     left.to.name(),
                     left.at + 1,
                     left.at_ms,
-                    side_b
+                    side_b,
+                    unmatched_tail(left, side_b)
                 ),
             ),
             (None, Some(right)) => report.push(
-                Verdict::Report,
+                if right.change == Change::StepUp {
+                    Verdict::Fail
+                } else {
+                    Verdict::Report
+                },
                 "contact moment",
                 format!(
                     "moment {}: side {} changes to {} at sample {} ({} ms) and side {} \
-has no such change",
+has no such change{}",
                     index + 1,
                     side_b,
                     right.to.name(),
                     right.at + 1,
                     right.at_ms,
-                    side_a
+                    side_a,
+                    unmatched_tail(right, side_a)
                 ),
             ),
             (None, None) => break,
@@ -974,17 +1101,21 @@ unjudged here and not passed",
     }
     // Naming a row a face reaches would otherwise read as though the run judged
     // it. A pose-samples file carries a stamp, three position floats and sixteen
-    // plane bytes and nothing a collision was had *with*, so two of the table's
-    // claims are outside what any recording here can carry and are said outright
-    // rather than left to a reader to infer from the file's columns.
+    // plane bytes and nothing a collision was had *with*, so what the file cannot
+    // witness is said outright rather than left to a reader to infer from its
+    // columns - and what it can witness once the elevation under each position is
+    // read is said with it, so the step-up verdict is not left unclaimed either.
     report.push(
         Verdict::Print,
         "coverage",
-        "a pose-samples file carries a stamp, three position floats and sixteen plane bytes and \
-no collider, no recipient, no support class and no step-up verdict, so of \"obstacle \
-collision\" only the sample at which the transition happens is witnessed here and the four \
-exactness claims beside it are unjudged; and \"feet height / walking\"'s 2 percent on steady \
-horizontal speed is a speed and not a per-sample difference, so it is unjudged here too"
+        "a pose-samples file carries a stamp, three position floats and sixteen plane bytes \
+and no collider, no recipient, no contact point and no support class the server itself \
+reported, so of \"obstacle collision\" the file witnesses the sample at which the transition \
+happens and, read as the support elevation under each position, the class the plane bytes put \
+the sample in and the step-up or no-step verdict on a step that persists and is not undone; \
+the recipient, the collider and the contact point are unjudged because no column here carries \
+them; and \"feet height / walking\"'s 2 percent on steady horizontal speed is a speed and not \
+a per-sample difference, so it is unjudged here too"
             .to_string(),
     );
 }
@@ -1037,7 +1168,7 @@ fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment
         .abs_diff(i64::try_from(right.at_ms).unwrap_or(0));
     let detail = format!(
         "moment: side {} changes from {} to {} at sample {} ({} ms) and side {} from {} \
-to {} at sample {} ({} ms), {} sample(s) and {} ms apart",
+to {} at sample {} ({} ms), {} sample(s) and {} ms apart{}",
         side_a,
         left.from.name(),
         left.to.name(),
@@ -1049,13 +1180,43 @@ to {} at sample {} ({} ms), {} sample(s) and {} ms apart",
         right.at + 1,
         right.at_ms,
         gap,
-        clock
+        clock,
+        left.state()
     );
-    match left.to {
+    match (left.change, left.to) {
+        // The course's step, under the table's row for a step and a landing:
+        // "step-up or no-step exact, and the sample at which the transition happens
+        // either side by one heartbeat". Both sides took it, so what is judged here
+        // is the sample it happened at and not whether it happened, and the
+        // recorded before and after state goes with it, which is what the
+        // feet-height step row asks for beside the window.
+        (Change::StepUp, _) => {
+            if gap > MOMENT_SAMPLES {
+                report.push(
+                    Verdict::Fail,
+                    "contact moment",
+                    format!(
+                        "{detail}, more than one sample either side; against \"obstacle collision \
+/ a step and a landing\": step-up or no-step exact, and the sample at which the transition \
+happens either side by one heartbeat"
+                    ),
+                );
+            } else {
+                report.push(
+                    Verdict::Print,
+                    "contact moment",
+                    format!(
+                        "{detail}, inside the one-heartbeat window; against \"obstacle collision \
+/ a step and a landing\": step-up or no-step exact, and the sample at which the transition \
+happens either side by one heartbeat"
+                    ),
+                );
+            }
+        }
         // A step and a landing are both a ground contact that begins after the
         // recording's own opening one - every moment is, by construction, since
         // the opening contact is not a change - and the table gives them one row.
-        Face::Ground => {
+        (Change::Class, Face::Ground) => {
             if gap > MOMENT_SAMPLES {
                 report.push(
                     Verdict::Fail,
@@ -1078,7 +1239,7 @@ one-heartbeat window; against \"obstacle collision / a step and a landing\""
             }
         }
         // The ramp has no contact-moment row, so this is printed and not judged.
-        Face::Ramp => report.push(
+        (Change::Class, Face::Ramp) => report.push(
             Verdict::Print,
             "contact moment",
             format!(
@@ -1088,7 +1249,7 @@ moment on a ramp has no envelope, so it is printed and never judged"
         ),
         // The wall's moment is a reported difference and not a failure, in the
         // table's own words.
-        Face::Wall => report.push(
+        (Change::Class, Face::Wall) => report.push(
             Verdict::Report,
             "contact moment",
             format!(
@@ -1101,7 +1262,7 @@ reported difference and not a failure"
         // on geometry: the server raised it and attached a plane that names no
         // surface, so the table's row for a transition onto geometry does not
         // reach it and the moment is reported rather than judged.
-        Face::Forced => report.push(
+        (Change::Class, Face::Forced) => report.push(
             Verdict::Report,
             "contact moment",
             format!(
@@ -1122,19 +1283,122 @@ and not the moment one ends"
     }
 }
 
-/// Every change of surface class in one recording, in order.
+/// What each sample's own bytes say about it, computed once per recording.
+///
+/// The persistence a step has to satisfy looks at every later flat support, so
+/// reading the class and the elevation per pair would be quadratic in the file
+/// bound - some sixteen thousand rows at [`SAMPLES_LIMIT`] - and the lowest one
+/// after each index is carried instead, read backwards in one pass.
+struct Readings {
+    /// The surface class of each sample, in order.
+    faces: Vec<Face>,
+    /// The support elevation under each position, or `None` where the plane names
+    /// no walkable surface.
+    elevations: Vec<Option<f32>>,
+    /// `lowest[i]` is the lowest flat support at or after index `i`, or `None`
+    /// where there is none. `lowest[samples.len()]` is always that `None`.
+    lowest: Vec<Option<f32>>,
+}
+
+impl Readings {
+    fn of(samples: &[Sample]) -> Readings {
+        let faces: Vec<Face> = samples.iter().map(Sample::face).collect();
+        let elevations: Vec<Option<f32>> = samples.iter().map(Sample::support_elevation).collect();
+        let mut lowest = vec![None; samples.len() + 1];
+        let mut running = None;
+        for index in (0..samples.len()).rev() {
+            // `support_elevation` answers `Some` only for a finite elevation, so
+            // this minimum is over finite numbers and cannot be poisoned by a NaN
+            // a malformed row left behind.
+            if faces[index] == Face::Ground
+                && let Some(elevation) = elevations[index]
+            {
+                running = Some(match running {
+                    Some(best) if best <= elevation => best,
+                    _ => elevation,
+                });
+            }
+            lowest[index] = running;
+        }
+        Readings {
+            faces,
+            elevations,
+            lowest,
+        }
+    }
+
+    /// The step, with its recorded before and after state, that the pair of samples
+    /// at `index` and `index + 1` makes - or nothing.
+    ///
+    /// Two witnesses and a persistence, because any one alone is ambiguous. The
+    /// support elevation has to rise, which is what the plane says about the
+    /// surface under the avatar; the position Z has to rise with it, which is what
+    /// the avatar did; and no later flat support may sit back at the old level,
+    /// which is what makes it a step and not a bump the avatar came back off. The
+    /// two thresholds are [`STEP_RISE_METRES`] for the first two and the table's
+    /// own contact envelope for the last, since "back at the old level" is a
+    /// statement about the level the table already allows the avatar to rest at.
+    ///
+    /// A fall between two flat supports is not looked for. On this course a piece
+    /// is left through the air, which is a change of class [`moments`] already
+    /// witnesses, and the largest per-sample fall between two flat supports in the
+    /// four recordings this row was built on is 35 mm, a sixth of
+    /// [`STEP_RISE_METRES`].
+    fn step(&self, samples: &[Sample], index: usize) -> Option<Step> {
+        let (before, after) = (&samples[index], &samples[index + 1]);
+        if self.faces[index] != Face::Ground || self.faces[index + 1] != Face::Ground {
+            return None;
+        }
+        let (Some(elevation_before), Some(elevation_after)) =
+            (self.elevations[index], self.elevations[index + 1])
+        else {
+            return None;
+        };
+        let climb = after.position[2] - before.position[2];
+        // Written as a negation and not as two `>` tests: a NaN rise compares false
+        // against every threshold, and a step that cannot be measured is not a step.
+        let rose =
+            (elevation_after - elevation_before > STEP_RISE_METRES) && climb > STEP_RISE_METRES;
+        if !rose {
+            return None;
+        }
+        // `after` is a flat support with a finite elevation itself, so this is
+        // always `Some`; the empty arm cannot contradict a step either way.
+        let still_up =
+            self.lowest[index + 1].is_none_or(|lowest| lowest >= elevation_after - DEPTH_METRES);
+        still_up.then_some(Step {
+            elevation: (elevation_before, elevation_after),
+            height: (before.position[2], after.position[2]),
+        })
+    }
+}
+
+/// Every change of state in one recording, in order.
 fn moments(samples: &[Sample]) -> Vec<Moment> {
+    let readings = Readings::of(samples);
     let mut found = Vec::new();
     for (index, pair) in samples.windows(2).enumerate() {
-        let (from, to) = (pair[0].face(), pair[1].face());
-        if from != to {
-            found.push(Moment {
-                at: index + 1,
-                at_ms: pair[1].at_ms,
-                from,
-                to,
-            });
-        }
+        let (from, to) = (readings.faces[index], readings.faces[index + 1]);
+        let (change, step) = if from != to {
+            (Change::Class, None)
+        } else {
+            // The same class on both sides of the pair, which is exactly where a
+            // step hides: the course's step is flat on top, so an avatar that
+            // climbed it never changes class and the transition detector sees flat
+            // ground on both sides of it.
+            match readings.step(samples, index) {
+                Some(step) => (Change::StepUp, Some(step)),
+                None => continue,
+            }
+        };
+        found.push(Moment {
+            at: index + 1,
+            at_ms: pair[1].at_ms,
+            from,
+            to,
+            change,
+            step,
+        });
     }
     found
 }
@@ -1436,6 +1700,11 @@ mod tests {
     /// avatar had before the raise, whose word is `56fdcf41` little-endian. The
     /// normal is three zero words.
     const FORCED_LANDING: &str = "00000000000000000000000056fdcf41";
+    /// A flat support 0.40 m higher than [`FLAT_ABOVE`]: the course's own step,
+    /// which `tools/bot/src/scenario/physics_course.rs` 168 rezzes 0.4 m thick.
+    /// The same normal straight up and the height term `25.80000114440918`, which
+    /// is [`FLAT_ABOVE`]'s own plus 0.4 in f32 and prints as a 0.4000 m rise.
+    const FLAT_ABOVE_RAISED: &str = "00000000000000000000803f6766ce41";
 
     /// One recording, with the header the course run writes above `rows`. The
     /// count in the header is derived from `rows` and not stated beside it, so a
@@ -1809,11 +2078,14 @@ carried, in hex, unnormalised\n\
                 transcript(&report)
             );
         }
-        // The two claims a pose-samples file cannot carry are said outright, so
-        // naming a row a face reaches is not read as though the run judged it.
+        // What a pose-samples file cannot carry is said outright, so naming a row a
+        // face reaches is not read as though the run judged it - and the step-up
+        // verdict the support elevation now reaches is named in the same breath, so
+        // it is not left unclaimed in the other direction either.
         for claim in [
-            "no collider, no recipient, no support class and no step-up verdict",
-            "the four exactness claims beside it are unjudged",
+            "no collider, no recipient, no contact point and no support class the server itself \
+reported",
+            "the step-up or no-step verdict on a step that persists and is not undone",
             "2 percent on steady horizontal speed is a speed and not a per-sample difference",
         ] {
             assert!(
@@ -2066,6 +2338,140 @@ carried, in hex, unnormalised\n\
                 .iter()
                 .any(|line| line.contains("forced landing")),
             "the report does not say what state it preserved:\n{text}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **A missed 0.40 m step passes.**
+    ///
+    /// The course places a flat-topped step 0.40 m high
+    /// (`tools/bot/src/scenario/physics_course.rs` 168), and `docs/found/Q834.md`
+    /// 22 carries Q153d's row for it: "obstacle collision / a step and a landing:
+    /// the sample at which the transition happens either side by one heartbeat".
+    /// Raising both Z and the horizontal plane's height term by 0.40 m on one side
+    /// for four consecutive samples leaves side B at ground level: the two heights
+    /// cancel in the depth comparison, the transition detector sees flat ground on
+    /// both sides of the step, and the run prints four 0.4000 m differences and
+    /// exits 0 with no step moment at all.
+    ///
+    /// The step is witnessed by the support elevation - the Z of the plane point
+    /// directly below the position, which for a flat support is the height term -
+    /// and by the position rising with it. A rise that later samples undo is the
+    /// avatar settling, and only a persistent one is a step.
+    ///
+    /// Source of the expectation: Q153d's table row as `docs/found/Q834.md` 22
+    /// carries it, the 0.40 m from the course's own scenario, and the plane bytes
+    /// from [`CSHARP_ROWS`]' captured C# rows.
+    #[test]
+    fn a_persistent_step_up_the_other_side_misses_fails_the_step_row() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-step");
+        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let airborne = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        // Side B walks on at the level the landing put it on. Side A is raised
+        // 0.40 m for four consecutive samples, in Z and in the plane's height term
+        // together, so the depth each side sits above its own support is identical
+        // and the step is invisible to every measure this comparator had.
+        let mut side_a = String::new();
+        let mut side_b = String::new();
+        for ms in [5273_u64, 5476, 5679, 5882] {
+            side_a.push_str(&format!(
+                "{ms} 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n"
+            ));
+            side_b.push_str(&format!("{ms} 130.7000 128.0960 26.0487 {FLAT_ABOVE}\n"));
+        }
+        let report = compare_pair(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{airborne}{landing}{side_a}"),
+            ),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{airborne}{landing}{side_b}"),
+            ),
+        );
+        let steps = selected(&report, "FAIL", "contact moment");
+        assert_eq!(
+            steps.len(),
+            1,
+            "the step the other side missed produced no failure:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            steps[0].contains("0.4000 m"),
+            "the failure does not name the rise:\n{}",
+            steps[0]
+        );
+        assert!(
+            steps[0].contains("a step and a landing"),
+            "the failure does not name the row it judges against:\n{}",
+            steps[0]
+        );
+        // The four position differences are still reported: the step is a second
+        // finding and not a replacement for the one the position half already had.
+        let apart = selected(&report, "REPORT", "position");
+        assert_eq!(
+            apart
+                .iter()
+                .filter(|line| line.contains("0.4000 m apart"))
+                .count(),
+            4,
+            "the four 0.4000 m differences were not all reported:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+    /// **The control on the step above, and the reason it is not a loosening.**
+    ///
+    /// A step both sides took at the same sample is not a difference. The table's
+    /// row asks that the step-up verdict be exact and that the sample at which the
+    /// transition happens be within one heartbeat either side; a recording in which
+    /// both sides step up together satisfies both, so the moment is printed with the
+    /// state the row asks to have recorded and the pair stays green. Without this
+    /// the failure above could be read as "any rise between two flat supports
+    /// fails", which the row does not say and which would redden the C# legs against
+    /// each other the moment either of them took the course's step.
+    ///
+    /// Source of the expectation: Q153d's table row as `docs/found/Q834.md` 22
+    /// carries it, and the plane bytes from [`CSHARP_ROWS`]' captured C# rows.
+    #[test]
+    fn a_step_both_sides_took_at_the_same_sample_is_printed_and_not_failed() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-step-both");
+        let airborne = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        // Both sides, raised by the same 0.40 m at the same four samples.
+        let mut raised = String::new();
+        for ms in [5273_u64, 5476, 5679, 5882] {
+            raised.push_str(&format!(
+                "{ms} 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n"
+            ));
+        }
+        let body = format!("{CSHARP_ROWS}{airborne}{landing}{raised}");
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &body),
+            &recording("csharp", &body),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a step both sides took at the same sample went red:\n{}",
+            transcript(&report)
+        );
+        let steps = selected(&report, "PRINT", "contact moment");
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|line| line.contains("support elevation rising 0.4000 m"))
+                .count(),
+            1,
+            "the step both sides took was not printed with its recorded state:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            steps.iter().all(|line| !line.contains("step up is not")),
+            "a step both sides took was reported as unmatched:\n{}",
+            transcript(&report)
         );
         dir.assert_removed();
     }
