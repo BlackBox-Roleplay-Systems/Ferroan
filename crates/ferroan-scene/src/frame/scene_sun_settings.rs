@@ -20,7 +20,7 @@
 //!
 //! # All seven are scene bindings
 //!
-//! Four of them answer an `f32`, and the pure boundary carries an integer or a
+//! Three of them answer an `f32`, and the pure boundary carries an integer or a
 //! text only ([D181](../../../../docs/DECISIONS.md)), which settles
 //! `osGetCurrentSunHour`, `osGetSunParam` and `osSunGetParam` on their own. The
 //! other four join them for the reason Q461's and Q542's groups give: one row's
