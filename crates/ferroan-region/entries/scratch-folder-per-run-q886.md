@@ -4,14 +4,17 @@ A test that writes scratch space under the system temp folder has two ways to
 name that folder, and only one of them survives two runs of the same binary
 sharing one `TMPDIR`. A name built from what the test is about — a case index, a
 fixture case name, a plain label — is the same string in every run, so the two
-runs reach one path. Each then clears the path before it writes, and the second
-clear lands on the folder the first still has open. On Linux an open file's
-unlink succeeds and the handle outlives the directory entry, which is why the
-damage shows up later and somewhere else than the removal: SQLite reads a page
-from a file whose folder is gone and answers `disk I/O error (code: 5898)`, and a
-plain read answers empty rather than failing at the moment another process took
-it. A name carrying the process id, a random uuid, or a nanosecond stamp and a
-sequence cannot be reached by the other run.
+runs reach one path. What each run then does with that path differs, and both
+shapes collide. The estate test removed its directory before it wrote, so the
+second run's removal landed on the folder the first still had open. The two
+archive tests wrote into the shared path and removed the file, or the folder,
+during teardown, so the other's removal landed on a write it had not made.
+On Linux an open file's unlink succeeds and the handle outlives the directory
+entry, which is why the damage shows up later and somewhere else than the
+removal: SQLite reads a page from a file whose folder is gone and answers
+`disk I/O error (code: 5898)`, and a plain read answers empty rather than failing
+at the moment another process took it. A name carrying the process id, a random
+uuid, or a nanosecond stamp and a sequence cannot be reached by the other run.
 
 The workspace already has the guard for this and 417 call sites of it on
 origin/main: [`ferroan_testkit::TempDir`](../../ferroan-testkit/README.md)
@@ -24,12 +27,24 @@ taken it.
 The estate store test in `tests/regions_lifecycle.rs` built
 `ferroan-q690-estate-{index}` and wrote `estate.sqlite` into it, one folder per
 recorded modify case. Its index is a position in the fixture, so it is identical
-in every run. It now holds a guard per case, and keeps the teardown it already
-had — the store's `PoolCloser` closes every holder, the drops release the context
-and the pool inside it, and `assert_removed` then reddens the test if the folder
-survives them, which is the same claim the manual removal made and a stronger one
-on the paths that never reach it. The case index went with the folder name: the
-guard's sequence distinguishes the folders of one run as the index did.
+in every run. It now holds a guard per case. The case index went with the folder
+name: the guard's sequence distinguishes the folders of one run as the index did.
+
+Its teardown carried the same defect as the fixed folder names, on one path
+instead of two runs. The store's `PoolCloser` was taken after the last
+assertion, so an assertion that failed inside the case skipped the awaited close:
+the guard then retried the removal for its bounded five seconds against the pool's
+open handles and gave up, leaving `estate.sqlite` and its folder behind where the
+platform refuses to delete an open file. The failure path is what the row asks
+for and the one a red test takes, so the guard is now the case's first local and
+the closer its second, taken straight after the connect and before the pool moves
+into the context, and the whole body — the schema statements through the last
+assertion — runs under `ferroan_testkit::caught`. The close is awaited before
+`TempDir::finish` drops the guard and re-raises the body's own assertion, so a
+failed case fails with the assertion's message and not with a folder the guard
+could not remove. The case's census moved out of the body to a flag read before
+it, because the body's own assertions decide which of the two counts it is and a
+panic must not half-count.
 
 The colon-named-file unit test in `crates/ferroan-scene/src/iar/source.rs` built
 `ferroan-iar-source-unit` and wrote `http:probe.iar` into it, then removed the
@@ -76,3 +91,35 @@ With the guards the same experiments pass: 20 rounds of 20 for the estate test,
 10 of 10 for the whole `regions_lifecycle` binary with its other four tests, and
 20 of 20 for the scene binary's two, and no folder is left under the `TMPDIR` by
 any round.
+
+## What one failing assertion showed
+
+The two-run experiment passes on a tree whose failure path is still broken,
+because every case that runs to its end closes its pool. The condition the failure
+path needs is an assertion that fails inside the case, so the experiment is one
+case with `stored_public` negated in the comparison the review names, which makes
+the recording's call and the fixture's reading of it disagree and reddens the
+assertion at `regions_lifecycle.rs:1171`.
+
+`strace -f -e trace=openat,close,unlinkat` over the test binary gives the
+ordering directly, and the two trees differ in it and nowhere else. Unfixed, the
+two `openat` calls that take `estate.sqlite` come first, then the guard's
+`unlinkat` of the file and of its folder, then one `close` — after the removal —
+with the second descriptor's `close` only at process exit. Fixed, both connection
+descriptors are closed and only then does the `unlinkat` run. Both runs exit 101
+with the planted assertion's own message, so what the ordering witnesses is the
+handles and not the outcome.
+
+No committed test can carry that claim on Linux, and one written anyway would be
+a test that passes against the code it names. Linux unlinks a file a handle still
+holds, so the fixed and the unfixed tree both leave no folder behind and both
+answer the same assertion; only the descriptor ordering differs, and that is
+visible to `strace` and to a platform that refuses the deletion rather than to a
+Rust assertion. Windows is where it is observable, as a sharing violation that
+leaves `estate.sqlite` and its folder under `TMPDIR`. The witness recorded here
+is therefore the ordering above, with the review's own probe on the same planted
+fault beside it: 99 removal attempts over 5.01 seconds, every one finding five
+open handles to `estate.sqlite`, against 24 case directories that closed and
+disappeared on the unfaulted tree. The same Linux/Windows asymmetry and the same
+substitute for a vacuous test are recorded for the IAR harnesses in
+[docs/found/Q756.md](../../../docs/found/Q756.md).
