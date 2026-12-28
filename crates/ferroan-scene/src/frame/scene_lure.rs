@@ -49,15 +49,22 @@
 //! circuit's — so nothing is added between the parse and the spec.
 //!
 //! The two halves of the lure are not symmetric in scope, and the asymmetry is
-//! the row's: `StartLure` (70), the offer, is **not** ported here. It needs the
-//! `InstantMessageDialog` byte values for `RequestTeleport`,
-//! `GodLikeRequestTeleport` and `RequestLure`, which no oracle on this host can
-//! witness (`tools/instant-message-oracle` reads a `libopenmetaverse` checkout
-//! the reference root does not carry, as [docs/found/Q847.md] records), and its
-//! god-like branch reads `Scene.Permissions.IsAdministrator` and
-//! `ScenePresence.IsViewerUIGod`, neither of which the frame holds — the staff
+//! the row's: `StartLure` (70), the offer, is **not** ported here, and what
+//! holds it is not the enum. `OnStartLure` (`LureModule.cs` 144-190) sends one
+//! of two dialogs — `GodLikeRequestTeleport` on the god-like branch (172) and
+//! `RequestTeleport` otherwise (180) — and the first is already pinned, by
+//! `fixtures/instant-message/digest.json`'s `"dialogs": "0,19,25"`.
+//! `RequestLure` 26 is not one `StartLure` sends at all: it is the dialog
+//! `OnInstantMessage` (135-143) forwards inbound. Only `RequestTeleport`'s byte
+//! is unwitnessed, and `tools/instant-message-oracle` cannot record it here
+//! because `Program.cs` 17-21 refuses any runtime whose description lacks
+//! 10.0.14 and this host is 10.0.15 — not because it wants a `libopenmetaverse`
+//! checkout, the enum resolving through the `UtopiaSkye.OpenMetaverse` 1.2.9
+//! `PackageReference` its project file carries. What the god-like branch waits
+//! on is its own two flags at 168, `Scene.Permissions.IsAdministrator` and
+//! `ScenePresence.IsViewerUIGod`, neither of which the frame holds: the staff
 //! fold is region-side and Q852's gap 3 names the GodController row that would
-//! carry it as absent. `docs/found/Q863.md` records both.
+//! carry `IsViewerUIGod` as absent. `docs/found/Q863.md` records the split.
 
 use super::*;
 
