@@ -117,6 +117,23 @@ pub const UDP_COUNT_BYTE: &str = "udp.count-byte";
 /// for ever and Ferroan refuses with `SplitError::PrefixTooLarge`. The
 /// observed value is the fixed length (Q884).
 pub const UDP_SPLIT_PREFIX: &str = "udp.split-prefix";
+/// The datagrams one split message may answer with, against the reliable
+/// window's 256 (`ferroan_protocol::split::MAX_DATAGRAMS`, which is
+/// `reliability::MAX_UNACKED`). C#'s `Packet.ToBytesMultiple` loops until
+/// every block is written and `SendPacket` sends as many datagrams as that
+/// answers, so the pin allocates one per block it cannot fit; Ferroan stops at
+/// the budget with `SplitError::TooManyDatagrams` instead, because no
+/// admission can ever take a message that leaves as more. The observed value
+/// is the budget (Q884).
+pub const UDP_SPLIT_DATAGRAMS: &str = "udp.split-datagrams";
+/// The blocks one Variable section may hold for that budget to be worth
+/// encoding them (`ferroan_protocol::split::MAX_SECTION_BLOCKS`, the budget
+/// times `split::COUNT_MAX`). Every datagram writes one count byte per section
+/// and caps it at 255, so a longer section can never leave in the budget and
+/// is refused before a block is copied rather than after the packing has
+/// allocated the datagrams that would carry it. The observed value is the
+/// section's own length (Q884).
+pub const UDP_SPLIT_SECTION: &str = "udp.split-section";
 pub const UDP_ZERO_EXPANSION: &str = "udp.zero-expansion";
 pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
@@ -134,6 +151,27 @@ pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 /// without end.
 pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
+/// The datagrams one circuit's task outbox holds waiting to be sent
+/// (`crates/ferroan-client/src/circuit.rs` `MAX_TASK_OUTBOX`). Every queued
+/// datagram is accounted for here: a message that leaves as one datagram joins
+/// the outbox whatever the reliable window leaves, because that is the entry
+/// the window's own sends already count slot by slot and refusing it would drop
+/// the local teleport a backlog is queued behind, so the outbox is what bounds
+/// it while the task throttle stalls and `drain_task` puts the head back. C#'s
+/// `LLUDPClient.EnqueueOutgoing` queues on an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` and bounds nothing. The observed value
+/// is the datagrams already waiting (Q884).
+pub const UDP_TASK_OUTBOX: &str = "udp.task-outbox";
+/// The avatar message one circuit holds while the reliable window is short of
+/// the slots its whole message needs (`crates/ferroan-client/src/circuit.rs`
+/// `held_avatar`). C# never holds: `SendPacket` splits and enqueues every
+/// datagram it makes, so a reply whose datagrams do not all fit leaves anyway
+/// and the viewer gets part of it. Ferroan refuses a split reply whole
+/// (`udp.unacked`), which would drop a valid reply the window could carry once
+/// it drains, so the head waits here — one message, never a queue — and the
+/// messages behind it stay in the feed in the order the region sent them. The
+/// observed value is 1 while a message waits (Q884).
+pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
