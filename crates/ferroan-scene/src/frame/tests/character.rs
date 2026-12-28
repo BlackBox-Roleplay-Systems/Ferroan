@@ -225,6 +225,110 @@ fn a_rig_handing_the_production_default_keeps_the_stand_in() {
     assert_eq!(PoseOwner::resolve(false, &config), PoseOwner::StandIn);
 }
 
+/// Q830: the region logs which owner of the pose it resolved, on the one line
+/// the live harness reads back out of the region's own log.
+///
+/// Three frames, because the claim has three parts and each redds on a different
+/// wrong implementation. The ini naming Jolt has to say `characters`, and not
+/// `stand-in` as well - one start names one owner. The ini not naming Jolt has to
+/// say `stand-in`, which is what reddens a `resolve` that ignored the key. And a
+/// door that is not the region's ini has to say *nothing*, which is the only part
+/// a rig can witness: `start_without_map` hands the rig's config, and that config
+/// already carries the production default for `[Startup] physics`, so a line
+/// written without the `region_ini` gate would be a region's readout emitted by
+/// every test frame in the workspace.
+#[test]
+fn the_region_names_the_owner_of_the_pose_it_resolved() {
+    let opened = |config: Config| {
+        crate::frame::TerrainFrame::with_region_ini(
+            Some(flat_map(REGION_SIZE[0] as i32, 25.0)),
+            None,
+            std::sync::Arc::default(),
+            None,
+            crate::stored_scene::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            config,
+        )
+        .expect("the region frame opens")
+    };
+    let jolt = capture_pose_owner_lines(|| {
+        let _frame = opened(Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini"));
+    });
+    assert!(
+        jolt.contains("[POSE OWNER] characters"),
+        "the region ini naming Jolt must say characters; captured:\n{jolt}"
+    );
+    assert!(
+        !jolt.contains("[POSE OWNER] stand-in"),
+        "one start names one owner; captured:\n{jolt}"
+    );
+    let stand_in = capture_pose_owner_lines(|| {
+        let _frame = opened(Config::parse("[Startup]\nphysics = ubODE\n").expect("the region ini"));
+    });
+    assert!(
+        stand_in.contains("[POSE OWNER] stand-in"),
+        "a value that is not exactly Jolt leaves the stand-in and must say so; \
+         captured:\n{stand_in}"
+    );
+    let rig = capture_pose_owner_lines(|| {
+        let _frame = crate::frame::TerrainFrame::start_without_map().expect("the rig frame opens");
+    });
+    assert!(
+        !rig.contains("[POSE OWNER]"),
+        "a door that is not the region's ini logs no region readout, whatever \
+         its config says; captured:\n{rig}"
+    );
+}
+
+/// Everything a subscriber formats while `body` runs. The same shape as
+/// `detach.rs`'s and `attachment_save.rs`'s capture: one per test module, because
+/// a thread's default subscriber is that module's and not the binary's.
+fn capture_pose_owner_lines(body: impl FnOnce()) -> String {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+        type Writer = Lines;
+
+        fn make_writer(&'a self) -> Lines {
+            self.clone()
+        }
+    }
+
+    let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Lines(Arc::clone(&lines)))
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    ferroan_testkit::log_capture::with_default(subscriber, body);
+    String::from_utf8(
+        lines
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+    )
+    .expect("the captured lines are utf-8")
+}
+
 /// `ArrivalCentreZ` (`JoltScene.cs` 1214-1221): the asked Z unless it is not
 /// finite or would put the body below its seat, and then the seat plus the
 /// centimetre. Never lower than asked.

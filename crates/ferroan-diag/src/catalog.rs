@@ -1311,11 +1311,19 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one read of a region's text may hold in the live grid harness
+/// (Q830): the pose-owner witness's read of the process capture, and the
+/// readiness read the harness makes while it waits for a region to start. Each
+/// read stops at the bound and refuses past it, so no file is allocated from in
+/// full. The `--physics` witness's evidence text - the capture and every region
+/// Serilog file it joins into - is bounded under `live.physics-log-bytes`.
+pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 /// The bytes one `--physics` witness reads as evidence (Q842c): the harness's
 /// process capture and, for a C# region, each region Serilog file its window
 /// measured, counted together because the witness concatenates them. Each read
 /// is bounded before it allocates and the refusal names this id.
 pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
+
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.
@@ -1334,6 +1342,15 @@ pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
+/// One observing circuit's pose samples for the comparator's file (Q830): the
+/// sampler keeps the first N samples, reports every refusal past the bound and
+/// counts every one of them for the file's trailer, and warns once as the list
+/// climbs past 80 percent of it.
+pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
+/// Distinct prim UUIDs one `collect_known` drain may retain (Q830): the set is
+/// built from what the region sends, so an inbox bound on one packet does not
+/// cap it, and the drain refuses past this count rather than keep growing.
+pub const BOT_KNOWN_PRIMS: &str = "bot.known-prims";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";
