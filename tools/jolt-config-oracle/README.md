@@ -258,7 +258,11 @@ Prim actors are uninitialized. `IsBodyAwake` is the only backend call those
 frames make. A merged substep scores 1 and keeps the first speed. An
 unmerged pair scores 2 and keeps the faster speed on the first point. Held
 terrain is sent again. A sleeping pair stays. Overflow sends a partial set
-and ends nobody. Current nonempty callbacks are recorded before ends.
+and ends nobody. Current nonempty callbacks are recorded before ends. A
+send's colliders are written in `m_objCollisionList`'s enumeration order,
+which is the order the frame's reports first named them and the order both
+of the pin's doors store, so `avatar-descending` reports 72 then 31 and
+records `[72, 31]`; sorting them by id hid that difference (Q842b2).
 The same object pair is held inside 0.13 s and sent at
 `0.13 - 1e-9`. A sound plays for `abs(speed) > 0.2` and `abs(speed) >= 0.2f`.
 Bits `3E4CCCCD` play and `3E4CCCCC` do not. A second touch does not play.
