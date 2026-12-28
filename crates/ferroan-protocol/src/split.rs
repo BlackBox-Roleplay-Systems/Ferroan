@@ -132,8 +132,10 @@ pub(crate) fn section_bytes<T>(
 /// budget, the first block of a section always taken. A datagram leaves
 /// empty sections their zero count byte, as C# does.
 ///
-/// C# appends `Header.AckList` acks to the first datagram; Ferroan never
-/// sets an ack list on a sent packet, so no acks are appended here.
+/// C# appends `Header.AckList` acks to the first datagram, and `SendPacketData`
+/// appends the circuit's pending acks to every plain reliable one
+/// (`LLUDPServer.cs` 1094-1114). Ferroan never sets an ack list on a sent
+/// packet and sends its acks as their own message, so no acks are appended here.
 pub(crate) fn pack(prefix: &[u8], sections: &[Vec<Vec<u8>>]) -> Result<Vec<Vec<u8>>, SplitError> {
     // C# `fixedLength`: the 6-byte header, the message number, the Singles
     // and one count byte per section. At or over the MTU with a block left,
