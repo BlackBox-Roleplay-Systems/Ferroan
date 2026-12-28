@@ -5,24 +5,28 @@
 //! `cargo xtask proxy-bypass-oracle generate` and
 //! `cargo xtask proxy-bypass-oracle verify`.
 //!
-//! `fixtures/proxy-bypass/bypass.txt` is what `System.Net.WebProxy` answered on
-//! .NET 10.0.15 for the operator's `[Startup] HttpProxy` route and its
-//! `[Startup] HttpProxyExceptions` bypass list, and
-//! `crates/ferroan-outbound/src/proxy.rs` compares its own route against every
-//! row of it. The case list lives in the reader beside it
-//! (`tools/proxy-bypass-oracle/Program.cs`) and not here, because every case is
-//! an ASCII literal the probe states next to the answer it measures; this module
-//! is the build and the run, and nothing else. `generate` writes the fixture,
-//! `verify` regenerates it in memory and compares byte for byte, so the file's
-//! runtime, its row count and every answer are checked by a command and not by
-//! hand.
+//! `fixtures/proxy-bypass/bypass.txt` is what .NET 10.0.15 answered for the
+//! operator's `[Startup] HttpProxy` route and its `[Startup] HttpProxyExceptions`
+//! bypass list, in 81 `System.Net.WebProxy` rows
+//! `crates/ferroan-outbound/src/proxy.rs` compares its own route against, and
+//! what `SocketsHttpHandler` reports when the pin's connect callback throws, in
+//! three `CONNECT` rows `crates/ferroan-region/tests/script_outbound_door.rs`
+//! compares its connect sentence against. The case list lives in the reader
+//! beside it (`tools/proxy-bypass-oracle/Program.cs`) and not here, because
+//! every case is an ASCII literal the probe states next to the answer it
+//! measures; this module is the build and the run, and nothing else. `generate`
+//! writes the fixture, `verify` regenerates it in memory and compares byte for
+//! byte, so the file's runtime, its row count and every answer are checked by a
+//! command and not by hand.
 //!
-//! The reader needs no reference checkout and no database: `WebProxy`, `Uri`
-//! and `Regex` are BCL, and the answers belong to the runtime that gives them,
-//! which is what the `RUNTIME` line records and what the crate's tests read.
-//! The probe opens no socket, so the run is the same on a machine with no
-//! network. Build output goes under `.scratch/proxy-bypass-oracle/artifacts`,
-//! never into the checkout.
+//! The reader needs no reference checkout and no database: `WebProxy`, `Uri`,
+//! `Regex` and `SocketsHttpHandler` are BCL, and the answers belong to the
+//! runtime that gives them, which is what the `RUNTIME` line records and what
+//! the crates' tests read. The probe opens no socket and resolves no name, the
+//! `CONNECT` rows included: their callback throws before the handler connects
+//! and the endpoint .NET appends comes out of the request's own URI, so the run
+//! is the same on a machine with no network. Build output goes under
+//! `.scratch/proxy-bypass-oracle/artifacts`, never into the checkout.
 
 use std::{fs, process::ExitCode};
 
