@@ -1005,16 +1005,21 @@ impl WireTransport {
             Ok(response) => response,
             // The pin's connect step throws `HttpRequestException("Connection
             // failed", lastError)` (`OutboundUrlFilter.cs` 607) when every
-            // permitted answer failed to connect, and `SocketsHttpHandler`
-            // surfaces it to `Send`'s caller as `"{message} ({host}:{port})"`.
-            // `HttpRequestModule.cs` 684-688 then reports `Unwrap(e).Message`, and
-            // `Unwrap` (OutboundUrlFilter.cs 48-50) picks the inner exception only
-            // when it is a filter refusal, so a connection failure reaches the
-            // script as the wrapped text with the 499 a null `StatusCode` gives.
-            // Measured at the pinned .NET: a refused loopback port answers
-            // `Connection failed (127.0.0.1:<port>)`, and a filter refusal thrown
-            // from the same callback answers the bare sentence, because there
-            // `Unwrap` finds the refusal itself.
+            // permitted answer failed to connect, and `SocketsHttpHandler` wraps
+            // whatever a connect callback throws in an `HttpRequestException`
+            // whose message is that exception's own plus the endpoint out of the
+            // request's URI, `"{message} ({host}:{port})"`. `HttpRequestModule.cs`
+            // 684-688 then reports `Unwrap(e).Message`, and `Unwrap`
+            // (OutboundUrlFilter.cs 48-50) picks the inner exception only when it
+            // is a filter refusal, so a connection failure reaches the script as
+            // the wrapped text with the 499 a null `StatusCode` gives. Every shape
+            // is a row of `fixtures/proxy-bypass/bypass.txt`, which
+            // `cargo xtask proxy-bypass-oracle verify` rebuilds on the runtime the
+            // file names: `CONNECT SENTENCE` answers `Connection failed
+            // (127.0.0.1:1)` for the 607 sentence, `CONNECT REFUSAL` answers the
+            // bare refusal for the 605 one because there `Unwrap` finds the
+            // refusal itself, and `CONNECT MARKER` answers `marker-text
+            // (127.0.0.1:1)` for a throw that is no `HttpRequestException` at all.
             //
             // A timeout is not this. `HttpClient.Timeout` — which `RequestsTimeOut`
             // sets and which covers the connect — raises a `TaskCanceledException`,
@@ -1026,15 +1031,19 @@ impl WireTransport {
             // and so carries this sentence, where the pin would carry the
             // handshake's own text; `docs/found/Q843.md` records that.
             //
-            // A route's own failure is not this. When the request is carried, the
-            // pin's callback connects through `ConnectProxy` (478-491), which
-            // disposes the socket and **rethrows the socket's own exception**
-            // rather than raising `HttpRequestException("Connection failed", ..)`.
-            // A `SocketException` is not an `HttpRequestException`, so it escapes
-            // the catch at 684 and lands in the bare one at 690, leaving `Status`
-            // where it was — unset — for the `finally`'s zero arm to complete as
-            // 499 with the empty text. That is [`wire_failure`], and it is what a
-            // route that will not accept the connection answers here too.
+            // A route's own failure is a divergence recorded here and not
+            // reproduced. When the request is carried, the pin's callback connects
+            // through `ConnectProxy` (478-491), which disposes the socket and
+            // **rethrows the socket's own exception** rather than raising
+            // `HttpRequestException("Connection failed", ..)`. That rethrow does not
+            // escape the catch at 684, as this file first recorded: the handler
+            // wraps it the way it wraps anything else a callback throws, so the pin
+            // answers 499 with the socket error's own wording and the endpoint, and
+            // `CONNECT MARKER` is the row that witnesses a wrap over a throw that
+            // is no `HttpRequestException`. Ferroan answers [`wire_failure`] here,
+            // 499 with no text, because that wording is the operating system's own
+            // for a socket error and varies between machines; D-Q843 records the
+            // divergence and what reproducing it would take.
             Err(error) if via.is_none() && !error.is_timeout() && error.is_connect() => {
                 return HttpWireResult::Failure {
                     status_code: None,
@@ -2258,10 +2267,13 @@ mod tests {
     /// refusal read from a script does not prove the wire's own gate ran. This
     /// test is the caller that goes straight to the wire the door holds, and it
     /// reads the answer's *text*: a refusal carries the pin's own sentence
-    /// (`OutboundUrlFilter.cs` 605), where a transport that had tried a
-    /// connection and failed would answer the empty text of the pin's bare catch
-    /// (`HttpRequestModule.cs` 690-693). The two readings differ, so this is a
-    /// witness and not a restatement of the module's decision.
+    /// (`OutboundUrlFilter.cs` 605), where a transport that had tried a connection
+    /// and failed answers the wrapper's text instead — the sentence 607 throws plus
+    /// the endpoint, or the socket error's own wording for a route that refused —
+    /// and only a throw that is no `HttpRequestException`, a timeout's
+    /// `TaskCanceledException` among them, reaches the bare catch at
+    /// `HttpRequestModule.cs` 690-693 with no text. The readings differ, so this is
+    /// a witness and not a restatement of the module's decision.
     #[test]
     fn the_wire_refuses_a_blocked_address_before_the_socket() {
         let mut dns = Dns::default();

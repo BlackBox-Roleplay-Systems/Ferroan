@@ -74,7 +74,8 @@
 //! entry anchored to the request's own scheme-and-port text sending it to its
 //! target where a host-only anchor leaves the route to carry it, a loopback
 //! target going to its own target under a configured route, and a route that will
-//! not accept the connection answering the pin's bare catch, a 499 with no text.
+//! not accept the connection answering a 499 with no text, which is a divergence
+//! and not the pin's answer.
 //! See `transport` below for why those thirteen do not go through a script, and
 //! what they still witness.
 //!
@@ -1658,32 +1659,68 @@ fn an_interrupted_response_keeps_its_status_and_gives_no_body() {
     );
 }
 
-/// A connection that never opens carries the pin's own sentence and not the
-/// empty text of its bare catch (`OutboundUrlFilter.cs` 607, `HttpRequestModule.cs`
-/// 684-688).
+/// The `CONNECT` row `tools/proxy-bypass-oracle` recorded for one shape of
+/// connect-callback throw: what `HttpRequestModule.cs` 687 reports, and the
+/// exception that became the wrapper's inner.
+fn connect_row(shape: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/proxy-bypass/bypass.txt");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the proxy bypass recording at {path:?}: {error}"));
+    let row = text
+        .lines()
+        .map(|line| line.split('\t').map(str::to_owned).collect::<Vec<String>>())
+        .find(|row| {
+            row.first().map(String::as_str) == Some("CONNECT")
+                && row.get(1).map(String::as_str) == Some(shape)
+        })
+        .unwrap_or_else(|| panic!("the recording carries no CONNECT {shape} row"));
+    assert_eq!(row.len(), 4, "the CONNECT {shape} row is not four fields");
+    row
+}
+
+/// A connection that never opens carries the sentence the recording names and not
+/// the empty text of the pin's bare catch (`OutboundUrlFilter.cs` 607,
+/// `HttpRequestModule.cs` 684-688).
 ///
-/// The connect step throws `HttpRequestException("Connection failed", lastError)`
-/// when every permitted answer failed, and .NET surfaces it to the caller as
-/// `"{message} ({host}:{port})"`, which the module reports at 687 — measured at
-/// the pinned .NET, where a filter refusal thrown from the same callback instead
-/// answers the bare sentence because `Unwrap` finds the refusal itself. A
-/// transport that dropped the send error answered this run the empty string, so
-/// the script could not tell a refused connection from a server that answered
-/// nothing.
+/// The callback throws `HttpRequestException("Connection failed", lastError)` when
+/// every permitted answer failed, and `SocketsHttpHandler` wraps whatever a connect
+/// callback throws in an `HttpRequestException` whose message is that exception's
+/// own plus the endpoint out of the request's URI — which is what the pin's own doc
+/// at `OutboundUrlFilter.cs` 40-42 says, that the wrapper's message is not the
+/// callback's. The module reports `Unwrap(e).Message` at 687 and `Unwrap` picks the
+/// inner only for a filter refusal, so a connection failure reaches the script as
+/// the wrapped text with the 499 a null `StatusCode` gives.
+///
+/// Neither half is typed here. The `CONNECT SENTENCE` row is what .NET answered
+/// for the 607 shape, and this run compares its own message against that row's
+/// sentence with the endpoint its own URI gave. A transport that dropped the send
+/// error answered this run the empty string, so the script could not tell a
+/// refused connection from a server that answered nothing.
 #[test]
 fn a_connection_that_never_opens_carries_the_pin_s_sentence() {
     let port = closed_port();
     let mut transport = transport(&config_expecting(port, 0), test_dns(), None, now_seconds());
     let answer = transport.ask(get_wire(&format!("http://127.0.0.1:{port}/status")));
+    let row = connect_row("SENTENCE");
+    let (sentence, endpoint) = row[2]
+        .split_once(" (")
+        .expect("the recorded sentence carries the endpoint .NET appended");
+    let host = endpoint
+        .trim_end_matches(')')
+        .split(':')
+        .next()
+        .expect("the recorded endpoint carries a host");
     match answer {
         HttpWireResult::Failure {
             status_code: None,
             message,
         } => assert_eq!(
             message,
-            format!("Connection failed (127.0.0.1:{port})"),
-            "the connection failure did not carry the pin's sentence with the target \
-             it names"
+            format!("{sentence} ({host}:{port})"),
+            "the connection failure did not carry the sentence the recording names \
+             ({:?}) with the endpoint this request's own URI gave",
+            row[2]
         ),
         other => panic!(
             "the transport answered {other:?} for a port nothing listens on, so the \
@@ -2222,18 +2259,24 @@ fn a_loopback_target_goes_to_its_own_target_under_a_configured_route() {
     );
 }
 
-/// A route that will not accept the connection answers the pin's bare catch and
-/// not the connect sentence (`OutboundUrlFilter.cs` 478-491 with
+/// A route that will not accept the connection answers 499 with no text, which is
+/// a divergence and not the pin's answer (`OutboundUrlFilter.cs` 478-491 with
 /// `HttpRequestModule.cs` 684-693).
 ///
 /// `ConnectProxy` disposes the socket and **rethrows the socket's own exception**,
-/// so a `SocketException` escapes the `catch (HttpRequestException e)` at 684 and
-/// lands in the bare `catch` at 690. `Status` is left where it was — unset, before
-/// the send — and the `finally`'s zero arm completes it as 499 with the empty
-/// text. The sentence at 607 belongs to the address walk alone, which a request
-/// the route carries never reaches.
+/// and the handler wraps that the way it wraps anything a connect callback throws,
+/// so the pin's `catch (HttpRequestException e)` at 684 does receive it and 687
+/// reports the socket error's own wording with the endpoint. The `CONNECT MARKER`
+/// row of `fixtures/proxy-bypass/bypass.txt` witnesses the wrap over a throw that
+/// is no `HttpRequestException`, which is the half of this a recording can hold:
+/// the wording itself belongs to the operating system and varies between machines.
+/// Ferroan answers the bare catch instead, and D-Q843 records the divergence.
+///
+/// What this run witnesses is Ferroan's own half and the route's: the request went
+/// to the route and not past it, and a route that refused it came back a failure
+/// and not a response a script would read as an answer.
 #[test]
-fn a_route_that_will_not_accept_the_connection_answers_the_pin_s_bare_catch() {
+fn a_route_that_will_not_accept_the_connection_answers_no_text_and_diverges() {
     let route_port = closed_port();
     let target = Server::new();
     target.serve();
@@ -2252,9 +2295,9 @@ fn a_route_that_will_not_accept_the_connection_answers_the_pin_s_bare_catch() {
             message,
         } => assert!(
             message.is_empty(),
-            "a route's own failure carried {message:?}, which is the address walk's \
-             sentence and not the bare catch a `SocketException` from `ConnectProxy` \
-             reaches"
+            "a route's own failure carried {message:?}; Ferroan answers this arm \
+             with the bare catch's empty text, and the pin's wording is the \
+             operating system's own, which D-Q843 records as a divergence"
         ),
         other => panic!("the transport answered {other:?} for a route that refused the connection"),
     }
