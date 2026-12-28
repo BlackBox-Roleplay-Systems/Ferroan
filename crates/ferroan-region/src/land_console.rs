@@ -72,14 +72,33 @@
 //! survive a restart: the load reads every `land` row for the region, so one
 //! parcel after a restart is one row after a clear.
 //!
-//! `land show` ports both its argument legs and both its report legs. The
-//! summary report (`AppendParcelsSummaryReport`, 2770-2804) prints a
-//! `ConsoleDisplayTable` of seven columns — parcel name, ID, area, start point,
-//! end point, owner and fake ID. The detail report (`AppendParcelReport`,
-//! 2806-2878) prints a `ConsoleDisplayList` of the parcel's name, local and fake
-//! ID, description, snapshot ID, area, bounding box, owner, group ownership,
-//! status, flags, landing type, user location, media settings, claim and sale
-//! information and eight prim-count rows.
+//! `land show` ports both its argument legs and both its report legs, complete:
+//! the summary report (`AppendParcelsSummaryReport`, 2770-2804) prints a
+//! `ConsoleDisplayTable` of all seven of the pin's columns — parcel name, ID,
+//! area, start point, end point, owner and fake ID — and the detail report
+//! (`AppendParcelReport`, 2806-2878) prints all 44 rows of a
+//! `ConsoleDisplayList`: the parcel's name, local and fake ID, description,
+//! snapshot ID, area, bounding box, owner, group ownership, status, flags,
+//! landing type, user location, media settings, claim and sale information and
+//! the eight prim rows (2842-2850).
+//!
+//! Both legs read one live snapshot of the region, [`read_snapshot`] through
+//! [`ferroan_scene::TerrainFrame::land_snapshot`], and not
+//! [`TerrainFrame::parcels`]: that handle is the load-time map, a parcel edit
+//! replaces the scene's copy and leaves it alone, so a report built from it
+//! answers with the parcels the region started with. The snapshot carries the map,
+//! the region handle, the two capacity inputs, [`PrimCountModule`]'s per-parcel
+//! counts and every parcel's bitmap-derived endpoints, and one post per report
+//! answers all of it.
+//!
+//! The owner cell is the pin's two legs (2791-2796 and 2822-2829): a group-owned
+//! parcel prints its group's record name or `Unknown Group`, every other parcel
+//! prints its owner's resident name or `UnknownUMM2 <uuid>`. Both names arrive
+//! through the [`LandConsole::owner_names`] and [`LandConsole::group_names`] seams,
+//! which `startup.rs` installs as `None` for the reason `estate_console.rs`
+//! records — Ferroan ports no user-management module and holds no groups client at
+//! the registration site — so a running region answers the pin's own miss text and
+//! not a UUID.
 //!
 //! The four OpenMetaverse enum spellings the two print — `ParcelFlags` (2834),
 //! `LandingType` (2836), `ParcelStatus` (2833) and `ParcelCategory` (2866) — are
@@ -91,10 +110,16 @@
 //! `ConsoleDisplayTable` whose text the oracle checks against the capture, and
 //! the tests at the foot of this file compare the two reports against it.
 //!
-//! The eight prim-count rows (2842-2850) and the two bitmap-derived columns
-//! (2778-2779) are left to Q656 (P5.12f), which owns the prim rows; the summary
-//! table omits Starts and Ends and the detail report omits the prim rows until
-//! that row lands.
+//! The eight prim rows (2842-2850) and the two bitmap-derived columns (2778-2779)
+//! are ported, and the six counts read the live tally Q656 (P5.12f) put in the
+//! scene rather than a second count of their own: `Scene::prim_tally` is
+//! `PrimCountModule`'s walk over the region's objects, keyed by parcel global id
+//! the way `LandManagementModule.cs` 751 keys `GetPrimCounts`. The two capacities
+//! are `LandObject.GetParcelMaxPrimCount` (437-459) and
+//! `GetSimulatorMaxPrimCount` (463-484) over the scene's `ObjectCapacity` and
+//! `ObjectBonus`, and the two bitmap columns are `LandObject.StartPoint` and
+//! `EndPoint` (147-159), which `ParcelMap::parcel_endpoints` derives from the
+//! map's own cells the way `UpdateGeometryValues` (1203-1331) does.
 //!
 //! The pin's guard at 2720 and 2739 — `ConsoleScene is null || ConsoleScene ==
 //! m_scene` — has no counterpart here: `ferroan-log`'s console holds no
@@ -105,7 +130,7 @@ use std::sync::Arc;
 
 use ferroan_log::{Answer, ConsoleHandle};
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::land_console::LandCleared;
+use ferroan_scene::land_console::{LandCleared, LandSnapshot};
 use uuid::Uuid;
 
 /// `land clear`'s help tree (2702-2707), the shape
@@ -143,24 +168,74 @@ const CLEAR_DEFAULT: &str = "n";
 pub struct LandConsole {
     frame: Arc<TerrainFrame>,
     region: Arc<str>,
+    /// [`Self::owner_names`] is `None` when the region ports no user-management
+    /// module, which is every region today; see the module note and
+    /// [`unknown_owner_name`].
+    owner_names: Option<NameLookup>,
+    /// The pin's `m_groupManager` leg (2791 and 2822), installed the same way and
+    /// answered by [`UNKNOWN_GROUP`] when the region ports no groups module.
+    group_names: Option<NameLookup>,
 }
+
+/// One name-resolution seam: the pin's synchronous lookup, as a closure over the
+/// region's own services. `None` for an id the service holds no record of, which
+/// is the leg the two builders answer with the pin's own miss text.
+///
+/// The shape `estate_console.rs` carries for the same two calls
+/// (`EstateManagementModule.cs` 52 and 120), for the same reason and installed
+/// empty at the same registration site.
+pub type NameLookup = Arc<dyn Fn(Uuid) -> Option<String> + Send + Sync>;
 
 impl Clone for LandConsole {
     fn clone(&self) -> Self {
         Self {
             frame: Arc::clone(&self.frame),
             region: Arc::clone(&self.region),
+            owner_names: self.owner_names.clone(),
+            group_names: self.group_names.clone(),
         }
     }
 }
 
 impl LandConsole {
-    /// One console surface over the region's frame and name.
+    /// One console surface over the region's frame and name, with both name
+    /// seams empty.
+    ///
+    /// `LandManagementModule.AddRegion` (186-188) takes the three modules the two
+    /// reports read — `IUserManagement`, `IGroupsModule` and `IPrimCountModule` —
+    /// from `RequestModuleInterface`, and Ferroan ports none of the three. The
+    /// prim counts come off the frame's own tally instead and the two names come
+    /// off the seams below, which a region installs when it grows one of those
+    /// modules. `startup.rs` installs neither today.
     pub fn new(frame: Arc<TerrainFrame>, region: &str) -> Self {
         Self {
             frame,
             region: Arc::from(region),
+            owner_names: None,
+            group_names: None,
         }
+    }
+
+    /// Install the pin's `m_userManager.GetUserName` leg (2796 and 2827).
+    ///
+    /// The closure answers the resident's name — the pin's
+    /// `UserManagementModule.GetUserName` (399-404) joins `FirstName` and
+    /// `LastName` with one space — or `None` for an id its user table holds no
+    /// user for, which [`unknown_owner_name`] answers with the pin's own
+    /// `UnknownUMM2` line.
+    pub fn with_owner_names(mut self, seam: Option<NameLookup>) -> Self {
+        self.owner_names = seam;
+        self
+    }
+
+    /// Install the pin's `m_groupManager.GetGroupRecord` leg (2791 and 2822).
+    ///
+    /// The closure answers the record's `GroupName`, or `None` for an id the
+    /// groups service holds no record of, which [`UNKNOWN_GROUP`] answers with the
+    /// pin's own text for that leg (2792 and 2823).
+    pub fn with_group_names(mut self, seam: Option<NameLookup>) -> Self {
+        self.group_names = seam;
+        self
     }
 }
 
@@ -212,13 +287,23 @@ fn clear(console: &LandConsole, handle: &ConsoleHandle) -> String {
 }
 
 /// `HandleShowCommand` (2737-2768), the two argument legs of it.
+///
+/// One live read per report call (Q703). The pin builds both reports inside the
+/// lock at 2783 and 2755-2761, off `m_landList` — the module's own live
+/// dictionary — and [`TerrainFrame::parcels`] is a read of the region as it
+/// started: a parcel edit or a `land clear` replaces the scene's map and leaves
+/// that handle alone. So each leg posts one [`read_snapshot`] and builds from
+/// what comes back, which is also what lets the summary's endpoints, the detail's
+/// two capacity rows and its six count rows be read at all (2778-2779,
+/// 2842-2850): all three live on the scene and not on the load-time copy.
 fn show(console: &LandConsole, args: &[&str]) -> String {
     match show_args(args) {
         ShowArgs::Summary => {
             // 2744-2746: `AppendParcelsSummaryReport` (2770-2804), the
             // `ConsoleDisplayTable` over every parcel.
+            let snapshot = read_snapshot(console);
             let mut report = String::new();
-            match append_parcels_summary_report(console, &mut report) {
+            match append_parcels_summary_report(console, snapshot.as_ref(), &mut report) {
                 Ok(()) => report,
                 Err(err) => err,
             }
@@ -231,16 +316,24 @@ fn show(console: &LandConsole, args: &[&str]) -> String {
             format!("ERROR: {text} is not a valid integer")
         }
         ShowArgs::Id(local_id) => {
-            // 2753-2764: look up the parcel and print its detail report.
-            match read_parcel_by_id(console, local_id) {
-                Ok(Some(parcel)) => {
-                    let mut report = String::new();
-                    match append_parcel_report(console, &parcel, &mut report) {
-                        Ok(()) => report,
-                        Err(err) => err,
-                    }
-                }
-                Ok(None) => format!("No parcel found with local ID {local_id}"),
+            // 2753-2764: look up the parcel and print its detail report. 2757's
+            // `TryGetValue` and 2759's not-found line read the same live map the
+            // summary walks, so one snapshot serves both legs of this arm and the
+            // lookup and the report cannot disagree about which region it came
+            // from. The endpoints 2778-2779 print belong to the summary leg alone;
+            // `AppendParcelReport` holds no Starts or Ends row, so this arm takes
+            // the parcel and drops its pair.
+            let snapshot = read_snapshot(console);
+            let Some(snapshot) = snapshot.as_ref() else {
+                // A region the console cannot read holds no land object to find.
+                return format!("No parcel found with local ID {local_id}");
+            };
+            let Some((parcel, _endpoints)) = snapshot.row(local_id) else {
+                return format!("No parcel found with local ID {local_id}");
+            };
+            let mut report = String::new();
+            match append_parcel_report(console, parcel, snapshot, &mut report) {
+                Ok(()) => report,
                 Err(err) => err,
             }
         }
@@ -454,12 +547,28 @@ fn dotnet_bool(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
 
-/// `AppendParcelsSummaryReport` (2770-2804): the summary table over every parcel.
-/// The C# prints a `ConsoleDisplayTable` with columns for parcel name, ID, area,
-/// start point, end point, owner and fake ID. Ferroan's `Parcel` does not carry
-/// start and end points (those are bitmap-derived and belong to Q656), so this
-/// omits the Starts and Ends columns and prints the remaining five.
-fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> Result<(), String> {
+/// `AppendParcelsSummaryReport` (2770-2804): the summary table over every parcel,
+/// all seven of the columns 2775-2781 names — parcel name, ID, area, start point,
+/// end point, owner and fake ID.
+///
+/// `snapshot` is the one live read [`show`] took. `None` is the region holding no
+/// parcel map — the window `open_scene` has not finished, or a shutdown — and the
+/// table then serves its header alone, which is what 2783's loop over an empty
+/// `m_landList` writes. The pin's module always holds a land list, so this is
+/// Ferroan's own leg and [`read_snapshot`]'s doc records it.
+///
+/// Starts and Ends are `lo.StartPoint` and `lo.EndPoint` (2778-2779), two
+/// `OpenMetaverse.Vector2` the land object derived from its own bitmap
+/// (`LandObject.cs` 1236-1239 and 1274-1275), and they print through
+/// `Vector2.ToString()`'s `<x, y>` — the same general-format rule
+/// [`format_vector3`] records for the three-component form, over the two
+/// components. [`LandSnapshot::rows`] carries the whole region's pairs from one
+/// pass over the grid, so this loop is linear in the parcels and not quadratic.
+fn append_parcels_summary_report(
+    console: &LandConsole,
+    snapshot: Option<&LandSnapshot>,
+    report: &mut String,
+) -> Result<(), String> {
     use std::fmt::Write;
 
     // 2772: `report.AppendFormat("Land information for {0}\n", m_scene.Name)`.
@@ -469,72 +578,112 @@ fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> 
     // is how Rust writes one.
     let _ = writeln!(report, "Land information for {}", console.region);
 
-    // 2774-2781: the `ConsoleDisplayTable`'s seven columns. Ferroan omits Starts
-    // and Ends (2778-2779) because they are bitmap-derived and Q656 owns them.
-    // `GetFormatString` (105-123) lays a row out as `Indent` spaces and then, for
-    // every column but the first, `TableSpacing` spaces before `{i,-width}`, and
-    // `AddToStringBuilder` (89-100) writes the header through the same format
-    // string it writes the rows through. The two spaces below are that spacing,
+    // 2774-2781: the `ConsoleDisplayTable`'s seven columns, in the pin's order and
+    // at the pin's widths. `GetFormatString` (105-123) lays a row out as `Indent`
+    // spaces and then, for every column but the first, `TableSpacing` spaces
+    // before `{i,-width}`, and `AddToStringBuilder` (89-100) writes the header
+    // through the same format string it writes the rows through, which is why the
+    // two `writeln!` calls below carry the same field list twice and not two
+    // different layouts. The two spaces between the fields are that spacing,
     // `ConsoleDisplayTable.DefaultTableSpacing` (43), which the constructor sets
     // (67) and neither report builder changes; `Indent` is 0, the property's own
-    // default, which the capture records.
+    // default, which the capture records. `{i,-width}` pads and does not truncate,
+    // so a parcel name past its column takes the room it needs and every column
+    // after it starts later — which the capture's own row does.
+    //
+    // A `const &str` would hold the field list once, but `writeln!` takes a format
+    // string literal and not an expression (rustc: "format argument must be a
+    // string literal"), so the text is written out at both sites.
     const PARCEL_NAME_SIZE: usize = 40; // ConsoleDisplayUtil.ParcelNameSize, 39
     const ID_WIDTH: usize = 3;
     const AREA_WIDTH: usize = 6;
+    const VECTOR_SIZE: usize = 15; // ConsoleDisplayUtil.VectorSize, 44
     const USER_NAME_SIZE: usize = 35; // ConsoleDisplayUtil.UserNameSize, 41
     const FAKE_ID_WIDTH: usize = 38;
 
-    // 2783-2803: iterate every parcel and build a row.
-    let parcels = read_parcels(console);
-
-    // Build the header row.
+    // Build the header row. 2774-2781 define the seven columns before 2783's loop
+    // runs, so a region holding no land object still prints them: the pin's
+    // `AddToStringBuilder` (89-100) writes the header off the column list and not
+    // off the rows, and an empty `m_landList` yields a header and no data rows.
     let _ = writeln!(
         report,
-        "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<USER_NAME_SIZE$}  \
-         {:<FAKE_ID_WIDTH$}",
-        "Parcel Name", "ID", "Area", "Owner", "fakeID"
+        "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<VECTOR_SIZE$}  \
+         {:<VECTOR_SIZE$}  {:<USER_NAME_SIZE$}  {:<FAKE_ID_WIDTH$}",
+        "Parcel Name", "ID", "Area", "Starts", "Ends", "Owner", "fakeID"
     );
 
-    // Build each data row.
-    for parcel in &parcels {
+    // 2783-2803: iterate every parcel and build a row. A region holding no parcel
+    // map holds no land object, so the loop has nothing to walk and the table stops
+    // here — Ferroan's own leg, the pin's module always holding a land list.
+    let Some(snapshot) = snapshot else {
+        return Ok(());
+    };
+    // One pass over the grid for the whole region's endpoints
+    // (`ParcelMap::parcel_endpoints`), not one per row.
+    let rows: Vec<(
+        &ferroan_scene::parcels::Parcel,
+        ferroan_scene::land_console::ParcelEndpoints,
+    )> = snapshot.rows().collect();
+
+    // Build each data row. 2791-2796 resolves the owner beside it.
+    for (parcel, endpoints) in &rows {
         let owner_name = owner_name_for_parcel(console, parcel);
-        let fake_id = fake_id_for_parcel(console, parcel);
+        let fake_id = fake_id_for_parcel(snapshot, parcel);
 
         let _ = writeln!(
             report,
-            "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<USER_NAME_SIZE$}  \
-             {:<FAKE_ID_WIDTH$}",
-            parcel.name, parcel.local_id, parcel.area, owner_name, fake_id
+            "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<VECTOR_SIZE$}  \
+             {:<VECTOR_SIZE$}  {:<USER_NAME_SIZE$}  {:<FAKE_ID_WIDTH$}",
+            parcel.name,
+            parcel.local_id,
+            parcel.area,
+            format_vector2(endpoints.start),
+            format_vector2(endpoints.end),
+            owner_name,
+            fake_id
         );
     }
 
     Ok(())
 }
 
-/// `AppendParcelReport` (2806-2878): the detail list for one parcel. The C#
-/// prints a `ConsoleDisplayList` with key-value pairs. Ferroan omits the eight
-/// prim-count rows (2842-2850) because Q656 owns them.
+/// `AppendParcelReport` (2806-2878): the detail list for one parcel, all 44 of
+/// the rows the pin's `ConsoleDisplayList` holds.
+///
+/// `snapshot` is the one live read [`show`] took for this leg, and it carries the
+/// eight rows 2842-2850 needs — the two capacities and the six prim counts, none
+/// of which a [`ferroan_scene::parcels::Parcel`] row holds. [`show`] only reaches
+/// here with a parcel it found in that snapshot, so there is no leg where the
+/// snapshot is absent: the pin's own 2757 lookup found nothing either and answered
+/// 2759's not-found line. A parcel no tally knows reads its counts at zero, which
+/// is what [`LandSnapshot::prim_counts`] answers.
 fn append_parcel_report(
     console: &LandConsole,
     parcel: &ferroan_scene::parcels::Parcel,
+    snapshot: &LandSnapshot,
     report: &mut String,
 ) -> Result<(), String> {
     use std::fmt::Write;
 
     let owner_name = owner_name_for_parcel(console, parcel);
-    let fake_id = fake_id_for_parcel(console, parcel);
+    let fake_id = fake_id_for_parcel(snapshot, parcel);
+    // 2842-2850, in the pin's order and with the pin's spellings: the two
+    // capacities first, then the six counts. `lo.PrimCounts` is
+    // `PrimCountModule.GetPrimCounts` keyed by the parcel's global id
+    // (`LandManagementModule.cs` 751), which Ferroan's live tally is keyed the
+    // same way and [`LandSnapshot::prim_counts`] looks up.
+    let (max_prims, simwide_max_prims) = snapshot.prim_caps(parcel);
+    let counts = snapshot.prim_counts(parcel);
 
     // Build the key-value rows. `ConsoleDisplayList.GetFormatString` (86-102)
     // left-aligns every key to the longest key the list's own rows hold and
     // follows it with `DefaultKeyValueDivider` (43), `" : "`. The pin's list holds
-    // all 44 rows, so its width is `Simwide Max Prims (owner)` (2843) at 25
-    // characters and the capture's divider sits at 25. Ferroan's 36 are shorter —
-    // `Authorized Buyer ID` at 19 is its longest — so 25 is the pin's number and
-    // not one taken from what Ferroan happens to print, and it stays the number
-    // when Q656 lands the eight: `GetFormatString` would still find the same
-    // longest key. The tests witness it twice, by comparing the whole report with
-    // the capture's text byte for byte — the capture's own padding included — and
-    // by reading the width off the capture's longest key and not off 25.
+    // all 44 rows and its longest key is `Simwide Max Prims (owner)` (2843) at 25
+    // characters, which is where the capture's divider sits — the width is the
+    // pin's number and not one taken from what Ferroan happens to print. The
+    // tests witness it twice, by comparing the whole report with the capture's
+    // text byte for byte, the capture's own padding included, and by reading the
+    // width off the capture's longest key and not off 25.
     const KEY_WIDTH: usize = 25;
 
     let rows: Vec<(&str, String)> = vec![
@@ -558,7 +707,18 @@ fn append_parcel_report(
         ("User Location", format_vector3(parcel.location)),
         ("User look at", format_vector3(parcel.look_at)),
         ("Other clean time", parcel.other_clean_time.to_string()),
-        // 2842-2850: the eight prim-count rows are omitted (Q656 owns them).
+        // 2842: `lo.GetParcelMaxPrimCount()` (`LandObject.cs` 437-459).
+        ("Max Prims", max_prims.to_string()),
+        // 2843: `lo.GetSimulatorMaxPrimCount()` (`LandObject.cs` 463-484), over
+        // the parcel's `SimWideArea`, which the fixture's record leaves at 0.
+        ("Simwide Max Prims (owner)", simwide_max_prims.to_string()),
+        // 2845: `IPrimCounts pc = lo.PrimCounts`, then the six counts.
+        ("Owner Prims", counts.owner.to_string()),
+        ("Group Prims", counts.group.to_string()),
+        ("Other Prims", counts.others.to_string()),
+        ("Selected Prims", counts.selected.to_string()),
+        ("Total Prims", counts.total.to_string()),
+        ("SimWide Prims (owner)", counts.simulator.to_string()),
         ("Music URL", parcel.music_url.to_string()),
         (
             "Obscure Music",
@@ -630,20 +790,56 @@ fn format_vector3(v: [f32; 3]) -> String {
     format!("<{}, {}, {}>", v[0], v[1], v[2])
 }
 
-/// Look up the owner name for a parcel. The C# reads the group name if the parcel
-/// is group-owned, otherwise the user name. Ferroan has no user-management module
-/// yet, so this falls back to the UUID.
-fn owner_name_for_parcel(
-    _console: &LandConsole,
-    parcel: &ferroan_scene::parcels::Parcel,
-) -> String {
-    // The C# reads m_groupManager.GetGroupRecord or m_userManager.GetUserName.
-    // Ferroan has neither, so the owner is the UUID.
+/// What 2791-2796 and 2822-2829 answer for a parcel whose group the grid holds no
+/// record of. `LandManagementModule.cs` reads `GetGroupRecord(ld.GroupID)` and
+/// prints `rec is not null ? rec.GroupName : "Unknown Group"`, so an absent
+/// record is a name and not a refusal.
+const UNKNOWN_GROUP: &str = "Unknown Group";
+
+/// `UserManagementModule.GetUserName(uuid)` (`UserManagementModule.cs` 399-404):
+/// the resident's first and last name, or `"UnknownUMM2 " + uuid` for an id the
+/// user-management module knows nothing about. Ferroan ports no user-management
+/// module, so the miss is this function's own and the same miss `estate_console`
+/// answers with, which is why the text is the pin's.
+fn unknown_owner_name(owner: Uuid) -> String {
+    format!("UnknownUMM2 {owner}")
+}
+
+/// Look up the owner name for a parcel, the two legs 2791-2796 and 2822-2829 hold:
+/// a group-owned parcel prints its group's record name, every other parcel prints
+/// its owner's resident name, and neither prints a UUID.
+///
+/// Both names come from [`LandConsole::owner_names`] and
+/// [`LandConsole::group_names`], the two seams installed as `None` at
+/// `startup.rs`'s registration. `estate_console.rs` made the same call and
+/// recorded why, and it holds here for a third reason the estate console does not
+/// have: the pin dereferences `m_userManager` and `m_groupManager` at 2791, 2796,
+/// 2822 and 2827 with no null check — unlike 750 and 2420, which do — so the pin
+/// has no defined answer for a region with neither module and there is nothing to
+/// reproduce. A seam answers `None` and the pin's own miss text prints.
+fn owner_name_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
     if parcel.group_owned {
-        format!("Group {}", parcel.group)
-    } else {
-        parcel.owner.to_string()
+        return console
+            .group_names
+            .as_ref()
+            .and_then(|names| names(parcel.group))
+            .unwrap_or_else(|| UNKNOWN_GROUP.to_owned());
     }
+    console
+        .owner_names
+        .as_ref()
+        .and_then(|names| names(parcel.owner))
+        .unwrap_or_else(|| unknown_owner_name(parcel.owner))
+}
+
+/// A `[f32; 2]` as OpenMetaverse's `Vector2.ToString()` prints it: the two
+/// components in angle brackets, comma and space between, each in the general
+/// format [`format_vector3`]'s doc records .NET's `float.ToString()` answering.
+/// 2778-2779 pass `lo.StartPoint` and `lo.EndPoint`, both `Vector2`
+/// (`LandObject.cs` 147-159), and the capture's cells hold `<0, 0>` and
+/// `<256, 256>`.
+fn format_vector2(v: [f32; 2]) -> String {
+    format!("<{}, {}>", v[0], v[1])
 }
 
 /// The parcel's fake ID: the detail report's `Fake ID` row (2813) and the
@@ -656,55 +852,34 @@ fn owner_name_for_parcel(
 /// cells, so by the time 2813 prints it the number is simply there. Ferroan derives the same number from the region's
 /// parcel map — `ParcelMap::parcel_fake_id`, which walks the map's cells the way
 /// the pin's own walk does — and a derivation can be refused where a field read
-/// cannot, so this function has four failure legs the pin does not have.
+/// cannot, so this function has a failure leg the pin does not have.
 ///
-/// Every one of them logs the reason and answers the nil id rather than dropping
-/// the row or answering a refusal, because the pin prints a `Fake ID` row in
-/// both reports and a report with a row missing reads as a different parcel's
-/// report. That is a deviation and not a port, and docs/found/Q703.md records
-/// it. The refusal shape `read_cleared` uses is not available here: it answers
-/// the console's one line, and a report is one line carrying forty-four rows.
+/// That leg logs the reason and answers the nil id rather than dropping the row
+/// or answering a refusal, because the pin prints a `Fake ID` row in both reports
+/// and a report with a row missing reads as a different parcel's report. That is a
+/// deviation and not a port, and docs/found/Q703.md records it. The refusal shape
+/// `read_cleared` uses is not available here: it answers the console's one line,
+/// and a report is one line carrying forty-four rows.
 ///
-/// The `blocking_wait` is safe here for the reason `read_cleared`'s doc gives:
-/// the console dispatches a registered command on a `spawn_blocking` thread
-/// (`ferroan-log`'s `console.rs` 906-928), which is not a runtime worker.
+/// The leg the function used to have for the region handle is gone with
+/// [`LandSnapshot::region_handle`], which rides the same post as the map, so this
+/// is a pure derivation over the snapshot and posts nothing of its own — the
+/// summary's loop prints one fake id per parcel and a per-row post would block on
+/// the frame loop once for every parcel the region holds. The three legs the
+/// function had before it — no parcel map, a refused handle read, a handle the
+/// region did not answer — now belong to [`read_snapshot`], which answers `None`
+/// for all of them, and the console then serves a region with no parcels.
 ///
-/// None of the four legs is reachable from a region that is running. A
-/// lookup-reached parcel always has a cell, which is what `parcel_fake_id`
-/// refuses on; the region handle is a plain read of the scene's `RegionInfo`;
-/// and the two legs that remain — a region holding no parcel map, and a frame
-/// whose worker has been stopped — leave the console with no parcel to report at
-/// all, or with one only inside a shutdown. The test
-/// `a_stopped_region_still_prints_the_nil_fake_id` drives the second of them.
-fn fake_id_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
-    let map = match console.frame.parcels() {
-        Some(map) => map,
-        None => {
-            tracing::warn!(
-                "ferroan-region: the land console has no parcel map to derive a fake id from"
-            );
-            return Uuid::nil().to_string();
-        }
-    };
-    let pending = match console.frame.region_handle() {
-        Ok(pending) => pending,
-        Err(error) => {
-            tracing::warn!(
-                "ferroan-region: the land console could not read the region handle: {error}"
-            );
-            return Uuid::nil().to_string();
-        }
-    };
-    let region_handle = match pending.blocking_wait() {
-        Ok(region_handle) => region_handle,
-        Err(error) => {
-            tracing::warn!(
-                "ferroan-region: the region did not answer the handle the fake id needs: {error}"
-            );
-            return Uuid::nil().to_string();
-        }
-    };
-    match map.parcel_fake_id(region_handle, parcel.local_id) {
+/// The one leg left is not reachable from a region that is running: a parcel both
+/// reports can reach was found by a lookup over the live map, and a parcel the
+/// map holds always has a cell, which is what `parcel_fake_id` refuses on. The
+/// test `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` drives it
+/// with a parcel whose local id the map's cells name nowhere.
+fn fake_id_for_parcel(snapshot: &LandSnapshot, parcel: &ferroan_scene::parcels::Parcel) -> String {
+    match snapshot
+        .map
+        .parcel_fake_id(snapshot.region_handle, parcel.local_id)
+    {
         Some(id) => id.to_string(),
         None => {
             tracing::warn!(
@@ -716,13 +891,41 @@ fn fake_id_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Pa
     }
 }
 
-/// Read all parcels from the frame. Returns an empty vector if there are no parcels.
-fn read_parcels(console: &LandConsole) -> Vec<ferroan_scene::parcels::Parcel> {
-    match console.frame.parcels() {
-        Some(map) => map.parcels().to_vec(),
-        None => {
-            tracing::debug!("ferroan-region: the land console has no parcel map");
-            Vec::new()
+/// [`LandSnapshot`] for one report, or `None` for a region the console cannot read.
+///
+/// One post per report call, which is what [`TerrainFrame::land_snapshot`] is for:
+/// the pin's `HandleShowCommand` takes `m_landList` under its lock and builds the
+/// whole report from what it holds (`LandManagementModule.cs` 2755 and 2783 at
+/// Pin10), so a report assembled from two reads — or from
+/// [`TerrainFrame::parcels`], the load-time map an edit never moves — answers with
+/// a region that is no longer the one the console is standing in. A `land clear`
+/// followed by `land show` is the case that proves it: the reset replaces the
+/// scene's map and leaves the load-time handle alone, so the old read printed
+/// parcel 7 and answered `No parcel found with local ID 1` for the parcel the
+/// reset had just given id 1.
+///
+/// `None` is the region holding no parcel map — the window `open_scene` has not
+/// finished, or a shutdown — and every leg that answers it is Ferroan's own, since
+/// the pin's module always holds a land list. The summary serves its header alone
+/// and the detail leg 2759's not-found line, which is what a region with no land
+/// objects prints. The `blocking_wait` is safe here for the reason `read_cleared`'s
+/// doc gives: the console dispatches a registered command on a `spawn_blocking`
+/// thread (`ferroan-log`'s `console.rs` 906-928), which is not a runtime worker.
+fn read_snapshot(console: &LandConsole) -> Option<LandSnapshot> {
+    let pending = match console.frame.land_snapshot() {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!("ferroan-region: the land console could not reach the frame: {error}");
+            return None;
+        }
+    };
+    match pending.blocking_wait() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the region did not answer the live parcel read: {error}"
+            );
+            None
         }
     }
 }
@@ -749,21 +952,6 @@ fn read_cleared(console: &LandConsole) -> Result<LandCleared, String> {
         Err(error) => {
             tracing::warn!("ferroan-region: the land console could not read the region: {error}");
             Err("land console: the region could not be read".to_owned())
-        }
-    }
-}
-
-/// Read a parcel by its local ID. Returns `Ok(Some(parcel))` if found,
-/// `Ok(None)` if not found or if there is no parcel map.
-fn read_parcel_by_id(
-    console: &LandConsole,
-    local_id: i32,
-) -> Result<Option<ferroan_scene::parcels::Parcel>, String> {
-    match console.frame.parcels() {
-        Some(map) => Ok(map.by_local_id(local_id).cloned()),
-        None => {
-            tracing::debug!("ferroan-region: the land console has no parcel map");
-            Ok(None)
         }
     }
 }
@@ -913,27 +1101,32 @@ mod tests {
         }
     }
 
-    /// The fake id's one reachable refusal. A frame whose worker has been
-    /// stopped still holds its parcel map — `TerrainFrame::parcels` is a field
-    /// read and no door — and refuses the region handle with
-    /// `TerrainError::Stopped`, which is the leg `land show` meets inside a
-    /// shutdown. The pin has no such leg, so what this witnesses is Ferroan's
-    /// own answer and not something a capture could settle: the nil id, logged
-    /// under the reason, and the report still served with its row intact.
+    /// The shutdown leg, which is Ferroan's own and not something a capture could
+    /// settle: a frame whose worker has been stopped refuses
+    /// [`TerrainFrame::land_snapshot`] with `TerrainError::Stopped`, so
+    /// [`read_snapshot`] answers `None` and the console serves a region holding no
+    /// parcels — the summary's header and its table header and nothing after them,
+    /// and 2759's not-found line for an id. The pin's module always holds a land
+    /// list, so it has no such leg.
+    ///
+    /// This used to be a test of `fake_id_for_parcel` answering the nil id, because
+    /// the old read took the load-time map — a field read a stopped frame still
+    /// answers — and only the region handle was refused. The snapshot moved the
+    /// map read behind the same door as the handle, so the two legs the function
+    /// used to have for them are now one leg here, and the nil-id leg it kept is
+    /// driven by `a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id`.
     ///
     /// The stop is waited for and not raced. `stop` only sends the request; the
     /// run loop returns on it and drops the channel, and until that happens the
-    /// send succeeds and the leg below is the handle read's, not the refusal's.
-    /// The bounded poll is that wait, and a frame that went on answering fails
-    /// this test rather than letting the assertion below pass for the wrong
-    /// reason.
+    /// send succeeds and the legs below are reads of a region still running. The
+    /// bounded poll is that wait, and a frame that went on answering fails this
+    /// test rather than letting the assertions below pass for the wrong reason.
     #[test]
-    fn a_stopped_region_still_prints_the_nil_fake_id() {
+    fn a_stopped_region_serves_the_header_and_refuses_the_id() {
         use ferroan_scene::parcels::test_parcel_cover;
         use std::time::Duration;
 
         let map = test_parcel_cover(Uuid::from_u128(7), 0);
-        let parcel = map.parcels()[0].clone();
         let frame = Arc::new(
             TerrainFrame::start_region(None, Some(map))
                 .expect("a region with no heightmap still starts a frame"),
@@ -953,12 +1146,90 @@ mod tests {
             refused,
             "the stopped frame went on answering the region handle"
         );
+        assert!(
+            frame.land_snapshot().is_err(),
+            "the stopped frame went on answering the live parcel read"
+        );
 
         let console = LandConsole::new(frame, REGION);
+        assert!(
+            read_snapshot(&console).is_none(),
+            "a region the frame has stopped answered a snapshot"
+        );
+
+        let summary = show(&console, &[]);
+        let lines: Vec<&str> = summary.lines().collect();
         assert_eq!(
-            fake_id_for_parcel(&console, &parcel),
+            lines.len(),
+            2,
+            "the summary is a header and a table header: {summary}"
+        );
+        assert_eq!(lines[0], format!("Land information for {REGION}"));
+        for column in [
+            "Parcel Name",
+            "ID",
+            "Area",
+            "Starts",
+            "Ends",
+            "Owner",
+            "fakeID",
+        ] {
+            assert!(
+                lines[1].contains(column),
+                "{column} is 2775-2781's: {summary}"
+            );
+        }
+        assert_eq!(
+            show(&console, &["1"]),
+            "No parcel found with local ID 1",
+            "2759's line is the answer for a region holding no land object"
+        );
+    }
+
+    /// The fake id's one remaining refusal: a parcel the live map holds but whose
+    /// local id its cells name nowhere, which is what `ParcelMap::parcel_fake_id`
+    /// refuses on and what
+    /// `a_stopped_region_serves_the_header_and_refuses_the_id` no longer reaches.
+    /// The pin has no such leg — `LandObject.UpdateGeometryValues` (1203-1331)
+    /// rewrites `FakeID` from the parcel's own cells at 1292, so a land object
+    /// always carries one — and the answer is the nil id logged under the reason,
+    /// not a dropped row, because the pin prints a `Fake ID` row in both reports
+    /// and a report with a row missing reads as a different parcel's report.
+    #[test]
+    fn a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id() {
+        use ferroan_scene::parcels::test_parcel_cover;
+
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let parcel = map.parcels()[0].clone();
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(map))
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        frame
+            .set_region_handle(4398046513152)
+            .expect("the frame admits the handle")
+            .blocking_wait()
+            .expect("the frame installs it");
+        let snapshot = frame
+            .land_snapshot()
+            .expect("the frame answers the read")
+            .blocking_wait()
+            .expect("the region answers the read")
+            .expect("the region holds a parcel map");
+
+        let derived = fake_id_for_parcel(&snapshot, &parcel);
+        assert_ne!(
+            derived,
             Uuid::nil().to_string(),
-            "a region the frame has stopped prints the nil fake id and not a row the pin cannot print"
+            "the map's own parcel derives a fake id, so the nil below is the refusal's"
+        );
+
+        let mut orphan = parcel;
+        orphan.local_id += 97;
+        assert_eq!(
+            fake_id_for_parcel(&snapshot, &orphan),
+            Uuid::nil().to_string(),
+            "a local id the grid marks no cell for answers the nil id"
         );
     }
 }
@@ -977,13 +1248,17 @@ mod tests {
 /// parcel record and the console is handed the capture's own region name and
 /// region handle, so what is compared is the port's output against the pin's.
 ///
-/// Three cells are not the pin's and each is asserted rather than skipped: the
-/// summary's Starts and Ends columns (2778-2779), which are bitmap-derived and
-/// which Q656 (P5.12f) owns; the detail report's eight prim-count rows
-/// (2842-2850), which Q656 owns with them; and the Owner cell, which the pin
-/// reads from its user stand-in (2794-2797, 2825-2828) and Ferroan answers with
-/// the owner's id because the console has no user-management reach
-/// (docs/found/Q703.md).
+/// Two of the capture's answers need a stand-in the region a test builds does not
+/// have, and each is stated rather than skipped: the six prim counts 2846-2850
+/// print, which come from an `IPrimCounts` stand-in the oracle installed over a
+/// region holding prims and which an empty region's tally answers at zero
+/// (`EMPTY_REGION_COUNT`), and the Owner cell, which the pin reads from its
+/// `IUserManagement` stand-in (2794-2797, 2825-2828) and which
+/// [`Self::console`] reproduces exactly so the cell is compared byte for byte.
+/// The two legs no capture witnesses at all — `UnknownUMM2`, because the oracle's
+/// stand-in has no miss leg, and the whole group leg, because the fixture's parcel
+/// is individually owned and the oracle installs no `IGroupsModule` — are driven
+/// against the pin's own lines in the two tests named for them.
 #[cfg(test)]
 mod capture {
     use super::*;
@@ -994,13 +1269,8 @@ mod capture {
     /// every key and its value.
     const DIVIDER: &str = " : ";
 
-    /// 2778-2779: the two columns `AppendParcelsSummaryReport` adds and Ferroan
-    /// does not, because they are cut from the parcel's bitmap and Q656 (P5.12f)
-    /// owns the bitmap's reads.
-    const Q656_COLUMNS: [&str; 2] = ["Starts", "Ends"];
-
-    /// 2842-2850: the eight rows `AppendParcelReport` adds beside them, every one
-    /// a count off the region's prim tracker, which Q656 (P5.12f) owns.
+    /// 2842-2850: the eight prim rows in the pin's order, which is also the order
+    /// `AppendParcelReport` writes them and the order they appear in the capture.
     const PRIM_ROWS: [&str; 8] = [
         "Max Prims",
         "Simwide Max Prims (owner)",
@@ -1012,13 +1282,42 @@ mod capture {
         "SimWide Prims (owner)",
     ];
 
+    /// The six rows 2846-2850 print off `lo.PrimCounts`. The other two — `Max Prims`
+    /// (2842) and `Simwide Max Prims (owner)` (2843) — are not here: the pin
+    /// computes those off the land object itself (`LandObject.cs` 437-459 and
+    /// 463-484) and so does Ferroan, from the parcel's own area and the region's
+    /// own capacity and bonus, and the two agree without anything standing in.
+    const COUNTED_ROWS: [&str; 6] = [
+        "Owner Prims",
+        "Group Prims",
+        "Other Prims",
+        "Selected Prims",
+        "Total Prims",
+        "SimWide Prims (owner)",
+    ];
+
+    /// What those six rows answer for the region a console test builds. The pin's
+    /// numbers come from an `IPrimCounts` stand-in the oracle installed over a
+    /// region holding prims, and the frame [`Self::console`] starts holds a parcel
+    /// map and nothing else, so `Scene::prim_tally` answers
+    /// [`ferroan_scene::parcels::PrimCounts::default`]'s zero for a parcel no
+    /// object stands on. The substitution is witnessed and not assumed:
+    /// `the_detail_report_matches_the_pin` asserts the capture's six cells are the
+    /// stand-in's and not zeros, so the expected text differs from the capture
+    /// exactly where the region does.
+    const EMPTY_REGION_COUNT: &str = "0";
+
+    /// The summary's sixth column, `Owner` (2780), and the one cell of the seven
+    /// 2798-2799 adds that a Ferroan seam answers rather than the parcel.
+    const OWNER_COLUMN: usize = 5;
+
     /// The fixture reader every test below goes through, and the one place the
     /// recording's own revision is checked.
     ///
     /// Every expectation these tests hold is a string the pin's console wrote, so
     /// "the recording is at the pin" has to be a fact a test checks rather than a
     /// fact a comment asserts: the file records the revision it was recorded at,
-    /// and a fixture regenerated at another pin would leave all nine tests
+    /// and a fixture regenerated at another pin would leave every test below
     /// comparing against a different console's output while still passing. The
     /// reset's fixture is checked the same way, in
     /// `crates/ferroan-scene/src/frame/tests/land_console.rs`'s `pin_reset`.
@@ -1099,10 +1398,39 @@ mod capture {
         parcel_flags_all_named: String,
     }
 
+    /// The two answers the oracle's stand-ins gave beside the text they produced,
+    /// and the six prim counts its `IPrimCounts` stand-in answered (2845-2850).
+    ///
+    /// `absent_resident` is not a miss: the oracle installs an `IUserManagement`
+    /// whose `GetUserName` answers `ParcelOwnerName` for the parcel's owner and
+    /// `AbsentResident` for every other uuid, so the stand-in has no leg where a
+    /// name is absent and no capture witnesses `UnknownUMM2`. The seam
+    /// [`Self::console`] installs reproduces that stand-in exactly, and
+    /// `the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed` drives
+    /// the miss leg against `UserManagementModule.cs` 399-404 instead.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct StandIns {
         parcel_owner: String,
+        parcel_owner_name: String,
+        absent_resident: String,
+        prim_counts: CountedPrims,
+    }
+
+    /// `IPrimCounts`' six numbers, the ones 2846-2850 print. Ferroan's own region
+    /// holds no objects in a console test, so its tally answers
+    /// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros and not these; the
+    /// difference is stated at [`Self::expected_detail`] and witnessed by
+    /// `the_detail_report_matches_the_pin`.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CountedPrims {
+        owner: i32,
+        group: i32,
+        others: i32,
+        selected: i32,
+        total: i32,
+        simulator: i32,
     }
 
     #[derive(Deserialize)]
@@ -1111,6 +1439,12 @@ mod capture {
         record: Record,
         fake_id: String,
         claim_date: i32,
+        /// `lo.StartPoint` and `lo.EndPoint` (`LandObject.cs` 147-159), the two
+        /// cells 2778-2779 print. The oracle's parcel covers the whole region, so
+        /// these are `<0, 0>` and `<256, 256>` — the pair a whole-region parcel's
+        /// first cell (0, 0) and last cell (63, 63) give at `Constants.LandUnit`.
+        start_point: [f32; 2],
+        end_point: [f32; 2],
         aabb_min: [f32; 3],
         aabb_max: [f32; 3],
         owner_name: String,
@@ -1232,12 +1566,20 @@ mod capture {
             parcel
         }
 
-        /// The console the two builders read: a frame started over the capture's
-        /// parcel, holding the capture's region handle — which is what makes
-        /// 2813's fake ID the capture's and not a zero — under the capture's
-        /// region name.
-        fn console(&self) -> LandConsole {
-            let map = ferroan_scene::parcels::test_parcel_cover_with(self.parcel());
+        /// A frame started over the capture's parcel and holding the capture's
+        /// region handle — which is what makes 2813's fake ID the capture's and not
+        /// a zero. A fresh frame per call, so a test that drives a `land clear` and
+        /// a test that drives neither do not share a region.
+        fn frame(&self) -> Arc<TerrainFrame> {
+            self.frame_over(self.parcel())
+        }
+
+        /// [`Self::frame`] over a parcel the caller changed. Both report legs read
+        /// the map's own parcels and not one handed to the builder — 2783 walks
+        /// `m_landList` and 2755 looks the parcel up in it — so a test that drives a
+        /// leg off a modified parcel has to put the modification in the map.
+        fn frame_over(&self, parcel: ferroan_scene::parcels::Parcel) -> Arc<TerrainFrame> {
+            let map = ferroan_scene::parcels::test_parcel_cover_with(parcel);
             let frame = Arc::new(
                 TerrainFrame::start_region(None, Some(map))
                     .unwrap_or_else(|error| panic!("the frame starts over the parcel: {error}")),
@@ -1247,24 +1589,65 @@ mod capture {
                 .expect("the frame admits the handle")
                 .blocking_wait()
                 .expect("the frame installs it");
-            LandConsole::new(frame, &self.region_name)
+            frame
         }
 
-        /// The pin's detail text with the two legs Ferroan does not carry cut out,
-        /// every other byte the pin's: the eight prim-count rows 2842-2850, which
-        /// Q656 (P5.12f) owns, and the Owner cell, which the pin reads from its
-        /// user stand-in and Ferroan answers with the owner's id.
-        fn expected_detail(&self) -> String {
+        /// The console the two builders read: [`Self::frame`] under the capture's
+        /// region name, with the oracle's `IUserManagement` stand-in installed as
+        /// the owner-name seam.
+        ///
+        /// The stand-in is reproduced exactly: `ParcelOwnerName` for the parcel's
+        /// owner, `AbsentResident` for every other uuid. That is what lets the
+        /// Owner cell be compared byte for byte against the capture instead of
+        /// against a name this file invented.
+        fn console(&self) -> LandConsole {
+            let owner = uuid(&self.stand_ins.parcel_owner);
+            let named = self.stand_ins.parcel_owner_name.clone();
+            let unnamed = self.stand_ins.absent_resident.clone();
+            let names: NameLookup = Arc::new(move |id| {
+                Some(if id == owner {
+                    named.clone()
+                } else {
+                    unnamed.clone()
+                })
+            });
+            LandConsole::new(self.frame(), &self.region_name).with_owner_names(Some(names))
+        }
+
+        /// The pin's detail text as this test's region answers it: every row the
+        /// pin wrote, with two substitutions and no others.
+        ///
+        /// The Owner row takes `owner`, which is the stand-in's answer for the
+        /// capture's own parcel and the pin's miss text for a region with no seam
+        /// installed. The six count rows 2846-2850 take what the region's tally
+        /// answers: the pin's numbers come from an `IPrimCounts` stand-in the
+        /// oracle installed over a region holding prims, and the frame a console
+        /// test starts holds no objects at all, so
+        /// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros are what
+        /// [`LandSnapshot::prim_counts`] answers for a parcel nothing stands on.
+        /// `the_detail_report_matches_the_pin` witnesses the substitution rather
+        /// than let it pass: it asserts the capture's six cells are the stand-in's
+        /// and not zeros, so the expected text differs from the capture exactly
+        /// where the region does.
+        ///
+        /// The other 38 rows are the pin's bytes, padding and divider included,
+        /// and so are the two capacity rows 2842-2843 — those the region derives
+        /// from its own parcel and its own `ObjectCapacity` and `ObjectBonus`, so
+        /// nothing stands in for them and they are compared as they stand.
+        fn expected_detail(&self, owner: &str) -> String {
             let mut expected = String::new();
             for line in self.detail.text.lines() {
                 let (key, value) = self.split_row(line);
-                if PRIM_ROWS.contains(&key.trim_end()) {
-                    continue;
-                }
+                // The key exactly as the pin padded it, so the expected text
+                // carries the capture's own column width and not a width this
+                // file would have to invent.
+                let trimmed = key.trim_end();
                 expected.push_str(key);
                 expected.push_str(DIVIDER);
-                if key.trim_end() == "Owner" {
-                    expected.push_str(&self.stand_ins.parcel_owner);
+                if trimmed == "Owner" {
+                    expected.push_str(owner);
+                } else if COUNTED_ROWS.contains(&trimmed) {
+                    expected.push_str(EMPTY_REGION_COUNT);
                 } else {
                     expected.push_str(value);
                 }
@@ -1273,31 +1656,29 @@ mod capture {
             expected
         }
 
-        /// The pin's summary text with the two columns Q656 owns cut out: the
-        /// header 2772 wrote, then the table's header row and the parcel's row
-        /// through the five columns Ferroan prints, laid out with the capture's own
-        /// widths and spacing.
-        fn expected_summary(&self) -> String {
-            let columns: Vec<&Column> = self
+        /// The pin's summary text as this test's region answers it: the header
+        /// 2772 wrote, then the table's header row and the parcel's row through
+        /// all seven columns, laid out with the capture's own widths, indent and
+        /// spacing and filled with the capture's own cells. `owner` replaces the
+        /// sixth, which is the one cell a Ferroan seam answers; the other six —
+        /// the name, the local id, the area, the two bitmap endpoints and the fake
+        /// id — are the capture's and are compared as they stand.
+        fn expected_summary(&self, owner: &str) -> String {
+            let widths: Vec<usize> = self
                 .summary
                 .columns
                 .iter()
-                .filter(|column| !Q656_COLUMNS.contains(&column.name.as_str()))
+                .map(|column| column.width)
                 .collect();
-            let widths: Vec<usize> = columns.iter().map(|column| column.width).collect();
-            let header: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
-            let record = &self.parcel.record;
-            let local_id = record.local_id.to_string();
-            let area = record.area.to_string();
-            let cells: Vec<&str> = vec![
-                &record.name,
-                &local_id,
-                &area,
-                // The pin prints the stand-in's answer for the owner
-                // (2794-2797); Ferroan prints the owner's id, its fallback.
-                &self.stand_ins.parcel_owner,
-                &self.parcel.fake_id,
-            ];
+            let header: Vec<&str> = self
+                .summary
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect();
+            let mut cells: Vec<String> = self.summary.cells.clone();
+            cells[OWNER_COLUMN] = owner.to_owned();
+            let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
             let mut expected = format!("{}\n", self.summary.header);
             expected += &table_row(&widths, &header, self.summary.indent, self.summary.spacing);
             expected += &table_row(&widths, &cells, self.summary.indent, self.summary.spacing);
@@ -1423,25 +1804,40 @@ mod capture {
         // reproduces.
         assert!(lines[2].chars().count() > lines[1].chars().count());
 
-        // The cells are the record's own, so the five `expected_summary` lays out
-        // are the pin's five cells and not a re-listing of them: the two the pin
-        // prints for the bitmap-derived columns are the ones Ferroan cuts.
+        // The cells are the parcel's own and the stand-in's, so the seven
+        // `expected_summary` lays out are the pin's seven cells and not a
+        // re-listing of them: the name, the local id, the area and the fake id off
+        // the record, the two bitmap endpoints off the land object, and the owner
+        // the stand-in answered.
         let record = &capture.parcel.record;
         assert_eq!(cells[0], record.name);
         assert_eq!(cells[1], record.local_id.to_string());
         assert_eq!(cells[2], record.area.to_string());
+        assert_eq!(
+            cells[3],
+            format!(
+                "<{}, {}>",
+                capture.parcel.start_point[0], capture.parcel.start_point[1]
+            )
+        );
+        assert_eq!(
+            cells[4],
+            format!(
+                "<{}, {}>",
+                capture.parcel.end_point[0], capture.parcel.end_point[1]
+            )
+        );
         assert_eq!(cells[5], capture.parcel.owner_name);
         assert_eq!(cells[6], capture.parcel.fake_id);
-        for index in [3, 4] {
-            assert!(Q656_COLUMNS.contains(&capture.summary.columns[index].name.as_str()));
-        }
+        assert_eq!(cells[5], capture.stand_ins.parcel_owner_name);
+        // 2778-2779: the two columns the endpoints fill, by the pin's own names.
+        assert_eq!(capture.summary.columns[3].name, "Starts");
+        assert_eq!(capture.summary.columns[4].name, "Ends");
     }
 
     /// `AppendParcelsSummaryReport` (2770-2804), against the text the pin wrote
     /// for it: 2772's header, then the table's header row and the parcel's row
-    /// through the five columns Ferroan prints. The two Q656 owns are cut by name
-    /// out of the capture's own column list, and the Owner cell is the pin's
-    /// stand-in's id and not its name.
+    /// through all seven columns 2775-2781 names, every cell the capture's own.
     #[test]
     fn the_summary_report_matches_the_pin() {
         let capture = fixture().land_console;
@@ -1466,47 +1862,79 @@ mod capture {
         );
 
         let console = capture.console();
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
         let mut report = String::new();
-        append_parcels_summary_report(&console, &mut report).expect("the summary builds");
-        assert_eq!(report, capture.expected_summary());
+        append_parcels_summary_report(&console, Some(&snapshot), &mut report)
+            .expect("the summary builds");
+        assert_eq!(
+            report,
+            capture.expected_summary(&capture.stand_ins.parcel_owner_name)
+        );
+        // The rebuild above is the capture's own text, which
+        // `the_capture_lays_out_as_the_pins_table_does` proves row by row; the
+        // stand-in's name and the record's owner name are the same string, which
+        // is what makes the two comparisons the same comparison.
+        assert_eq!(
+            capture.expected_summary(&capture.parcel.owner_name),
+            capture.summary.text
+        );
 
-        // The two columns Q656 owns are cut and not mangled: neither the column
-        // names nor the pin's own cells for them appear anywhere in the report.
-        for line in report.lines() {
-            for column in Q656_COLUMNS {
-                assert!(!line.contains(column), "{column} is Q656's: {line}");
-            }
-            for cell in &capture.summary.cells[3..5] {
-                assert!(!line.contains(cell), "{cell} is Q656's: {line}");
-            }
+        // 2778-2779: the two bitmap columns are printed and not cut, and they are
+        // the land object's own first and last cell. For a whole-region parcel the
+        // endpoints and its bounding box coincide, so the scene crate's L-shaped
+        // test is the one that tells the two apart.
+        for cell in &capture.summary.cells[3..5] {
+            assert!(
+                report.contains(cell),
+                "{cell} is the pin's endpoint: {report}"
+            );
         }
+        // 2791-2796: the owner cell is the resolved name and not an id. The pin's
+        // stand-in answers a name for the parcel's owner, and so does the seam.
+        assert_ne!(
+            capture.parcel.owner_name, capture.stand_ins.parcel_owner,
+            "the capture's owner name is its owner's id, so this proves nothing"
+        );
+        assert!(report.contains(&capture.parcel.owner_name), "{report}");
+        assert!(
+            !report.contains(&capture.stand_ins.parcel_owner),
+            "{report}"
+        );
         // The fake ID is the capture's, which is the region handle's witness: a
         // frame that never installed one answers a zero uuid here.
         assert!(report.contains(&capture.parcel.fake_id), "{report}");
-        // The owner cell is Ferroan's fallback and not the pin's stand-in's name.
-        assert_ne!(capture.parcel.owner_name, capture.stand_ins.parcel_owner);
-        assert!(report.contains(&capture.stand_ins.parcel_owner), "{report}");
-        assert!(!report.contains(&capture.parcel.owner_name), "{report}");
     }
 
     /// `AppendParcelReport` (2806-2878), against the text the pin wrote for it:
-    /// every row byte for byte, with the eight prim-count rows 2842-2850 cut by
-    /// name and the Owner cell answered by Ferroan's fallback.
+    /// all 44 rows, every key at the capture's column, and every value the pin's
+    /// except the six counted rows 2846-2850, which read the empty region's zero —
+    /// `EMPTY_REGION_COUNT`'s doc states why and the assertions below witness it.
     #[test]
     fn the_detail_report_matches_the_pin() {
         let capture = fixture().land_console;
         let parcel = capture.parcel();
         let console = capture.console();
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
 
         let mut report = String::new();
-        append_parcel_report(&console, &parcel, &mut report).expect("the detail builds");
-        assert_eq!(report, capture.expected_detail());
+        append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
+        assert_eq!(
+            report,
+            capture.expected_detail(&capture.stand_ins.parcel_owner_name)
+        );
 
-        // The cut rows are cut by name, and the count and the key width are the
-        // capture's own, so neither is a number this file chose.
+        // 44 rows in the pin's order, every key byte-equal to the capture's at the
+        // capture's own width, and the divider at the capture's own column.
         let rows: Vec<&str> = capture.detail.text.lines().collect();
-        assert!(rows.len() > PRIM_ROWS.len());
-        assert_eq!(report.lines().count(), rows.len() - PRIM_ROWS.len());
+        assert_eq!(rows.len(), 44, "the pin's list holds 44 rows");
+        assert_eq!(report.lines().count(), rows.len());
+        for (served, captured) in report.lines().zip(&rows) {
+            assert_eq!(
+                capture.split_row(served).0,
+                capture.split_row(captured).0,
+                "the key column is the pin's"
+            );
+        }
         let longest = rows
             .iter()
             .map(|line| capture.split_row(line).0.trim_end().chars().count())
@@ -1514,16 +1942,242 @@ mod capture {
             .expect("the detail text has rows");
         assert_eq!(longest, capture.divider_at());
         assert_eq!(longest, "Simwide Max Prims (owner)".chars().count());
-        for line in report.lines() {
-            for prim in PRIM_ROWS {
-                assert!(
-                    !line.starts_with(prim),
-                    "{prim} is Q656's and the port printed it: {line}"
-                );
-            }
+
+        // 2842-2850: the eight rows are present, and the two the region derives are
+        // the capture's own bytes rather than a substitution.
+        let served: Vec<(&str, &str)> = report
+            .lines()
+            .map(|line| {
+                let (key, value) = capture.split_row(line);
+                (key.trim_end(), value)
+            })
+            .collect();
+        let served_value = |key: &str| {
+            served.iter().find(|(row, _)| *row == key).map_or_else(
+                || panic!("the served report has no {key:?} row"),
+                |(_, value)| *value,
+            )
+        };
+        assert_eq!(PRIM_ROWS.len(), 8);
+        for prim in PRIM_ROWS {
+            assert!(served.iter().any(|(row, _)| *row == prim), "{prim}");
         }
+        for prim in &PRIM_ROWS[..2] {
+            assert_eq!(
+                served_value(prim),
+                capture.detail_value(prim).as_str(),
+                "{prim} is derived by the region and stands in for nothing"
+            );
+        }
+        // The six counted rows read the empty region's zero, and the capture's own
+        // six cells are the stand-in's and not zeros — which is what makes the
+        // substitution in `expected_detail` a real difference and not a no-op that
+        // would hide a report printing nothing at all.
+        for row in COUNTED_ROWS {
+            assert_eq!(served_value(row), EMPTY_REGION_COUNT, "{row}");
+            assert_ne!(
+                capture.detail_value(row),
+                EMPTY_REGION_COUNT,
+                "{row} is the stand-in's and not zero"
+            );
+        }
+        let stand_in = &capture.stand_ins.prim_counts;
+        assert_eq!(
+            capture.detail_value("Owner Prims"),
+            stand_in.owner.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Group Prims"),
+            stand_in.group.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Other Prims"),
+            stand_in.others.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Selected Prims"),
+            stand_in.selected.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Total Prims"),
+            stand_in.total.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("SimWide Prims (owner)"),
+            stand_in.simulator.to_string()
+        );
     }
 
+    /// 2796 and 2827's resident leg with no seam installed, which is what every
+    /// Ferroan region runs today: `UserManagementModule.GetUserName` answers
+    /// `"UnknownUMM2 " + uuid` for an id its user table holds no user for
+    /// (`UserManagementModule.cs` 399-404), and `estate_console.rs` answers the
+    /// same text for the same reason.
+    ///
+    /// No capture witnesses this leg. The oracle installs an `IUserManagement`
+    /// whose `GetUserName` answers a name for every uuid — `ParcelOwnerName` for
+    /// the parcel's owner and `AbsentResident` for the rest — so the stand-in has
+    /// no miss leg and the fixture holds no `UnknownUMM2` byte. The text is read
+    /// off the pin's own line and the leg is driven through both reports.
+    #[test]
+    fn the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed() {
+        let capture = fixture().land_console;
+        let parcel = capture.parcel();
+        let console = LandConsole::new(capture.frame(), &capture.region_name);
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
+
+        let mut report = String::new();
+        append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
+        let miss = format!("UnknownUMM2 {}", capture.stand_ins.parcel_owner);
+        assert_eq!(report, capture.expected_detail(&miss));
+        assert!(report.contains(&miss), "{report}");
+        assert!(
+            !report.contains(&capture.stand_ins.parcel_owner_name),
+            "a region with no user-management seam printed a resident name: {report}"
+        );
+
+        // The summary's sixth cell takes the same leg (2796).
+        let mut summary = String::new();
+        append_parcels_summary_report(&console, Some(&snapshot), &mut summary)
+            .expect("the summary builds");
+        assert_eq!(summary, capture.expected_summary(&miss));
+    }
+
+    /// 2791-2792 and 2822-2823's group leg, which the capture does not witness:
+    /// the fixture's parcel is individually owned (`record.isGroupOwned` is false)
+    /// and the oracle installs no `IGroupsModule`, so neither a group record's name
+    /// nor `Unknown Group` appears in any byte it recorded. Both answers are read
+    /// off the pin's own two lines — `rec is not null ? rec.GroupName :
+    /// "Unknown Group"` — and driven through both reports, once with a seam that
+    /// holds the record and once with none.
+    #[test]
+    fn a_group_owned_parcel_prints_its_group_name_or_the_pins_miss() {
+        let capture = fixture().land_console;
+        let mut parcel = capture.parcel();
+        parcel.group_owned = true;
+        // The record's own group id, nil in the fixture, which is a uuid the seam
+        // below can be asked about like any other.
+        parcel.group = uuid(&capture.parcel.record.group_id);
+        // Both legs read the map's parcels, so the group ownership goes into the
+        // map and not only into the parcel the detail builder is handed.
+        let frame = capture.frame_over(parcel.clone());
+        // The `Owner` row's value out of a served report, read at the capture's own
+        // divider column so the key's padding is not part of the comparison.
+        let owner_value = |report: &str| {
+            report
+                .lines()
+                .map(|line| capture.split_row(line))
+                .find(|(key, _)| key.trim_end() == "Owner")
+                .map_or_else(
+                    || panic!("the served report has no Owner row: {report}"),
+                    |(_, value)| value.to_owned(),
+                )
+        };
+
+        // The miss leg: no groups module, so 2792's `else` answers its literal.
+        let console = LandConsole::new(Arc::clone(&frame), &capture.region_name);
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
+        let mut report = String::new();
+        append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
+        assert_eq!(owner_value(&report), UNKNOWN_GROUP, "2792's literal");
+        assert!(
+            !report.contains(&capture.stand_ins.parcel_owner_name),
+            "a group-owned parcel printed its owner's resident name: {report}"
+        );
+        let mut summary = String::new();
+        append_parcels_summary_report(&console, Some(&snapshot), &mut summary)
+            .expect("the summary builds");
+        assert!(summary.contains(UNKNOWN_GROUP), "{summary}");
+
+        // The record leg: the seam answers the record's `GroupName` and that name
+        // is the cell, in both reports.
+        let group = parcel.group;
+        let names: NameLookup = Arc::new(move |id| (id == group).then(|| "The Group".to_owned()));
+        let console = LandConsole::new(frame, &capture.region_name).with_group_names(Some(names));
+        let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
+        let mut report = String::new();
+        append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
+        assert_eq!(owner_value(&report), "The Group", "2823's `rec.GroupName`");
+        assert!(!report.contains(UNKNOWN_GROUP), "{report}");
+        let mut summary = String::new();
+        append_parcels_summary_report(&console, Some(&snapshot), &mut summary)
+            .expect("the summary builds");
+        assert!(summary.contains("The Group"), "{summary}");
+        assert!(!summary.contains(UNKNOWN_GROUP), "{summary}");
+    }
+
+    /// FIX 1's case end to end: a `land clear` followed by both `land show` forms,
+    /// served through the console's own two legs and not through a capability
+    /// lookup. The pin's handler reads `m_landList` — the live dictionary — at 2755
+    /// for the detail leg and 2783 for the summary's walk, so a report built from
+    /// [`TerrainFrame::parcels`], the load-time map an edit never moves, prints the
+    /// parcel the region started with and refuses the id the reset handed it. The
+    /// load-time map is asserted to still hold the old parcel at the end, which is
+    /// what makes the two reports above it witnesses of the snapshot and not of a
+    /// map that happened to change under them.
+    #[test]
+    fn a_clear_is_followed_by_both_show_forms_reading_the_live_map() {
+        let capture = fixture().land_console;
+        let console = capture.console();
+        let local_id = capture.parcel.record.local_id.to_string();
+
+        // Before: both forms serve the capture's parcel.
+        assert_eq!(
+            show(&console, &[&local_id]),
+            capture.expected_detail(&capture.stand_ins.parcel_owner_name),
+            "the detail leg serves the capture before the reset"
+        );
+        let summary_before = show(&console, &[]);
+        assert_eq!(summary_before, capture.summary.text);
+
+        // The reset. `land clear`'s own question belongs to the console session and
+        // `clear` asks it, so the reset is driven through the door the handler
+        // reaches after a typed `y`.
+        let cleared = read_cleared(&console).expect("the region answers the reset");
+        assert!(cleared.reset, "the reset ran: {:?}", cleared.refusal);
+        assert_eq!(cleared.parcels, 1, "the reset leaves one parcel");
+        assert_eq!(cleared.removed.len(), 1, "the region held one parcel");
+
+        // After: the summary's one row is a new parcel, and the detail leg finds
+        // the id the reset handed out instead of refusing it.
+        let summary_after = show(&console, &[]);
+        assert_ne!(
+            summary_after, summary_before,
+            "the summary still serves the old parcel"
+        );
+        assert!(
+            !summary_after.contains(&capture.parcel.record.name),
+            "the summary still carries the old parcel's name: {summary_after}"
+        );
+        assert_eq!(summary_after.lines().count(), 3, "{summary_after}");
+
+        let detail_after = show(&console, &[&cleared.local_id.to_string()]);
+        assert!(
+            !detail_after.starts_with("No parcel found"),
+            "{detail_after}"
+        );
+        assert_eq!(detail_after.lines().count(), 44, "{detail_after}");
+        assert!(
+            !detail_after.contains(&capture.parcel.record.name),
+            "the detail leg still serves the old parcel: {detail_after}"
+        );
+        // 2759's not-found line is still the answer for an id the live map holds no
+        // parcel for, so the leg is a lookup and not a first row.
+        assert_eq!(show(&console, &["99"]), "No parcel found with local ID 99");
+
+        // The load-time map never moved, which is the fact that made the old read
+        // wrong: it still holds the parcel the region started with.
+        let stale = console
+            .frame
+            .parcels()
+            .expect("the frame still holds the load-time map");
+        assert_eq!(stale.parcels().len(), 1);
+        assert_eq!(
+            stale.parcels()[0].name,
+            capture.parcel.record.name,
+            "the load-time map is the region as it started"
+        );
+    }
     /// Every member of `ParcelFlags` the assembly names, spelled as the assembly
     /// spells it — 32 of them, 0 among them — and the two `Url` spellings an
     /// earlier draft read as `URLWebPage` and `URLRawHTML` off a declaration

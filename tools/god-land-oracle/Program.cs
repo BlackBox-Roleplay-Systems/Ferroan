@@ -807,9 +807,13 @@ static class Program
     /// object itself and six from an <c>IPrimCounts</c>, which the module
     /// dereferences with no null test (2844). Neither is a module
     /// this repository models, so the fixture carries every answer beside the text
-    /// it produced. Q656 (P5.12f) owns the prim rows and the summary's two
-    /// bitmap-derived columns; Ferroan prints neither yet, and the fixture records
-    /// what the pin printed.
+    /// it produced. The port replays all of it: the seven columns and the 44 rows,
+    /// the two bitmap endpoints derived from Ferroan's own parcel map and the two
+    /// capacity rows from the region's own capacity and object bonus, and the six
+    /// counts read off the scene's prim tally, which answers zero for a region
+    /// holding no objects. The stand-ins' answers are recorded so the replay can
+    /// reproduce the Owner cell byte for byte and so those six counted rows are a
+    /// witnessed difference and not a silent one.
     /// </para>
     /// </remarks>
     static object ObserveLandConsole()
@@ -977,8 +981,9 @@ static class Program
                     // The seven columns 2775-2781 names, read back off the table
                     // that reproduced the capture, with the indent and the spacing
                     // `ConsoleDisplayTable.GetFormatString` (105-123) lays them out
-                    // with. Ferroan prints five of the seven: Starts and Ends
-                    // (2778-2779) are bitmap-derived and Q656 (P5.12f) owns them.
+                    // with. The port prints all seven: Starts and Ends (2778-2779)
+                    // come off `ParcelMap::parcel_endpoints`, which walks the map's
+                    // own cells the way `UpdateGeometryValues` (1203-1331) does.
                     columns = probe.Columns
                         .Select(column => new { name = column.Header, width = column.Width })
                         .ToArray(),

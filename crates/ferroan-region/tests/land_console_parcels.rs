@@ -1,4 +1,38 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework.Console/ConsoleDisplayTable.cs (GetFormatString
+//     105-123 and DefaultTableSpacing 43), the one C# method this file follows,
+//     which `table_row` reproduces so that a comparison against the capture reads
+//     the pin's own table geometry and not this file's idea of it. The rest of the
+//     file is Ferroan test code and nothing in production reads `table_row`: it
+//     stays a test helper and not a port of the module, which is
+//     `crates/ferroan-region/src/land_console.rs`.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! `land show`'s two report legs through the real console dispatch, over a frame
@@ -19,8 +53,16 @@
 //! `startup.rs` performs, the word-prefix match `CommandConsole.ResolveCommand`
 //! makes, the `spawn_blocking` thread the handler runs on, the frame's parcel map
 //! and the region handle installed on it, from which 2813's fake ID is built —
-//! and that the text which arrives is the text the pin wrote, with the two legs
-//! Q656 (P5.12f) owns cut out by name.
+//! and that the text which arrives is the text the pin wrote, in full: the
+//! seven-column summary and all 44 detail rows, with the two substitutions a
+//! console test's region has to make. The first is the owner's resident name —
+//! the pin reads it through `IUserManagement` (2794-2797, 2825-2828) and
+//! [`Capture::console`] installs a seam reproducing the oracle's stand-in exactly,
+//! so the cell is compared byte for byte. The second is the six prim counts
+//! 2846-2850 print: they come from an `IPrimCounts` stand-in the oracle installed
+//! over a region holding prims, and a frame started over a parcel map holds no
+//! objects, so the region's own tally answers zero. `EMPTY_REGION_COUNT`'s doc
+//! states that and phase 2 witnesses it rather than lets it pass.
 //!
 //! The fixture reader below is a second copy of the one in that file's
 //! `#[cfg(test)] mod capture`, and the two cannot share one: an integration test
@@ -45,7 +87,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferroan_region::land_console::{LandConsole, register_land_commands};
+use ferroan_region::land_console::{LandConsole, NameLookup, register_land_commands};
 use ferroan_scene::TerrainFrame;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -55,12 +97,8 @@ const PASS: &str = "land-console-parcel-test-pass";
 /// `ConsoleDisplayList.DefaultKeyValueDivider` (43), which `GetFormatString`
 /// (86-102) puts between every key and its value.
 const DIVIDER: &str = " : ";
-/// 2778-2779: the two columns `AppendParcelsSummaryReport` adds and Ferroan does
-/// not, because they are cut from the parcel's bitmap and Q656 (P5.12f) owns the
-/// bitmap's reads.
-const Q656_COLUMNS: [&str; 2] = ["Starts", "Ends"];
-/// 2842-2850: the eight rows `AppendParcelReport` adds beside them, every one a
-/// count off the region's prim tracker, which Q656 (P5.12f) owns.
+/// 2842-2850: the eight prim rows in the pin's order, which is also the order
+/// `AppendParcelReport` writes them and the order they appear in the capture.
 const PRIM_ROWS: [&str; 8] = [
     "Max Prims",
     "Simwide Max Prims (owner)",
@@ -71,6 +109,31 @@ const PRIM_ROWS: [&str; 8] = [
     "Total Prims",
     "SimWide Prims (owner)",
 ];
+/// The six rows 2846-2850 print off `lo.PrimCounts`. The other two — `Max Prims`
+/// (2842) and `Simwide Max Prims (owner)` (2843) — are not here: the pin computes
+/// those off the land object itself (`LandObject.cs` 437-459 and 463-484) and so
+/// does Ferroan, from the parcel's own area and the region's own capacity and
+/// bonus, and the two agree without anything standing in.
+const COUNTED_ROWS: [&str; 6] = [
+    "Owner Prims",
+    "Group Prims",
+    "Other Prims",
+    "Selected Prims",
+    "Total Prims",
+    "SimWide Prims (owner)",
+];
+/// What those six rows answer for the region this file's console builds. The
+/// pin's numbers come from an `IPrimCounts` stand-in the oracle installed over a
+/// region holding prims, and [`Capture::console`] starts a frame over a parcel map
+/// and nothing else, so `Scene::prim_tally` answers
+/// [`ferroan_scene::parcels::PrimCounts::default`]'s zero for a parcel no object
+/// stands on. The substitution is witnessed and not assumed: phase 2 asserts the
+/// capture's six cells are the stand-in's and not zeros, so the expected text
+/// differs from the capture exactly where the region does.
+const EMPTY_REGION_COUNT: &str = "0";
+/// The summary's sixth column, `Owner` (2780), and the one cell of the seven
+/// 2798-2799 adds that a Ferroan seam answers rather than the parcel.
+const OWNER_COLUMN: usize = 5;
 /// How long a wait for a served line runs before the phase fails. The wait is on
 /// the scrollback and never on a duration that changes what is compared.
 const SERVED_BUDGET: Duration = Duration::from_secs(30);
@@ -121,12 +184,17 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
         let opening = drain(&client, &base, &id).await;
         assert_eq!(opening.matches("<Line ").count(), 1, "{opening}");
 
-        // ---- phase 1: the summary leg serves the pin's table over the parcel the
-        // frame holds, through the five columns Ferroan prints ----
+        // ---- phase 1: the summary leg serves the pin's whole seven-column table
+        // over the parcel the frame holds ----
         let served = say_and_read(&client, &base, &id, "land%20show").await;
         assert_eq!(served.matches("<Line ").count(), 1, "{served}");
         let text = served_text(&served);
-        assert_eq!(text, capture.expected_summary());
+        assert_eq!(text, capture.summary.text, "the served summary");
+        assert_eq!(
+            text,
+            capture.expected_summary(&capture.parcel.owner_name),
+            "the served summary rebuilt from the capture's own columns and cells"
+        );
 
         // What licenses the comparison to read the capture's own widths and spacing:
         // the captured text, rebuilt from the captured columns and cells by
@@ -180,44 +248,153 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
         // reproduces and what the served row has to do too.
         assert!(lines[2].chars().count() > lines[1].chars().count());
 
-        // The two columns Q656 owns are cut and not mangled: neither the column names
-        // nor the pin's own cells for them appear anywhere in the served text.
-        for line in text.lines() {
-            for column in Q656_COLUMNS {
-                assert!(!line.contains(column), "{column} is Q656's: {line}");
-            }
-            for cell in &capture.summary.cells[3..5] {
-                assert!(!line.contains(cell), "{cell} is Q656's: {line}");
-            }
-        }
+        // 2775-2781: all seven columns are served, by the pin's own names, and the
+        // served header row is that list laid out with the capture's own widths.
+        assert_eq!(
+            header,
+            [
+                "Parcel Name",
+                "ID",
+                "Area",
+                "Starts",
+                "Ends",
+                "Owner",
+                "fakeID"
+            ],
+            "the capture's columns are not the seven 2775-2781 names"
+        );
+        // The seven cells are the parcel's own and the stand-in's, so the row the
+        // port has to serve is the pin's seven cells and not a re-listing of some of
+        // them: the name, the local id and the area off the record, the two bitmap
+        // endpoints off the land object, the owner the stand-in answered, and the
+        // fake id.
+        let record = &capture.parcel.record;
+        assert_eq!(cells[0], record.name);
+        assert_eq!(cells[1], record.local_id.to_string());
+        assert_eq!(cells[2], record.area.to_string());
+        assert_eq!(
+            cells[3],
+            format!(
+                "<{}, {}>",
+                capture.parcel.start_point[0], capture.parcel.start_point[1]
+            )
+        );
+        assert_eq!(
+            cells[4],
+            format!(
+                "<{}, {}>",
+                capture.parcel.end_point[0], capture.parcel.end_point[1]
+            )
+        );
+        assert_eq!(cells[5], capture.parcel.owner_name);
+        assert_eq!(cells[6], capture.parcel.fake_id);
+        assert_eq!(cells[5], capture.stand_ins.parcel_owner_name);
+
         // The fake ID is the capture's, which is the installed region handle's
         // witness through the dispatch: a frame that never took one answers a zero
         // uuid here and the comparison above would have failed on this row alone.
         assert!(text.contains(&capture.parcel.fake_id), "{text}");
-        // The owner cell is Ferroan's fallback and not the pin's stand-in's name.
-        assert_ne!(capture.parcel.owner_name, capture.stand_ins.parcel_owner);
-        assert!(text.contains(&capture.stand_ins.parcel_owner), "{text}");
-        assert!(!text.contains(&capture.parcel.owner_name), "{text}");
+        // 2794-2797: the owner cell is the resolved name and not an id. The pin's
+        // stand-in answers a name for the parcel's owner and so does the seam
+        // `Capture::console` installs, which is what makes the comparison above one
+        // against the pin's bytes and not against a name this file invented.
+        assert_ne!(
+            capture.parcel.owner_name, capture.stand_ins.parcel_owner,
+            "the capture's owner name is its owner's id, so this proves nothing"
+        );
+        assert!(text.contains(&capture.parcel.owner_name), "{text}");
+        assert!(!text.contains(&capture.stand_ins.parcel_owner), "{text}");
 
         // ---- phase 2: the detail leg over the id the region does hold ----
         let served = say_and_read(&client, &base, &id, &format!("land%20show%20{local_id}")).await;
         assert_eq!(served.matches("<Line ").count(), 1, "{served}");
         let text = served_text(&served);
-        assert_eq!(text, capture.expected_detail());
+        assert_eq!(
+            text,
+            capture.expected_detail(&capture.parcel.owner_name),
+            "the served detail"
+        );
 
-        // The cut rows are cut by name, and the count is the capture's own, so
-        // neither is a number this file chose.
+        // All 44 rows in the pin's order, every key byte-equal to the capture's at
+        // the capture's own width and the divider at the capture's own column, so
+        // neither the row count nor the column width is a number this file chose.
         let rows: Vec<&str> = capture.detail.text.lines().collect();
-        assert!(rows.len() > PRIM_ROWS.len());
-        assert_eq!(text.lines().count(), rows.len() - PRIM_ROWS.len());
-        for line in text.lines() {
-            for prim in PRIM_ROWS {
-                assert!(
-                    !line.starts_with(prim),
-                    "{prim} is Q656's and the port printed it: {line}"
-                );
-            }
+        assert_eq!(rows.len(), 44, "the pin's list holds 44 rows");
+        assert_eq!(text.lines().count(), rows.len());
+        for (served_row, captured) in text.lines().zip(&rows) {
+            assert_eq!(
+                capture.split_row(served_row).0,
+                capture.split_row(captured).0,
+                "the key column is the pin's"
+            );
         }
+        let longest = rows
+            .iter()
+            .map(|line| capture.split_row(line).0.trim_end().chars().count())
+            .max()
+            .expect("the detail text has rows");
+        assert_eq!(longest, capture.divider_at());
+        assert_eq!(longest, "Simwide Max Prims (owner)".chars().count());
+
+        // 2842-2850: the eight prim rows are served, and the two the region derives
+        // from its own parcel and its own capacity and bonus are the capture's own
+        // bytes rather than a substitution.
+        for prim in PRIM_ROWS {
+            assert!(
+                text.lines()
+                    .any(|line| capture.split_row(line).0.trim_end() == prim),
+                "{prim} is 2842-2850's and the port did not serve it"
+            );
+        }
+        for prim in &PRIM_ROWS[..2] {
+            assert_eq!(
+                served_value(&capture, &text, prim),
+                capture.detail_value(prim),
+                "{prim} is derived by the region and stands in for nothing"
+            );
+        }
+        // The six counted rows read the empty region's zero, and the capture's own
+        // six cells are the stand-in's and not zeros — which is what makes the
+        // substitution in `expected_detail` a real difference and not a no-op that
+        // would hide a report serving nothing at all.
+        for row in COUNTED_ROWS {
+            assert_eq!(
+                served_value(&capture, &text, row),
+                EMPTY_REGION_COUNT,
+                "{row}"
+            );
+            assert_ne!(
+                capture.detail_value(row),
+                EMPTY_REGION_COUNT,
+                "{row} is the stand-in's and not zero"
+            );
+        }
+        let stand_in = &capture.stand_ins.prim_counts;
+        assert_eq!(
+            capture.detail_value("Owner Prims"),
+            stand_in.owner.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Group Prims"),
+            stand_in.group.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Other Prims"),
+            stand_in.others.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Selected Prims"),
+            stand_in.selected.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("Total Prims"),
+            stand_in.total.to_string()
+        );
+        assert_eq!(
+            capture.detail_value("SimWide Prims (owner)"),
+            stand_in.simulator.to_string()
+        );
+
         // The four rows 2833, 2834, 2836 and 2866 print through an enum's
         // `ToString()`, each against the row the pin wrote for it: the four name
         // tables are the assembly's spellings and not a reading of a declaration
@@ -252,14 +429,14 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
             served_value(&capture, &text, "Fake ID"),
             capture.parcel.fake_id
         );
-        // The Owner row 2825-2828 reads from the pin's user stand-in. Ferroan has no
-        // user-management reach, so it answers the owner's id: docs/found/Q703.md
-        // records the divergence and the wiring that would close it.
+        // The Owner row 2825-2828 reads from the pin's user stand-in, which the seam
+        // `Capture::console` installs reproduces exactly, so the cell is the pin's
+        // and the owner's raw id appears nowhere in the report.
         assert_eq!(
             served_value(&capture, &text, "Owner"),
-            capture.stand_ins.parcel_owner
+            capture.parcel.owner_name
         );
-        assert!(!text.contains(&capture.parcel.owner_name), "{text}");
+        assert!(!text.contains(&capture.stand_ins.parcel_owner), "{text}");
 
         // ---- phase 3: an id the region does not hold answers 2755-2761 --
         let served = say_and_read(&client, &base, &id, "land%20show%2099").await;
@@ -276,7 +453,7 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
         .await;
         assert_eq!(
             served_text(&served),
-            capture.expected_detail(),
+            capture.expected_detail(&capture.parcel.owner_name),
             "the extra words reached the id"
         );
     });
@@ -430,9 +607,34 @@ struct Capture {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StandIns {
-    /// 2794-2797 and 2825-2828 read the owner's name through this, and 2825's own
-    /// id is what Ferroan answers instead.
+    /// 2794-2797 and 2825-2828 read the owner's name through this.
     parcel_owner: String,
+    /// The name the oracle's `IUserManagement` answers for `parcel_owner`, and what
+    /// the Owner cell of both reports carries.
+    parcel_owner_name: String,
+    /// What that same stand-in answers for every other uuid. It is not a miss: the
+    /// oracle's stand-in has no leg where a name is absent, so no capture witnesses
+    /// `UnknownUMM2` and `crates/ferroan-region/src/land_console.rs`'s
+    /// `the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed` drives
+    /// that leg against the pin's own line instead.
+    absent_resident: String,
+    /// The six numbers 2846-2850 print, from the oracle's `IPrimCounts` stand-in.
+    prim_counts: CountedPrims,
+}
+
+/// `IPrimCounts`' six numbers, the ones 2846-2850 print. The region a console test
+/// builds holds no objects, so its tally answers
+/// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros and not these; the
+/// difference is stated at `EMPTY_REGION_COUNT` and witnessed in phase 2.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CountedPrims {
+    owner: i32,
+    group: i32,
+    others: i32,
+    selected: i32,
+    total: i32,
+    simulator: i32,
 }
 
 #[derive(Deserialize)]
@@ -441,6 +643,12 @@ struct ParcelCapture {
     record: Record,
     fake_id: String,
     claim_date: i32,
+    /// `lo.StartPoint` and `lo.EndPoint` (`LandObject.cs` 147-159), the two cells
+    /// 2778-2779 print. The oracle's parcel covers the whole region, so these are
+    /// `<0, 0>` and `<256, 256>` — the pair a whole-region parcel's first cell
+    /// (0, 0) and last cell (63, 63) give at `Constants.LandUnit`.
+    start_point: [f32; 2],
+    end_point: [f32; 2],
     aabb_min: [f32; 3],
     aabb_max: [f32; 3],
     owner_name: String,
@@ -568,7 +776,13 @@ impl Capture {
     /// The console the two report legs read: a frame started over the capture's
     /// parcel and holding its map, the capture's region handle installed on it —
     /// which is what makes 2813's fake ID the capture's and not a zero — under the
-    /// capture's region name, so 2772's header is the capture's too.
+    /// capture's region name, so 2772's header is the capture's too, and the oracle's
+    /// `IUserManagement` stand-in installed as the owner-name seam.
+    ///
+    /// The stand-in is reproduced exactly: `ParcelOwnerName` for the parcel's owner,
+    /// `AbsentResident` for every other uuid. That is what lets the Owner cell be
+    /// compared byte for byte against the capture instead of against a name this
+    /// file invented.
     fn console(&self) -> LandConsole {
         let map = ferroan_scene::parcels::test_parcel_cover_with(self.parcel());
         let frame = Arc::new(
@@ -580,24 +794,50 @@ impl Capture {
             .expect("the frame admits the handle")
             .blocking_wait()
             .expect("the frame installs it");
-        LandConsole::new(frame, &self.region_name)
+        let owner = uuid(&self.stand_ins.parcel_owner);
+        let named = self.stand_ins.parcel_owner_name.clone();
+        let unnamed = self.stand_ins.absent_resident.clone();
+        let names: NameLookup = Arc::new(move |id| {
+            Some(if id == owner {
+                named.clone()
+            } else {
+                unnamed.clone()
+            })
+        });
+        LandConsole::new(frame, &self.region_name).with_owner_names(Some(names))
     }
 
-    /// The pin's detail text with the two legs Ferroan does not carry cut out,
-    /// every other byte the pin's: the eight prim-count rows 2842-2850, which
-    /// Q656 (P5.12f) owns, and the Owner cell, which the pin reads from its user
-    /// stand-in and Ferroan answers with the owner's id.
-    fn expected_detail(&self) -> String {
+    /// The pin's detail text as this file's region answers it: every one of its 44
+    /// rows, with one substitution and no others.
+    ///
+    /// The Owner row takes `owner`, which is the stand-in's answer for the capture's
+    /// own parcel. The six count rows 2846-2850 take what the region's tally answers:
+    /// the pin's numbers come from an `IPrimCounts` stand-in the oracle installed
+    /// over a region holding prims, and the frame [`Self::console`] starts holds no
+    /// objects at all, so [`ferroan_scene::parcels::PrimCounts::default`]'s zeros are
+    /// what the snapshot answers for a parcel nothing stands on. Phase 2 witnesses the
+    /// substitution rather than let it pass: it asserts the capture's six cells are
+    /// the stand-in's and not zeros, so the expected text differs from the capture
+    /// exactly where the region does.
+    ///
+    /// The other 38 rows are the pin's bytes, padding and divider included, and so
+    /// are the two capacity rows 2842-2843 — those the region derives from its own
+    /// parcel and its own `ObjectCapacity` and `ObjectBonus`, so nothing stands in
+    /// for them and they are compared as they stand.
+    fn expected_detail(&self, owner: &str) -> String {
         let mut expected = String::new();
         for line in self.detail.text.lines() {
             let (key, value) = self.split_row(line);
-            if PRIM_ROWS.contains(&key.trim_end()) {
-                continue;
-            }
+            // The key exactly as the pin padded it, so the expected text carries the
+            // capture's own column width and not a width this file would have to
+            // invent.
+            let trimmed = key.trim_end();
             expected.push_str(key);
             expected.push_str(DIVIDER);
-            if key.trim_end() == "Owner" {
-                expected.push_str(&self.stand_ins.parcel_owner);
+            if trimmed == "Owner" {
+                expected.push_str(owner);
+            } else if COUNTED_ROWS.contains(&trimmed) {
+                expected.push_str(EMPTY_REGION_COUNT);
             } else {
                 expected.push_str(value);
             }
@@ -606,31 +846,29 @@ impl Capture {
         expected
     }
 
-    /// The pin's summary text with the two columns Q656 owns cut out: the header
-    /// 2772 wrote, then the table's header row and the parcel's row through the
-    /// five columns Ferroan prints, laid out with the capture's own widths and
-    /// spacing.
-    fn expected_summary(&self) -> String {
-        let columns: Vec<&Column> = self
+    /// The pin's summary text as this file's region answers it: the header 2772
+    /// wrote, then the table's header row and the parcel's row through all seven
+    /// columns, laid out with the capture's own widths, indent and spacing and
+    /// filled with the capture's own cells. `owner` replaces the sixth, which is the
+    /// one cell a Ferroan seam answers; the other six — the name, the local id, the
+    /// area, the two bitmap endpoints and the fake id — are the capture's and are
+    /// compared as they stand.
+    fn expected_summary(&self, owner: &str) -> String {
+        let widths: Vec<usize> = self
             .summary
             .columns
             .iter()
-            .filter(|column| !Q656_COLUMNS.contains(&column.name.as_str()))
+            .map(|column| column.width)
             .collect();
-        let widths: Vec<usize> = columns.iter().map(|column| column.width).collect();
-        let header: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
-        let record = &self.parcel.record;
-        let local_id = record.local_id.to_string();
-        let area = record.area.to_string();
-        let cells: Vec<&str> = vec![
-            &record.name,
-            &local_id,
-            &area,
-            // The pin prints the stand-in's answer for the owner (2794-2797);
-            // Ferroan prints the owner's id, its fallback.
-            &self.stand_ins.parcel_owner,
-            &self.parcel.fake_id,
-        ];
+        let header: Vec<&str> = self
+            .summary
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect();
+        let mut cells: Vec<String> = self.summary.cells.clone();
+        cells[OWNER_COLUMN] = owner.to_owned();
+        let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
         let mut expected = format!("{}\n", self.summary.header);
         expected += &table_row(&widths, &header, self.summary.indent, self.summary.spacing);
         expected += &table_row(&widths, &cells, self.summary.indent, self.summary.spacing);
@@ -683,9 +921,10 @@ impl Capture {
 /// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 ///
 /// This is the one function in the file that follows a C# method step by step, and
-/// it stays a test helper and not a port: nothing in production reads it, and
+/// it stays a test helper and not a port: nothing in production reads it. This
+/// file's header names the source and the revision, and
 /// [notice/q703-land-console.md](../../../notice/q703-land-console.md) records the
-/// reproduction beside the revision.
+/// reproduction beside them.
 fn table_row(widths: &[usize], cells: &[&str], indent: usize, spacing: usize) -> String {
     let mut row = String::new();
     for _ in 0..indent {

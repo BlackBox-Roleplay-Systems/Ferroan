@@ -1,28 +1,27 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The land console's door (Q703): the region's post into the frame for a
-//! `land clear` and the frame's reset behind it — `TerrainFrame::land_clear`
-//! and `Scene::apply_land_clear`.
+//! The land console's doors (Q703): the region's posts into the frame for a
+//! `land clear` and a `land show`, and what the frame answers each —
+//! `Scene::apply_land_clear`'s reset and `Scene::land_snapshot`'s live read.
 //!
 //! This file exists while `frame.rs` is being split (Q795c moves the
 //! `impl Scene` banner groups into `frame/scene_<area>.rs`): the row's new
 //! scene methods land here and `frame.rs` carries only the `mod` line, the
-//! `Request` variant, the door and the dispatch arm, per the busy-file rule the
-//! dispatcher set for this item. The map the reset leaves is
+//! `Request` variants, the doors and the dispatch arms, per the busy-file rule
+//! the dispatcher set for this item. The map the reset leaves is
 //! [`crate::parcels::clear`], and the commands are
 //! `crates/ferroan-region/src/land_console.rs`.
 //!
-//! `land show` needs no door of its own: its two argument legs and its two
-//! report legs read the region's parcel map through `TerrainFrame::parcels` and
-//! `TerrainFrame::region_handle`, doors the frame already had, so the row adds no
-//! post here. The detail leg reads the map's own `by_local_id` and not
-//! [`TerrainFrame::parcel_known`] — the parcel-properties cap's door, which Q660
-//! added and which this item's first draft routed the leg through before the two
-//! report legs landed. The builders and the four OpenMetaverse name tables are
-//! `crates/ferroan-region/src/land_console.rs`, and the recording that measures
-//! them is `fixtures/god-land/observations.json`'s `landConsole` group
-//! (docs/found/Q703.md).
+//! `land show` reads the region through [`TerrainFrame::land_snapshot`] and not
+//! through [`TerrainFrame::parcels`]: that handle is the **load-time** map, an
+//! edit replaces the scene's own copy and leaves it alone, so a report built from
+//! it answers with the parcels the region started with. [`TerrainFrame::region_handle`]
+//! stays a door of its own — the fake id's region handle is a plain read of the
+//! scene's `RegionInfo` and the snapshot does not carry it. The builders and the
+//! four OpenMetaverse name tables are `crates/ferroan-region/src/land_console.rs`,
+//! and the recording that measures them is
+//! `fixtures/god-land/observations.json`'s `landConsole` group (docs/found/Q703.md).
 
 use super::*;
 
@@ -178,9 +177,15 @@ impl Scene {
         }
     }
 
-    /// `land show`'s one live read (Q703), the four inputs both report legs take
+    /// `land show`'s one live read (Q703), the five inputs both report legs take
     /// off the scene as it is now. `None` is the shutdown window `open_scene` has
     /// not finished, and the handler serves it as a region with no parcels.
+    ///
+    /// The region handle is `Scene.region_handle`, the field
+    /// [`TerrainFrame::region_handle`] answers, and it rides this post rather than
+    /// a second one per report: both fake-id columns need it, the summary prints
+    /// one per parcel, and a report that posted it per row would block on the frame
+    /// loop once for every parcel the region holds.
     ///
     /// The counts are [`Scene::prim_tally`]'s, which is `PrimCountModule`'s walk
     /// over the region's objects (`PrimCountModule.cs` 229-244 and its
@@ -196,6 +201,7 @@ impl Scene {
     pub(super) fn land_snapshot(&self) -> Option<crate::land_console::LandSnapshot> {
         let map = Arc::clone(self.parcels.as_ref()?);
         Some(crate::land_console::LandSnapshot {
+            region_handle: self.region_handle,
             object_capacity: self.parcel_region.object_capacity,
             object_bonus: self.parcel_region.object_bonus,
             prim_counts: self.prim_tally(),

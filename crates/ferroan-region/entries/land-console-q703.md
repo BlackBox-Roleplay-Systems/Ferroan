@@ -49,34 +49,62 @@ local ID {0}` for an id the region does not hold. 2767 is one
 call per row, so a report arrives as one line and the newlines inside it are the
 report's own.
 
+Both legs read one live snapshot of the region and not the load-time map.
+`HandleShowCommand` builds each report inside the lock at 2783 and 2755-2761 off
+`m_landList` — the module's own live dictionary — and `TerrainFrame::parcels`
+answers the `ParcelMap` the region started with: a parcel edit or a `land clear`
+replaces the scene's copy and leaves that handle alone, so a report built from it
+prints the parcels the region began with and refuses the id a reset just handed it.
+Each leg therefore posts one `TerrainFrame::land_snapshot`, and the snapshot carries
+the map, the region handle, the two capacity inputs, `PrimCountModule`'s per-parcel
+counts and every parcel's bitmap-derived endpoints, so one post answers everything
+both reports read and the summary's loop posts once for the region and not once per
+row. `read_snapshot` is the one door and it blocks, for the reason `read_cleared`'s
+doc gives: the console dispatches a registered command on a `spawn_blocking` thread
+(`ferroan-log`'s `console.rs` 906-928), which is not a runtime worker.
+
 `AppendParcelsSummaryReport` (2770-2804) writes 2772's `Land information for {0}`
 over the scene's name and then a `ConsoleDisplayTable` of seven columns — parcel
 name, ID, area, start point, end point, owner and fake ID, the widths 2775-2781 pass
 to `AddColumn`, three of them the pin's own literals and four `ConsoleDisplayUtil`
-constants. Ferroan prints five. The start and end points (2778-2779) are cut from
-the parcel's bitmap, which `ferroan_scene`'s `Parcel` does not carry and Q656
-(P5.12f) owns; the other five keep the pin's widths and its `DefaultTableSpacing`
-(43), `GetFormatString` (105-123) laying a row out as `Indent` spaces and then, for
-every column but the first, that spacing before `{i,-width}`. That format does not
+constants. Ferroan prints all seven. The start and end points (2778-2779) are
+`LandObject.StartPoint` and `EndPoint` (`LandObject.cs` 147-159), which
+`ParcelMap::parcel_endpoints` derives from the map's own cells the way
+`UpdateGeometryValues` (1203-1331) samples them, collecting every parcel's pair in
+one pass over the grid and not one walk per parcel. The seven keep the pin's widths
+and its `DefaultTableSpacing` (43), `GetFormatString` (105-123) laying a row out as
+`Indent` spaces and then, for every column but the first, that spacing before
+`{i,-width}`. That format does not
 truncate, so a cell longer than its column takes the room it needs and every column
 after it starts later: the recording's name is 55 characters over a 40-wide column,
-and Ferroan's owner cell is the owner's 36-character id over the stand-in's 35, so
-the parcel's row is longer than the header's for two reasons and not one.
+which is the one reason its row is longer than the header's, the owner cell being
+the resolved name over the 35 `ConsoleDisplayUtil.UserNameSize` allows and the fake
+ID's 36 characters over its 38.
 
 `AppendParcelReport` (2806-2878) writes a `ConsoleDisplayList` of the parcel's name,
 local and fake ID, description, snapshot ID, area, both bounding-box corners, owner,
 group ownership, status, flags, landing type, the user's location and look-at, media
 settings, claim and sale information and eight prim-count rows — 44 rows in the
-recording. Ferroan prints every one but the eight (2842-2850), which are two the land
-object computes off the region's capacity and object bonus and six an `IPrimCounts`
-answers, and Q656 owns them with. The key column is `GetFormatString`'s (86-102)
-longest key over the rows the list holds, left-aligned and followed by
-`DefaultKeyValueDivider` (43), `" : "`; the pin's list holds all 44 rows, so its
-width is `Simwide Max Prims (owner)` at 25 and the capture's divider sits at 25,
-while Ferroan's 36 are shorter — `Authorized Buyer ID` at 19 is its longest. 25 is
-therefore the pin's number and not one taken from what Ferroan happens to print, and
-it stays the number when Q656 lands the eight, because `GetFormatString` would still
-find the same longest key. The tests witness it twice: by comparing the whole report
+recording, and Ferroan prints every one. The two capacity rows (2842-2843) are
+`LandObject.GetParcelMaxPrimCount` (437-459) and `GetSimulatorMaxPrimCount`
+(463-484) over the scene's `RegionInfo.ObjectCapacity` and
+`RegionSettings.ObjectBonus`, which the region derives from its own parcel and its
+own two settings, so nothing stands in for them and the capture compares byte for
+byte. The six count rows (2844-2850) are `Scene::prim_tally`, Q656's (P5.12f) walk
+over the region's objects keyed by parcel global id the way
+`LandManagementModule.cs` 751 keys `GetPrimCounts`, and they answer
+`PrimCounts::default`'s zero for a parcel no object stands on — which is what a
+console test's frame is, the oracle having installed an `IPrimCounts` stand-in over
+a region holding prims. The tests therefore compare the served text against the
+capture's with those six cells substituted, and assert the capture's own six are the
+stand-in's and not zeros, so the substitution is a witnessed difference and not a
+no-op that would hide a report printing nothing. The key column is
+`GetFormatString`'s (86-102) longest key over the rows the list holds, left-aligned
+and followed by `DefaultKeyValueDivider` (43), `" : "`; the pin's list holds all 44
+rows, so its width is `Simwide Max Prims (owner)` at 25 and the capture's divider
+sits at 25, and Ferroan now holds the same 44 rows, so the two are the same number
+for the same reason and not because a shorter list happened to share its longest
+key. The tests witness it twice: by comparing the whole report
 with the capture's text byte for byte, the capture's own padding included, and by
 reading the width off the capture's longest key and not off 25. The five boolean rows
 (2830, 2853, 2856, 2862, 2864) go through `AddRow` (104-107) and .NET's
@@ -91,6 +119,23 @@ and none approaches a magnitude where .NET switches to scientific notation and
 Rust's `Display` does not; `src/land_console.rs`'s `format_vector3` bounds the claim
 there rather than reimplementing .NET's general format, which the closing evidence
 could not witness outside the recorded magnitudes.
+
+The Owner cell is the pin's two legs and not one id. 2789-2797 and 2820-2828 answer
+`m_userManager.GetUserName(ld.OwnerID)` (2796, 2827) for a parcel a user owns, and
+for a group-owned one `m_groupManager.GetGroupRecord(ld.GroupID)`'s `GroupName`, or
+`"Unknown Group"` when there is no record (2791-2792, 2822-2823). Ferroan ports no
+user-management module and holds no groups client at the registration site, so
+`owner_name_for_parcel` takes both legs through the two seams
+`LandConsole::with_owner_names` and `LandConsole::with_group_names` carry — the shape
+and the reason `estate_console.rs` gives for its own two — which `startup.rs`
+installs as `None`. A running region therefore answers the pin's own miss text,
+`UnknownUMM2 <uuid>` from `UserManagementModule.GetUserName` (399-404), and
+`Unknown Group`, and not a UUID or `Group {uuid}`, which is what an earlier draft
+printed. Neither miss is in the capture — the oracle's stand-in answers a name for
+every uuid and the fixture's parcel is individually owned — so the tests reproduce
+that stand-in exactly in the seam and compare the cell byte for byte, and drive the
+two misses and the group record's name against the pin's own lines in the tests
+named for them.
 
 The four enum rows are the assembly's spellings and not a reading of a declaration
 order. 2833 passes `ld.Status` and 2866 passes `ld.Category`, both already the enum,
@@ -126,17 +171,21 @@ and `ProcessTreeLevel` run for both commands beside it, but it records neither t
 tree nor the help text either one builds, which is the reason `estate_console.rs`
 gives for the same two of its own.
 
-The eighteen tests in `src/land_console.rs` carry the strings, the grammar, the two
-reports and not the reset. Nine are the first three: the question, the two output
+The twenty-two tests in `src/land_console.rs` carry the strings, the grammar, the two
+reports and not the reset. Ten are the first three: the question, the two output
 lines and the default, that only a typed `y` confirms, the three argument legs, that
-words after the local id are ignored, the two help trees against the pin's text, and
-the nil fake ID a stopped region still prints. The other nine are over the
+words after the local id are ignored, the two help trees against the pin's text, the
+header and the refusal a stopped region still answers, and the nil fake ID a parcel
+the grid marks no cell for prints. The other twelve are over the
 `landConsole` recording — both report builders against the text the pin wrote, the
 captured table rebuilt from the captured columns, cells, indent and spacing so that
 the offsets every comparison reads are the pin's and not a re-implementation's, the
 four name tables member by member, what each answers for a value the assembly does
-not name, and the five boolean rows. The reset, the two queues, the sends and the
-restart are witnessed in ferroan-scene, where the frame's own door is.
+not name, the five boolean rows, the Owner cell's three legs (the resolved name, the
+miss text with no seam installed, and the group record's name or `Unknown Group`),
+and a clear followed by both show forms reading the live map. The reset, the two
+queues, the sends and the restart are witnessed in ferroan-scene, where the frame's
+own door is.
 
 `tests/land_console_dispatch.rs` is the wiring between the two, in the shape
 `tests/estate_console_dispatch.rs` (Q727) set: the registration, a live
@@ -150,12 +199,19 @@ parcel under them, and that its bad-text, not-found and extra-word legs serve
 2750-2751, 2755-2761 and the ignored remainder.
 
 `tests/land_console_parcels.rs` is the same wiring over a frame that holds the
-recording's parcel, and it is the one that drives the detail report through
-production: `land show` serves the pin's summary table with a parcel under its
-header, `land show 1` serves the pin's detail list less the eight rows Q656 owns and
-with the Owner cell answered by Ferroan's fallback, `land show 99` serves the
-recording's not-found, and the words after an id the region does hold are ignored the
-way 2750 leaves them. Neither frame is a production one and the two differ on
+recording's parcel, and it is the one that drives both reports through
+production: `land show` serves the pin's whole seven-column summary byte for byte,
+`land show 1` serves the pin's 44-row detail list with the Owner cell the seam
+resolves to the recording's own `Resident One` and the six counted rows at the empty
+region's zero, `land show 99` serves the recording's not-found, and the words after
+an id the region does hold are ignored the way 2750 leaves them. The file carries the
+OpenSimulator BSD notice, the source path and the pinned revision for the one C#
+method in it — `table_row`, a reproduction of `ConsoleDisplayTable.GetFormatString`
+(105-123) that stays in the test because nothing in production reads it, the port
+laying its own seven columns out with its own `format!` field lists — so the
+reproduction exists only to rebuild the captured text from the capture's own columns,
+cells, indent and spacing and make a comparison against the capture read the pin's
+geometry. Neither frame is a production one and the two differ on
 purpose: the first holds no parcel map, which is its own witness for the refusal
 above, and the second holds the parcel the pin was handed, under the recording's
 region name and its region handle, so 2772's header and 2813's fake ID are the
@@ -170,14 +226,24 @@ and the one place the port answers a leg the pin does not have. The pin prints
 (`LandData.cs` 748) and `UpdateGeometryValues` (1203-1331) rewrites at 1292
 from the parcel's own cells; Ferroan walks the region's parcel map with
 `ParcelMap::parcel_fake_id`, which reproduces that walk, so a derivation can be
-refused where a field read cannot. Four legs can refuse it — the region holds no
-parcel map, the frame refuses the region handle, the region does not answer the
-handle it was asked for, and the map holds no cell for the parcel's local id —
-and each logs the reason and answers the nil id rather than dropping the row,
-because the pin prints a `Fake ID` row in both reports and a report with a row
-missing reads as a different parcel's. None of the four is reachable from a
-region that is running, and `a_stopped_region_still_prints_the_nil_fake_id` is
-the witness for the one a shutdown reaches: a stopped frame still holds its map,
-`TerrainFrame::parcels` being a field read and no door, and refuses the handle
-read with `TerrainError::Stopped`. [docs/found/Q703.md](../../../docs/found/Q703.md)
+refused where a field read cannot. Four legs can refuse it, each logging the reason
+and answering the nil id rather than dropping the row, because the pin prints a
+`Fake ID` row in both reports and a report with a row missing reads as a different
+parcel's. Three of the four — the region holds no parcel map, the frame cannot be
+reached and the region does not answer the read — are legs of the one snapshot post
+and belong to `read_snapshot`, which answers `None` for all of them and the console
+then serves a region with no parcels: the summary's header alone, and 2759's
+not-found line for the detail leg. The fourth, the map holding no cell for the
+parcel's local id, is `fake_id_for_parcel`'s own; the region handle has no leg of
+its own now that it rides the snapshot instead of a post per row, which is also what
+keeps the summary's loop from blocking on the frame once for every parcel. None of
+the four is reachable from a region that is running, and
+`a_stopped_region_serves_the_header_and_refuses_the_id` is the witness for the ones a
+shutdown reaches: a stopped frame answers `TerrainError::Stopped` to the read, the
+handler warns, and the summary still serves 2772's header and the table's header row
+over no parcels while the detail leg refuses the id.
+`a_parcel_the_grid_marks_no_cell_for_prints_the_nil_fake_id` drives the fourth with a
+parcel whose local id the map's cells name nowhere, over a frame that derives a
+non-nil id for the parcel it does hold, so the nil is the refusal's and not the
+frame's. [docs/found/Q703.md](../../../docs/found/Q703.md)
 records the deviation.

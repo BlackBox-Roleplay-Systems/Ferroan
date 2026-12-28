@@ -127,6 +127,12 @@ pub struct ParcelEndpoints {
 pub struct LandSnapshot {
     /// The scene's live parcel map, the one `m_landList` holds.
     pub map: Arc<ParcelMap>,
+    /// `RegionInfo.RegionHandle`, the seed `ParcelMap::parcel_fake_id` mixes with
+    /// a parcel's cells to derive the fake id 2781 and 2813 print. The scene holds
+    /// it as a field, so it rides the same post as everything else the two report
+    /// legs read and the summary's loop posts once for the whole region and not
+    /// once per row.
+    pub region_handle: u64,
     /// `RegionInfo.ObjectCapacity`, the first input of both capacity formulas
     /// (`LandObject.cs` 448 and 470).
     pub object_capacity: i32,
@@ -174,5 +180,14 @@ impl LandSnapshot {
             .get(&parcel.id)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// `lo.GetParcelMaxPrimCount()` (2842) and `lo.GetSimulatorMaxPrimCount()`
+    /// (2843): the two areas are the parcel's own and the two inputs are the
+    /// scene's `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`,
+    /// which [`Self::object_capacity`] and [`Self::object_bonus`] carry.
+    pub fn prim_caps(&self, parcel: &Parcel) -> (i32, i32) {
+        self.map
+            .prim_caps(parcel, self.object_capacity, self.object_bonus)
     }
 }

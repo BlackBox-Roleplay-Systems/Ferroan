@@ -658,22 +658,37 @@ impl ParcelMap {
         parcel.aabb_max = max;
     }
 
-    /// One `ParcelProperties` element, the bytes `EndEventToBytes` returns.
-    pub fn parcel_properties(&self, local_id: i32, send: &ParcelPropertiesSend) -> Option<Vec<u8>> {
-        let parcel = self
-            .parcels
-            .iter()
-            .find(|parcel| parcel.local_id == local_id)?;
-        let (width, height) = self.cell_size();
-        let min = parcel.aabb_min;
-        let max = parcel.aabb_max;
-        let bitmap = land_bitmap(&self.cells, width, local_id as u32);
-        let region = region_metres(width, height);
+    /// `LandObject.GetParcelMaxPrimCount()` (437-459) and
+    /// `GetSimulatorMaxPrimCount()` (463-484) at Pin10 for one parcel, as the
+    /// pair `SendLandProperties` puts in the element's two fields and
+    /// `AppendParcelReport` prints as `Max Prims` and `Simwide Max Prims
+    /// (owner)` (`LandManagementModule.cs` 2842-2843).
+    ///
+    /// One formula over the two areas — `area * ObjectCapacity * ObjectBonus /
+    /// (regionSizeX * regionSizeY) + 0.5`, truncated and clamped to the region
+    /// capacity — and the two callers read the same pair through here so the
+    /// console's rows and the viewer's fields cannot drift. The region's own size
+    /// is the grid's in metres, which is what [`Self::update_geometry`] and
+    /// `land_bitmap` read it as.
+    ///
+    /// The pin has no guard on either area and this carries the one
+    /// `parcel_properties` already had: a non-positive area answers 0 rather than
+    /// the truncated `0.5`. That is Ferroan's own and not a reproduction, and it
+    /// is only reachable from a `LandData` row a database wrote with a negative
+    /// area.
+    pub fn prim_caps(
+        &self,
+        parcel: &Parcel,
+        object_capacity: i32,
+        object_bonus: f64,
+    ) -> (i32, i32) {
+        let (cells_x, cells_y) = self.cell_size();
+        let region = region_metres(cells_x, cells_y);
         let max_prims = if parcel.area > 0 {
             prim_capacity(
                 parcel.area,
-                send.object_capacity,
-                send.object_bonus,
+                object_capacity,
+                object_bonus,
                 region[0],
                 region[1],
             )
@@ -683,14 +698,29 @@ impl ParcelMap {
         let sim_prims = if parcel.simwide_area > 0 {
             prim_capacity(
                 parcel.simwide_area,
-                send.object_capacity,
-                send.object_bonus,
+                object_capacity,
+                object_bonus,
                 region[0],
                 region[1],
             )
         } else {
             0
         };
+        (max_prims, sim_prims)
+    }
+
+    /// One `ParcelProperties` element, the bytes `EndEventToBytes` returns.
+    pub fn parcel_properties(&self, local_id: i32, send: &ParcelPropertiesSend) -> Option<Vec<u8>> {
+        let parcel = self
+            .parcels
+            .iter()
+            .find(|parcel| parcel.local_id == local_id)?;
+        let (width, _) = self.cell_size();
+        let min = parcel.aabb_min;
+        let max = parcel.aabb_max;
+        let bitmap = land_bitmap(&self.cells, width, local_id as u32);
+        let (max_prims, sim_prims) =
+            self.prim_caps(parcel, send.object_capacity, send.object_bonus);
         let bytes = encode(parcel, send, min, max, &bitmap, max_prims, sim_prims);
         if bytes.len() as u64 > self.text_limit {
             ferroan_diag::refuse(

@@ -2,7 +2,8 @@
 
 `land clear` is the region's console command and the reset behind it is this
 crate's. Three files carry it and `src/frame.rs` carries only what the busy-file
-rule allows: the `mod` line, the `Request::LandClear` variant, its dispatch arm
+rule allows: the `mod` line, the `Request::LandClear` and `Request::LandSnapshot`
+variants, their two dispatch arms
 in `answer` and the test module's own `mod` line.
 
 `src/parcels/clear.rs` is the map half, beside `parcels/divide.rs` and
@@ -20,10 +21,15 @@ levels stay installed across a clear exactly as they do at the pin. The parcel t
 reset makes is a new `LandData` and so a new random global id (`LandData.cs` 748),
 disjoint from the ids the removals delete, and its box is the one
 `AddLandObject`'s `ForceUpdateLandInfo` (818) recomputes: without it the ban lines,
-which read the box's X and Y bounds, would read a degenerate parcel. The Z is the
-ground answer rather than a terrain sample for the reason `oar/installed_oar`
-records — the pin samples `m_scene.Heightmap` for it (1309, 1327) and the frame
-thread holds no door to one.
+which read the box's X and Y bounds, would read a degenerate parcel. The Z is a
+terrain sample and not the ground answer: the pin samples `m_scene.Heightmap` for
+both box corners (`LandObject.cs` 1309 and 1327), so `ParcelMap::cleared` takes the
+heightmap and hands it to `update_geometry`, and the frame's `Request::LandClear`
+arm passes the terrain its own run loop owns. An earlier draft passed `None`, which
+`sample` answers at zero, and put a zero Z on both corners of a region with hills —
+a divergence from the pin's observable behaviour and not a bound, since the frame's
+run loop holds the heightmap for the whole of its turn and there is no window in
+which the sample is unavailable.
 
 `Cleared` answers both the map and the global ids the map held before, in vector
 order. The pin walks a dictionary and this walks a vector, so the order is the
@@ -53,26 +59,54 @@ region would otherwise go on showing parcels that no longer exist until it moved
 logged in again. [docs/found/Q703.md](../../../docs/found/Q703.md) records the
 divergence.
 
-`src/land_console.rs` is the seam the two crates share, one type and nothing else:
+`src/land_console.rs` is the seam the two crates share and holds four types.
 `LandCleared` carries the region's name, whether a reset ran, the parcel count, the
 local id the reset left and the ids it dropped — the five fields the handler prints
-its line from. A scene holding no parcel map answers `reset: false` rather than
+its line from — beside the `LandClearRefusal` that says why a reset did not run:
+`NoParcelMap` for the scene holding no map, and `WriterFull` for the region's
+pending land stores being at the `region.land-stores` bound behind a writer that has
+not moved. A scene holding no parcel map answers `reset: false` rather than
 nothing, because `open_scene` always gives one and the window it leaves is the
 shutdown's.
+
+The reset reserves its store before it publishes the map. `Clear` runs synchronously
+on the pin's own thread and so has no leg where the row is lost; Ferroan's frame
+posts to a writer that may be behind, and publishing first turns a full queue into a
+parcel a restart loses — `queue_land_write` would refuse the store on
+`region.land-stores` and go on, then `queue_land_removals` would cancel the pending
+writes for the parcels this clear drops and glue the deletions to whatever was left:
+the old rows deleted, the new one never stored, and the handler answering success.
+So the drain comes first and `persist::land_stores_accepted` decides, and a bound it
+cannot clear refuses the whole reset before anything is published, which is the one
+point at which refusing costs nothing.
+
+`LandSnapshot` is the other and it is `land show`'s one live read: the map, the
+region handle, the two capacity inputs, `Scene::prim_tally`'s per-parcel counts and
+every parcel's `ParcelEndpoints`, one post answering everything both report legs read
+off the live scene. It exists because `TerrainFrame::parcels` is the **load-time**
+map and a parcel edit never moves that handle. `ParcelEndpoints` is
+`LandObject.StartPoint` and `EndPoint` (`LandObject.cs` 147-159), each
+`cell * Constants.LandUnit`, and `ParcelMap::parcel_endpoints` collects the whole
+map's pairs in one pass over the grid rather than one walk per parcel: the first and
+the last marked cell, which are the bounding box's corners only on a rectangular
+parcel and are not on an L-shaped one, which is why the summary's two columns are
+read off the walk and not off the parcel's `aabb_min` and `aabb_max`.
 
 The evidence is the pin's own and not a round trip.
 `fixtures/oar-parcels/parcels.json` records `LandChannel.Clear(setupDefaultParcel:
 true)` over a `FixtureScene` at Pin10 `7dbaf74dd6`, and its `no-land` case — an
 archive that offered no parcel — is the reset alone, which is what lets
 `src/frame/tests/land_console.rs` start from a region holding two parcels and still
-compare against a record taken from a different start. The three tests there are
+compare against a record taken from a different start. The six tests there are
 the recording's field-for-field compare over the fields a reset can get wrong (the
 owner, the flags, the landing type, the two areas, the grid and the bitmap bytes,
 with the claim time compared against the region's clock because the recording
 spells a generated parcel's `ClaimDate` as `"generated"`), the restart (the two
 messages applied to a copied `fixtures/persist/seeded.db` the way `write_land`
 applies them, the region's `land` rows counted before and after, and the store read
-back through the loader the region's startup uses), and `land show`'s lookup leg
-over the live map before and after a clear. `crate::parcels::oar::tests::every_install_matches_pin8`
+back through the loader the region's startup uses), `land show`'s two legs — the
+load-time map's and the live snapshot's — before and after a clear, a hilly region's
+two corner heights, and the full writer's refusal with the old map left in place.
+`crate::parcels::oar::tests::every_install_matches_pin8`
 compares the same record against `installed_oar`, the archive path, and cannot see
 this one: `ParcelMap::cleared` is a different function behind a different door.
