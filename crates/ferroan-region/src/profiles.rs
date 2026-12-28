@@ -385,7 +385,14 @@ pub struct ProfilesClient {
 
 #[derive(Clone)]
 struct Source {
+    /// `OSHTTPURI.URI` (`GridInfo.cs` 84), the absolute form of the configured
+    /// text, which `UserProfileModule.Initialise` 304 writes back into
+    /// `ProfileServerUri` and `PostToService` posts to.
     endpoint: String,
+    /// `OSHTTPURI.Host` (`GridInfo.cs` 79), the `DnsSafeHost` of that text in
+    /// lower case: the name 297 resolves and [`ProfilesClient::settle`] asks the
+    /// resolver for.
+    host: String,
     http: reqwest::Client,
 }
 
@@ -393,10 +400,14 @@ impl ProfilesClient {
     /// `UserProfileModule.Initialise` (275-315): no `[UserProfiles]` section
     /// leaves the module off, and so does a section whose `ProfileServiceURL` is
     /// empty or absent — the pin's two `Enabled = false` returns at 284 and 293.
-    /// A URI the pin's `new OSHTTPURI(ProfileServerUri, true)` (297) would not
-    /// resolve throws and stops the region's start (301); Ferroan checks the URI
-    /// without resolving it, as the region's other service URIs are checked, and a
-    /// URI it refuses is an error here for the same reason.
+    ///
+    /// What follows is the syntax half of `new OSHTTPURI(ProfileServerUri, true)`
+    /// (297, `GridInfo.cs` 57-102): a text `new Uri` throws on (96-101), a text
+    /// whose scheme is neither HTTP nor HTTPS (75-76) and a text with no host all
+    /// leave `IsValidHost` clear, and Ferroan refuses them here for the same
+    /// reason the pin throws at 301 — the region does not start. The DNS half is
+    /// [`Self::settle`], which runs at startup and is the one this method cannot
+    /// carry, because it is synchronous and the region's resolver is not.
     ///
     /// `AllowUserProfileWebURLs` (306) gates the web images the module fetches for
     /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
@@ -413,6 +424,28 @@ impl ProfilesClient {
             return Ok(Self::default());
         }
         check_uri(uri).map_err(|why| value("UserProfiles", "ProfileServiceURL", why))?;
+        // 302-304: the pin replaces the configured text with `tmp.URI`, the
+        // `AbsoluteUri` at `GridInfo.cs` 84, and posts to that. `reqwest::Url`
+        // canonicalises the same three ways — the host in lower case, the default
+        // port dropped, a path's trailing slash present — which is as close as the
+        // two parsers get; an IDN host is the one text the two do not spell alike,
+        // .NET keeping the Unicode name in `DnsSafeHost` and this keeping the punycode.
+        let parsed = reqwest::Url::parse(uri).map_err(|_| {
+            value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "expected an HTTP service URI",
+            )
+        })?;
+        let Some(host) = parsed.host_str() else {
+            // `check_uri` has already answered for a URI with no host, so this is
+            // the unreachable arm and says so rather than unwrapping.
+            return Err(value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "expected an HTTP service URI",
+            ));
+        };
         let http = reqwest::Client::builder()
             .timeout(PROFILE_RPC_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -426,11 +459,64 @@ impl ProfilesClient {
             })?;
         Ok(Self {
             source: Some(Source {
-                endpoint: uri.to_owned(),
+                endpoint: parsed.as_str().to_owned(),
+                host: host.to_owned(),
                 http,
             }),
             cache: Arc::new(Mutex::new(ProfileCache::default())),
         })
+    }
+
+    /// The DNS half of `UserProfileModule.Initialise`'s start-up check
+    /// (`UserProfileModule.cs` 294-302): the constructor at 297 resolves the
+    /// configured host inside itself (`GridInfo.cs` 86-94, through
+    /// `Util.GetHostFromDNS` at `Util.cs` 1774-1818), and a host it did not
+    /// resolve throws `UserProfileModule init error` at 301, which leaves the
+    /// region not started. A configured profile service whose host does not
+    /// resolve therefore does not start a region here either.
+    ///
+    /// Only this half can refuse. The pin logs one of two lines at 299 — "Could
+    /// not resolve ProfileServiceURL" when the text parsed and the host did not
+    /// resolve, and "ProfileServiceURL is a invalid host" when it did not — and
+    /// [`Self::from_config`] already answers the second, so the reason this
+    /// carries is the first line's.
+    ///
+    /// The resolver is [`ferroan_services::grid::SystemDns`], which is
+    /// `Util.GetHostFromDNS`, so the answers are the pin's own: an address literal
+    /// is answered from the text without a lookup except `IPAddress.Any` and
+    /// `IPAddress.IPv6Any`, which 1785-1786 refuse, so a configured `0.0.0.0`
+    /// starts no region here either; the first IPv4 of a resolved name wins
+    /// (1804-1812); and a resolver that never answers is bounded at
+    /// [`ferroan_services::grid::DNS_TIMEOUT`] and reported under
+    /// `hypergrid.dns-seconds`, which is the one refusal with no counterpart at
+    /// the pin, because the pin gives `Dns.GetHostEntry` no deadline of its own
+    /// (`Util.cs` 1794). `Ok(None)` and `Err(())` are the pin's `return null` and
+    /// its `catch`, and both leave `IsResolvedHost` clear.
+    pub async fn settle(
+        &self,
+        resolver: &dyn ferroan_services::grid::DnsResolver,
+    ) -> Result<(), RegionConfigError> {
+        let Some(source) = &self.source else {
+            // The module is off, and 284 and 293 resolve nothing.
+            return Ok(());
+        };
+        let resolved = match tokio::time::timeout(
+            ferroan_services::grid::DNS_TIMEOUT,
+            resolver.lookup(&source.host),
+        )
+        .await
+        {
+            Ok(Ok(Some(_))) => true,
+            Ok(Ok(None)) | Ok(Err(())) | Err(_) => false,
+        };
+        if !resolved {
+            return Err(value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not resolve ProfileServiceURL",
+            ));
+        }
+        Ok(())
     }
 
     /// The module's `Enabled`, which every one of the four handlers tests before
@@ -1030,5 +1116,143 @@ mod tests {
             limit_hits(ferroan_diag::REGION_PROFILE_REPLY_BYTES) > before,
             "and the readout was written"
         );
+    }
+
+    /// The resolver the start-up gate asks, answering every host but the one these
+    /// cases name and recording the names it was asked for. `Ok(None)` is the
+    /// pin's `return null` out of `Util.GetHostFromDNS` (`Util.cs` 1817) for a
+    /// name with no record, and `Err(())` its `catch`; the gate takes both, so one
+    /// arm drives the refusal and the other is here because the resolver answers
+    /// it. The record is per resolver and not a static, because the tests run in
+    /// one process and a shared list would let one case read another's names.
+    struct StartUpDns {
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl StartUpDns {
+        fn new() -> Self {
+            Self {
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The names asked for, in order. The gate is the one place that reads
+        /// `Source.host`, and a test that cannot see the name cannot tell the
+        /// canonicalised host from the configured text.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(
+                &mut *self
+                    .asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()),
+            )
+        }
+    }
+
+    impl ferroan_services::grid::DnsResolver for StartUpDns {
+        fn lookup<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                self.asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(host.to_owned());
+                if host.eq_ignore_ascii_case("unresolved.invalid") {
+                    Ok(None)
+                } else {
+                    Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+                }
+            })
+        }
+    }
+
+    /// Q860: a configured profile service whose host resolves leaves the region
+    /// starting, and the name asked for is `OSHTTPURI.Host` — the `DnsSafeHost`
+    /// of the configured text in lower case (`GridInfo.cs` 79) — and not the text
+    /// itself. `HTTP://LOCALHOST:8001` is the face the `uri` array of
+    /// `fixtures/profiles/reads.json` measured: the pin's `new Uri` lower-cases
+    /// the host and 302-304 write the absolute form back into
+    /// `ProfileServerUri`, so the resolver is asked for `localhost` and the POST
+    /// goes to `http://localhost:8001/`.
+    #[tokio::test]
+    async fn a_configured_profile_service_is_resolved_by_its_canonical_host() {
+        let config = Config::parse("[UserProfiles]\nProfileServiceURL=HTTP://LOCALHOST:8001\n")
+            .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        assert_eq!(
+            client.source.as_ref().expect("the source").endpoint,
+            "http://localhost:8001/",
+            "302-304 replace the configured text with `tmp.URI`"
+        );
+
+        let dns = StartUpDns::new();
+        client.settle(&dns).await.expect("the host resolved");
+        assert_eq!(
+            dns.asked(),
+            vec!["localhost".to_owned()],
+            "the resolver is asked for the canonical host and not for the text"
+        );
+    }
+
+    /// Q860: a mistyped service host stops the start. `UserProfileModule.cs`
+    /// 297 resolves inside `new OSHTTPURI(ProfileServiceURL, true)`, 299 logs
+    /// "Could not resolve ProfileServiceURL" and 301 throws `UserProfileModule
+    /// init error`, and the loader calls `Initialise` outside the catch around
+    /// `CreateInstance` (`RegionModulesControllerPlugin.cs` 173-184), so the
+    /// region is not started. A region that started anyway would serve four
+    /// reads that cannot answer, which is what this did until Q860's review.
+    #[tokio::test]
+    async fn a_profile_service_host_that_does_not_resolve_stops_the_start() {
+        let config =
+            Config::parse("[UserProfiles]\nProfileServiceURL=http://unresolved.invalid/profiles\n")
+                .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let dns = StartUpDns::new();
+        let error = client
+            .settle(&dns)
+            .await
+            .expect_err("a host with no record cannot be posted to");
+        assert!(
+            error
+                .to_string()
+                .contains("Could not resolve ProfileServiceURL"),
+            "the refusal carries the pin's own line at 299, not {error:?}"
+        );
+        assert_eq!(
+            dns.asked(),
+            vec!["unresolved.invalid".to_owned()],
+            "and the name asked for is the configured host, not the whole URI"
+        );
+    }
+
+    /// Q860: a region with no profile service resolves nothing. The two
+    /// `Enabled = false` returns at `UserProfileModule.cs` 284 and 293 — no
+    /// `[UserProfiles]` section, and a section whose `ProfileServiceURL` is empty
+    /// or absent — leave the module off, and an off module's `Initialise` has no
+    /// host to resolve.
+    #[tokio::test]
+    async fn a_region_with_no_profile_service_resolves_nothing() {
+        for ini in [
+            "[Network]\nbind_ip_address=127.0.0.1\n",
+            "[UserProfiles]\n",
+            "[UserProfiles]\nProfileServiceURL=\n",
+        ] {
+            let config = Config::parse(ini).expect("the ini");
+            let client = ProfilesClient::from_config(&config).expect("the connector");
+            assert!(
+                !client.registered(),
+                "{ini:?} leaves the module off, so nothing is resolved"
+            );
+            let dns = StartUpDns::new();
+            client.settle(&dns).await.expect("nothing to resolve");
+            assert!(
+                dns.asked().is_empty(),
+                "{ini:?} asked for {:?}",
+                dns.asked()
+            );
+        }
     }
 }

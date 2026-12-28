@@ -450,6 +450,15 @@ async fn stage_config(
     // does not migrate (Q33a): a fresh groups.db stops the start here, and a
     // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
     config.resolve_groups().await?;
+    // Q860: the profile service the `[UserProfiles]` section names. The pin
+    // resolves `ProfileServiceURL`'s host inside `UserProfileModule.Initialise`
+    // and throws when it does not resolve (`UserProfileModule.cs` 294-302), and
+    // the loader calls `Initialise` outside the catch around `CreateInstance`
+    // (`RegionModulesControllerPlugin.cs` 173-184), so a mistyped service host
+    // leaves the region not started rather than running with four reads that
+    // cannot answer. It runs before the terrain, as the pin's module loader
+    // initialises before the region loads.
+    config.resolve_profiles().await?;
     // Q370b: the second half of the `[SMTP]` read — the pin's `Initialise`
     // resolves `SMTP_SERVER_HOSTNAME` inside its constructor
     // (`GridInfo.cs` 263-271), so the read cannot finish until the host

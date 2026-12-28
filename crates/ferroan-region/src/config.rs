@@ -784,6 +784,26 @@ impl RegionConfig {
         Ok(())
     }
 
+    /// The DNS half of the profile-service gate
+    /// ([`ProfilesClient::settle`](crate::profiles::ProfilesClient::settle)):
+    /// resolve the host `ProfileServiceURL` names through the region's resolver.
+    ///
+    /// Unlike [`RegionConfig::resolve_email`], a host that does not resolve stops
+    /// the start. The pin resolves inside `UserProfileModule.Initialise` and
+    /// throws on the failure (`UserProfileModule.cs` 294-302: 297 is the
+    /// `new OSHTTPURI(ProfileServiceURL, true)` whose constructor calls
+    /// `Util.GetHostFromDNS` and `IsResolvedHost`, 299 logs "Could not resolve
+    /// ProfileServiceURL", 301 throws), and the module loader calls `Initialise`
+    /// outside the catch that wraps only `CreateInstance`
+    /// (`RegionModulesControllerPlugin.cs` 173-184), so the throw leaves the
+    /// region not started. `from_config` has already answered for a URI whose
+    /// syntax is wrong; this is the host being a host the machine can find.
+    pub async fn resolve_profiles(&mut self) -> Result<(), RegionConfigError> {
+        self.profiles
+            .settle(&ferroan_services::grid::SystemDns)
+            .await
+    }
+
     /// The DNS half of the email gate ([`settle_email_host`]): resolve the host
     /// [`email_settings`] left pending through the region's resolver, then run the
     /// reads the gate guards. Nothing here stops startup — a host that does not
