@@ -728,10 +728,7 @@ fn the_touch_window_closes_at_250_ms_past_a_touch_timestamp() {
     frame.set_collision_clock_override(Some(TOUCHED_MS + 249));
     move_grab_update(&frame, owner, uuid, MOVE_TO);
     let (inside, _rotation) = move_pose(&frame, root);
-    assert_eq!(
-        inside, MOVE_AT,
-        "a drag 249 ms past the touch was admitted"
-    );
+    assert_eq!(inside, MOVE_AT, "a drag 249 ms past the touch was admitted");
     assert_eq!(
         frame.objects.last_touch(root),
         TOUCHED_MS + 249,
@@ -743,10 +740,7 @@ fn the_touch_window_closes_at_250_ms_past_a_touch_timestamp() {
     frame.set_collision_clock_override(Some(TOUCHED_MS + 250));
     move_grab_update(&frame, owner, uuid, MOVE_TO);
     let (outside, _rotation) = move_pose(&frame, root);
-    assert_eq!(
-        outside, MOVE_TO,
-        "a drag 250 ms past the touch was refused"
-    );
+    assert_eq!(outside, MOVE_TO, "a drag 250 ms past the touch was refused");
 }
 
 // ── The turn ─────────────────────────────────────────────────────────────────
@@ -1041,8 +1035,7 @@ fn a_border_drag_starts_the_crossing_and_leaves_the_group_home() {
 
     let (position, rotation) = move_pose(&frame, root);
     assert_eq!(
-        position,
-        MOVE_AT,
+        position, MOVE_AT,
         "the border drag moved the group out of the region"
     );
     assert!(

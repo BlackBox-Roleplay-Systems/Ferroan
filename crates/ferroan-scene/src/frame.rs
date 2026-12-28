@@ -94220,11 +94220,9 @@ mod tests {
 
         // The fixture uuid to the ferroan local id, and the part name to it.
         let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
-        let mut fixture_uuids: HashSet<Uuid> = HashSet::new();
         for group in frame.stored_groups().iter() {
             for part in &group.parts {
                 build_local_of.insert(part.uuid, part.local_id);
-                fixture_uuids.insert(part.uuid);
             }
         }
         let name_local: HashMap<&str, u32> = part_names
@@ -94423,7 +94421,6 @@ mod tests {
             &name,
             fixture_groups,
             &build_local_of,
-            &fixture_uuids,
             artifact.as_ref(),
             &mut ferroan_local_of,
             by_hand,
@@ -94453,7 +94450,6 @@ mod tests {
         name: &str,
         fixture_groups: &[serde_json::Value],
         build_local_of: &HashMap<Uuid, u32>,
-        fixture_uuids: &HashSet<Uuid>,
         artifact: Option<&(Uuid, [f32; 3])>,
         ferroan_local_of: &mut HashMap<u32, u32>,
         by_hand: bool,
@@ -94484,6 +94480,12 @@ mod tests {
                     .unwrap_or_else(|| vec![root]),
             ));
         }
+
+        // The admitted parts' uuids, which are the map's own keys: the caller
+        // fills both from one walk of the stored groups, so the set travels
+        // with the map and not beside it. A generated group's ferroan
+        // counterpart is the one whose root is not among them.
+        let fixture_uuids: HashSet<Uuid> = build_local_of.keys().copied().collect();
 
         let mut taken = vec![false; ferroan_groups.len()];
         for group in fixture_groups {

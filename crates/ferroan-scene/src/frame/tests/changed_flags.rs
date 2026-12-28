@@ -782,7 +782,11 @@ fn a_drag_raises_changed_position_on_a_scripted_child() {
 fn a_root_declaring_only_changed_is_still_dragged() {
     let (frame, rx, mut all) = flag_drag_section(&section(""), true);
     let agent = Uuid::from_u128(FLAG_AGENT);
-    assert_eq!(flag_drag_pose(&frame), FLAG_DRAG_AT, "the group did not start at home");
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_AT,
+        "the group did not start at home"
+    );
 
     flag_drag(agent, &frame, FLAG_DRAG_TO);
 
@@ -797,7 +801,11 @@ fn a_root_declaring_only_changed_is_still_dragged() {
         ],
         "a script declaring no touch held the drag, or its own move raised nothing"
     );
-    assert_eq!(flag_drag_pose(&frame), FLAG_DRAG_TO, "the drag moved nothing");
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_TO,
+        "the drag moved nothing"
+    );
 }
 
 /// [`section`]'s handler with a `touch_start` beside `changed`, which is the

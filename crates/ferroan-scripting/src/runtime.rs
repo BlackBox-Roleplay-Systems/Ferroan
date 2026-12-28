@@ -734,8 +734,7 @@ impl SharedRuntime {
     /// branch and the child's alike (`SceneObjectGroup.cs` 2975, 2983) and the
     /// non-physical drag's (`SceneObjectGroup.cs` 4930) — to decide whether a
     /// touch opened the 250 ms window a drag must not run inside.
-    pub const ANYTOUCH: u64 = (1
-        << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1))
+    pub const ANYTOUCH: u64 = (1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1))
         | (1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1))
         | (1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1));
 

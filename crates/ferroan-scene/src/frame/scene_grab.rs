@@ -621,7 +621,10 @@ impl Scene {
         // cap's refusal agrees. The pin's other half, `m_dupeInProgress ||
         // IsDeleted`, has no state on this path: a duplicate in flight is not a
         // dragged group, and a deleted one resolved a moment above.
-        let before = self.objects.script_part(root).map(|part| part.group_position);
+        let before = self
+            .objects
+            .script_part(root)
+            .map(|part| part.group_position);
         let applied = self.objects.apply_change(
             root,
             object_change::Change {
@@ -662,11 +665,9 @@ impl Scene {
         // [`Scene::post_part_changed`] records (D256). The per-part gate inside
         // `TriggerScriptChangedEvent` (`SceneObjectPart.cs` 4754) is the same
         // approximation one level down.
-        if moved {
-            if let Some((_, parts)) = self.objects.group_parts(root) {
-                for part in parts {
-                    self.post_part_changed(part.local_id, Self::CHANGED_POSITION);
-                }
+        if moved && let Some((_, parts)) = self.objects.group_parts(root) {
+            for part in parts {
+                self.post_part_changed(part.local_id, Self::CHANGED_POSITION);
             }
         }
     }
