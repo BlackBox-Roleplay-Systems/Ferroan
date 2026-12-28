@@ -827,26 +827,27 @@ impl WireTransport {
     /// it is not asked for: the refresh keeps the addresses it holds for that name,
     /// which is what the pin does when a lookup fails (400-403), and the next
     /// request asks again — from [`Self::exception_cursor`], not from the head of
-    /// the list. Without the shared moment the batch would cost [`DNS_WAIT`] per
-    /// exception hostname, and the list is bounded by `ferroan_outbound::FILTER_ENTRY_CAP`
-    /// entries rather than by a count this row chooses. Every question is itself
-    /// under [`DNS_WAIT`] on the shared resolver thread, so the batch costs at most
-    /// the request's own question plus one moment: the destination is asked before
-    /// the loop and is bounded by its own wait and not by this one, so a
-    /// destination that runs past the wait spends it before any name is reached.
+    /// the list. One name is exempt, the rotation's first, and the reason is the
+    /// second half of the rotation below. Without the shared moment the batch would
+    /// cost [`DNS_WAIT`] per exception hostname, and the list is bounded by
+    /// `ferroan_outbound::FILTER_ENTRY_CAP` entries rather than by a count this row
+    /// chooses. Every question is itself under [`DNS_WAIT`] on the shared resolver
+    /// thread, so the batch costs at most the request's own question, one moment and
+    /// the one name the rotation guarantees.
     ///
     /// The rotation is what keeps the bound from becoming a starvation, and it has
     /// two halves. The filter advances the refresh deadline whenever the batch
-    /// answered anything, so a batch that ends at the shared moment with names
-    /// left would meet the same first name every time and a later name whose
-    /// resolution outlasts the wait would keep its stale address for as long as
-    /// the wait outlasts it; the cursor is the first half. The second half is that
-    /// the rotation's first name is asked whatever the destination spent, because
-    /// the cursor moves only for a name actually asked: a destination whose
-    /// resolution keeps running past the wait would otherwise end every due batch
-    /// at the same place, the cursor would never move, and a healthy exception
-    /// would hold its old address for the life of the region while the filter
-    /// spent its interval on a snapshot carrying none of the list.
+    /// answered anything, so a batch that ends at the shared moment with names left
+    /// would meet the same first name every time and a later name whose resolution
+    /// outlasts the wait would keep its stale address for as long as the wait
+    /// outlasts it; the cursor is the first half. The second half is the exemption
+    /// above, and it exists because the cursor moves only for a name actually
+    /// asked: the request's own host is resolved before the loop and is bounded by
+    /// its own wait and not by this moment, so a destination whose resolution keeps
+    /// running past the wait would otherwise end every due batch at the loop's
+    /// first check, the cursor would never move, and a healthy exception would hold
+    /// its old address for the life of the region while the filter spent its
+    /// interval on a snapshot carrying none of the list.
     fn snapshot(
         &mut self,
         host: &str,
