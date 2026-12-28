@@ -141,6 +141,18 @@ const PICK_NAME_CAP: usize = 128;
 /// the other crates, each under its own id; this one carries the client's
 /// own, because the packet is built here.
 const PROFILE_TEXT_MAX: usize = 255;
+/// The rows one (42) carries. The `Data` block count is one byte on the wire, so
+/// 255 is the most a packet can name truthfully, and it is also every row the
+/// generated encoder writes — `build.rs` 840-842 counts with
+/// `len().min(255)` and then slices `[..count]` — so cutting here makes the cut
+/// the bridge's, reported under `client.classifieds-rows`, instead of the
+/// encoder's, silent. The pin cuts nothing: `SendAvatarClassifiedReply` builds
+/// `new DataBlock[classifieds.Count]` (4425) and its writer writes `count % 256`
+/// over a list it serialises whole, so a viewer reads a short list of the wrong
+/// rows. A list longer than the datagram carries never reaches the wire at all —
+/// `udp.datagram` refuses it, as every variable-block packet in this crate is —
+/// so the two bounds compose and at most one of them decides what goes out.
+const MAX_CLASSIFIEDS_ROWS: usize = 255;
 
 /// The per-pick name width `SendAvatarPicksReply` derives (4390-4392):
 /// `(MTU - 128) / npicks - 1`, capped at 128. `npicks` is never zero here — the
@@ -287,6 +299,11 @@ impl State {
     /// classifieds management path and is not one of these four. An empty list
     /// still answers a packet, with no `Data` block, which is what every failure
     /// past an unparseable argument sends.
+    ///
+    /// The one thing the pin does not do and this does: a list longer than the
+    /// count byte can name is cut to [`MAX_CLASSIFIEDS_ROWS`] and reported under
+    /// `client.classifieds-rows`, because the (42) `Data` count is a single byte
+    /// and the pin's writer wraps it.
     pub(super) fn send_classifieds_reply(
         &mut self,
         expect: &CircuitExpect,
@@ -296,10 +313,29 @@ impl State {
         let mut reply = AvatarClassifiedReply::default();
         reply.agent_data.agent_id = expect.agent_id;
         reply.agent_data.target_id = target;
-        for (id, name) in classifieds {
+        let answered = classifieds.len();
+        let kept: Vec<(Uuid, String)> =
+            classifieds.into_iter().take(MAX_CLASSIFIEDS_ROWS).collect();
+        for (id, name) in kept {
             reply.data.push(avatar_classified_reply::Data {
                 classified_id: id,
                 name: profile_text(&name),
+            });
+        }
+        // The condition reads the blocks that were built, so the readout is caused
+        // by the cut above and not by the length beside it: a bridge that forgot
+        // the cut reports nothing and the silent `min(255)` in the generated
+        // encoder is the only thing standing between a long list and a lying
+        // count byte.
+        if reply.data.len() < answered {
+            ferroan_diag::hit(&ferroan_diag::Hit {
+                id: ferroan_diag::CLIENT_CLASSIFIEDS_ROWS,
+                kind: ferroan_diag::Kind::Hard,
+                configured: MAX_CLASSIFIEDS_ROWS as u64,
+                observed: u64::try_from(answered).unwrap_or(u64::MAX),
+                action: ferroan_diag::Action::Truncate,
+                route: "profiles",
+                agent_id: None,
             });
         }
         if let Err(error) = self.enqueue_task(&reply)
@@ -535,6 +571,75 @@ mod tests {
         assert_eq!(field_str(&packet.data[0].name), "East Ad");
         assert_eq!(packet.data[1].classified_id, west);
         assert_eq!(packet.data[1].name, Vec::<u8>::new());
+    }
+
+    /// The (42) `Data` count is one byte on the wire, so the bridge cuts a longer
+    /// list to the count byte's reach and reports it under `client.classifieds-rows`
+    /// instead of letting the generated encoder's `len().min(255)` do the same
+    /// silently. The pin does neither: its writer serialises every row and writes
+    /// `count % 256`, measured against the pinned assembly at 256 rows under a
+    /// count of 0 and 300 under 44, so a viewer reads a short list of the wrong
+    /// rows. Nothing reaches the wire at this length either way — 255 rows with no
+    /// name at all are 4378 bytes, past `MAX_DATAGRAM`, so `udp.datagram` refuses
+    /// and the circuit stays up, the shape Q651's oversized (216) probe records —
+    /// and what this test witnesses is the count bound's half of that: the readout
+    /// fires and no packet is queued.
+    #[test]
+    fn a_classifieds_list_past_the_count_byte_is_cut_and_reported() {
+        let _serial = lock_bounds();
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let rows: Vec<(Uuid, String)> = (0..256_u16)
+            .map(|n| (Uuid::from_u128(0x1000 + u128::from(n)), String::new()))
+            .collect();
+        let counted = limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate");
+        let refused = limit_hits(ferroan_diag::UDP_DATAGRAM, "refuse");
+        let mut state = state(agent);
+        state
+            .send_classifieds_reply(&expect(agent), target, rows)
+            .expect("an oversized (42) must not fail the circuit");
+        assert!(
+            state.pending_task.is_empty(),
+            "255 rows are past MAX_DATAGRAM, so nothing may be queued"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate"),
+            counted + 1,
+            "the cut reports once"
+        );
+        assert!(
+            limit_hits(ferroan_diag::UDP_DATAGRAM, "refuse") > refused,
+            "the size bound reports the refusal beside it"
+        );
+    }
+
+    /// The control for the cut: a list the datagram carries leaves whole, every row
+    /// in the list's own order, and reports nothing under the count's id.
+    #[test]
+    fn a_classifieds_list_the_datagram_carries_leaves_whole() {
+        let _serial = lock_bounds();
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let rows: Vec<(Uuid, String)> = (0..200_u16)
+            .map(|n| (Uuid::from_u128(0x2000 + u128::from(n)), String::new()))
+            .collect();
+        let counted = limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate");
+        let mut state = state(agent);
+        state
+            .send_classifieds_reply(&expect(agent), target, rows)
+            .expect("200 rows with no name are inside MAX_DATAGRAM");
+        let packet = queued::<AvatarClassifiedReply>(&state);
+        assert_eq!(packet.data.len(), 200);
+        assert_eq!(
+            packet.data[199].classified_id,
+            Uuid::from_u128(0x2000 + 199),
+            "the list's own order reaches the wire"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::CLIENT_CLASSIFIEDS_ROWS, "truncate"),
+            counted,
+            "a list inside the datagram reports nothing"
+        );
     }
 
     /// The (176) carries the viewer's own `AgentID` (4364), the target and the

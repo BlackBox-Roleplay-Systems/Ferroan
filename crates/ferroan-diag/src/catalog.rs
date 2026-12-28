@@ -170,6 +170,23 @@ pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
 pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
+/// `LLClientView.SendAvatarClassifiedReply` builds
+/// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the count is one byte
+/// on the wire, so a list of 256 or more cannot be named truthfully. The pinned
+/// writer does not notice: `UtopiaSkye.OpenMetaverse` 1.2.9 serialises every row
+/// and writes `count % 256`, measured at 256 rows under a count of 0, 257 under
+/// 1 and 300 under 44, so a viewer reads a short list of the wrong rows. The
+/// (178) beside it cuts to `Constants.MaxProfilePicks` (4389) and the pin gives
+/// this one nothing to cut to. Ferroan cuts the list to the count byte's reach —
+/// 255 rows, which is also every row the generated encoder would write — and
+/// reports the cut, because a count that lies is worse than a list that is short.
+/// A list longer than the datagram carries is refused by `udp.datagram` as every
+/// variable-block packet in this crate is, so the two bounds compose and neither
+/// is silent. The configured count is the bound and the observed count is the
+/// list's length before the cut.
+pub const CLIENT_CLASSIFIEDS_ROWS: &str = "client.classifieds-rows";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
