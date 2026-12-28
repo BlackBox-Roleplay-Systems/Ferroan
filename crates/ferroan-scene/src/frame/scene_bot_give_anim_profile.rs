@@ -86,9 +86,14 @@
 // The five bodies follow their C# method step by step, in the pin's order
 // of checks and with the pin's branches: the gate, then the presence or
 // the record read, then the writes. The recording that witnesses the four
-// `BotManager` doors is `fixtures/npc/bot-anim-profile.txt`, written by
-// `tools/npc-oracle` from the pinned `BotManager.cs` over the row's
-// doubles. The C# source is not copied.
+// `BotManager` doors is `fixtures/npc/bot-anim-profile.txt`, which
+// `tools/npc-oracle` writes by compiling `BotManager.cs`, `IBotManager.cs`,
+// `NPCModule.cs` and `INPCModule.cs`, with the small pin files its project
+// compiles beside them, from the reference checkout over the row's doubles,
+// and doubling `NPCAvatar.cs` instead: the give is measured by the tests
+// beside that comparison. The two notices above are the sources' own
+// licence text, kept unchanged as `docs/PORTING.md` asks; no line of C#
+// code is copied into this file.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 //   the give's gate, which `IBotManager.cs` declares no door to gate, and
 //   the three text fields' bound `region.bot-profile-bytes`, which the
