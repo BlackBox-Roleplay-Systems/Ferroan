@@ -3220,9 +3220,14 @@ fn drive_held(
     // (`SceneObjectPart.cs` 5451-5465) without waiting on this thread, so the
     // thread publishes what the engine reads at the drive's start — the same
     // point and the same reason as the queue depth below. A state change inside
-    // this drive therefore reaches the frame at the next one's publication; the
-    // pin's own mask is written on the engine thread and read on the scene
-    // thread with nothing between them, so it lags the same way.
+    // this drive is published where the pin makes it, at the change itself and
+    // not at the next drive's start: the pin's mask moves on the engine thread
+    // the instant `StateChange` runs and the scene thread reads it the instant
+    // it asks, so waiting for the next publication would leave a script that
+    // changes state and then goes idle holding the frame on the previous
+    // state's word for as long as it stays idle. The `if drive.state_changed`
+    // publication below is that point, and `run_delivery` makes the same one
+    // for the delivery it drives.
     runtime.publish_subscription(
         SessionId::Item(item),
         session_subscription_mask(&held.session),
@@ -3427,6 +3432,15 @@ fn drive_held(
             // heap with the rest, and the report's carried flag re-arms it
             // for the state that has timer().
             if drive.state_changed {
+                // The pin's `StateChange` writes the new state's flags to the
+                // part at the change itself (`XMRInstBackend.cs` 609), and
+                // `region_continue` moved `held.session` to that state in
+                // place, so this is the word the pin's scene thread reads now
+                // rather than at the next drive's start (Q859).
+                runtime.publish_subscription(
+                    SessionId::Item(item),
+                    session_subscription_mask(&held.session),
+                );
                 let dropped = clear_session_queues(held);
                 host.remove_timer(held.held_id);
                 held.timer.armed = false;
@@ -3817,6 +3831,14 @@ fn run_delivery(
             // change state or reset, and the cleared queues' drops hand over
             // before the drive's completions, in the pin's order.
             if drive.state_changed {
+                // The same point as `drive_held`'s (Q859): `XMRInstBackend.cs`
+                // 609 writes the new state's flags at the change, and
+                // `region_post` moved `held.session` there in place, so the
+                // frame reads the new word and not the event's own state's.
+                runtime.publish_subscription(
+                    SessionId::Item(item),
+                    session_subscription_mask(&held.session),
+                );
                 let dropped = clear_session_queues(held);
                 host.remove_timer(held.held_id);
                 held.timer.armed = false;
@@ -15502,6 +15524,129 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 say(0, b"after"),
             ],
             "the delivered handler's llAdjustDamage did not take the pin's refusal"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A state change inside a drive moves the published word at the change and
+    /// not at the next drive's start (Q859). The pin writes the new state's
+    /// flags to the part in `StateChange` itself — `XMRInstBackend.cs` 609,
+    /// `m_Part.SetScriptEvents(m_ItemID, GetStateEventFlags(stateCode))` — and
+    /// the scene thread reads them back off the part's aggregate
+    /// (`SceneObjectPart.cs` 5451-5465) whenever it asks, so a script that
+    /// changes state and then goes idle leaves the frame on the new word. The
+    /// frame's grab path reads that word, and a word one state behind decides a
+    /// drag against the pin: a group whose old state declared `touch_start` and
+    /// whose new one does not still holds still, and the reverse lets a drag
+    /// through a group the pin refuses.
+    ///
+    /// Both drives that deliver a handler are measured, because they are not the
+    /// same function and each publishes at its own `if drive.state_changed`. The
+    /// `touch_start` parks in a sleep, so its change lands in the drive
+    /// [`drive_held`] resumes; the `changed` that follows runs to its change
+    /// inside the drive [`run_delivery`] starts. The words are read off
+    /// [`SharedRuntime::subscription_mask`], the aggregate the frame reads, and
+    /// not off the session: the gap is between what the engine holds and what
+    /// the thread published.
+    #[test]
+    fn a_state_change_inside_a_drive_moves_the_published_word() {
+        // `LSLEventBit::StateEntry`, the bit a state declaring `state_entry`
+        // always carries: the engine's registry is `LSLBuiltins.h`'s
+        // `LUAU_LSL_EVENTS` in file order from 1 (`state_entry` first, so bit 0)
+        // and `LSLEventBit::name` is `1 << (LSLEvent::name - 1)`. `slua-patch/
+        // ll-builtins.txt` appends `ll*` names and replaces no event registry,
+        // so the enum's order is the runtime's — the same order
+        // [`crate::events::ObjectEvent::index`] hardcodes for the touch trio.
+        // The last phase's expectation is that bit and nothing else: `three`
+        // declares no event handler, so its word is the entry's alone, and a
+        // word still carrying the touch trio or `two`'s `changed` bit is the old
+        // state's word standing.
+        const STATE_ENTRY_BIT: u64 = 1;
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(783);
+        // `default` declares `touch_start`, so its word carries the three touch
+        // bits `session_subscription_mask` implies from `touch`. `two` declares
+        // `changed` and no touch handler and `three` declares no event handler,
+        // so the first change must take the touch trio out and the second must
+        // take `changed` out with them and leave the entry bit standing.
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSleep(0.3);\
+                state two;\
+            }\
+        }\
+        state two {\
+            state_entry() { llSay(0, \"two\"); }\
+            changed(integer mask) {\
+                if (mask == 8) { state three; }\
+            }\
+        }\
+        state three {\
+            state_entry() { llSay(0, \"three\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 8_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(783),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        assert_ne!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "the region start published no touch word, or this proves nothing"
+        );
+
+        // The touch parks: the handler sleeps before it changes state, so the
+        // drive that delivered it reports no change and the word stands.
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        assert_ne!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "a drive that changed no state moved the word"
+        );
+
+        // The sleep is served and the scheduler resumes the handler, whose next
+        // statement changes state: the word must follow it in that drive.
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"two")],
+            "the resumed handler did not reach the new state's entry"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "a state change inside drive_held's drive left the old word standing"
+        );
+
+        // The same fact on the drive `region_post` starts itself.
+        thread
+            .region_post(item_id, RegionEvent::Changed(8))
+            .unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"three")],
+            "the delivered handler did not change state"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item_id]),
+            STATE_ENTRY_BIT,
+            "a state change inside run_delivery's drive left the old word standing"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();

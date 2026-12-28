@@ -193,8 +193,11 @@ pub(crate) struct RuntimeMark {
     ///
     /// Zero on a fresh mark, so a session admitted and not yet driven reads as
     /// subscribing to nothing; the thread publishes the real mask where a
-    /// session is kept and at every drive's start, and a state change inside a
-    /// drive lands before the next one publishes. The engine's mask moves
+    /// session is kept, at every drive's start, and at every state change
+    /// inside a drive — the last at the pin's own point, `StateChange` writing
+    /// the new state's flags as it runs (`XMRInstBackend.cs` 609), so a script
+    /// that changes state and then goes idle leaves the frame on the new word
+    /// and not on the event's. The engine's mask moves
     /// inside a drive and its handle is not `Send`, so the frame never reads it
     /// itself — it reads what the thread published, as it does the queue depth.
     subscription: u64,
@@ -739,13 +742,15 @@ impl SharedRuntime {
         | (1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1));
 
     /// Publishes one held session's subscription mask (Q859): the thread calls
-    /// it where a session is kept and at every drive's start, because the
-    /// engine's mask is the current state's and a state change moves it inside
-    /// a drive (`XMRInstBackend.cs` 609). An id with no mark publishes
-    /// nothing, as [`SharedRuntime::note_memory`] does — a session the
-    /// admission refused or the thread retired has no subscriptions to carry,
-    /// and the pin's `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaves
-    /// the same nothing behind.
+    /// it where a session is kept, at every drive's start and at every state
+    /// change inside one — the last at the pin's own point, `StateChange`
+    /// writing the new state's flags as it runs (`XMRInstBackend.cs` 609), so a
+    /// script that changes state and then goes idle leaves the frame on the new
+    /// word and not on the event's. An id with no mark publishes nothing, as
+    /// [`SharedRuntime::note_memory`] does — a session the admission refused or
+    /// the thread retired has no subscriptions to carry, and the pin's
+    /// `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaves the same nothing
+    /// behind.
     pub fn publish_subscription(&self, id: SessionId, mask: u64) {
         let mut marks = self.lock_marks();
         if let Some(mark) = marks.get_mut(&id) {
