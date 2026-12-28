@@ -7,6 +7,8 @@ using System.Text.Json.Serialization;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.CoreModules.Avatar.Dialog;
+using OpenSim.Region.CoreModules.Avatar.Gods;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -22,6 +24,11 @@ static class Program
     static readonly UUID Group = new("00000000-0000-4000-8000-000000000003");
     static readonly UUID OtherGroup = new("00000000-0000-4000-8000-000000000005");
     static readonly UUID LandOwner = new("00000000-0000-4000-8000-000000000004");
+    /// The session `GodsModule.RequestGodlikePowers` (164) compares with the
+    /// presence's own client. A mismatch returns before the toggle and before
+    /// the denial, so the fixture answers `get_SessionId` with this and passes
+    /// it to every request it records.
+    static readonly UUID Session = new("00000000-0000-4000-8000-000000000006");
     static readonly Vector3 Position = new(32, 40, 22);
 
     // These property names are the INI keys written to the fixture.
@@ -356,15 +363,65 @@ static class Program
         if (scene.RequestModuleInterface<IPermissionsModule>() != module)
             throw new InvalidOperationException("DefaultPermissionsModule did not register");
 
+        // Q858: the two modules the viewer's own request runs through. The
+        // toggle below is `GodsModule.RequestGodlikePowers` (157-171) and not
+        // `ScenePresence.GrantGodlikePowers` called directly, because the
+        // denial at 169-170 lives in the module and a recording that calls the
+        // presence bypasses it. `DialogModule` is registered first so
+        // `GodsModule.RegionLoaded` (76-79) finds one, which is what makes
+        // 169's `m_dialogModule != null` true here as it is in a shipped
+        // region — `scene_god_mode.rs` records that test as always true.
+        var dialog = new DialogModule();
+        dialog.Initialise(config);
+        dialog.AddRegion(scene);
+        dialog.RegionLoaded(scene);
+        var gods = new GodsModule();
+        gods.Initialise(config);
+        gods.AddRegion(scene);
+        gods.RegionLoaded(scene);
+        if (scene.RequestModuleInterface<IGodsModule>() != gods)
+            throw new InvalidOperationException("GodsModule did not register");
+
         ScenePresence presence = null;
+        // Q858: what `SendAdminResponse` carries, in the order the pin sends
+        // it. `GodController` holds the only two callers in the tree —
+        // `RequestGodMode` (219) and `SyncViewerState` (210) — and both pass
+        // `UUID.Zero` and `(uint)m_viewergodlevel`. `SyncViewerState` is the
+        // arrival resend `CompleteMovement` makes (`ScenePresence.cs` 2478),
+        // which this fixture now runs as the first of the three steps
+        // `RecordGodToggle` records; `RequestGodMode` sends only when the level
+        // moved from the one the viewer was last told, so an empty list is the
+        // recording of a refusal and not of a missing observation.
+        var adminResponses = new List<(UUID Token, uint Level)>();
+        object RecordAdminResponse(UUID token, uint level)
+        {
+            adminResponses.Add((token, level));
+            return null;
+        }
+        // Q858: what the refusal carries. `GodsModule.cs` 169-170 hands the
+        // text at 170 to `DialogModule.SendAlertToUser`, and the UUID overload
+        // (94-98) resolves the presence again and gives it to
+        // `SendAgentAlertMessage` with `modal` false. Both are recorded: the
+        // text alone does not say which overload ran, and a port that sent the
+        // alert modally would match on the text.
+        var alerts = new List<(string Message, bool Modal)>();
+        object RecordAlert(string message, bool modal)
+        {
+            alerts.Add((message, modal));
+            return null;
+        }
         var client = InputProxy.For<IClientAPI>((m, a) => m switch
         {
             "get_AgentId" => Agent, "get_SceneAgent" => presence,
+            // 164's gate, which the requests below have to pass.
+            "get_SessionId" => Session,
             "IsGroupMember" => (UUID)a[0] == membershipGroup && c.Member,
             "GetGroupPowers" => (UUID)a[0] == membershipGroup && c.Member ? (ulong)c.Powers : 0ul,
             "get_FirstName" => "Fixture", "get_LastName" => "User",
             "get_StartPos" => Position, "get_StartFar" => 128f,
             "RefreshGroupMembership" => null,
+            "SendAdminResponse" => RecordAdminResponse((UUID)a[0], (uint)a[1]),
+            "SendAgentAlertMessage" => RecordAlert((string)a[0], (bool)a[1]),
             _ when m.StartsWith("add_", StringComparison.Ordinal) => null,
             _ => throw Unexpected(m)
         });
@@ -449,7 +506,95 @@ static class Program
             deedCanDeed = c.Deed is { } deed
                 ? (bool?)p.CanDeedObject(deed.NullPresenceClient ? orphan : connection, target,
                     deed.NilTarget ? UUID.Zero : deed.OtherGroup ? OtherGroup : objectGroup)
-                : null
+                : null,
+            // Q858's god steps, recorded last and run last. Every probe above
+            // reads `sp.IsGod` — `PermissionsModule.cs` 776, 999, 1214, 1272,
+            // 1692, 1936, 1980, 2014 and 2380 — so the steps have to follow
+            // them all; and `isGod` and `isViewerUIGod` above are read before
+            // them, which is what makes those two the constructor's answer and
+            // this one the arrival's and the toggle's. C# evaluates an object
+            // initializer's members in source order, so the two reads and this
+            // call cannot swap places.
+            god = RecordGodToggle(presence, gods, adminResponses, alerts)
+        };
+    }
+
+    /// Q858's three steps on one presence, in the order the pin takes them.
+    ///
+    /// The first is the arrival resend. `CompleteMovement` calls
+    /// `GodController.SyncViewerState` (`ScenePresence.cs` 2478) inside its
+    /// `!IsNPC` arm, after `MakeRootAgent` has cleared `IsChildAgent` (1484)
+    /// and before the layer data and the initial avatar sends (2482, 2492).
+    /// The presence this fixture builds is a child agent until that call — the
+    /// constructor sets the flag at 1185 and
+    /// `CreateAndAddChildScenePresence` (`SceneGraph.cs` 716-753) counts the
+    /// presence as a child agent at 734 — so the flag is cleared here as
+    /// `MakeRootAgent` clears it, which is what steps over `SyncViewerState`'s
+    /// own child-agent return (207-208). Recording a child agent instead would
+    /// show the level marked as sent and nothing sent, which is not the root
+    /// arrival this row ports.
+    ///
+    /// The other two are the viewer's own request, sent to
+    /// `GodsModule.RequestGodlikePowers` (157-171) and not to the presence
+    /// directly. The module is what a viewer's (257) reaches: 160-162 refuse a
+    /// stranger, a deleted or an NPC presence, 164 refuses a session that is
+    /// not the presence client's own, and 167 then calls
+    /// `ScenePresence.GrantGodlikePowers(token, godLike)` (5122-5131). 169-170
+    /// is the refusal's other half and it lives only in the module: a request
+    /// for god powers from a viewer who is still not a viewer god sends
+    /// `DialogModule.SendAlertToUser` the text at 170. Calling the presence
+    /// directly bypasses all of it, so both steps pass `Session`, which is what
+    /// 164 compares against, and the zero token the module drops on its way to
+    /// `GodController.RequestGodMode` (213-222), which sends `UUID.Zero`
+    /// whatever it was given. The order is on then off, the order a viewer
+    /// toggles: the second step is the one that proves the levels come back
+    /// down, and the pair is what tells a region whose `implicit_gods` key
+    /// keeps `m_godlevel` at the rights level from one that moves both
+    /// together.
+    ///
+    /// Every step records the alerts beside the levels, because an empty
+    /// `sent` is two different things and only the pair tells them apart: one
+    /// with an alert is 169-170's refusal, one without is 217's guard finding
+    /// the level the viewer was already told.
+    ///
+    /// The arrival step is what makes the pair read correctly, and it is why
+    /// this recording starts here rather than at the toggle. Under
+    /// `automatic_gods` the constructor has already filled `m_viewergodlevel`
+    /// with the rights level (122-126) while `m_lastLevelToViewer` is still
+    /// zero (60), so the arrival sends that level and moves the marker, and the
+    /// first "on" then finds `RequestGodMode`'s guard at 217 closed and sends
+    /// nothing. A recording that starts at the toggle assigns the level to "on"
+    /// instead, and a port that never syncs at arrival matches it — the two
+    /// shapes are indistinguishable until the arrival is recorded.
+    static object RecordGodToggle(
+        ScenePresence presence, IGodsModule gods,
+        List<(UUID Token, uint Level)> log, List<(string Message, bool Modal)> alerts)
+    {
+        object Step(Action act)
+        {
+            int mark = log.Count;
+            int alertMark = alerts.Count;
+            act();
+            return new
+            {
+                sent = log.Skip(mark)
+                    .Select(answer => new { token = answer.Token.ToString(), level = answer.Level })
+                    .ToArray(),
+                alerts = alerts.Skip(alertMark)
+                    .Select(alert => new { message = alert.Message, modal = alert.Modal })
+                    .ToArray(),
+                isGod = presence.IsGod,
+                isViewerUIGod = presence.IsViewerUIGod,
+            };
+        }
+        // `MakeRootAgent`'s own write (1484): the flag `CompleteMovement` has
+        // already cleared by the time it reaches 2478.
+        presence.IsChildAgent = false;
+        return new
+        {
+            arrival = Step(() => presence.GodController.SyncViewerState()),
+            on = Step(() => gods.RequestGodlikePowers(Agent, Session, UUID.Zero, true)),
+            off = Step(() => gods.RequestGodlikePowers(Agent, Session, UUID.Zero, false)),
         };
     }
 

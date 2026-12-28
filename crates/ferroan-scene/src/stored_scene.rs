@@ -1615,6 +1615,20 @@ struct TakeCommit {
 /// have posted finds no item to rez (`StoreScriptError` "TaskItem ID … could
 /// not be found", `SceneObjectPartInventory.cs` 504), no chat is spoken,
 /// and the LSL call still reports the pin's success.
+///
+/// Every variant carries the id the exclusive removal took out of the
+/// addressed part, or `None` when the part held no item of the name (Q799's
+/// review FIX, the second round). The removal runs before every abort — the
+/// pin's at 1053, ahead of the add's own gates at 1058 and its length gate at
+/// 1074 — so all three outcomes can leave the part with one item fewer, and
+/// the frame ends that item's `Control` record with it: `RemoveInventoryItem`
+/// (`SceneObjectPartInventory.cs` 1472-1514) drops the instance the record is
+/// a word of at 1482 and raises `TriggerRemoveScript` for an LSL row at 1497,
+/// while the part stays in the region, so no group door will ever enumerate
+/// the item again. The four refusals [`StoredScene::add_task_item`] answers
+/// ahead of the removal — a destination it cannot resolve to a stored part, a
+/// groupless one, one it holds no view of, and one its group's list does not
+/// carry — carry `None`, nothing having left.
 pub(crate) enum TaskItemAdd {
     /// The pin's `TryAdd` accepted the item: it is in the part's inventory
     /// under the name `FindAvailableInventoryName` chose, the inventory
@@ -1623,23 +1637,30 @@ pub(crate) enum TaskItemAdd {
     /// the addressed part's block revised. The exclusive removal the pin ran
     /// first — and with it the one CRC step the pin's `RemoveInventoryItem`
     /// schedules (1494) — is part of the write; a fresh part adds with none.
-    Added,
+    /// The payload is that removal's id, and `None` when the part held no
+    /// item of the name.
+    Added(Option<Uuid>),
     /// Ferroan's own cap, the one the pin does not have: the part's task
     /// inventory is at [`MAX_TASK_ITEMS`] and the add would pass it. The
     /// count is reported on `object.task-items` with the remote-load route
     /// before the refusal answers, past the cap as the store load's own
     /// count reads it (`objects.rs` 507-524). An exclusive removal that ran
     /// stands committed, as the pin's removal commits before every abort of
-    /// the add (1053 before 1058); the copy is what the cap refuses.
-    Cap,
+    /// the add (1053 before 1058); the copy is what the cap refuses. The
+    /// payload is that committed removal's id, and `None` when the part held
+    /// no item of the name.
+    Cap(Option<Uuid>),
     /// The pin's silent no-add, after any exclusive removal already ran and
     /// committed: `AddInventoryItem`'s length gate
     /// (`SceneObjectPartInventory.cs` 1074-1076) dropped the empty name —
     /// the 256 suffixes ran out (1011-1024) or a free `""` original passed
     /// through unchanged (1012-1013) — or `TryAdd` found the random item id
     /// already taken. Neither is a refusal the script hears; the frame
-    /// answers the pin's passing code and posts no start.
-    Silent,
+    /// answers the pin's passing code and posts no start. The payload is that
+    /// committed removal's id, and `None` when the part held no item of the
+    /// name — or when the store answered one of its four ahead-of-the-removal
+    /// refusals above, nothing having left.
+    Silent(Option<Uuid>),
 }
 
 /// One part's live state as a link or delink commit installs it (Q71). The
@@ -9487,24 +9508,24 @@ impl StoredScene {
     /// invent a refusal the pin cannot speak.
     pub(crate) fn add_task_item(&self, local_id: u32, mut item: InventoryItem) -> TaskItemAdd {
         if local_id == 0 || self.hidden(local_id) {
-            return TaskItemAdd::Silent;
+            return TaskItemAdd::Silent(None);
         }
         let Some(ids) = self.group_local_ids(local_id) else {
-            return TaskItemAdd::Silent;
+            return TaskItemAdd::Silent(None);
         };
         let Some(views) = ids
             .iter()
             .map(|id| self.view(*id))
             .collect::<Option<Vec<_>>>()
         else {
-            return TaskItemAdd::Silent;
+            return TaskItemAdd::Silent(None);
         };
         let mut parts: Vec<ObjectPart> = views
             .iter()
             .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         let Some(index) = parts.iter().position(|part| part.local_id == local_id) else {
-            return TaskItemAdd::Silent;
+            return TaskItemAdd::Silent(None);
         };
         // The exclusive removal (1046-1056): the first item of the same name
         // leaves before the add. The pin's dictionary enumeration order is
@@ -9512,11 +9533,15 @@ impl StoredScene {
         // stored order the vector keeps.
         let part = &mut parts[index];
         let wanted = item.name.clone();
-        let mut replaced = false;
+        let mut removed = None;
         let mut replaced_script: Option<Uuid> = None;
         if let Some(position) = part.items.iter().position(|i| i.name == wanted) {
+            // The row is read for its inventory type and the frame carries
+            // the id: the frame's only use of the removal is the item's
+            // `Control` record, and the row's own words are already in the
+            // committed removal's stamps (`commit_exclusive_removal`).
             let gone = part.items.remove(position);
-            replaced = true;
+            removed = Some(gone.item_id);
             // The inventory type, as [`Self::remove_task_items`] reads it: the
             // pin's exclusive add runs the removed row's `RemoveInventoryItem`
             // (`SceneObjectPartInventory.cs` 1046-1056 at Pin10 `7dbaf74dd6`),
@@ -9576,7 +9601,7 @@ impl StoredScene {
         // `CreateScriptInstance` then finds no item (500-509) and the call
         // posts no start.
         if name.is_empty() {
-            abort = Some(TaskItemAdd::Silent);
+            abort = Some(TaskItemAdd::Silent(removed));
         }
         // Ferroan's own cap, the one the pin does not have: the observed
         // count is the length the add would make, past the cap as the store
@@ -9592,17 +9617,17 @@ impl StoredScene {
                     observed,
                     "remote-load",
                 );
-                abort = Some(TaskItemAdd::Cap);
+                abort = Some(TaskItemAdd::Cap(removed));
             } else if part.items.iter().any(|i| i.item_id == item.item_id) {
                 // `TryAdd`'s refusal (1085, 1098-1099): the random item id
                 // already taken adds nothing and marks nothing. The pin's
                 // `UUID.Random()` makes this all but unreachable; the shape
                 // is the pin's.
-                abort = Some(TaskItemAdd::Silent);
+                abort = Some(TaskItemAdd::Silent(removed));
             }
         }
         if let Some(abort) = abort {
-            if replaced {
+            if removed.is_some() {
                 self.commit_exclusive_removal(local_id, part, &views[index].update, ids[0]);
             }
             return abort;
@@ -9626,7 +9651,7 @@ impl StoredScene {
         part.inventory_serial = Some(
             part.inventory_serial
                 .unwrap_or(0)
-                .wrapping_add(1 + u32::from(replaced)),
+                .wrapping_add(1 + u32::from(removed.is_some())),
         );
         let root = ids[0];
         let linkset = self.linkset_for_edit(local_id, part);
@@ -9635,7 +9660,7 @@ impl StoredScene {
                 part,
                 &linkset,
                 root,
-                u32::from(replaced),
+                u32::from(removed.is_some()),
                 self.attachment(root),
             ),
             Err(err) => Err(copy_update_error(err)),
@@ -9661,7 +9686,7 @@ impl StoredScene {
         }
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
-        TaskItemAdd::Added
+        TaskItemAdd::Added(removed)
     }
 
     /// `osMakeNotecard`'s item write (`SceneObjectPartInventory.cs`

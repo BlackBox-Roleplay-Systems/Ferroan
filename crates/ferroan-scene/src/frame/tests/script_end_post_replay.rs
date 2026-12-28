@@ -1266,6 +1266,11 @@ fn a_routing_less_restore_is_admitted_and_can_be_let_go() {
             Uuid::from_u128(RESTORE_ASSET),
             SOURCE,
             &seed.state,
+            // The row's own two lifecycle figures, passed the way the frame's
+            // restart arm passes them (Q799): the save wrote both from the
+            // held session, and a source with no sleep leaves the rest `None`.
+            seed.lifecycle.clone(),
+            seed.sleep_rest_ms,
             sink,
             None,
             Box::new(move |result| {

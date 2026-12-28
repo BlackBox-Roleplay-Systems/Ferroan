@@ -89,9 +89,9 @@ use std::time::{Duration, Instant};
 use ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
-    AvatarLook, AvatarPacket, DeleteRights, EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup,
-    ObjectPart, Presence, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
-    TerrainFrame, ViewerLink, blank_part,
+    AvatarLook, AvatarPacket, DeleteRights, EngineLayout, GodController, INV_TYPE_LSL,
+    InventoryItem, ObjectGroup, ObjectPart, Presence, RegionNote, RegionScriptItem,
+    RegionScriptOutcome, RegionSink, TerrainFrame, ViewerLink, blank_part,
 };
 use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_ALL_EFFECTIVE};
 use uuid::Uuid;
@@ -385,7 +385,7 @@ fn seat(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
                 }),
                 teleport_flags: 1 << 7,
                 rights: DeleteRights::default(),
-                viewer_god: false,
+                god: GodController::default(),
             },
         )
         .expect("the frame takes the attach")

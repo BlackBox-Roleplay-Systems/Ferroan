@@ -493,10 +493,22 @@ impl Scene {
     /// The release leg is Q475's `scene_release_controls` holder scan and
     /// unregistration, duplicated rather than called because that method takes
     /// a `SceneCall` and answers a value while this leg runs inside another
-    /// call's answer. `hadRecord` is Q475's reading — the pin's `Control`
-    /// record's Ferroan home is the registration itself (docs/found/Q475.md) —
-    /// and `RequestParcelCheck` (3493-3494) has no counterpart for the reason
-    /// Q475 records.
+    /// call's answer.
+    ///
+    /// The pin's `hadRecord` (3478) is the `Control` record's presence, and
+    /// since Q799's review FIX 3 that record has a Ferroan home of its own:
+    /// [`Scene::control_records`]. Q475's reading — the registration itself —
+    /// stays here, and the two agree wherever the holder scan can find
+    /// anything, because a registration is written at one place only
+    /// ([`Scene::register_taken_controls`]) and that place writes the record
+    /// beside it. What Q475's reading cannot say and the record now can is
+    /// whether there was ever a take whose words a start should read back, which
+    /// is why [`Scene::scene_controls_release`] and
+    /// [`Scene::scene_controls_retake`] gate on the record. `RequestParcelCheck`
+    /// (3493-3494) has no counterpart for the reason Q475 records, and the
+    /// pin's `GrantChanged()` at 3484 — the item saved again for the record it
+    /// lost — has none either, a runtime-only record leaving nothing persisted
+    /// to lose.
     ///
     /// The holder it releases is **one**, because the pin's `ControlsHolder`
     /// (3505-3521) resolves one: a reset, a stand-up, a drop and an owner change
@@ -514,6 +526,16 @@ impl Scene {
             .presences
             .values()
             .any(|avatar| avatar.controls.has_script_controls(item));
+        // 3479-3485, with `forgetControls` true at every caller: the record goes.
+        // No test sees the removal, and the reason is the grant end below: every
+        // caller passes a revoke that clears the take-controls bit, and
+        // `scene_controls_retake` reads the grant and refuses on it, so a start
+        // takes nothing back with or without the record. It stays because the pin
+        // removes it here, and because a route that moved the record away from
+        // the grant would leave it the only thing standing. The scan above ran
+        // first, as the pin's `hadRecord` at 3478 is read before the removal at
+        // 3481 and feeds the holder scan at 3486.
+        self.control_records.remove(&item);
         // 3509-3522 `ControlsHolder`: the granter when it holds them and is not
         // a child; else, with a record, any root avatar that does.
         let holder = self

@@ -52,6 +52,14 @@ fn worn_asset() -> Uuid {
     Uuid::from_u128(0x9999_9999_9999_4333_8444_5555_5555_5555)
 }
 
+/// The worn group's script item, the id a `llTakeControls` from it would key
+/// `Scene::control_records` by. Q478 posts the `attach` event to a script on a
+/// seated group, so a worn attachment's script runs here as anywhere else and
+/// can hold a record.
+fn scripted_item() -> Uuid {
+    fixture(4)
+}
+
 /// The point the fixture wears: the pin's own harness point,
 /// `AttachmentPoint.Chest` (1), as `AttachmentCameraTests.cs` 66 wears it.
 const WORN_POINT: u8 = 1;
@@ -103,6 +111,33 @@ fn fixture_group() -> crate::ObjectGroup {
         from_item_id: worn_item(),
         rez_parameter: None,
         parts: vec![root, child],
+    }
+}
+
+/// [`fixture_group`] with the root holding [`scripted_item`] as an
+/// `AssetType.LSLText` row, the same row `controls_state.rs`'s `ctrl_part`
+/// gives. The asset type is the substance: `StoredScene::script_item_ids`
+/// admits only that row, so without it the group carries no script item, a
+/// retirement at its doors reads an empty list and the case proves nothing.
+fn scripted_group() -> crate::ObjectGroup {
+    let mut group = fixture_group();
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = scripted_item();
+    script.inv_type = crate::region_start::INV_TYPE_LSL;
+    script.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    script.running = true;
+    group.parts[0].items.push(script);
+    group
+}
+
+/// The record one `llTakeControls` from [`scripted_item`] would have written —
+/// the three words `register_taken_controls` stores beside the registration, as
+/// Q799's controls cases read them back.
+fn scripted_record() -> crate::frame::scene_state::ControlTake {
+    crate::frame::scene_state::ControlTake {
+        controls: 1,
+        accept: 1,
+        pass_on: 0,
     }
 }
 
@@ -191,7 +226,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (reply, done) = pending();
     assert!(answer(
@@ -410,6 +445,71 @@ fn a_temp_attachment_detaches_and_writes_nothing() {
         kills_of(&feed),
         (vec![1], vec![1]),
         "945's `DeleteSceneObject(so, false, false)` broadcasts what 932–950 declines to write"
+    );
+}
+
+/// Q799's review FIX on the inventory detach's door: the group's scripts'
+/// `Control` records end with it. The pin ends them by ending the instance the
+/// record is a word of — 1257's delete stops the instances and 1275's
+/// `RemoveScriptInstances(true)` removes them — and Ferroan holds no instance on
+/// this path (Q450), but `Scene::control_records` holds the record per item
+/// rather than on the instance, so the end has to be its own here exactly as it
+/// is at the object doors.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 1257 and 1274–1276 — over `Scene.cs` 2938–2939 and the record's own write at
+/// `LSLSystemAPI.cs` 3439–3440.
+#[test]
+fn a_detached_attachment_retires_the_record_of_its_scripts() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(scripted_group());
+    scene
+        .control_records
+        .insert(scripted_item(), scripted_record());
+
+    detach_post(&mut scene, agent, 1);
+
+    let job = one_job(&mut save_rx);
+    assert_eq!(
+        job.item,
+        worn_item(),
+        "the exit is 1257's, the one 1275's removal follows"
+    );
+    assert!(
+        scene.objects.view(1).is_none(),
+        "the group left the scene (1257)"
+    );
+    assert!(
+        !scene.control_records.contains_key(&scripted_item()),
+        "1275's `RemoveScriptInstances(true)` ends the instance the record is a word of"
+    );
+}
+
+/// The same end at the temp attachment's door, which reaches it by a different
+/// route: 945's delete passes `removeScripts: false`, so the pin stops the
+/// instances there and 946 removes them itself. The exit is the one 932–950
+/// declines to write, which is what tells the two cases apart.
+#[test]
+fn a_temp_attachment_detach_retires_the_record_of_its_scripts() {
+    let mut group = scripted_group();
+    group.from_item_id = Uuid::nil();
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(group);
+    scene
+        .control_records
+        .insert(scripted_item(), scripted_record());
+
+    detach_post(&mut scene, agent, 1);
+
+    assert!(
+        save_rx.try_recv().is_err(),
+        "932–950 declines to write a temp attachment"
+    );
+    assert!(
+        scene.objects.view(1).is_none(),
+        "the scene object is still deleted (945)"
+    );
+    assert!(
+        !scene.control_records.contains_key(&scripted_item()),
+        "946's `RemoveScriptInstances(true)` ends the instance the record is a word of"
     );
 }
 

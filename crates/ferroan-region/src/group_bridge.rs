@@ -227,6 +227,7 @@ pub(super) fn group_titles(groups: GroupsClient, agent: Uuid, group: Uuid) -> Sc
 pub(super) fn group_profile(
     groups: GroupsClient,
     staff: StaffGate,
+    frame: Arc<ferroan_scene::TerrainFrame>,
     agent: Uuid,
     group: Uuid,
 ) -> SceneAnswer {
@@ -253,9 +254,16 @@ pub(super) fn group_profile(
             }
         };
         let god = staff.is_administrator(agent) && !is_member(&groups, agent, group).await?;
-        // `p.IsViewerUIGod` (11927), the override's second half: a grid god who
-        // has not turned god mode on reads it false and gets the stored values.
-        let override_god = god && staff.viewer_ui_god(agent, staff.god_level(agent).await);
+        // Q858 FIX 4: read the live viewer god flag from the frame's mirror, not
+        // the settings-based rule. The pin reads `p.IsViewerUIGod` at the time
+        // of the profile request, which is the controller's current level, not
+        // the initial one. A grid god who has turned god mode off reads it false
+        // and gets the stored values.
+        let viewer_god = frame
+            .live_god_flags()
+            .get(agent)
+            .is_some_and(|(_, viewer_god)| viewer_god);
+        let override_god = god && viewer_god;
         Ok(SceneReply::GroupProfile(SceneGroupProfile {
             group_id: record.group_id,
             name: record.group_name,

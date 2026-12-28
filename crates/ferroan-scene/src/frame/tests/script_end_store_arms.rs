@@ -66,7 +66,7 @@ use crate::frame::script_ends::drain_script_ends;
 use crate::script_store::ScriptStore;
 use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
 use crate::xml;
-use ferroan_scripting::SavedScript;
+use ferroan_scripting::{SavedLifecycle, SavedScript};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -197,6 +197,8 @@ fn one_script_scene(item: u128, asset: u128, state: Vec<u8>) -> (Scene, u32, Arc
         item: Uuid::from_u128(item),
         asset: Uuid::from_u128(asset),
         state,
+        lifecycle: SavedLifecycle::fresh(),
+        sleep_rest_ms: None,
     }]);
     scene.script_clock.store = Some(Arc::clone(&store));
     (scene, local, store)
@@ -320,6 +322,8 @@ fn the_save_arm_leaves_the_row_of_a_group_that_left() {
         item: Uuid::from_u128(OTHER_ITEM),
         asset: Uuid::from_u128(OTHER_ASSET),
         state: vec![1, 2, 3],
+        lifecycle: SavedLifecycle::fresh(),
+        sleep_rest_ms: None,
     }]);
     assert_eq!(store.len(), 2, "the rows stand before the group leaves");
 
