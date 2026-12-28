@@ -54,15 +54,20 @@ use ferroan_scripting::ListenManager;
 /// Q450 records that Ferroan holds no script instance to remove there.
 /// [`Request::PruneSavedScripts`]'s `keep` set stays the restart's own sweep for
 /// an item the walk passed over.
+///
+/// Crate-visible rather than frame-visible because the frame answers this type
+/// to its own test accessor: `TerrainFrame::control_record` is how a case reads
+/// the map the frame owns instead of inferring a record from what a later
+/// request does, and a type named in a crate-visible signature has to be one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ControlTake {
+pub(crate) struct ControlTake {
     /// `controls`, the mask the script asked for, as `u32` — the words
     /// [`ControlState::register`] takes and the registration derives from.
-    pub(super) controls: u32,
+    pub(crate) controls: u32,
     /// `accept`: whether the script hears the control events.
-    pub(super) accept: i32,
+    pub(crate) accept: i32,
     /// `pass_on`: whether the avatar's movement passes through.
-    pub(super) pass_on: i32,
+    pub(crate) pass_on: i32,
 }
 
 /// The presences, the attached viewers and the board their blocks read.

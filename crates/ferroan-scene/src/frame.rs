@@ -3125,7 +3125,7 @@ pub(crate) enum Request {
     #[cfg(test)]
     ControlRecord {
         item: Uuid,
-        reply: oneshot::Sender<Option<(u32, i32, i32)>>,
+        reply: oneshot::Sender<Option<ControlTake>>,
     },
     /// One script item's taken controls released because its script stopped
     /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
@@ -10802,7 +10802,7 @@ impl TerrainFrame {
     pub(crate) fn control_record(
         &self,
         item: Uuid,
-    ) -> Result<Pending<Option<(u32, i32, i32)>>, TerrainError> {
+    ) -> Result<Pending<Option<ControlTake>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ControlRecord { item, reply })?;
         Ok(answer)
@@ -11784,8 +11784,7 @@ fn answer(
         }
         #[cfg(test)]
         Request::ControlRecord { item, reply } => {
-            let take = scene.control_records.get(&item);
-            let _ = reply.send(take.map(|take| (take.controls, take.accept, take.pass_on)));
+            let _ = reply.send(scene.control_records.get(&item).copied());
         }
         Request::ControlsRelease { item, reply } => {
             // The control release a script stop asks for (Q799's review FIX

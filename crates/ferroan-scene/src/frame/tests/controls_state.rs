@@ -1677,12 +1677,15 @@ fn ctrl_frame_owned(mask: i32) -> TerrainFrame {
 /// One item's `Control` record read off the frame's own map: the three words
 /// `register_taken_controls` writes beside the registration — `controls`,
 /// `accept`, `pass_on` — or `None` for an item the region holds no record for.
+/// The frame answers the map's own `ControlTake`; the helper unpacks it so a
+/// case compares the record against the bare triple its assertions spell.
 fn ctrl_record(frame: &TerrainFrame) -> Option<(u32, i32, i32)> {
-    frame
+    let take = frame
         .control_record(item_uuid())
         .expect("the frame is running")
         .blocking_wait()
-        .expect("the record was read")
+        .expect("the record was read");
+    take.map(|take| (take.controls, take.accept, take.pass_on))
 }
 
 /// Q799's review FIX, at the door the review names second: the viewer's delete
