@@ -102,6 +102,10 @@ pub enum Bot {
     EditLinkset,
     /// A non-owner refused a move and a take-copy, then the owner allowed both.
     PermDeny,
+    /// Q830: a step, a ramp, a wall and a raised landing rezzed away from the
+    /// arrival, walked on a fixed input script, and deleted again - with the
+    /// watching circuit's pose samples written to one file per side.
+    PhysicsCourse,
     Stored(Stored),
     /// Cached probes, then one `RequestMultipleObjects` for those local ids.
     Probes,
@@ -145,7 +149,9 @@ pub enum Compare {
     ObjectCross,
     /// A C# run writes `attach/attach.json` under the run directory. A Ferroan
     /// run builds the same document from its own capture and requires the two
-    /// to compare equal under `attach_capture`'s own reading: the exact repeats
+    /// to compare equal under `attach_capture`'s own reading: every `12` taken
+    /// apart into its object blocks and compared per object, so the division
+    /// over the messages and their lengths are not compared; the exact repeats
     /// of the `12` and the `16` left out of both sides, and the `counts`
     /// readout not part of what it compares.
     Attach,
@@ -1082,6 +1088,19 @@ pub const SCENARIOS: &[Scenario] = &[
     .seed(Seed::Empty)
     .settle_second()
     .help(117, HELP_GROUP_ACTIVATE),
+    row(
+        "physics-course",
+        Flags::Any,
+        Ferroan::Allow(37),
+        Bot::PhysicsCourse,
+        // Not `Compare::Finish`: a Ferroan finish with no child observation is
+        // refused by the gate, and this row records its own evidence file
+        // instead of comparing wire bytes. `Compare::Report` finishes the
+        // capture on both sides and compares the scenario's own lines, which
+        // is what the two sides' pose-sample files are for.
+        Compare::Report,
+    )
+    .standalone(),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1294,7 +1313,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach and group-activate scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate and physics-course scenarios"
         );
     }
 }

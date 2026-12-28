@@ -351,6 +351,41 @@ void ferroan_codec_sleep_clear(void);
 /// `FERROAN_ADJUST_OK` or `FERROAN_ADJUST_SHOUT`. It runs on the script thread
 /// inside a drive and keeps nothing. See `ll_adjust_damage` below.
 int32_t ferroan_adjust_damage(int32_t number, float new_damage);
+/// Q509b's script profiler (P4.G12.12c). The pin keeps both fields on the
+/// script's own run-time record — `RuntimeState.ProfilingMemory` and
+/// `RuntimeState.PeakMemoryUsed`, `RuntimeState.cs` 139-151 at Pin10 — and
+/// Ferroan keeps them on the session's `RuntimeMark`, which only the Rust side
+/// can reach, so both calls are script-local entries that carry the engine's
+/// live counter across and let Rust do the folding. `used` is
+/// `Script::getUsedMemory` read at the call, the same counter
+/// `ll.GetUsedMemory` answers. `ferroan_script_profiler` takes the call's own
+/// `flags` and tests bit 0 itself — the pin's
+/// `(flags & PROFILE_SCRIPT_MEMORY) != 0` — then writes the session's two
+/// fields in the pin's order and answers nothing; `ferroan_get_sp_max_memory`
+/// folds and answers the peak. Both run on the script thread inside a drive
+/// and keep nothing. See `ll_script_profiler` and `ll_get_sp_max_memory` below.
+void ferroan_script_profiler(int32_t flags, int32_t used);
+int32_t ferroan_get_sp_max_memory(int32_t used);
+/// Q509b's event-boundary sample, the third of the pin's three sample points.
+/// The pin folds in `StartEvent` immediately before it runs the event's
+/// handler — the call commented `// Event boundary` at
+/// `PhloxExecutionScheduler.cs` 3143 at Pin10 — and `StartEvent`'s one call
+/// site is the event queue's pop for a script whose run state is Waiting
+/// (1847-1858), so the pin folds for a delivered event and folds nowhere on
+/// the wake of a sleeping handler and nowhere for a start the two drains
+/// deliver (1545, 2204) — which is every handler of the load's start burst
+/// but its first, and every handler but the first of a state change.
+/// `drive_region_start` calls this at a handler start the pin reaches with the
+/// script Waiting: the drive's first start, which needs no handler in flight
+/// *and* a posted delivery the host made from the scheduler's own pop rather
+/// than from the session's held window, and the first handler of a state
+/// change, which `StateChangePrep` leaves Waiting (RuntimeState.cs 529). Not
+/// at a resume, and not at a start a drain delivers — which includes a drain
+/// that begins a drive of its own, where nothing is in flight either. `used` is
+/// `Script::getUsedMemory` read at that instant, the same counter
+/// `ll.GetUsedMemory` answers; the fold is Rust's, on the session's runtime
+/// mark, and the entry keeps nothing.
+void ferroan_sample_memory_peak(int32_t used);
 /// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
 /// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
 /// character boundary, and answers the bytes written or 0 for none;
@@ -3494,9 +3529,11 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // `handler_killed` reports the kill code (3) and the region start
         // answers this text and not the engine's generic "runtime error",
         // then unwind with the same text. The engine's `luaL_error` is a void
-        // longjmp (lualib.h 7). The slot carries no block on this status and
-        // the free is a no-op there; the drain below is not, and Q505 added it
-        // to the arm this branch had not yet split.
+        // longjmp (lualib.h 7). The slot carries a block only when the frame
+        // answered this status after a shout it had already spoken inside the
+        // call, and the free below is a no-op on every other refusal; the
+        // drain is not, and Q505 added it to the arm this branch had not yet
+        // split.
         //
         // Q546 is the first scene binding the OSSL gate refuses and so the
         // first this branch runs: every scene answer in the tree before it was
@@ -3510,6 +3547,15 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // frame's full-check refusals — the stamps' `OsslCheck(TlLow, ...)` —
         // and every other `SceneAnswer::Failed`. `handler_killed` reads both
         // kill markers, so the two cases answer the region pair alike.
+        //
+        // A refusal the frame answered after the pin had already spoken inside
+        // the call carries that shout in the slot (Q502's review): it is spoken
+        // here, before the blocks are freed and before the raise, because on
+        // the pin the `ShoutError` ran at 7701 through 662 and the exception
+        // left `case PRIM_TYPE` at 8398. A refusal with nothing spoken leaves
+        // the slot empty, `scene_answer_pause` speaks nothing and sets no sleep,
+        // and the free below is still the no-op it was.
+        scene_answer_pause(L, top, &result);
         ferroan_scene_free_result(&result);
         // The drain covers a list argument's arena the raise would
         // otherwise cross. This arm is Q546's: the gate refuses the three
@@ -12653,12 +12699,33 @@ struct RegionSession {
     int posted_event = Luau::LSLEvent::None;
     int32_t posted_arg = 0;
     bool posted_owed = false;
+    // Which of the pin's two handler-start deliveries the posted event above
+    // is (Q509b). `region_post` is the only writer and `drive_region_start`
+    // the only reader, which takes the value and puts the default back the way
+    // `reset_pending` below is taken: the host delivers an event it queued
+    // against a running or sleeping session through the same shim as one the
+    // scheduler delivered to an idle script, and the pin tells the two apart
+    // by which queue the event was in. A post it pops against `Waiting` reaches
+    // `StartEvent` and folds the profiler peak (3138-3147); an event it
+    // `QueueEvent`'d against `Running` or `Sleeping` (1866-1868) is delivered
+    // by `TransitionToWait`'s drain (1542-1545) or `DeliverNextQueuedEvent`
+    // (2203-2204), both of which call `DoEvent` and fold nothing.
+    bool posted_start_event = true;
     bool ran_state_entry = false;
     bool ran_changed = false;
     // The start sequence ran to its end.
     bool finished = false;
     // The slice cap stopped a drive with work left.
     bool more = false;
+    // A reset reloaded the default state inside its drive and left the fresh
+    // `state_entry` pending for the next one (Q509b). The pin's `Reset` sets
+    // the run state `Running` (`RuntimeState.cs` 413 at Pin10) and `ResetNow`
+    // posts the fresh event into the pending queue
+    // (`PhloxExecutionScheduler.cs` 859-885), so the pin's next pop queues it
+    // and `DeliverNextQueuedEvent` delivers it with no sample: the drive's
+    // boundary flag starts false for that one drive, where a handler in flight
+    // is not what makes it false. Cleared by the drive it belongs to.
+    bool reset_pending = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
     // A resume (no new event) keeps it: the handler in flight is still the
@@ -13383,6 +13450,17 @@ static bool run_session_reset(RegionSession &session, DriveOutcome &out, char *e
     // (703). Q809's review FIX.
     ferroan_scene_end_permissions();
     session.record.reset = true;
+    // The fresh `state_entry` this reload left pending is the next
+    // drive's first pick, and the pin reaches it from a drain and not
+    // from its pop: `Reset` set `Running` (RuntimeState.cs 413) and
+    // `ResetNow` posted the event into the pending queue
+    // (PhloxExecutionScheduler.cs 859-885 at Pin10). The next drive
+    // reads and clears this (Q509b). It belongs here rather than in the
+    // drive's arm because both routes are the pin's `ResetNow` and both
+    // leave that event queued: the host's out-of-drive reset (Q850)
+    // posts nothing of its own, so without this the drive after it
+    // would read the pop.
+    session.reset_pending = true;
     // The reset reloaded the default state, which zeroes the sleep
     // (Script.cpp loadDefaultState): no host sleep stands, and the
     // marker that stood for it does not either (Q630a).
@@ -13432,6 +13510,64 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // Whether the pin's event queue reaches this script's next handler start
+    // through `StartEvent`, the one place it folds the profiler peak (Q509b).
+    // The pin's test is the script's run state at the pop
+    // (`ProcessEventQueue`, PhloxExecutionScheduler.cs 1847-1858 at Pin10):
+    // `Waiting` starts the handler and samples (3138-3147, the call commented
+    // `// Event boundary`), anything else is `QueueEvent`'d (1866-1868) and
+    // delivered later by `TransitionToWait`'s drain (1542-1545) or
+    // `DeliverNextQueuedEvent` (2203-2204), both of which call `DoEvent` and
+    // sample nothing. `DoEvent` sets `Running` (RuntimeState.cs 467), so one
+    // pop of a pass starts the handler and every later pop of that pass
+    // queues: the load's own burst, posted before the script first runs
+    // (536-583), starts with one sampling handler and drains the rest.
+    //
+    // The flag is this drive's own and moves the way the pin's run state does.
+    // It is not latched for the drive from the head or the posted event it was
+    // entered with, because the pin's rule is the run state at the pop and not
+    // which drive the handler happens to share. Neither is it read off
+    // `isHandlerActive()` alone: that answers whether a handler is in flight
+    // *now*, and a drain that begins a drive of its own has none in flight and
+    // is still a drain. The pin keeps the two apart by which queue the event
+    // was in, so the host carries that distinction across the boundary as
+    // `posted_start_event` and the flag reads all three:
+    //
+    //   * true at entry while the pin would find `Waiting` and this drive's
+    //     first pick is the queue's pop. Three things make it false instead.
+    //     A handler in flight: a drive handed a head while one is, the pin
+    //     having queued that event against `Running` or `Sleeping` (1866-1868)
+    //     and delivering it from a drain. A reset the previous drive ran: the
+    //     shim's arm reloaded the default state and left the fresh
+    //     `state_entry` pending, and the pin's `Reset` set `Running`
+    //     (RuntimeState.cs 413) with that event posted into the pending queue
+    //     (`PhloxExecutionScheduler.cs` 859-885), so its pop queues and
+    //     `DeliverNextQueuedEvent` delivers it unsampled. And a posted
+    //     delivery the host makes out of the session's held window — the
+    //     window's drain behind an idle drive, and the minimum-delay wake that
+    //     releases it: both are the pin's `QueueEvent`, and both are delivered
+    //     by a `DoEvent` drain rather than by the pop that found `Waiting`.
+    //     Only a post the scheduler delivers to a script it already holds idle
+    //     is that pop, and that one carries `posted_start_event`.
+    //   * consumed by the start that samples, because `DoEvent` sets
+    //     `Running`, so the next start of this drive is a drain's.
+    //   * re-armed when a handler completes with a state change, below: the
+    //     pin's `StateChangePrep` sets `Waiting` (RuntimeState.cs 529) and
+    //     `OnStateChange` posts STATE_EXIT and STATE_ENTRY
+    //     (PhloxExecutionScheduler.cs 3082-3112), so the next pop starts the
+    //     first of them and samples — with no `state_exit` handler that first
+    //     one is the new state's `state_entry`.
+    //   * not re-armed on an ordinary completion: the pin's completion goes
+    //     through `TransitionToWait`, whose drain samples nothing.
+    const bool reset_pending = session.reset_pending;
+    session.reset_pending = false;
+    // The delivery's own kind, taken and put back as `reset_pending` above is:
+    // `region_post` writes it before every drive it makes and the other three
+    // entries into this one never do, so they read the default.
+    const bool posted_start_event = session.posted_start_event;
+    session.posted_start_event = true;
+    bool start_event_pending =
+        !script->isHandlerActive() && !reset_pending && posted_start_event;
     // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
     // then pushes the head's mask, where a start-posted changed pushes
     // `session.change`. Set once at the delivery and read once by the arm —
@@ -13795,6 +13931,36 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // not the code's). One pick per slice bounds the list.
             session.record.starts.push_back(
                 {ran_code(event), session.record.min_delay_ms});
+            // Q509b's event-boundary sample, in the pin's own order: arm the
+            // floor, fold the peak, then run the handler
+            // (PhloxExecutionScheduler.cs 3138-3147 at Pin10, the call
+            // commented `// Event boundary` at 3143). This is the one place a
+            // new handler starts — the dispatch below runs `callEventHandler`
+            // exactly when `event` is not None and `resumeEventHandler` when it
+            // is — and a resume is not in this branch at all, so it folds
+            // nothing, as the pin's does not. The reading is the engine's own
+            // counter at this instant, before the handler runs; a sample taken
+            // where Rust enters a drive would be one reading per drive however
+            // many handlers it starts, and would read a sleep's wake high the
+            // pin never folds.
+            //
+            // And only where `start_event_pending` above says the pin reaches
+            // this start from the queue's pop and not from a drain, so a drive
+            // that starts several handlers folds at the one the pop starts and
+            // drains the rest. The recording witnesses the drain half of that:
+            // its `sp_drop` line is an open drive's second handler, the load's
+            // `changed` after the `state_entry` that turned profiling on and
+            // stored a large global, and the pin answers the peak with nothing
+            // stored. A sample here at every handler start answers `vrose` for
+            // that line and the replay of the fixture goes red on it. The other
+            // half is a state change out of that same open drive: the pin's
+            // `StateChangePrep` leaves the script `Waiting` and the next pop
+            // starts the new state's first handler through `StartEvent`, so
+            // that start folds the global the change was made from.
+            if (start_event_pending) {
+                ferroan_sample_memory_peak(script->getUsedMemory());
+                start_event_pending = false;
+            }
         }
         // The slice runs under the work clock (Q630a): this slice's own
         // clock, installed before the window so the window's reads step it
@@ -14027,6 +14193,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 session.record.state_exit_dropped = 1;
             }
             session.record.state_changed = 1;
+            // The pin's `StateChangePrep` ran inside the handler that asked for
+            // the change and set the run state `Waiting` (RuntimeState.cs 520-
+            // 538, the assignment at 529), and `OnStateChange` posted STATE_EXIT
+            // and STATE_ENTRY above it (PhloxExecutionScheduler.cs 3082-3112).
+            // So the next pop of the queue finds `Waiting` and starts the first
+            // of those two through `StartEvent`, which samples (1847-1858,
+            // 3138-3147); the second is queued behind it, because that start's
+            // `DoEvent` set `Running` (RuntimeState.cs 467). Re-arm the drive's
+            // flag here: the change begins in an open drive as much as in a
+            // posted one, and the pin's rule is the run state at the pop. The
+            // flag goes again at the first of the two starts and not at the
+            // second, so only the one the pin starts is folded.
+            start_event_pending = true;
         }
         if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
             // The document's globals are placed here, after the staged
@@ -16713,6 +16892,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
 
 extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind, int32_t arg,
                                             float sim_fps, float time_dilation,
+                                            int32_t start_event,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
@@ -16779,6 +16959,11 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
         session->posted_event = event;
         session->posted_arg = arg;
         session->posted_owed = true;
+        // Which of the pin's two deliveries this is (Q509b): the host decides
+        // it from the queue the event came out of, and the drive reads it at
+        // its entry. Any nonzero reads as the pin's `StartEvent` pop, the way
+        // the other flags in this record are read.
+        session->posted_start_event = start_event != 0;
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
         session->record.begin_drive();
@@ -17671,6 +17856,34 @@ int ll_set_memory_limit(lua_State *L) {
     return push_memory_int(L, result);
 }
 
+// Q509b's two profiler calls (P4.G12.12c). Each reads the engine's own counter
+// at the call and hands it to Rust, which folds it into the session's peak on
+// the runtime mark; the pin reads `MemInfo.MemoryUsed` off
+// `m_thisScript.ScriptState` and folds it in `RuntimeState.SampleMemoryPeak`
+// (`RuntimeState.cs` 146-151 at Pin10 `7dbaf74dd6`). A state with no script —
+// the base state, an eval — carries zero across, and the pin's null
+// `ScriptState` answers the same way: `llScriptProfiler` writes nothing and
+// `llGetSPMaxMemory` answers 0, which the Rust entries' missing-mark arms give.
+int ll_script_profiler(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int32_t used = script == nullptr ? 0 : script->getUsedMemory();
+    // The declared parameter is an integer, and a reader that refuses one
+    // yields 0 — the LSL coercion of a value no integer holds. The bit test
+    // stays on the Rust side, beside the two fields it writes.
+    int32_t flags = static_cast<int32_t>(lua_tointegerx(L, 1, nullptr));
+    ferroan_script_profiler(flags, used);
+    return 0;
+}
+
+int ll_get_sp_max_memory(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int32_t used = script == nullptr ? 0 : script->getUsedMemory();
+    // The peak is an LSL integer for the same reason the family's three are:
+    // `lua_pushinteger` pushes a double, which an LSL `==` against an integer
+    // literal does not match (the note above `push_memory_int`).
+    return push_memory_int(L, ferroan_get_sp_max_memory(used));
+}
+
 void register_memory(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -17682,6 +17895,18 @@ void register_memory(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetFreeMemory");
         lua_pushcfunction(L, ll_get_used_memory, "GetUsedMemory");
         lua_rawsetfield(L, -2, "GetUsedMemory");
+        // The profiler's two calls belong to this family rather than to the
+        // generated bindings: the peak is folded over the same engine counter
+        // `GetUsedMemory` answers, the fold lives in Rust on the session's
+        // runtime mark, and the pure grammar's argument block carries no place
+        // for the counter (Q509b). Both are declared by the engine itself
+        // (`integer llGetSPMaxMemory( )` and `void llScriptProfiler( integer
+        // flags )`, builtins.txt 204 and 402), so the patched compiler imports
+        // them under the same stripped keys.
+        lua_pushcfunction(L, ll_script_profiler, "ScriptProfiler");
+        lua_rawsetfield(L, -2, "ScriptProfiler");
+        lua_pushcfunction(L, ll_get_sp_max_memory, "GetSPMaxMemory");
+        lua_rawsetfield(L, -2, "GetSPMaxMemory");
     }
     lua_pop(L, 1);
 }

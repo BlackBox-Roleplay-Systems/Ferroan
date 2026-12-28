@@ -474,12 +474,22 @@ impl Scene {
         // the rezzed object from the detach.
         self.objects.stamp_rezzed(root);
         // 891: `m_scene.InventoryService.DeleteItems(sp.UUID, uuids)` — the
-        // worn item leaves the wearer's inventory.
-        self.post_item_delete(agent, from_item);
-        // 892: `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`,
-        // which the pin writes without a null check, unlike the camera clear
-        // at 913.
-        self.send_remove_inventory_item(agent, from_item);
+        // worn item leaves the wearer's inventory — and 892:
+        // `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`, which the
+        // pin writes without a null check, unlike the camera clear at 913.
+        //
+        // Q512: the pin's 891 always runs after the wear's own copy finished,
+        // because 1198–1205 takes the item out of `CopyToInventory`'s returned
+        // list before it writes the id 842 reads. Ferroan's copy rides to the
+        // region's worker, so a drop the same script raises can reach the delete
+        // worker first and leave the wearer holding the copy and the object on
+        // the ground; while that copy is unanswered both halves wait on its
+        // reply, and the wearer's packet stays behind the delete as the pin's
+        // two calls are ordered.
+        if !self.park_worn_item_delete(from_item) {
+            self.post_item_delete(agent, from_item);
+            self.send_remove_inventory_item(agent, from_item);
+        }
         // 898: `so.RemoveScriptsPermissions(4 | 2048)`, past the lock as the
         // pin runs it, over every part of the group.
         self.objects
@@ -517,6 +527,43 @@ impl Scene {
         timing.save = Some(now + APPEARANCE_SAVE_DELAY);
     }
 
+    /// Hold a ground drop's 891–892 while the wearer's copy of the item is still
+    /// in flight (Q512), and answer whether the drop is held so the caller posts
+    /// nothing. The frame arms one entry per scripted wear it named an item for
+    /// (`scene_attachments.rs`), and the pin needs no hold because its wear copy
+    /// is synchronous (`AttachmentsModule.cs` 1198–1205), so 891's row is always
+    /// already added when a drop reads 842. False — no entry for this item — is
+    /// every drop the frame is not holding: a viewer's `ObjectDrop` of a group
+    /// that arrived with an id, and a wear whose copy was refused.
+    ///
+    /// A second drop of one item cannot reach here: 866's `FromItemID` clear
+    /// leaves the group reading nil at 844–846, so the entry's flag is this
+    /// drop's alone.
+    fn park_worn_item_delete(&mut self, item: Uuid) -> bool {
+        let Some(wait) = self.attach_copy_waits.get_mut(&item) else {
+            return false;
+        };
+        wait.drop_asked = true;
+        true
+    }
+
+    /// One attachment copy's answer (Q512): the item is in the wearer's
+    /// inventory, so a ground drop this frame held its 891–892 for now posts
+    /// both, in the pin's order — the service delete and then the viewer's
+    /// packet. An id the frame never armed is every other copy's reply, which
+    /// posts its own packet through [`Self::deliver_create_update`] and holds no
+    /// delete.
+    pub(super) fn attach_copy_answered(&mut self, item: Uuid) {
+        let Some(wait) = self.attach_copy_waits.remove(&item) else {
+            return;
+        };
+        if !wait.drop_asked {
+            return;
+        }
+        self.post_item_delete(wait.agent, item);
+        self.send_remove_inventory_item(wait.agent, item);
+    }
+
     /// `InventoryService.DeleteItems` (891) as one job to the region's delete
     /// worker. The pin's call is synchronous into the service connector on the
     /// module's own thread; the frame thread does not block on HTTP (D6), so
@@ -534,18 +581,7 @@ impl Scene {
     /// invented observed value — the shape [`Self::queue_save`]'s closed channel
     /// takes for the row write and `region.take-jobs` records for the copy
     /// queue's.
-    ///
-    /// One id is not posted here while its copy is still on the region's take
-    /// worker: [`Self::record_attachment_copy`] holds the entry and
-    /// [`Self::release_attachment_copy`] posts this delete when the worker
-    /// reports the insert back (Q571g, the pin's own order at
-    /// `InventoryAccessModule.cs` 631 then `AttachmentsModule.cs` 1205 then
-    /// 891 at Pin10 `7dbaf74dd6`).
-    fn post_item_delete(&mut self, agent: Uuid, item: Uuid) {
-        if self.attachment_copy_deletes.contains_key(&item) {
-            self.hold_item_delete(agent, item);
-            return;
-        }
+    fn post_item_delete(&self, agent: Uuid, item: Uuid) {
         let Some(tx) = &self.delete_tx else {
             // No delete worker holds the receiver: the region has no inventory
             // service URI, the shape [`Self::queue_save`]'s closed channel
@@ -578,94 +614,6 @@ impl Scene {
                     "ferroan-scene: the item-delete queue is closed; the inventory delete of item {item} for {agent} was dropped without a delete worker"
                 );
             }
-        }
-    }
-
-    /// One admitted copy of a drawn attachment id, and the delete that waits on
-    /// it (Q571g).
-    ///
-    /// [`Self::enqueue_derez_copies`] draws the id and publishes it into the
-    /// group the moment it admits the copy job, and the insert itself rides the
-    /// region's take worker (D6 — the frame thread does not block on HTTP), so
-    /// the id is visible to a viewer before its inventory row exists. The pin
-    /// has that order the other way round: the synchronous copy inserts the
-    /// item (`InventoryAccessModule.cs` 631 at Pin10 `7dbaf74dd6`) and only
-    /// then publishes the id (`AttachmentsModule.cs` 1205), so a later
-    /// `ObjectDrop` deleting that id at 891 always finds its own item. The two
-    /// queues here have independent consumers
-    /// (`crates/ferroan-region/src/startup.rs`), so without a hold a drop
-    /// inside that window could reach `InventoryService.DeleteItems` first and
-    /// leave the insert an extra inventory item beside the object on the
-    /// ground.
-    ///
-    /// The registry holds one entry per copy whose insert has not been reported
-    /// back, and the bound is [`crate::item_delete::ATTACHMENT_COPY_DELETES`],
-    /// because attach and drop traffic decides how many are in flight.
-    ///
-    /// The answer says whether the entry was reserved, and the caller reserves
-    /// **before** it admits the copy rather than after: an admitted copy without
-    /// an entry is an admitted copy whose drop can post its delete ahead of its
-    /// own insert, which is the race the hold exists to close, so a copy this
-    /// side cannot order is a copy this side does not make. Past the bound the
-    /// caller refuses the take and the object stays where it is — the shape
-    /// [`Self::enqueue_derez_copies`]'s full take queue takes — and the
-    /// readout names the agent whose copy was refused, so the refusal is visible
-    /// rather than silent. What the refusal costs is the copy, the row and the
-    /// seat, not the object: the wear's caller refuses the seat on this answer,
-    /// so the group stays on the ground unworn instead of wearing without an
-    /// inventory item or an appearance row as the pin's temp-attach shape would
-    /// (Q571g FIX 2). That trade and the leak that can keep the
-    /// registry full are recorded in
-    /// [docs/limits/region.attachment-copy-deletes.md](../../../../docs/limits/region.attachment-copy-deletes.md).
-    pub(super) fn record_attachment_copy(&mut self, agent: Uuid, item: Uuid) -> bool {
-        let bound = crate::item_delete::ATTACHMENT_COPY_DELETES;
-        if self.attachment_copy_deletes.len() >= bound {
-            let who = agent.to_string();
-            hit(&Hit {
-                id: REGION_ATTACHMENT_COPY_DELETES,
-                kind: Kind::Hard,
-                configured: bound as u64,
-                observed: bound as u64 + 1,
-                action: Action::Refuse,
-                route: "attachment-copy-deletes",
-                agent_id: Some(&who),
-            });
-            return false;
-        }
-        self.attachment_copy_deletes.insert(item, None);
-        true
-    }
-
-    /// Withdraw a reservation whose copy never rode: both send-failure arms of
-    /// [`Self::enqueue_derez_copies`] hold the entry they reserved, and the
-    /// insert that would release it is not coming.
-    pub(super) fn forget_attachment_copy(&mut self, item: Uuid) {
-        self.attachment_copy_deletes.remove(&item);
-    }
-
-    /// A delete asked for while a copy of its item has not been reported back:
-    /// the entry takes the agent whose delete waits, and
-    /// [`Self::release_attachment_copy`] posts it.
-    fn hold_item_delete(&mut self, agent: Uuid, item: Uuid) {
-        self.attachment_copy_deletes.insert(item, Some(agent));
-    }
-
-    /// The copy worker reported the insert of one drawn id: its
-    /// `Request::InventoryCreateUpdate` is posted at
-    /// `crates/ferroan-region/src/take_drive.rs` 321 behind the insert at 290,
-    /// so the delete this held is posted now, in that item's own order — the
-    /// pin's 631 → 1205 → 891.
-    ///
-    /// The reply that releases an entry is the copy's own. A buy names an item
-    /// the frame never drew, and an attachment save (Q571h) names a worn item,
-    /// which a held delete's item no longer is: the ground detach at
-    /// [`Self::detach_single_attachment_to_ground_at`] detaches the appearance
-    /// record and zeroes `FromItemID` before it asks for the delete, so neither
-    /// of the other two can release an entry that carries a waiting agent. An
-    /// entry with no agent waiting is simply removed.
-    pub(super) fn release_attachment_copy(&mut self, item: Uuid) {
-        if let Some(Some(agent)) = self.attachment_copy_deletes.remove(&item) {
-            self.post_item_delete(agent, item);
         }
     }
 

@@ -3618,7 +3618,6 @@ mod tests {
                         parts: vec![part],
                     }],
                     false,
-                    None,
                 );
                 assert_eq!(bundles.len(), 1, "case {name}: box {}", object.tag);
                 let target = bundles[0].item_owner.to_string();

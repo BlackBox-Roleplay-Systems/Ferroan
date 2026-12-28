@@ -2408,6 +2408,7 @@ mod tests {
             // Q758 registered `group-activate` on the same two forms as
             // `set-appearance`, and the tie-out below is what caught it.
             "group-activate",
+            "physics-course",
             "not-a-scenario",
         ];
         for scenario in KNOWN {

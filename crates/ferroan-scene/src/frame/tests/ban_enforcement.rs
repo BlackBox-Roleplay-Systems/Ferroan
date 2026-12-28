@@ -778,6 +778,8 @@ fn an_npc_gets_no_line_packet_but_is_enforced() {
             born_ms: 0,
             circuit_code: 0,
             active_group_id: Uuid::nil(),
+            profile_about: String::new(),
+            profile_image: Uuid::nil(),
         },
     );
 
@@ -1706,6 +1708,8 @@ fn the_viewerless_npc_answers_false_to_the_group_gate() {
             born_ms: 0,
             circuit_code: 0,
             active_group_id: Uuid::nil(),
+            profile_about: String::new(),
+            profile_image: Uuid::nil(),
         },
     );
 

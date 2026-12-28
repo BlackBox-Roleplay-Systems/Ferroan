@@ -1096,6 +1096,15 @@ impl Sequence {
     }
 }
 
+/// `NPCAvatar.NextAnimationSequenceNumber` (`NPCAvatar.cs` 654–658 at Pin10,
+/// Q637): a bot's controlling client answers 1 and its setter does nothing, so
+/// every sequence number a bot's presence takes — the movement default and
+/// every add alike — carries 1 in the pack and nothing is spent from its
+/// counter. [`Animator::next_sequence`] is its only reader; the [`Sequence`]
+/// above is `LLClientView`'s counter (456) and every other presence's
+/// animations take from it.
+const BOT_ANIMATION_SEQUENCE: i32 = 1;
+
 /// `Util.GetTimeStampTicks()` stands in as the clock's sub-second part.
 fn clock_bits() -> i32 {
     let nanos = std::time::SystemTime::now()
@@ -1155,6 +1164,11 @@ pub struct Animator {
     /// `m_movementAnimationUpdateCounter`.
     heartbeats: u32,
     sequence: Sequence,
+    /// `ScenePresence.ControllingClient`'s kind (Q637): true for an `IsNPC`
+    /// presence, whose controlling client is the `NPCAvatar` and answers
+    /// [`BOT_ANIMATION_SEQUENCE`] at every site that takes a sequence number
+    /// instead of spending the counter above.
+    bot_client: bool,
     /// The object id of a default the animator sets: the agent.
     owner: Uuid,
     /// C# would have sent the animation pack since the last take.
@@ -1176,6 +1190,7 @@ impl Animator {
             sit_animation: "SIT",
             heartbeats: 0,
             sequence: Sequence::start(),
+            bot_client: false,
             owner,
             pack_due: false,
         }
@@ -1183,6 +1198,33 @@ impl Animator {
 
     pub fn set_owner(&mut self, owner: Uuid) {
         self.owner = owner;
+    }
+
+    /// `ScenePresence.ControllingClient`'s kind, which the presence's own kind
+    /// decides (Q637): an `IsNPC` presence's client is the `NPCAvatar`
+    /// (`NPCAvatar.cs` 654–658 at Pin10), whose `NextAnimationSequenceNumber`
+    /// answers 1 and whose setter does nothing, so the animator answers the
+    /// constant and spends nothing. Every other presence's client is an
+    /// `LLClientView`, whose counter climbs from a clock-masked start. The
+    /// frame's presence state is the only writer, and it writes both together,
+    /// so the flag and the presence cannot drift.
+    pub fn set_bot_client(&mut self, bot: bool) {
+        self.bot_client = bot;
+    }
+
+    /// `m_scenePresence.ControllingClient.NextAnimationSequenceNumber`, the one
+    /// expression the pin's sequence sites read: `ScenePresenceAnimator`'s
+    /// `AddAnimation` (92) and `TrySetMovementAnimation` (231) at Pin10, both
+    /// over the presence's own client. Which of the two numbers it answers is
+    /// therefore a property of the presence and not of the door that reached it
+    /// (Q637), and a bot's presence answers [`BOT_ANIMATION_SEQUENCE`] without
+    /// spending its counter, as the pin's getter reads a field nothing writes.
+    fn next_sequence(&mut self) -> i32 {
+        if self.bot_client {
+            BOT_ANIMATION_SEQUENCE
+        } else {
+            self.sequence.next()
+        }
     }
 
     pub fn current(&self) -> Movement {
@@ -1225,17 +1267,23 @@ impl Animator {
         self.pack_due = true;
     }
 
-    /// `ScenePresenceAnimator.AddAnimation(animID, objectID)` (Q476, P4.G9.2),
-    /// the script path's add: the next sequence number whether or not the set
-    /// takes the animation — C# evaluates the argument before `Add` answers
-    /// false for an id the set already holds, and the number is spent either
-    /// way — and the pack owed when the set takes it. The caller refuses a
-    /// child first: the pin's `IsChildAgent` check runs before the add
-    /// (`ScenePresenceAnimator.cs` 81-98 at Pin10), and the frame's handler
-    /// answers the pin's granter-absent branch for a child, which has no
-    /// counterpart here (docs/found/Q476.md).
+    /// `ScenePresenceAnimator.AddAnimation(animID, objectID)` (81–97 at Pin10)
+    /// — the one add, which the LSL animation call (Q476, P4.G9.2) and
+    /// `BotManager.StartBotAnimation` (`BotManager.cs` 1515–1524, Q637) both
+    /// reach: the sequence number whether or not the set takes the animation —
+    /// C# evaluates the argument before `Add` answers false for an id the set
+    /// already holds, and the number is spent either way — and the pack owed
+    /// when the set takes it. Which number that is belongs to the presence and
+    /// not to the door that reached it ([`Self::next_sequence`], Q637): a real
+    /// avatar's climbs from a clock-masked start, a bot's answers 1 and spends
+    /// nothing, so a seated bot's default and an animation added behind
+    /// `StartBotAnimation` carry the same number in the pack the viewers are
+    /// sent. The caller refuses a child first: the pin's `IsChildAgent` check
+    /// runs before the add (`ScenePresenceAnimator.cs` 81-98 at Pin10), and the
+    /// frame's handler answers the pin's granter-absent branch for a child,
+    /// which has no counterpart here (docs/found/Q476.md).
     pub fn add_scripted(&mut self, animation: Uuid, object_id: Uuid) -> bool {
-        let sequence = self.sequence.next();
+        let sequence = self.next_sequence();
         if self.set.add(animation, sequence, object_id) {
             self.pack_due = true;
             true
@@ -1347,7 +1395,11 @@ impl Animator {
     }
 
     /// `TrySetMovementAnimation` with no override: a sit state plays the sit
-    /// animation. A sequence number is taken whether or not the name is known.
+    /// animation. A sequence number is taken whether or not the name is known,
+    /// and from the presence's controlling client as the pin's takes it (231 at
+    /// Pin10) — so a seated bot's sit animation carries the same 1 as an
+    /// animation added behind `StartBotAnimation`, and not the clock-masked
+    /// number a seated avatar's would (Q637).
     fn try_set_movement(&mut self, movement: Movement) -> bool {
         let name = match movement {
             // `ScenePresenceAnimator.cs` 227–229: `"SIT"` and `"SITGROUND"`
@@ -1355,7 +1407,7 @@ impl Animator {
             Movement::Sit | Movement::SitGround => self.sit_animation,
             other => other.name(),
         };
-        let sequence = self.sequence.next();
+        let sequence = self.next_sequence();
         if self.set.try_set_default(name, sequence, self.owner) {
             self.pack_due = true;
             true
@@ -1376,7 +1428,11 @@ impl Animator {
 
     /// `CopyFrom`: reset, then the sent defaults with no object, the other
     /// animations appended, the sequence past the highest number seen, and
-    /// the motion state unless it is 0.
+    /// the motion state unless it is 0. The counter it reads and writes is
+    /// [`Sequence`]'s and not [`Self::next_sequence`]'s, because the path is a
+    /// border crossing and an `IsNPC` presence has no viewer circuit and never
+    /// becomes a child agent: a bot's animator never runs it, and the set it
+    /// receives is a real avatar's.
     pub fn copy_from(&mut self, data: &AnimationTransfer) {
         self.reset();
         let mut highest = self.sequence.next();

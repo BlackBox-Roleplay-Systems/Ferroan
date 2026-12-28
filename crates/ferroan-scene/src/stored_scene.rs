@@ -1103,6 +1103,19 @@ struct RuntimeObjects {
     /// one region-wide allocator and are never reused, so an entry that
     /// outlived its root could only mark the next group handed that id. (Q571d)
     from_item_zeroed: HashSet<u32>,
+    /// `FromItemID` an attach's inventory copy set on an admitted root
+    /// (`AttachmentsModule.cs` 1205), keyed by the root's local id. The pin
+    /// writes the field on the group object whatever kind of group it holds, so
+    /// a fresh scripted attach has to read its own item back on the next call —
+    /// which is what the two ground-drop doors test at 844–846 before they will
+    /// lift one — and an admitted group's row is immutable, so the set lands as
+    /// [`Self::from_item_zeroed`]'s overlay in the other direction. The two are
+    /// mutually exclusive by construction: each writer retires the other's entry
+    /// on the same root, so a reader takes whichever overlay is there and the row
+    /// behind it, and a set after a clear reads the set and a clear after a set
+    /// reads the clear. Retired where `from_item_zeroed` is retired, for the same
+    /// reason: local ids come from one region-wide allocator. (Q512)
+    from_item_named: HashMap<u32, Uuid>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
@@ -2664,6 +2677,27 @@ pub(crate) enum ScriptFieldEdit {
     /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
+    /// `llSetVelocity` (Q465): `SceneObjectPart.Velocity`'s setter
+    /// (`SceneObjectPart.cs` 1062-1072 at Pin10 7dbaf74dd6), which assigns
+    /// `m_velocity` and writes the actor only while its actor is physical. The
+    /// caller — `frame/scene_velocity_mass.rs` — has already run the pin's
+    /// five `SetVelocity` guards (2241-2260) and its
+    /// `Util.IsNanOrInfinity` replacement, so the value arrives finite, turned
+    /// into the frame the call asked for, and aimed at the group's root. The
+    /// setter marks the group nothing and schedules nothing, so this carries
+    /// the same three empties as Q480d's plain part writes. The column is
+    /// `VelocityX`/`VelocityY`/`VelocityZ` and the outbound encoders read it
+    /// (`prim_update.rs` 234-236, `terse.rs` 462, `xml.rs` 412,
+    /// `persist_pgsql.rs` 350).
+    Velocity { velocity: [f32; 3] },
+    /// `llSetAngularVelocity` (Q465): `SceneObjectPart.AngularVelocity`'s
+    /// setter (`SceneObjectPart.cs` 1108-1120), the velocity setter's twin
+    /// with the actor write narrowed to the root — `actor != null &&
+    /// actor.IsPhysical && ParentGroup.RootPart == this` — which the caller's
+    /// guard already holds, since it aims at the root. Same three empties, and
+    /// the same two readers as its twin — `xml.rs` 413's `AngularVelocity`
+    /// element and `persist_pgsql.rs` 353-355's three bindings.
+    AngularVelocity { angular: [f32; 3] },
     /// `osSetSitActiveRange` and `osSetLinkSitActiveRange` (Q542, P4.G21.3): the
     /// addressed part's `SitActiveRange`, a plain auto-property
     /// (`SceneObjectPart.cs` 1469 at Pin10 7dbaf74dd6) with no setter body, no
@@ -7160,7 +7194,17 @@ impl StoredScene {
         if effect.child_shape && local_id != root {
             runtime.rezzed.insert(root, viewer_cache::utc_ticks());
         }
-        self.stamp_changed(&mut runtime, root, window);
+        // `HasGroupChanged`, and the one appearance write that never sets it.
+        // `PRIM_TYPE` case 7's curve survives the sculpt helper's 8942 `return`
+        // (`LSLSystemAPI.cs` 8481), and the helper's `UpdateShape` — the only
+        // writer of the flag (`SceneObjectPart.cs` 5239) — does not run, so the
+        // group stays clean: the part above keeps the byte and its cached update
+        // block keeps the curve, and the root stays out of `dirty` for the next
+        // `collect_backup` to take. Every other edit here reaches a part setter
+        // that sets it, which is what `AppearanceEdit::marks_group` reads.
+        if edit.marks_group() {
+            self.stamp_changed(&mut runtime, root, window);
+        }
         effect
     }
 
@@ -8212,6 +8256,22 @@ impl StoredScene {
             }
             ScriptFieldEdit::ForceMouselook { on } => {
                 part.force_mouselook = *on;
+                (0, false, false)
+            }
+            // Q465's two motion writes. The pin's setters
+            // (`SceneObjectPart.cs` 1062-1072 and 1108-1120) assign the cache
+            // and reach the actor, and mark the group nothing and schedule
+            // nothing, so both arms carry the same three empties as Q480d's
+            // plain part writes above. The finiteness replacement the setters
+            // run (`Util.IsNanOrInfinity`) is the caller's, which normalises
+            // once before it reaches either half, so a non-finite value never
+            // arrives here.
+            ScriptFieldEdit::Velocity { velocity } => {
+                part.velocity = *velocity;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AngularVelocity { angular } => {
+                part.angular_velocity = *angular;
                 (0, false, false)
             }
             // Q542's two sit writes. Neither field is in the update block, so
@@ -9574,11 +9634,10 @@ impl StoredScene {
     /// The inventory metadata of the group that contains `root` now: a runtime
     /// prim carries what its commit supplied — the linkset metadata or the
     /// solo's own — and an admitted group its startup metadata, less a
-    /// `FromItemID` a ground detach zeroed (866), which the `from_item_zeroed`
-    /// overlay carries over the row, and plus the item id an attachment's copy
-    /// wrote (1205), which the metadata slot `set_from_item` fills and which
-    /// outranks that overlay. A runtime solo a delink made around a part passes
-    /// the nil metadata a fresh C# group starts with (Q71).
+    /// `FromItemID` a ground detach zeroed (866) or an attach's inventory copy
+    /// set (1205), which the `from_item_zeroed` and `from_item_named` overlays
+    /// carry over the row. A runtime solo a delink made around a part passes the
+    /// nil metadata a fresh C# group starts with (Q71).
     pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
         {
             let runtime = self.runtime();
@@ -9593,16 +9652,14 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&root)
             && let Some(stored) = self.groups.get(self.parts[index].group)
         {
-            // The row is immutable, so a clear the detach raised lands in the
-            // overlay and is read here ahead of it (Q571d). An attachment's copy
-            // writes the item id the frame drew (1205) into the metadata slot
-            // `set_from_item` fills, and that slot outranks the overlay: a group
-            // worn, dropped and worn again carries both, and the later write is
-            // the one that stands (Q571g).
-            if let Some((from_item_id, rez_parameter)) = self.runtime().link_meta.get(&root) {
-                return (*from_item_id, rez_parameter.clone());
-            }
-            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+            // The row is immutable, so a clear the detach raised (866) or a set
+            // the attach's inventory copy raised (1205) lands in an overlay and
+            // is read here ahead of it (Q571d, Q512). The two are mutually
+            // exclusive, so the order below only decides which one is there.
+            let runtime = self.runtime();
+            let from_item_id = if let Some(&named) = runtime.from_item_named.get(&root) {
+                named
+            } else if runtime.from_item_zeroed.contains(&root) {
                 Uuid::nil()
             } else {
                 stored.from_item_id
@@ -9769,6 +9826,9 @@ impl StoredScene {
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
                     runtime.from_item_zeroed.remove(id);
+                    // Beside the cleared id, the one the attach's inventory copy
+                    // set (Q512): the same reason, an id never reused.
+                    runtime.from_item_named.remove(id);
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
@@ -9888,8 +9948,10 @@ impl StoredScene {
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
-        // The admitted root's cleared item id leaves with the group (Q571d).
+        // The admitted root's cleared item id leaves with the group (Q571d), and
+        // so does the one its attach's inventory copy set (Q512).
         runtime.from_item_zeroed.remove(&root_local_id);
+        runtime.from_item_named.remove(&root_local_id);
         mark_physics_dirty(
             &mut runtime.physics_dirty,
             root_local_id,
@@ -10753,43 +10815,53 @@ impl StoredScene {
             return false;
         }
         runtime.from_item_zeroed.insert(root);
+        // The two overlays are mutually exclusive, so the clear retires the set
+        // the attach's inventory copy raised at 1205 on this root.
+        runtime.from_item_named.remove(&root);
         true
     }
 
     /// `so.FromItemID = item.ID` (`InventoryAccessModule.cs` 1306–1308): the
     /// group takes the inventory item it was rezzed from, and only an attachment
-    /// does. [`Self::clear_from_item`] in the other direction. A rezzed group is
-    /// a runtime group by construction, since the plan admits a part and not a
-    /// startup row, so the pair goes into the link metadata
-    /// [`Self::group_meta`] reads. The attachment path writes it on a group that
-    /// may be admitted instead: `AttachmentsModule.cs` 1205 takes the id out of
-    /// the copy `AddSceneObjectAsNewAttachmentInInv` (1198–1205) has just made,
-    /// and an admitted group's row is immutable and carries its rez parameter,
-    /// so the write gives it a metadata slot and carries the parameter across
-    /// rather than dropping the half the pin's 866 clear keeps. Both admitted
-    /// readers take that slot ahead of the row and ahead of the clear's overlay,
-    /// which is what makes 1205 visible to the frame's next read at 751, to the
-    /// viewer replies and to every later store of the group. What reads it back
+    /// does. [`Self::clear_from_item`] in the other direction. What reads it back
     /// is the seat's inventory add: `UpdateUserInventoryWithAttachment`
     /// (751–753) takes the id when the group has one and otherwise copies the
-    /// group into the wearer's inventory as a new attachment item, so a write
-    /// that left the field nil would store a duplicate and write the row against
-    /// the copy. (Q571e, Q571g)
+    /// group into the wearer's inventory as a new attachment item, so a rez that
+    /// left the field nil would store a duplicate and write the row against the
+    /// copy. (Q571e)
+    ///
+    /// Where the write lands depends on the kind of group, and the second caller
+    /// changed the answer. A rezzed group is a runtime group by construction,
+    /// since the plan admits a part and not a startup row, so the rez's pair goes
+    /// into the link metadata [`Self::group_meta`] reads. The attach's inventory
+    /// copy writes the same field on a group that may well be an admitted one —
+    /// a wear puts an attachment on an admitted group, which is the scene
+    /// `fixtures/attachments/detach.txt` records and the reason
+    /// [`Self::clear_from_item`] carries an overlay at all — and that row is
+    /// immutable, so the pin's 1205 lands as [`Self::from_item_named`] there.
+    /// A write the pair reaches nowhere is dropped: a root the scene does not
+    /// know carries no item. (Q512)
     pub(crate) fn set_from_item(&self, root: u32, item: Uuid) {
         let mut runtime = self.runtime();
-        // The parameter the group keeps: the one its metadata already carries,
-        // or for an admitted root with no slot of its own the one its immutable
-        // row carries.
-        let parameter = match runtime.link_meta.get(&root) {
-            Some((_, parameter)) => parameter.clone(),
-            None => self
-                .by_local_id
+        if runtime.parts.contains_key(&root) || runtime.link_meta.contains_key(&root) {
+            let (_, parameter) = runtime
+                .link_meta
                 .get(&root)
-                .and_then(|&index| self.parts.get(index))
-                .and_then(|part| self.groups.get(part.group))
-                .and_then(|stored| stored.rez_parameter.clone()),
-        };
-        runtime.link_meta.insert(root, (item, parameter));
+                .cloned()
+                .unwrap_or((Uuid::nil(), None));
+            runtime.link_meta.insert(root, (item, parameter));
+            // The runtime layer carries the pair in its metadata, so no overlay
+            // stands behind it (Q71).
+            runtime.from_item_named.remove(&root);
+            runtime.from_item_zeroed.remove(&root);
+            return;
+        }
+        if self.by_local_id.contains_key(&root) {
+            // The two overlays are mutually exclusive, so the set retires the
+            // clear the ground detach raised at 866 on this root.
+            runtime.from_item_zeroed.remove(&root);
+            runtime.from_item_named.insert(root, item);
+        }
     }
 
     /// `SceneObjectGroup.RemoveScriptsPermissions` (SceneObjectGroup.Inventory.cs
@@ -11676,29 +11748,23 @@ impl StoredScene {
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
             // The row is immutable, so a `FromItemID` the ground detach zeroed
-            // (866) is read out of the overlay ahead of it: the backup, the
-            // crossing, the take and the buy copy all serialize this snapshot,
-            // and none of them may put back the item id whose inventory row
-            // the detach's 891 delete already took (Q571d). An attachment's copy
-            // writes the id the frame drew (1205) into the metadata slot
-            // `set_from_item` fills, and that slot outranks the overlay for the
-            // reason `group_meta` gives: the later write is the one that stands
-            // (Q571g).
-            // One guard for both reads. `runtime()` is not reentrant, and the
-            // overlay is read while the slot's own guard is still alive: a
-            // second call here waits on the first and deadlocks the frame.
-            let (from_item_id, rez_parameter) = {
+            // (866) or an attach's inventory copy set (1205) is read out of the
+            // overlays ahead of it: the backup, the crossing, the take and the
+            // buy copy all serialize this snapshot, and none of them may put
+            // back the item id whose inventory row the detach's 891 delete
+            // already took, nor drop the one whose row the attach's copy made
+            // and whose inventory row the two ground doors then read (Q571d,
+            // Q512). The two overlays are mutually exclusive. The guard is scoped
+            // to the read: the part loop below reaches `hidden`, `view` and
+            // `with_edits`, each of which takes the same lock.
+            let from_item_id = {
                 let runtime = self.runtime();
-                match runtime.link_meta.get(&root) {
-                    Some((from_item_id, rez_parameter)) => (*from_item_id, rez_parameter.clone()),
-                    None => {
-                        let from_item_id = if runtime.from_item_zeroed.contains(&root) {
-                            Uuid::nil()
-                        } else {
-                            stored.from_item_id
-                        };
-                        (from_item_id, stored.rez_parameter.clone())
-                    }
+                if let Some(&named) = runtime.from_item_named.get(&root) {
+                    named
+                } else if runtime.from_item_zeroed.contains(&root) {
+                    Uuid::nil()
+                } else {
+                    stored.from_item_id
                 }
             };
             let mut parts = Vec::with_capacity(stored.parts.len());
@@ -11711,7 +11777,7 @@ impl StoredScene {
             }
             return Some(crate::ObjectGroup {
                 from_item_id,
-                rez_parameter,
+                rez_parameter: stored.rez_parameter.clone(),
                 parts,
             });
         }
@@ -12167,6 +12233,7 @@ mod appearance_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         }
     }
 
@@ -16818,6 +16885,7 @@ mod animation_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         };
         let effect = scene.apply_appearance(root_id, &edit);
         assert!(effect.stored, "the edit did not land: {effect:?}");
@@ -17229,7 +17297,9 @@ mod scale_factor_tests {
 }
 
 /// The ground detach's three scene doors (Q571d): [`StoredScene::detach_to_ground`],
-/// [`StoredScene::clear_from_item`] and [`StoredScene::remove_scripts_permissions`].
+/// [`StoredScene::clear_from_item`] and [`StoredScene::remove_scripts_permissions`],
+/// and beside them [`StoredScene::set_from_item`], the attach's inventory copy of
+/// the same field in the other direction (Q512).
 /// The frame's own tests in `frame/tests/detach.rs` drive the pin's sequence
 /// through them; these cover the writes themselves, including the runtime arms
 /// an admitted fixture cannot reach.
@@ -17241,6 +17311,12 @@ mod detach_tests {
     /// `FromItemID` and which [`StoredScene::clear_from_item`] nils.
     fn worn_item() -> Uuid {
         Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0002)
+    }
+
+    /// The id an attach's inventory copy made (`AttachmentsModule.cs` 1204),
+    /// which 1205 writes into the group's `FromItemID` (Q512).
+    fn attach_copy() -> Uuid {
+        Uuid::from_u128(0x5120_0000_0000_4000_8000_0000_0000_0005)
     }
 
     /// The script item's id and its granter, the two words the 898 clear writes.
@@ -17521,119 +17597,100 @@ mod detach_tests {
         assert!(!scene.clear_from_item(999));
     }
 
-    /// One admitted group under an item id and a rez parameter of its own, for
-    /// the two writes the attachment path makes to a row the region admitted:
-    /// `worn_group`'s row carries neither a nil id nor a parameter, and 1205's
-    /// has to keep the half the pin's 866 clear leaves.
-    fn admitted_group(from_item: Uuid, rez_parameter: Option<String>) -> (StoredScene, u32) {
-        let mut root = crate::xml::blank_part();
-        root.uuid = Uuid::from_u128(1);
-        root.shape.pcode = 9;
-        root.flags = crate::prim_flags::TEMPORARY_ON_REZ;
-        let mut next = 10u32;
-        let scene = StoredScene::admit(
-            Arc::new(vec![ObjectGroup {
-                from_item_id: from_item,
-                rez_parameter,
-                parts: vec![root],
-            }]),
-            None,
-            PhysicsScaleLimits::default(),
-            true,
-            false,
-            || {
-                let id = next;
-                next += 1;
-                id
-            },
-        );
-        let root_id = scene.groups[0].parts[0].local_id;
-        (scene, root_id)
-    }
-
-    /// The id the frame drew for an attachment's copy (Q571g), beside the one
-    /// `worn_item` carries.
-    fn drawn_item() -> Uuid {
-        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0003)
-    }
-
-    /// 1205 on an admitted group: the write gives the row a metadata slot, keeps
-    /// the rez parameter the row carried rather than dropping the half the
-    /// pin's 866 clear leaves, and both admitted readers take the id from that
-    /// slot ahead of the immutable row. Without the slot ahead of the row, the
-    /// frame's next read at 751 and every later store of the group would keep
-    /// answering the row's own id, and a group the region admitted would never
-    /// carry the copy's.
+    /// The attach's own copy (Q512): `AttachmentsModule.cs` 1205 writes
+    /// `so.FromItemID = items[0].ID` over whichever arm the group is in — the
+    /// same two arms 866's clear writes over — so an admitted group's immutable
+    /// row takes the id as an overlay in the other direction. The two overlays
+    /// are mutually exclusive, which the pin's order decides and not the
+    /// reader's: a set after a clear reads the set, and a clear after a set
+    /// reads the clear. That matters because a scripted attach reaches 1205
+    /// without ever passing 866, and the group it names has to read its own item
+    /// back on the next call, which is what the 844-846 guard tests before it
+    /// will lift one.
     #[test]
-    fn an_attachment_copy_writes_an_admitted_row_and_both_readers_take_it() {
-        let (scene, root_id) = admitted_group(Uuid::nil(), Some("rez param".to_owned()));
-        assert_eq!(
-            scene.group_meta(root_id).0,
-            Uuid::nil(),
-            "the row's own id, before the write"
-        );
-
-        scene.set_from_item(root_id, drawn_item());
-
+    fn set_from_item_names_the_admitted_row_and_replaces_the_clear() {
+        // The admitted arm: the row keeps `worn_item()` and the overlay answers
+        // with the attach's copy instead.
+        let (scene, root_id, _child_id) = worn_group(9);
+        scene.set_from_item(root_id, attach_copy());
         assert_eq!(
             scene.group_meta(root_id),
-            (drawn_item(), Some("rez param".to_owned())),
-            "1205's id and the parameter the row carried"
+            (attach_copy(), None),
+            "1205 names the group's item where the row cannot take it"
         );
-        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
-        assert_eq!(snapshot.from_item_id, drawn_item());
+        // The snapshot every store, crossing and copy of the group takes carries
+        // the named id, so the row's stale one cannot come back.
         assert_eq!(
-            snapshot.rez_parameter.as_deref(),
-            Some("rez param"),
-            "the snapshot every store of the group takes carries the parameter too"
+            scene
+                .snapshot_group(root_id)
+                .expect("the root's snapshot")
+                .from_item_id,
+            attach_copy()
         );
-    }
-
-    /// The two writes in both orders over one admitted group. A clear after
-    /// 1205 nils the slot the copy made and keeps the parameter, as 866 does
-    /// over a runtime group; and a copy after a clear — a group worn, dropped
-    /// and worn again, which is the shape the attach scenario's step 8 leaves —
-    /// leaves the later id standing, because both admitted readers take the slot
-    /// ahead of the overlay the first clear left behind and not behind it.
-    #[test]
-    fn a_copy_and_a_clear_on_one_admitted_group_keep_the_later_write() {
-        let (scene, root_id) = admitted_group(Uuid::nil(), None);
-
-        // The clear first: no slot exists yet, so 866 lands on the overlay.
+        // The clear that follows reads the clear, as 866 does when it runs after
+        // 1205 on the same group.
         assert!(scene.clear_from_item(root_id));
         assert_eq!(scene.group_meta(root_id).0, Uuid::nil());
-        // 1205 then gives the root a slot, and the slot outranks the overlay.
-        scene.set_from_item(root_id, drawn_item());
+
+        // The other order: the set replaces the clear the detach raised.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        scene.set_from_item(root_id, attach_copy());
         assert_eq!(
             scene.group_meta(root_id).0,
-            drawn_item(),
-            "the later copy stands over the clear's overlay entry"
-        );
-        assert_eq!(
-            scene
-                .snapshot_group(root_id)
-                .expect("the snapshot")
-                .from_item_id,
-            drawn_item()
+            attach_copy(),
+            "a set after a clear reads the set"
         );
 
-        // And the clear last: it finds the slot and nils it, so a detach after
-        // a wear cannot put an item id back whose inventory row 891 deleted.
-        assert!(scene.clear_from_item(root_id));
-        assert_eq!(scene.group_meta(root_id), (Uuid::nil(), None));
-        assert_eq!(
-            scene
-                .snapshot_group(root_id)
-                .expect("the snapshot")
-                .from_item_id,
-            Uuid::nil()
+        // The runtime arm: the pair lands in the link metadata, where the pin's
+        // field sits, and the rez parameter is left alone as 1205 leaves it.
+        let (scene, root_id, _child_id) = worn_group(9);
+        let view = scene.view(root_id).expect("the live view");
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+                selected: false,
+            },
         );
+        scene
+            .runtime()
+            .link_meta
+            .insert(root_id, (Uuid::nil(), Some("rez param".to_owned())));
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(
+            scene.group_meta(root_id),
+            (attach_copy(), Some("rez param".to_owned())),
+            "1205 writes the id and not the pair"
+        );
+        // A set on a runtime group retires both overlays, which stand behind
+        // nothing there (Q71).
+        {
+            let mut runtime = scene.runtime();
+            runtime.from_item_named.insert(root_id, worn_item());
+            runtime.from_item_zeroed.insert(root_id);
+        }
+        scene.set_from_item(root_id, attach_copy());
+        let runtime = scene.runtime();
+        assert!(
+            !runtime.from_item_named.contains_key(&root_id)
+                && !runtime.from_item_zeroed.contains(&root_id),
+            "the runtime layer carries the pair in its metadata"
+        );
+
+        // A root the scene does not know writes nothing.
+        let (scene, _root_id, _child_id) = worn_group(9);
+        scene.set_from_item(999, attach_copy());
+        assert_eq!(scene.group_meta(999), (Uuid::nil(), None));
     }
 
-    /// The overlay retires with the group at both arms `remove_group` has, so an
-    /// entry cannot outlive its root: local ids come from one region-wide
-    /// allocator and are never reused, and a lingering entry could only mark the
-    /// next group the allocator hands that id with an item id (Q571d).
+    /// Both `FromItemID` overlays retire with the group at the two arms
+    /// `remove_group` has, so an entry cannot outlive its root: local ids come
+    /// from one region-wide allocator and are never reused, and a lingering
+    /// entry could only mark the next group the allocator hands that id with an
+    /// item id (Q571d, Q512).
     #[test]
     fn the_cleared_item_id_retires_with_the_group() {
         // The admitted arm: the root leaves while it is still admitted.
@@ -17671,6 +17728,19 @@ mod detach_tests {
             scene.group_meta(root_id).0,
             worn_item(),
             "the runtime arm retires the admitted overlay beside the metadata"
+        );
+
+        // The attach's copy retires the same way (Q512): a group that leaves
+        // while an inventory row names it must not leave that id on the next
+        // group the allocator hands the local id.
+        let (scene, root_id, _child_id) = worn_group(9);
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(scene.group_meta(root_id).0, attach_copy());
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the row answers again once the named overlay left with the group"
         );
     }
 
