@@ -889,6 +889,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q635 | P5.46a: Wander, pause, speed and the teleport fallback | READY after Q634 |
 | Q636 | P5.47: Bot chat, IM, sit, stand and touch | READY after Q630 and Q634 |
 | Q637 | P5.47a: Give, animation and profile | READY after Q614, Q631 and Q636 |
+| Q885 | P5.47d: A viewer that opens a bot's profile | READY after Q637 and Q860 |
 | Q638 | P5.47c: Bot outfits and tags | READY after Q631, Q632 and Q636 |
 | Q639 | P5.47b: Path events and collision registration | READY after Q119, Q634 and Q636 |
 | Q640 | P5.51: Enable Pin9's experience connector on MySQL | DONE (#648) |
