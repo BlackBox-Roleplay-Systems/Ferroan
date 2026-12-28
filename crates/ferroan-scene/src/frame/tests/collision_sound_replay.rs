@@ -598,6 +598,7 @@ fn replay_probe(probe: &Probe) {
         scene.collision_sound(&ferroan_physics::Delivery {
             prim: struck,
             colliders,
+            avatar: false,
         });
 
         // The stamp flags: the field changed during the strike, read back the

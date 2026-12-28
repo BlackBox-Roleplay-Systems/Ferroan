@@ -655,11 +655,20 @@ pub(super) struct Scene {
     /// for the two module calls — `RequestModuleInterface<IDialogModule>`
     /// answers null (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10) —
     /// and the pin's absent-client case for the two direct sends, whose
-    /// presence gate still passes and whose sleeps still ride. Nothing
-    /// installs one until a row mounts the module and the viewer packets
-    /// (P4.F3.4a leaves them pending, and `docs/found/Q367.md` records the
-    /// deferral).
+    /// presence gate still passes and whose sleeps still ride. Q368 installs
+    /// the production door, [`crate::dialog_seats::ViewerDoor`], at scene open
+    /// over [`Self::dialog_seats`]; `None` is what a scene that took the door
+    /// back out runs, and the two replay tests' moduleless sections are that
+    /// case.
     pub(super) dialog_door: Option<Arc<dyn DialogDoor>>,
+    /// The feeds of the region's attached viewers, keyed by the avatar the
+    /// dialog family's handlers name (Q368). The frame seats one as
+    /// `Request::Attach` inserts the viewer and unseats it as `Request::Remove`
+    /// takes the viewer out, so the map holds one entry per attached agent;
+    /// [`crate::dialog_seats::ViewerDoor`] reads it per send and writes to the
+    /// seated viewer's own feed, the route every other packet addressed to one
+    /// viewer takes.
+    pub(super) dialog_seats: Arc<crate::dialog_seats::ViewerSeats>,
     /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
     /// chat they computed to (Q364). `None` is the pin's null-delivery case:
     /// the cut line is computed and dropped, as `HostSimChat` drops a chat the
@@ -903,6 +912,16 @@ pub(super) struct Scene {
     /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
     /// takes the job.
     pub(super) take_waiting: Arc<AtomicUsize>,
+    /// Attachment copies the frame named an item for and the region's copy
+    /// worker has not answered yet (Q512), keyed by that item id, each holding
+    /// the wearer and the ground drop's delete while it waits. The pin's wear
+    /// copy is synchronous — `AttachmentsModule.cs` 1198–1205 takes the item
+    /// out of `CopyToInventory`'s returned list before it writes `FromItemID`,
+    /// so the drop's `DeleteItems` at 891 always runs after the add — while
+    /// Ferroan's copy and delete ride to two workers, so the frame holds the
+    /// delete until the copy's own reply says the row is in. Bounded by
+    /// [`ATTACH_COPY_WAITS`].
+    pub(super) attach_copy_waits: HashMap<Uuid, AttachCopyWait>,
     /// Admitted Copy and Contents buy jobs bound for the region's buy worker.
     pub(super) buy_tx: tokio::sync::mpsc::Sender<crate::buy::BuyJob>,
     /// Keeps the buy channel open when no region task has taken the
@@ -972,6 +991,26 @@ pub(super) struct Scene {
     /// the bridge's one-call-in-flight rule, and `None` again once the answer
     /// lands or the frame drops it.
     pub(super) pending_name_reply: Option<Sender<SceneAnswer>>,
+    /// The one `llTextBox` call whose owner-name lookup is in flight (Q368),
+    /// parked the way Q376's synchronous notecard read parks one: the handler
+    /// takes the arm's sender out of the scene reply slot and holds it here with
+    /// the target's session, so the script thread waits for the region's
+    /// owner-name worker instead of for the call and takes its 1 s after the
+    /// send — or the lookup miss — has run, which is `LSLSystemAPI.cs` 1786-1787
+    /// at Pin10 `7dbaf74dd6`.
+    ///
+    /// The session is the feed `DialogModule.SendTextBoxToUser`'s presence gate
+    /// (169 at Pin10) found at the call, and the answer writes through it rather
+    /// than through a seat looked up again: a uuid resolved on the answer names
+    /// whichever viewer holds the key then, so a target seated while the lookup
+    /// ran would be sent a box the pin sends to no one.
+    ///
+    /// At most one entry, for the bridge's one-call-in-flight rule and the
+    /// region's one script thread, and `None` again once the answer lands or the
+    /// frame drops it. A second call that arrives while one is parked is answered
+    /// with the pin's false branch and queues no job — the same one-deferral rule
+    /// [`Self::pending_sync_reply`] takes, for the same reason.
+    pub(super) pending_text_box: Option<(Arc<crate::terse::ViewerFeed>, Sender<SceneAnswer>)>,
     /// The region's user-account reach (Q484b), installed before the region's
     /// scripts start: `Option<Arc<dyn AccountNames>>`, `None` for a region with
     /// no `[UserAccountService] UserAccountServerURI`, which answers the pin's
@@ -985,6 +1024,20 @@ pub(super) struct Scene {
     /// Keeps the account channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
+    /// The region's owner-identity reach (Q368), installed before the region's
+    /// scripts start: `Option<Arc<dyn OwnerNames>>`, `None` for a region with
+    /// neither a `[UserAccountService] UserAccountServerURI` nor a groups
+    /// client, which answers the pin's false branch at
+    /// `DialogModule.cs` 172 — no text box, and the 1 s at
+    /// `LSLSystemAPI.cs` 1787 still due.
+    pub(super) owner_names: Option<Arc<dyn crate::owner_names::OwnerNames>>,
+    /// The owner identities `llTextBox`'s sends are gated on, bound for the
+    /// region's owner-name worker (Q368), each job carrying the send it defers.
+    pub(super) owner_name_tx: tokio::sync::mpsc::Sender<crate::owner_names::OwnerNameJob>,
+    /// Keeps the owner-name channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _owner_name_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::owner_names::OwnerNameJob>>,
     /// The places Q484b's two requests hold for their outstanding account
     /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
     /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame
@@ -1306,6 +1359,23 @@ impl Drop for TakeSlot {
             waiting.fetch_sub(1, Ordering::AcqRel);
         }
     }
+}
+
+/// One attachment copy the frame named an item for and the region's copy worker
+/// has not answered yet (Q512). The frame publishes the wear's item id as the
+/// pin's 1205 does and holds the ground drop's delete here until the copy's own
+/// reply says the inventory row is in, because the pin's copy is synchronous
+/// (`AttachmentsModule.cs` 1198–1205) and its `DeleteItems` at 891 therefore
+/// always follows its add, while Ferroan's two workers can cross. The entry
+/// leaves on that reply, or on the copy worker's notice that the job made no
+/// item and so will make no reply.
+pub(super) struct AttachCopyWait {
+    /// The wearer: the copy fills their inventory and their drop asked for the
+    /// delete, so both halves of the hand-off name them.
+    pub(super) agent: Uuid,
+    /// True once a ground drop has asked for this item's delete while the copy
+    /// was in flight, so the reply posts the delete instead of dropping it.
+    pub(super) drop_asked: bool,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
