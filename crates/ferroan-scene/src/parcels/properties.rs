@@ -310,6 +310,22 @@ pub(crate) struct PosedRoot {
 /// carries (Q571a). AddObject skips an attachment (169–170) and a
 /// `TemporaryOnRez` root (171–172); a group counts into `Selected` when any
 /// part is selected or a sitting avatar holds it (209–210).
+///
+/// `deleted` answers whether an admitted root has left the region, and the
+/// groups loop skips one it does (Q851). The pin's recount never meets such a
+/// group: `Recount` clears both maps and reseeds them from
+/// `m_Scene.ForEachSOG` (`PrimCountModule.cs` 467), and a delete takes the
+/// group out of that walk before it taints the count —
+/// `TriggerObjectBeingRemovedFromScene` then `DeleteGroupFromScene`
+/// (`Scene.cs` 2971-2974), with `UnlinkSceneObject` marking it `IsDeleted`
+/// (3009) and the tainted flag forcing the recount on the next read (395).
+/// Ferroan's admitted snapshot keeps the group after
+/// [`StoredScene::remove_group`](crate::stored_scene::StoredScene::remove_group)
+/// marked it and dropped its runtime parts, so the mark is what answers here,
+/// exactly as it does in [`object_owners`](super::object_owners) for the
+/// recount Q655 ported (Q655). The `live` loop needs no test: the delete drops
+/// every runtime part of the group at the same call, so a removed root has no
+/// live record left to count.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prim_counts(
     map: &ParcelMap,
@@ -320,6 +336,7 @@ pub(crate) fn prim_counts(
     shadowed: &HashSet<u32>,
     sitting: &HashSet<u32>,
     attached: &HashSet<u32>,
+    deleted: &dyn Fn(u32) -> bool,
 ) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
@@ -331,7 +348,7 @@ pub(crate) fn prim_counts(
         let Some(root) = group.parts.first() else {
             continue;
         };
-        if shadowed.contains(&root.local_id) {
+        if deleted(root.local_id) || shadowed.contains(&root.local_id) {
             continue;
         }
         if attached.contains(&root.local_id) {
@@ -453,6 +470,19 @@ pub(crate) struct SelectRoot {
 /// `EventManagerOnParcelPrimCountAdd` (1136-1144) adds it to the land object
 /// under `obj.AbsolutePosition`.
 ///
+/// A deleted root is out as well, read through `deleted` — the third clause of
+/// the one `if` at 1205 and the test [`object_owners`](super::object_owners)
+/// and [`prim_counts`] already carry. The rebuild walks the scene's entities, so
+/// a group the delete took out of them is not in the walk and leaves
+/// `primsOverMe` with it (`Scene.cs` 2971-2974 drops it and 3009 marks it),
+/// while Ferroan's admitted snapshot keeps the group after
+/// [`StoredScene::remove_group`] marked it and dropped its runtime parts (Q851).
+/// Without the test a deleted root stays selectable for the region's life and a
+/// viewer asking for the objects it owns is sent a local id the region no longer
+/// holds. The `live` loop needs no test of its own: the same call drops every
+/// runtime part of the group, so a removed root has no live record left to
+/// walk.
+///
 /// Each root's position is the one `prim_counts` reads for the same category, so
 /// selection and the parcel tally agree on which parcel a root sits on. An
 /// admitted group is an immutable startup snapshot, so it is placed by its
@@ -467,6 +497,11 @@ pub(crate) struct SelectRoot {
 /// on the parcel, in walk order. The pin's `primsOverMe` is an insertion-ordered
 /// list whose order a rebuild reshuffles, so the caller sorts by local id for a
 /// deterministic replay the way `send_land_update` walks the viewers.
+///
+/// The argument count is [`prim_counts`](self::prim_counts)'s shape and carries
+/// the same allow for the same reason: the rebuild's membership filters are one
+/// `if` in the pin and a bundle of them here would hide that.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn select_over(
     map: &ParcelMap,
     groups: &[ObjectGroup],
@@ -474,6 +509,7 @@ pub(crate) fn select_over(
     posed: &HashMap<u32, [f32; 3]>,
     shadowed: &HashSet<u32>,
     is_attachment: &dyn Fn(u32) -> bool,
+    deleted: &dyn Fn(u32) -> bool,
     local_id: i32,
 ) -> Vec<SelectRoot> {
     let mut out = Vec::new();
@@ -485,6 +521,9 @@ pub(crate) fn select_over(
             continue;
         }
         if is_attachment(root.local_id) {
+            continue;
+        }
+        if deleted(root.local_id) {
             continue;
         }
         push_over(
@@ -739,6 +778,37 @@ impl ParcelMap {
             return None;
         }
         Some(bytes)
+    }
+
+    /// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at
+    /// Pin10) for one parcel: its `SimwideArea` over the region's area, times
+    /// the region's object capacity and object bonus, truncated, then clamped
+    /// to that capacity.
+    ///
+    /// [`Self::parcel_properties`] already computes this number for the
+    /// `SimWideMaxPrims` element it sends, and the pin's
+    /// `LLClientView.cs` 6830 sends the result of the same call, so the two
+    /// readers cannot disagree about what a parcel is worth. Q851's
+    /// `PrimLimitsModule.DoCommonChecks` (197-198) is the second reader, and it
+    /// reads the region's own `ParcelRegion` rather than a send element
+    /// because a rez has no outgoing packet to carry one.
+    ///
+    /// A parcel with no sim-wide area answers 0, exactly as the element does,
+    /// and a region of no cells answers 0 through [`prim_capacity`]'s own
+    /// guard.
+    pub(crate) fn simulator_capacity(&self, parcel: &Parcel, region: &ParcelRegion) -> i32 {
+        if parcel.simwide_area <= 0 {
+            return 0;
+        }
+        let (width, height) = self.cell_size();
+        let metres = region_metres(width, height);
+        prim_capacity(
+            parcel.simwide_area,
+            region.object_capacity,
+            region.object_bonus,
+            metres[0],
+            metres[1],
+        )
     }
 
     fn cell_size(&self) -> (usize, usize) {
@@ -1675,6 +1745,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
@@ -1728,6 +1799,7 @@ mod tests {
             root(alice, Uuid::nil(), [20.0, 20.0, 0.0], 102, 0x2000_0000),
             root(alice, Uuid::nil(), [30.0, 20.0, 0.0], 103, 0),
             root(alice, Uuid::nil(), [40.0, 20.0, 0.0], 104, 0),
+            root(alice, Uuid::nil(), [70.0, 10.0, 0.0], 105, 0),
         ];
         let live = [
             LivePrim {
@@ -1767,6 +1839,10 @@ mod tests {
         // it: 104 is an attached stored root and 303 an attached live prim.
         let attachments: HashSet<u32> = [104, 303].into_iter().collect();
         let is_attachment = |local_id: u32| attachments.contains(&local_id);
+        // The store's own removed mark, as `deleted` reads it: 105 is a stored
+        // root the delete took out of the scene's entities (Q851).
+        let removed: HashSet<u32> = [105].into_iter().collect();
+        let deleted = |local_id: u32| removed.contains(&local_id);
 
         let west: Vec<u32> = select_over(
             &map,
@@ -1775,6 +1851,7 @@ mod tests {
             &HashMap::new(),
             &shadowed,
             &is_attachment,
+            &deleted,
             1,
         )
         .iter()
@@ -1783,8 +1860,8 @@ mod tests {
         // 101 (alice), 102 (temporary — the rebuild that refills
         // `primsOverMe` keeps it, LandManagementModule.cs 1205-1207), 301
         // (the live prim, bob) and 302 (the temporary live prim) are over
-        // west; 103 is shadowed, 104 and 303 are attached — the rebuild drops
-        // them — and 201 is over east.
+        // west; 103 is shadowed, 104 and 303 are attached and 105 deleted —
+        // the rebuild's other two clauses drop them — and 201 is over east.
         assert_eq!(west, vec![101, 102, 301, 302]);
 
         let east: Vec<(u32, Uuid, Uuid)> = select_over(
@@ -1794,6 +1871,7 @@ mod tests {
             &HashMap::new(),
             &shadowed,
             &is_attachment,
+            &deleted,
             2,
         )
         .iter()
@@ -1805,11 +1883,19 @@ mod tests {
         // stored over east but posed over west selects on west.
         let mut posed = HashMap::new();
         posed.insert(201u32, [10.0, 10.0, 0.0]);
-        let west_posed: Vec<u32> =
-            select_over(&map, &groups, &live, &posed, &shadowed, &is_attachment, 1)
-                .iter()
-                .map(|r| r.local_id)
-                .collect();
+        let west_posed: Vec<u32> = select_over(
+            &map,
+            &groups,
+            &live,
+            &posed,
+            &shadowed,
+            &is_attachment,
+            &deleted,
+            1,
+        )
+        .iter()
+        .map(|r| r.local_id)
+        .collect();
         // Walk order, not sorted: the groups first in their own order — 201
         // included by its posed position — then the live prims.
         assert_eq!(west_posed, vec![101, 201, 102, 301, 302]);
@@ -1974,6 +2060,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
@@ -2026,6 +2113,7 @@ mod tests {
             &HashSet::new(),
             &sitting,
             &HashSet::new(),
+            &|_local_id| false,
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
@@ -2076,6 +2164,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &attached,
+            &|_local_id| false,
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(counts[&id], PrimCounts::default());
@@ -2113,6 +2202,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
@@ -2171,6 +2261,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
@@ -2205,6 +2296,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         assert_eq!(
             counts[&id],
@@ -2227,6 +2319,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         assert_eq!(
             counts[&id],
@@ -2273,6 +2366,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &|_local_id| false,
         );
         let west = map.at_metres(10.0, 10.0).unwrap().id;
         let east = map.at_metres(200.0, 10.0).unwrap().id;
@@ -2337,6 +2431,7 @@ mod tests {
                 &HashSet::new(),
                 &sitting,
                 &attached,
+                &|_local_id| false,
             );
             for recorded in &case.counts {
                 let side = case
