@@ -16076,6 +16076,148 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The region has let one instance go and its unload has not run (Q841):
+    /// from the mark on it takes no further timeslice, and the session is
+    /// still held for the unload to end. The pin reads `HasLetGo` before every
+    /// timeslice (`PhloxExecutionScheduler.cs` 1417 at Pin10
+    /// `7dbaf74dd6`, over `PhloxEngine.HasLetGo`, `PhloxEngine.cs` 903-906)
+    /// and its `DoTimeslices` drops the node and carries on with the rest of
+    /// the pass (1414-1421), so the instance leaves the run queue until its
+    /// unload while whatever wakes it puts it back and it is dropped again.
+    /// Ferroan's guard is the `has_let_go` read at the head of [`drive_held`],
+    /// and this run is its witness: without the read the item keeps its
+    /// timeslices, the `timer` post is delivered and the marked window carries
+    /// its line.
+    ///
+    /// The live window is what makes the marked one mean anything. Three
+    /// periods before the mark say three lines and each delivery re-arms at its
+    /// own reading, so the marked window's silence and its disarmed timer are
+    /// the mark's and not a timer that never armed, a script that never started
+    /// or a clock that never moved.
+    ///
+    /// **What the marked window drives, measured and said here rather than left
+    /// to be inferred.** Only its first period enqueues a drive. The fire
+    /// consumes the timer handle and posts `TIMER`, and the *delivery* is what
+    /// re-arms, so a drive the guard drops leaves the timer disarmed with the
+    /// post still in the session's queue and no wake left on the heap: periods
+    /// two to four move the clock and change nothing else. They are a witness
+    /// that nothing re-armed and nothing was delivered, and not four dropped
+    /// drives, and the run's weight is on the first period's four readings —
+    /// `queue`, `handles`, `wake` and `armed_at` — every one of which flips
+    /// when the guard goes.
+    ///
+    /// The session's own reading is taken inside the marked window and not only
+    /// after it: the design leaves the instance held for `Command::EndScripts`
+    /// to end and to clear the mark, so a run that only watched the sink could
+    /// not tell "dropped and still held" from "ended and gone", and the second
+    /// is the fault a guard that retired the session would commit.
+    ///
+    /// **The review's other half, and why this run does not assert it.** The fix
+    /// this run answers for also asked that the script run again once the mark is
+    /// cleared, and that is not a state the tree can reach. `SharedRuntime::
+    /// let_go_unloaded` has exactly two callers, the `Command::EndScripts` arm and
+    /// the `Command::RetireMarked` arm, and each sits in a loop body that calls
+    /// `end_session` first, so the mark comes off only with the session gone and
+    /// no path clears it while a script is still driven. The clearing itself is
+    /// witnessed on the frame's side, by
+    /// `a_queued_load_that_was_let_go_is_ended_and_not_run` and the
+    /// `!has_let_go` reads around it in `script_end_post_replay.rs`. What the
+    /// thread's side can witness, and what a guard that retired the session would
+    /// break, is the half asserted above: the item is dropped and *still held*, so
+    /// the end that follows has a session to end.
+    #[test]
+    fn a_let_go_item_runs_no_further_timeslice_while_the_mark_stands() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let item_id = item(841);
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        let start = thread
+            .region_start(
+                item_id,
+                asset(841),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(start.timer_request, Some(1.0));
+
+        let runtime = thread.shared_runtime();
+        assert!(!runtime.has_let_go(item_id), "nothing has let it go yet");
+
+        // Before the mark: three periods, three lines, each delivery leaving
+        // the queue empty and the timer armed at that period's reading for the
+        // next one.
+        for period in 1..=3u64 {
+            thread.set_region_clock(Some(t0 + period * 1_000)).unwrap();
+            assert_eq!(
+                collect_says(&notes, 1),
+                vec![say(0, b"tick")],
+                "period {period} before the mark"
+            );
+            let state = thread
+                .session_state(item_id)
+                .unwrap()
+                .expect("the live session is held");
+            assert!(
+                state.queue.is_empty(),
+                "period {period} left {:?} in the queue",
+                state.queue
+            );
+            assert_eq!(state.handles, 1, "period {period}");
+            assert_eq!(
+                state.wake,
+                Some(t0 + (period + 1) * 1_000),
+                "period {period}"
+            );
+            assert_eq!(state.armed_at, Some(t0 + period * 1_000), "period {period}");
+        }
+
+        // The region lets it go. `let_go` keeps an item only where an
+        // admission stands, so the mark's own presence is the witness that
+        // this session was admitted and the guard has something to read.
+        runtime.let_go(item_id);
+        assert!(runtime.has_let_go(item_id));
+
+        // Four more periods: the first enqueues the drive the guard drops, the
+        // other three find nothing armed. Neither says a line, and the session
+        // keeps the undelivered post and the disarmed timer throughout.
+        for period in 4..=7u64 {
+            thread.set_region_clock(Some(t0 + period * 1_000)).unwrap();
+            assert_quiet(&notes);
+            let state = thread
+                .session_state(item_id)
+                .unwrap()
+                .expect("the let-go session is still held");
+            assert_eq!(state.queue, vec!["TIMER"], "period {period}");
+            assert_eq!(state.handles, 0, "period {period}");
+            assert_eq!(state.wake, None, "period {period}");
+            assert_eq!(state.armed_at, Some(t0 + 3_000), "period {period}");
+        }
+        assert_quiet(&notes);
+
+        // Dropped and still held: the mark stands and the session is on the
+        // thread's own record, so `Command::EndScripts` can still end it and
+        // take the mark off there.
+        assert!(runtime.has_let_go(item_id));
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the let-go session is still held");
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+        assert_quiet(&notes);
+    }
+
     /// `StartAfterStop`'s sleeping arm (`PhloxExecutionScheduler.cs`
     /// 2121-2124): a script the owner stops mid-`llSleep` and starts again
     /// waits out the rest of that sleep at the absolute wake it already had,
