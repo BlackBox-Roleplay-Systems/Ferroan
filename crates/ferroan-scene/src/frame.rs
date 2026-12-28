@@ -30102,8 +30102,10 @@ impl Scene {
         // met them, then the walk's own stop if it stopped. A miss always precedes
         // the stop — the walk runs the miss's rule and reaches the stop's rule
         // after it — so this is the order the pin spoke them.
-        let mut sequence: Vec<String> =
-            rule_shouts.iter().map(|body| script_error_shout(body)).collect();
+        let mut sequence: Vec<String> = rule_shouts
+            .iter()
+            .map(|body| script_error_shout(body))
+            .collect();
         if let crate::prim_params::SetWalkEnd::Shouted(stop) = &end {
             sequence.push(script_error_shout(&stop.body()));
         }
