@@ -374,7 +374,7 @@ impl Scene {
             let key = if self
                 .viewers
                 .get(&agent)
-                .is_some_and(|viewer| viewer.link.viewer_god)
+                .is_some_and(|viewer| viewer.link.god.viewer_ui_god())
             {
                 Uuid::nil()
             } else {

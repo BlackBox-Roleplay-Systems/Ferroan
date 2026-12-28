@@ -129,6 +129,7 @@ pub mod fixed6;
 mod frame;
 pub mod frame_health;
 mod gltf;
+pub mod god_mode;
 pub mod health;
 mod height;
 pub mod http_request;
@@ -326,9 +327,10 @@ pub use frame::{
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
     ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
-    TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
+pub use god_mode::GodController;
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};

@@ -550,6 +550,7 @@ mod personal_paths;
 mod pin3_oracle;
 mod ports;
 mod profiles_compare;
+mod proxy_bypass;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -757,7 +758,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar verify
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
-       cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
+       cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]   (build alone with `build`; Q810, Q853)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
        cargo xtask email-config-oracle generate|verify
@@ -768,6 +769,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask proxy-bypass-oracle generate|verify
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
@@ -816,11 +818,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask physics-sit generate|verify
        cargo xtask stand-pose generate|verify
        cargo xtask local-teleport generate|verify
+       cargo xtask lure-acceptance generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask xfer generate|verify          (the Xfer download machine, Q735)
+       cargo xtask presence-module generate|verify
        cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -893,12 +897,11 @@ fn main() -> ExitCode {
         ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
-        ["script-oracle", "generate"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", true)
-        }
-        ["script-oracle", "verify"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
-        }
+        // Q853: the tail carries the tool's two further arguments, `--jobs <n>`
+        // and `--only <set>[,<set>]`, and an empty tail is the run it has always
+        // been.
+        ["script-oracle", "generate", tail @ ..] => access_oracle::run_script_oracle(true, tail),
+        ["script-oracle", "verify", tail @ ..] => access_oracle::run_script_oracle(false, tail),
         // Q810: the build half of the two above, with no recording run. CI
         // runs it for a pull request or a batch that touches the tool, because
         // the sets are one `partial class Program` and a member name two sets
@@ -950,6 +953,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["proxy-bypass-oracle", "generate"] => proxy_bypass::run(true),
+        ["proxy-bypass-oracle", "verify"] => proxy_bypass::run(false),
         ["object-media", "generate"] => {
             access_oracle::run("object-media", "ObjectMediaOracle", true)
         }
@@ -1138,6 +1143,12 @@ fn main() -> ExitCode {
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["xfer", "generate"] => access_oracle::run("xfer", "XferOracle", true),
         ["xfer", "verify"] => access_oracle::run("xfer", "XferOracle", false),
+        ["presence-module", "generate"] => {
+            access_oracle::run("presence-module", "PresenceModuleOracle", true)
+        }
+        ["presence-module", "verify"] => {
+            access_oracle::run("presence-module", "PresenceModuleOracle", false)
+        }
         ["estate-delta", "generate"] => {
             access_oracle::run("estate-delta", "EstateDeltaOracle", true)
         }
@@ -1182,6 +1193,17 @@ fn main() -> ExitCode {
         }
         ["local-teleport", "verify"] => {
             access_oracle::run("local-teleport", "LocalTeleportOracle", false)
+        }
+        // Q863: one normal within-grid lure acceptance at Pin10, taken in one run
+        // so the two halves are the same exchange - the 62 bytes packet 71 the
+        // pinned OpenMetaverse encoder writes, and the ordered
+        // `TeleportStart`/`TeleportLocal` the pin's `LureModule` handler and
+        // `EntityTransferModule` leg answer those very bytes with.
+        ["lure-acceptance", "generate"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", true)
+        }
+        ["lure-acceptance", "verify"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", false)
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
