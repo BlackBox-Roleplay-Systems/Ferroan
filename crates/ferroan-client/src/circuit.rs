@@ -2980,7 +2980,26 @@ impl State {
                 // the two UUIDs go out zero. The `Effect` block is `Variable`
                 // and rides its one-byte count, which bounds a packet at 255
                 // effects — the same bound `ParcelReturnObjects`' lists take.
-                AvatarPacket::ViewerEffect(packet) => encode_payload(packet.as_ref())?,
+                //
+                // The refusal is this packet's alone and not the circuit's. The
+                // pin's `OutPacket` asks for automatic splitting
+                // (`LLClientView.cs` 12901), so `LLUDPServer.SendPacket` (691-694)
+                // writes a packet whose `HasVariableBlocks` length plus 20 passes
+                // the 1400 MTU as several datagrams of at most `Packet.MTU` 1200 —
+                // the shape the `AccessListReply` arm above runs for the same
+                // reason. This crate does not split (`docs/PROTOCOL.md`), so an
+                // effect list past `udp.datagram` refuses here; the readout is
+                // `encode_payload`'s own (7348-7356) and the bound is the one
+                // every other packet takes, so nothing new is owed. What
+                // `continue` buys is the rest of the batch: the feed handed the
+                // whole loop its packets at 2486, so returning would drop every
+                // update queued behind this one effect and end the recipient's
+                // circuit at 9089. Splitting the packet is Q884.
+                AvatarPacket::ViewerEffect(packet) => match encode_payload(packet.as_ref()) {
+                    Err(CircuitError::TooLarge) => continue,
+                    Ok(payload) => payload,
+                    Err(error) => return Err(error),
+                },
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,

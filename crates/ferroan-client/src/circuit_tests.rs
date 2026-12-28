@@ -8592,6 +8592,109 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
     assert_eq!(message.list[168].flags, 1);
 }
 
+/// Q865's third reading: the refusal is one packet's and not the circuit's. An
+/// effect list past `udp.datagram` drops that packet with the readout and the
+/// update queued behind it still leaves, where propagating the error would end
+/// the recipient's circuit at 9089 and discard the rest of the batch the feed
+/// handed the loop whole at 2486.
+///
+/// The pin does not drop an oversized packet either. `SendViewerEffect` ends
+/// with `OutPacket` (`LLClientView.cs` 3377), whose two-argument form asks for
+/// automatic splitting (12901), and `LLUDPServer.SendPacket` (691-694) cuts a
+/// variable-block packet whose length plus 20 passes the 1400 MTU into
+/// datagrams of at most `Packet.MTU` 1200. This crate does not split messages
+/// (`docs/PROTOCOL.md`), so the drop below is a divergence and Q884 owns the
+/// splitting; what is pinned here is that it costs one packet and nothing else.
+///
+/// Two hundred and fifty effects are past the bound on any reading of the
+/// block — two UUIDs and a four-byte colour alone are 36 bytes each, so the
+/// list is over 9 KB against `MAX_DATAGRAM`'s 4096 — and under the 255 the
+/// `Variable` count byte carries, so the encoder writes the list rather than
+/// refusing it as unrepresentable.
+#[tokio::test]
+async fn an_oversized_viewer_effect_keeps_the_circuit_and_the_batch_behind_it() {
+    const OVER: usize = 250;
+    const FITS: usize = 1;
+    let expect = identity(Uuid::from_u128(1));
+    let effect = |index: u128| ferroan_protocol::msgs::viewer_effect::Effect {
+        id: Uuid::from_u128(index),
+        agent_id: expect.agent_id,
+        type_: 7,
+        duration: 1.5,
+        color: vec![0xa5, 0xa5, 0xa5, 0xa5],
+        type_data: vec![0x03, 0x11, 0x22, 0x33],
+    };
+    // The two `AgentData` assignments are commented out at 3371-3372, so the
+    // defaults — zero — are what the pin sends and what this builds.
+    let packet = |count: usize| ferroan_protocol::msgs::ViewerEffect {
+        effect: (0..count as u128).map(effect).collect(),
+        ..Default::default()
+    };
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut queued = source.packets.lock().unwrap();
+        queued.push(crate::AvatarPacket::ViewerEffect(Arc::new(packet(OVER))));
+        queued.push(crate::AvatarPacket::ViewerEffect(Arc::new(packet(FITS))));
+    }
+    // The feed's own slot is the trait object; the concrete `source` stays
+    // reachable and both name one allocation.
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+
+    // One `maintain` answers Ok with both packets in the batch: the oversized
+    // one reported and stayed, the one behind it left.
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    state.maintain(&io).await.unwrap();
+    assert!(
+        limit_hits(UDP_DATAGRAM, "refuse") > before,
+        "the oversized effect reported udp.datagram"
+    );
+
+    let sent = io.sent.lock().unwrap();
+    let left: Vec<Vec<ferroan_protocol::msgs::viewer_effect::Effect>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes)
+                .is_ok_and(|packet| packet.id == ferroan_protocol::msgs::ViewerEffect::ID)
+        })
+        .map(|bytes| {
+            parse_packet(bytes)
+                .unwrap()
+                .decode::<ferroan_protocol::msgs::ViewerEffect>()
+                .unwrap()
+                .effect
+        })
+        .collect();
+    assert_eq!(
+        left.len(),
+        1,
+        "exactly one 17 datagram left: the oversized list must not, and the \
+         update queued behind it must"
+    );
+    assert_eq!(
+        left[0].len(),
+        FITS,
+        "the update that left is the one that fits"
+    );
+    assert_eq!(
+        left[0][0].id,
+        Uuid::from_u128(0),
+        "and it is the first's own block"
+    );
+}
+
 /// The scene's reply budget is the encoder's own boundary, measured in both
 /// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
 /// `MAX_REPLY_ENTRIES` before it copies the rows, so that constant has to be
