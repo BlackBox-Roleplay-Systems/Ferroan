@@ -14585,7 +14585,7 @@ mod tests {
 
     async fn send<M: Msg>(socket: &tokio::net::UdpSocket, message: &M, sequence: u32) {
         let mut wire = Vec::new();
-        build_packet(message, sequence, true, false, &[], &mut wire);
+        build_packet(message, sequence, true, false, &[], &mut wire).unwrap();
         socket.send(&wire).await.unwrap();
     }
 
@@ -17459,7 +17459,7 @@ mod tests {
                 panic!("camera packet");
             };
             let mut wire = Vec::new();
-            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire).unwrap();
             let received = ferroan_protocol::parse_packet(&wire)
                 .unwrap()
                 .decode::<CameraConstraint>()
@@ -17628,7 +17628,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             };
             let mut wire = Vec::new();
-            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire).unwrap();
             let received = ferroan_protocol::parse_packet(&wire)
                 .unwrap()
                 .decode::<CameraConstraint>()

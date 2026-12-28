@@ -214,7 +214,7 @@ fn unhex(text: &str) -> Vec<u8> {
 /// recording's Task-category datagrams are alerts rather than replies.
 fn datagram<M: Msg>(message: &M) -> Vec<u8> {
     let mut out = Vec::new();
-    build_packet(message, 1, true, false, &[], &mut out);
+    build_packet(message, 1, true, false, &[], &mut out).unwrap();
     out
 }
 

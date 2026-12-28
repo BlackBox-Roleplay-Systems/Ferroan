@@ -73,6 +73,7 @@
 
 use ferroan_diag::{self, Kind, UDP_DATAGRAM, UDP_ZERO_EXPANSION};
 
+use crate::split::SplitError;
 use crate::{DecodeError, Msg, MsgId, QUAT_PACKING_TOLERANCE, Writer};
 
 /// The flag bits of the first header byte (`Helpers.MSG_*`).
@@ -288,8 +289,15 @@ pub fn parse_packet(data: &[u8]) -> Result<IncomingPacket, DecodeError> {
     })
 }
 
-/// Serialize a message into a datagram. `acks` are appended (as many as fit
+/// Serialize a message into one datagram. `acks` are appended (as many as fit
 /// in the MTU); returns how many acks were appended.
+///
+/// A variable block list past the 255 count byte is refused with
+/// [`SplitError::ListTooLong`] and `out` is left as it was, so this entry
+/// point never publishes the first 255 blocks of a longer list. The refusal is
+/// the one [`Msg::split_datagrams`] answers by default for a message with no
+/// override; a message the pin splits goes through that method and gets every
+/// block, one datagram per part.
 pub fn build_packet<M: Msg>(
     msg: &M,
     sequence: u32,
@@ -297,11 +305,22 @@ pub fn build_packet<M: Msg>(
     resent: bool,
     acks: &[u32],
     out: &mut Vec<u8>,
-) -> usize {
+) -> Result<usize, SplitError> {
     let mut w = Writer::new();
     M::ID.encode(&mut w.buf);
     msg.encode_body(&mut w);
-    build_raw(&w.buf, M::ZEROCODED, sequence, reliable, resent, acks, out)
+    if let Some((field, count)) = w.cut() {
+        return Err(SplitError::ListTooLong { field, count });
+    }
+    Ok(build_raw(
+        &w.buf,
+        M::ZEROCODED,
+        sequence,
+        reliable,
+        resent,
+        acks,
+        out,
+    ))
 }
 
 /// Length of the datagram `build_raw` frames for `payload` with no acks,

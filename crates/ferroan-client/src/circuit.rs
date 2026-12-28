@@ -3649,7 +3649,13 @@ impl State {
         };
         let mut bytes = Vec::new();
         // SendAckImmediate bypasses CurrentSequence: the default header is zero.
-        packet::build_packet(&ack, 0, false, false, &[], &mut bytes);
+        // The list holds the one sequence this ack answers, so the generated
+        // body cannot reach the 255 count byte. Were a template change to make
+        // that reachable, the ack is dropped rather than sent with a wrapped
+        // count, and the viewer resends `UseCircuitCode` until it is answered.
+        if packet::build_packet(&ack, 0, false, false, &[], &mut bytes).is_err() {
+            return;
+        }
         let _ = sock.send_to(&bytes, to).await;
     }
     async fn send_disable(
@@ -9627,7 +9633,7 @@ mod tests {
 
     async fn send<M: Msg>(sock: &UdpSocket, to: SocketAddr, seq: u32, message: &M, reliable: bool) {
         let mut bytes = Vec::new();
-        build_packet(message, seq, reliable, false, &[], &mut bytes);
+        build_packet(message, seq, reliable, false, &[], &mut bytes).unwrap();
         sock.send_to(&bytes, to).await.unwrap();
     }
 
@@ -10094,7 +10100,7 @@ mod tests {
             .uuid_name_block
             .push(uuid_name_request::UUIDNameBlock { id });
         let mut bytes = Vec::new();
-        build_packet(&request, 1, true, false, &[], &mut bytes);
+        build_packet(&request, 1, true, false, &[], &mut bytes).unwrap();
         parse_packet(&bytes).unwrap()
     }
 

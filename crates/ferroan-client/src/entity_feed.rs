@@ -1582,7 +1582,8 @@ mod tests {
             packet.flags & PacketFlags::RESENT != 0,
             &packet.acks,
             &mut rebuilt,
-        );
+        )
+        .unwrap();
         assert_eq!(rebuilt, bytes, "the capture re-encodes byte for byte");
         // The modal octet is the only byte that flips: with `modal` false the
         // encoding differs from the capture at exactly one position, sixteen

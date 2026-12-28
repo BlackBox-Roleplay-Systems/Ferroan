@@ -1069,7 +1069,7 @@ mod tests {
 
     fn datagram<M: Msg>(message: &M) -> Vec<u8> {
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes).unwrap();
         bytes
     }
 

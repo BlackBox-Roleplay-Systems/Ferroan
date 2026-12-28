@@ -43,7 +43,7 @@ fn identity() -> CircuitExpect {
 }
 fn wire<M: Msg>(message: &M, sequence: u32) -> IncomingPacket {
     let mut bytes = Vec::new();
-    build_packet(message, sequence, true, false, &[], &mut bytes);
+    build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
     parse_packet(&bytes).unwrap()
 }
 fn movement() -> CompleteAgentMovement {
@@ -223,7 +223,7 @@ impl DatagramIo for QueuedIo {
 }
 async fn enqueue<M: Msg>(sender: &tokio::sync::mpsc::Sender<Vec<u8>>, message: &M, sequence: u32) {
     let mut bytes = Vec::new();
-    build_packet(message, sequence, true, false, &[], &mut bytes);
+    build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
     sender.send(bytes).await.unwrap();
 }
 async fn wait_packet(io: &QueuedIo, matches: impl Fn(&IncomingPacket) -> bool) {

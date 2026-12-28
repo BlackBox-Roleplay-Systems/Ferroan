@@ -3614,7 +3614,8 @@ fn reencodes<M: ferroan_protocol::Msg>(captured: &[u8], what: &str) {
         packet.flags & PacketFlags::RESENT != 0,
         &packet.acks,
         &mut rebuilt,
-    );
+    )
+    .unwrap();
     assert_eq!(rebuilt, captured, "{what}: the capture does not re-encode");
 }
 
@@ -3700,7 +3701,7 @@ async fn local_teleport_after_arrival_with_land_and_task_backlogs_matches_csharp
                 omitted_trailing_blocks: 0,
             };
             let mut bytes = Vec::new();
-            build_packet(&ack, tick + 3, false, false, &[], &mut bytes);
+            build_packet(&ack, tick + 3, false, false, &[], &mut bytes).unwrap();
             handle_packet(&mut state, &io, &expect, &bytes).await;
             state.advance_throttle(Duration::from_millis(200));
             state.maintain(&io).await.unwrap();
@@ -5242,7 +5243,7 @@ fn identity(agent_id: Uuid) -> CircuitExpect {
 
 fn wire<M: Msg>(message: &M, sequence: u32, acks: &[u32]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    build_packet(message, sequence, true, false, acks, &mut bytes);
+    build_packet(message, sequence, true, false, acks, &mut bytes).unwrap();
     bytes
 }
 
@@ -17773,7 +17774,8 @@ async fn a_distinct_offset_in_the_captured_sit_request_reaches_the_scene_by_axis
         resent,
         &packet.acks,
         &mut bytes,
-    );
+    )
+    .unwrap();
 
     // The datagram the circuit will read: the capture's own ids and target,
     // and the offset field carrying the three distinct values.
@@ -20753,7 +20755,7 @@ async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
     fn plain_datagram<M: Msg>(message: &M) -> Vec<u8> {
         let mut out = Vec::new();
         assert_eq!(
-            ferroan_protocol::build_packet(message, 0, true, false, &[], &mut out),
+            ferroan_protocol::build_packet(message, 0, true, false, &[], &mut out).unwrap(),
             0,
             "no ack rides the baseline"
         );
