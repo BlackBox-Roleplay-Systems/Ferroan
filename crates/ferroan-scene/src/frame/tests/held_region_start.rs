@@ -30,10 +30,21 @@
 //! this file is red on the gate the row removed; and the silence before the
 //! start is not a sink that never delivers, because the same sink carries the
 //! say after it, which no wrong implementation of the hold can produce.
+//!
+//! The row's write half has its witness below too. The pin's kill pushes the
+//! item's stored Running flag off (`TerminateWithError` 3463), and the write
+//! is the frame's: over `FrameBridge`'s door, through the request's dispatch
+//! arm and `StoredScene::set_item_running` behind it. The second test drives
+//! the capture's crash through the real script thread and reads the row back
+//! through the store — the flag moved where it stood on, and the guard
+//! refused the write where the value already stood, leaving `timeLastChanged`
+//! where it was. The kill's blocking write lands inside the scheduler pass
+//! that emits the `Killed` note, so a pump that returns with the kill in hand
+//! has the store write landed, and the reads are not a race.
 
 use super::*;
 
-use ferroan_scripting::{RegionNote, ScriptLifecycle};
+use ferroan_scripting::{RegionEvent, RegionNote, ScriptLifecycle};
 
 /// The bound the settle waits under. One drive of one say, and a session that
 /// never speaks is a failure to report and not a slow machine.
@@ -43,6 +54,13 @@ const SETTLE: Duration = Duration::from_secs(30);
 /// walk's own test uses, so the two agree on what a speaking script sounds
 /// like. No clock is read, so the drain needs no frozen one.
 const SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } }";
+
+/// The crash the capture records: `fixtures/region-trace/trace.txt`'s
+/// `crashed-then-reset` scenario, quoted at its own line 79. A touch that
+/// faults on `llModPow(1, 1, 0)`, the engine's divide-by-zero killing the
+/// script through `TerminateWithError`, and the `"after"` say the handler
+/// never reaches — the recording's `killed-line-after no`.
+const CRASH_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"crasher up\"); } touch_start(integer num) { llSay(0, \"touching\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
 
 /// The channel-0 says the sink has handed over so far, in order.
 ///
@@ -66,6 +84,67 @@ fn drain_said(rx: &Receiver<RegionNote>) -> Vec<String> {
         }
     }
     said
+}
+
+/// What the sink has handed over so far, split into the kill's arrival and
+/// the script's own channel-0 says in order. The kill shout rides the debug
+/// channel and is not the script's say, so it is collected nowhere here; the
+/// `Killed` note is the kill's arrival, and a fault instead of one is the
+/// wrong path and reported as the panic the drain above keeps.
+fn drain_killed(rx: &Receiver<RegionNote>) -> (bool, Vec<String>) {
+    let mut killed = false;
+    let mut said = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(says) => {
+                for say in says {
+                    if say.channel == 0 {
+                        said.push(String::from_utf8_lossy(&say.message).into_owned());
+                    }
+                }
+            }
+            RegionNote::Ran(_) => {}
+            RegionNote::Killed { .. } => killed = true,
+            other => panic!("the session reported {other:?}"),
+        }
+    }
+    (killed, said)
+}
+
+/// Pumps the scheduler and drains the sink until `done` holds of what has
+/// been handed over, or the bound passes.
+///
+/// The kill's blocking flag write lands inside the scheduler pass that emits
+/// the `Killed` note: the script thread waits on the frame's reply before the
+/// pass ends, and a pump command is the script thread's own next command, so
+/// a pump call returns only with the pass — and with the store write — done.
+/// A read taken after this returns with the kill in hand is not a race.
+fn pump_until(
+    thread: &ScriptThread,
+    rx: &Receiver<RegionNote>,
+    done: impl Fn(bool, &[String]) -> bool,
+    why: &str,
+) -> (bool, Vec<String>) {
+    let deadline = Instant::now() + SETTLE;
+    let mut said = Vec::new();
+    loop {
+        let report = thread.set_region_clock(None).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        let (killed, mut fresh) = drain_killed(rx);
+        said.append(&mut fresh);
+        if done(killed, &said) {
+            return (killed, said);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{why} within the bound; the sink had {said:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// A frame with one prim holding one LSL item whose stored Running flag is
@@ -95,11 +174,13 @@ fn frame_with_item(running: bool) -> (TerrainFrame, Uuid, Uuid) {
 }
 
 /// The item the start names, on the shipped layout: one stored LSL row in one
-/// admitted prim, the region's own routing rather than a stored choice.
+/// admitted prim, the region's own routing rather than a stored choice, run on
+/// the source the act needs — the held start's own, or the capture's crash.
 fn start_item(
     frame: &TerrainFrame,
     part_id: Uuid,
     item_id: Uuid,
+    source: &[u8],
 ) -> (RegionScriptOutcome, Receiver<RegionNote>) {
     let (tx, rx) = mpsc::channel();
     let outcome = frame
@@ -109,7 +190,7 @@ fn start_item(
                 part_id,
                 asset_id: Uuid::nil(),
             },
-            SOURCE,
+            source,
             true,
             Box::new(move |note| {
                 let _ = tx.send(note);
@@ -132,6 +213,42 @@ fn thread_of(frame: &TerrainFrame) -> Arc<ScriptThread> {
         .expect("the frame opened with a script thread")
 }
 
+/// The part's local id, the key the store's door takes.
+fn local_of(frame: &TerrainFrame, part_id: Uuid) -> u32 {
+    frame
+        .objects
+        .groups
+        .iter()
+        .flat_map(|group| group.parts.iter())
+        .find(|part| part.uuid == part_id)
+        .map(|part| part.local_id)
+        .expect("the frame stored the part")
+}
+
+/// The item's stored Running flag, read back through the store's own view —
+/// the row the region saves and the viewer's checkbox shows.
+fn running_of(frame: &TerrainFrame, part_id: Uuid, item_id: Uuid) -> bool {
+    let view = frame
+        .objects
+        .view(local_of(frame, part_id))
+        .expect("the frame stores the part");
+    view.part
+        .items
+        .iter()
+        .find(|row| row.item_id == item_id)
+        .map(|row| row.running)
+        .expect("the stored part holds the item")
+}
+
+/// The part's `timeLastChanged` in ticks, zero meaning never stamped. A store
+/// write that landed stamped it; a refused one leaves it, so the figure tells
+/// a write apart from a refusal of the same value.
+fn changed_ticks(frame: &TerrainFrame, part_id: Uuid) -> i64 {
+    frame
+        .objects
+        .changed_ticks_for_test(local_of(frame, part_id))
+}
+
 /// The row's own witness: the item whose flag is off is loaded and held, owes
 /// its `state_entry` and speaks it only when the owner starts it.
 #[test]
@@ -139,7 +256,7 @@ fn a_stopped_item_is_loaded_and_held_and_the_owner_s_first_start_speaks_it() {
     let (frame, part_id, item_id) = frame_with_item(false);
     let thread = thread_of(&frame);
 
-    let (outcome, rx) = start_item(&frame, part_id, item_id);
+    let (outcome, rx) = start_item(&frame, part_id, item_id, SOURCE);
     assert_eq!(
         outcome,
         RegionScriptOutcome::Stopped,
@@ -230,4 +347,129 @@ fn a_stopped_item_is_loaded_and_held_and_the_owner_s_first_start_speaks_it() {
         },
         "the owner's start turned the flag on and the session stayed held"
     );
+}
+
+/// The write half of the row at the frame's own door: the pin's kill pushes
+/// the item's stored Running flag off through the frame's bridge, the
+/// request's dispatch arm and the store behind it, and the store's
+/// unchanged-value guard refuses the write when the flag already stands at
+/// the value asked for.
+///
+/// The frame hop is the subject, so the acts are driven through the real
+/// script thread and the row is read back through the store: the flag moved
+/// where it stood on, with `timeLastChanged` stamped by the write that
+/// landed, and the flag stood with `timeLastChanged` unmoved where the guard
+/// refused. A frame that dropped the bridge override, the dispatch arm or the
+/// store's call leaves the first phase's flag standing on; a store without
+/// the guard leaves the second phase's stamp moved. The kill's blocking write
+/// is landed by the time a pump returns with the `Killed` note in hand, so
+/// neither read is a race.
+#[test]
+fn the_frames_door_writes_the_kill_s_flag_off_and_the_guard_refuses_a_value_already_standing() {
+    // The flag stands on, and the capture's crash driven through the real
+    // thread writes it off through the frame's door.
+    {
+        let (frame, part_id, item_id) = frame_with_item(true);
+        let thread = thread_of(&frame);
+
+        let (outcome, rx) = start_item(&frame, part_id, item_id, CRASH_SOURCE);
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "the stored-on item started, as the pin's load runs it: {outcome:?}"
+        );
+        let (_, said) = pump_until(
+            &thread,
+            &rx,
+            |_, said| said.iter().any(|line| line == "crasher up"),
+            "the started script never spoke its state_entry",
+        );
+        assert_eq!(
+            said,
+            vec!["crasher up".to_owned()],
+            "the start spoke its state_entry, once"
+        );
+
+        assert!(
+            running_of(&frame, part_id, item_id),
+            "the row stands at its stored on value before the act"
+        );
+        let before = changed_ticks(&frame, part_id);
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        let (_, said) = pump_until(
+            &thread,
+            &rx,
+            |killed, _| killed,
+            "the touched script never faulted into the kill",
+        );
+        assert_eq!(
+            said,
+            vec!["touching".to_owned()],
+            "the handler ran to the fault and no further, as the capture's killed-line-after no records"
+        );
+        assert!(
+            !running_of(&frame, part_id, item_id),
+            "the kill wrote the row's flag off through the frame's door"
+        );
+        assert!(
+            changed_ticks(&frame, part_id) > before,
+            "the write that landed stamped timeLastChanged, from {before} to {}",
+            changed_ticks(&frame, part_id)
+        );
+    }
+
+    // The flag stands off — the held row the first test loads — and the
+    // owner's start runs the script without writing the flag, so the kill's
+    // write of the value already standing is refused and stamps nothing.
+    {
+        let (frame, part_id, item_id) = frame_with_item(false);
+        let thread = thread_of(&frame);
+
+        let (outcome, rx) = start_item(&frame, part_id, item_id, CRASH_SOURCE);
+        assert_eq!(
+            outcome,
+            RegionScriptOutcome::Stopped,
+            "the held item's record answers Stopped, as the first test reads"
+        );
+        assert!(
+            thread.region_set_enabled(item_id, true).unwrap(),
+            "the thread held no session to enable"
+        );
+        pump_until(
+            &thread,
+            &rx,
+            |_, said| said.iter().any(|line| line == "crasher up"),
+            "the owner's start never spoke the state_entry the load owed",
+        );
+        assert!(
+            !running_of(&frame, part_id, item_id),
+            "the owner's start does not write the stored flag, as the pin's ChangeEnabledStatus does not"
+        );
+
+        let before = changed_ticks(&frame, part_id);
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        let (_, said) = pump_until(
+            &thread,
+            &rx,
+            |killed, _| killed,
+            "the touched script never faulted into the kill",
+        );
+        assert_eq!(
+            said,
+            vec!["touching".to_owned()],
+            "the handler ran to the fault and no further, as the capture's killed-line-after no records"
+        );
+        assert!(
+            !running_of(&frame, part_id, item_id),
+            "the refused write left the flag at the value it already stood at"
+        );
+        assert_eq!(
+            changed_ticks(&frame, part_id),
+            before,
+            "the unchanged-value guard refused the write and stamped nothing"
+        );
+    }
 }
