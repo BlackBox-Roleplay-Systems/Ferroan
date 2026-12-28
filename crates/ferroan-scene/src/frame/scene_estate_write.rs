@@ -133,11 +133,21 @@ impl Scene {
     /// still reaches the store here where the pin's would not, and that is
     /// recorded in the entry rather than fixed.
     ///
-    /// `retained` is `(key, allowed, blocked)`. Each list is bounded by the list
-    /// it was copied from: the add branches refuse past
+    /// `retained` is `(key, allowed, blocked)`. Each list is bounded where it
+    /// comes from, at a stated figure: the add branches refuse past
     /// [`ESTATE_EXPERIENCE_LIMIT`](crate::estate::ESTATE_EXPERIENCE_LIMIT) (the
     /// pin's 1409, 1462, 1518), so one run's own additions cannot grow them, and
-    /// a model loaded from the store is already the size the store holds.
+    /// the only path that puts more than those 8 into a list is the store's,
+    /// which [`estate.list-rows`](../../../../docs/limits/estate.list-rows.md)
+    /// bounds at **4096 ids a list** and refuses rather than truncating - on
+    /// every read and on every write, in `crates/ferroan-scene/src/estate_store.rs`
+    /// for SQLite, MySQL and PostgreSQL alike. So 4096 is the figure these three
+    /// lists inherit, enforced there and not by argument about where a list came
+    /// from. The copy here is bounded by that same figure because it is a copy
+    /// and not a new length: one batch holds one triple, assigned and never
+    /// appended, so the row this admits cannot be longer than the row the model
+    /// was loaded from, and `push_estate_row` runs the same `within_write` test
+    /// over all seven lists before the job reaches the driver.
     pub(super) fn admit_estate_experience_write(
         &mut self,
         notify: bool,
