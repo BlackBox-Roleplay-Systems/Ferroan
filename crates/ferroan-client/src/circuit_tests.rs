@@ -15830,8 +15830,15 @@ async fn a_removal_packet_naming_another_agent_posts_nothing() {
 /// whole packet, fill it inside the `foreach` and raise the event once after it
 /// (10547-10559, 10561-10573, 10575-10590), whatever the packet carried, so the
 /// region sees the packet and answers nothing rather than dropping it where the
-/// viewer cannot tell the difference. Ferroan's worker then makes no service call
-/// for either empty list.
+/// viewer cannot tell the difference. Ferroan's worker then spends both requests
+/// anyway, one per event the packet raises and not one per id: the 284 decoder
+/// sets `folder_event` and `item_event` unconditionally (`circuit.rs`
+/// 4853-4867), so an idless packet still buys `DELETEFOLDERS` and `DELETEITEMS`,
+/// each carrying no list term and each answered `false` by the service, and the
+/// job carries on to the items. `fixtures/give/cases.json`'s `remove-no-ids`
+/// case records exactly that pair, and
+/// `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts it.
 #[tokio::test]
 async fn a_removal_packet_with_no_blocks_still_posts() {
     let expect = identity(Uuid::from_u128(1));
