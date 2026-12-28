@@ -15,8 +15,21 @@
 //! `Util.ParseFakeParcelID`, build a `Vector3` from the three coordinates it
 //! answers, and call `Scene.RequestTeleportLocation` with the far-handle
 //! overload (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 5430-5451) and
-//! `Vector3.Zero` as the look-at. The circuit's decode of the packet and its
-//! session check are `ferroan-client`'s `circuit.rs`.
+//! `Vector3.Zero` as the look-at. The circuit's decode of the packet is
+//! `ferroan-client`'s `circuit.rs`, and it compares neither embedded id: the
+//! pin validates a packet only `if (packet.NeedValidateIDs)`
+//! (`LLUDPServer.cs` 1327-1331) and `TeleportLureRequestPacket`'s constructor
+//! leaves that false (OpenMetaverse `_Packets_.cs` 10682, at the 1.2.9
+//! assembly the pin references), so the post names the circuit's own agent
+//! whatever the packet's `Info` block holds.
+//!
+//! What runs behind the post is the module's own gate, and it is the pin's:
+//! `LureModule` subscribes the viewer's `OnTeleportLureRequest` only while
+//! enabled (62-68, 110-115) and clears the flag and unsubscribes when no
+//! message transfer module is registered (74-96), so a region that disabled
+//! local lures — or that names no transfer module — decodes the packet and
+//! moves nobody. [`TerrainFrame::set_lure_module`] carries the resolved pair
+//! and [`Scene::lure_request`] reads it.
 //!
 //! The parse is the **non-validating** five-argument overload
 //! (`Source/OpenSim.Framework/Util.cs` 2521-2528), ported as
@@ -28,7 +41,7 @@
 //! a null or deleted presence with a silent return (5439-5441) and passes a
 //! bogus handle to `EntityTransferModule.Teleport`, whose own handle checks
 //! answer `SendTeleportFailed`. Ferroan holds the same two legs — the presence
-//! check is [`TerrainFrame::server_teleport`]'s and the packet refusals are the
+//! check is `Scene::server_teleport`'s and the packet refusals are the
 //! circuit's — so nothing is added between the parse and the spec.
 //!
 //! The two halves of the lure are not symmetric in scope, and the asymmetry is
@@ -66,26 +79,63 @@ impl TerrainFrame {
     /// and no answer to the caller; a full queue refuses it, as the frame's
     /// other posts do.
     ///
-    /// The lure id is parsed here rather than in the circuit because the pin
-    /// parses it on the region side, and the spec it becomes is
-    /// [`ServerTeleport::Region`] — the same variant Q482c's far-handle forms
-    /// ride, so the checks, the sink and the packets are the ones that row
-    /// already proved. `look_at` is the pin's `Vector3.Zero` (200).
+    /// The post carries the id and not a spec, because the pin parses it on
+    /// the region side and behind a gate only the frame thread can read:
+    /// `LureModule.m_Enabled` is scene state, so the parse and the gate both
+    /// run in `Scene::lure_request` where the frame loop does, and this is the
+    /// shape [`TerrainFrame::server_teleport`] already has for the door it
+    /// reaches. The spec that parse produces is [`ServerTeleport::Region`] —
+    /// the same variant Q482c's far-handle forms ride, so the checks, the sink
+    /// and the packets are the ones that row already proved — and `look_at` is
+    /// the pin's `Vector3.Zero` (200).
     ///
-    /// The answer is a [`ServerTeleportRefusal`] and the pin's handler has
-    /// nowhere to put one, so it is dropped: a missing presence is the pin's
-    /// silent return, and an undelivered command is reported at the seat by
-    /// its own limit id (`client.server-teleport-queue`). Only the queue's own
-    /// refusal is the caller's to report, and that is the [`TerrainError`] the
-    /// `?` carries.
+    /// The answer on the far side is a [`ServerTeleportRefusal`] and the pin's
+    /// handler has nowhere to put one, so it is dropped: a missing presence is
+    /// the pin's silent return, and an undelivered command is reported at the
+    /// seat by its own limit id (`client.server-teleport-queue`). Only the
+    /// queue's own refusal is the caller's to report, and that is the
+    /// [`TerrainError`] the `?` carries.
     pub fn teleport_lure_request(
         &self,
         agent: Uuid,
         lure_id: Uuid,
         flags: u32,
     ) -> Result<(), TerrainError> {
-        let _refusal = self.server_teleport(agent, lure_teleport(lure_id, flags))?;
+        self.request(Request::TeleportLureRequest {
+            agent,
+            lure_id,
+            flags,
+        })?;
         Ok(())
+    }
+}
+
+impl Scene {
+    /// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192-201) behind the
+    /// module's own gate, which is the pin's and not Ferroan's: the pin only
+    /// ever reaches this handler through a subscription it makes while
+    /// enabled. `AddRegion` (62-63) returns before `OnNewClient += ` (68) when
+    /// `m_Enabled` is false, so `OnNewClient` (110-115) never wires the
+    /// viewer's `OnTeleportLureRequest` and `LLClientView`'s `?.Invoke` finds
+    /// no subscriber; `RegionLoaded` (74-96) reaches the same place a second
+    /// way, clearing `m_Enabled` (89) and unsubscribing (91-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null.
+    /// Both legs are the region's config, resolved once at startup into
+    /// [`TerrainFrame::set_lure_module`], and with the gate closed the packet
+    /// is still decoded and still posted — as the pin decodes it and raises to
+    /// nobody — but it moves no presence and touches no teleport queue. The
+    /// hypergrid handler `[Messaging] LureModule = HGLureModule` selects
+    /// (`HGLureModule.cs` 55-64, shipped by `GridHypergrid.ini` 81-82) is
+    /// Q37e's and is not here.
+    ///
+    /// The three statements are `lure_teleport` above and `server_teleport`'s
+    /// presence check, and the refusal is dropped for the reason
+    /// `TerrainFrame::teleport_lure_request` gives.
+    pub(super) fn lure_request(&self, agent: Uuid, lure_id: Uuid, flags: u32) {
+        if !self.lure_module {
+            return;
+        }
+        let _refusal = self.server_teleport(agent, lure_teleport(lure_id, flags));
     }
 }
 

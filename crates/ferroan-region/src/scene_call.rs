@@ -957,9 +957,20 @@ mod tests {
     /// void (`LureModule.cs` 192-201) and its refusals are packets, so what is
     /// asserted is the door's own record and not a reply beyond the circuit's
     /// `Applied`.
+    ///
+    /// The gate is installed first, as the region installs it at startup: the
+    /// frame's field defaults to false, the pin's `m_Enabled` initializer
+    /// (46), so a test that installs nothing proves the gate closed and not
+    /// the arm. `a_region_that_disabled_the_lure_module_moves_nobody` below is
+    /// the other side of the same install.
     #[test]
     fn the_lure_arm_carries_the_parsed_spec_to_the_server_teleport_door() {
         let frame = TerrainFrame::start_without_map().unwrap();
+        frame
+            .set_lure_module(true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
         let agent = Uuid::from_u128(7);
         frame
             .post_login(
@@ -1029,6 +1040,74 @@ mod tests {
                     flags: 0x0000_020a,
                 }
             )
+        );
+    }
+
+    /// Q863 FIX 1, the gate's other side: a region whose `[Messaging]` section
+    /// named another handler, or that names no message transfer module — which
+    /// `LureModule.RegionLoaded` (74-96) treats the same way — decodes the
+    /// packet and moves nobody. The pin gets there by never subscribing
+    /// (`AddRegion` 62-63, then `OnNewClient` 110-115) and by clearing
+    /// `m_Enabled` and unsubscribing (89-93); Ferroan gets there by the frame
+    /// thread reading the same flag in `Scene::lure_request`.
+    ///
+    /// Nothing is installed here, so `lure_module` keeps its false field
+    /// initializer, and the witness is not a sleep: the frame runs one queue in
+    /// order, so the read-back below answers only after every request posted
+    /// before it has run, and the door's record is complete when it does.
+    /// Delete the gate from `lure_request` and this reddens.
+    #[test]
+    fn a_region_that_disabled_the_lure_module_moves_nobody() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(8);
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recording = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |who, spec| {
+                recording
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((who, spec));
+                true
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let answer = super::scene_call(
+            &frame,
+            agent,
+            SceneCall::TeleportLureRequest {
+                lure_id: Uuid::parse_str(LURE_ID).unwrap(),
+                flags: 0x0000_020a,
+            },
+        );
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the pin's handler is void, so a disabled module still answers Applied"
+        );
+        // The drain. `ban_lines` is a read-back on the frame's one queue, so
+        // its answer lands after the lure post above has run.
+        frame.ban_lines().unwrap().blocking_wait().unwrap();
+        let guard = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(
+            guard.is_empty(),
+            "the lure moved a presence with the module disabled: {guard:?}"
         );
     }
 }
