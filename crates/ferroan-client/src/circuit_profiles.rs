@@ -362,14 +362,18 @@ impl State {
     /// **unstable** introsort under the host's **current culture** — en-US, which
     /// `Culture.cs` 84 builds and `ProcessSetupService.cs` 31-35 installs before a
     /// region serves a pick — so two names the culture calls equal may come out in
-    /// either order and the whole order depends on the host. Ferroan sorts stably
-    /// on [`super::pick_order::compare`], which answers the culture's own order for
-    /// the code points the Q860 probe recorded and is Equal only for two names of
-    /// one text, so the instability has nothing to act on and the answer is
-    /// deterministic. Two things that recorded order cannot see are measured and
-    /// named in
-    /// `docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md`,
-    /// and the five cuts the probe recorded are reproduced through this method by
+    /// either order and the whole order depends on the host. Ferroan sorts stably on
+    /// [`super::pick_order::compare`], which weighs each whole name with the en-US
+    /// Unicode collation the pin's own `string.Compare` was measured against over
+    /// 586 recorded pairs, so the order is the culture's and the unstable sort has
+    /// nothing to act on. Where the collation calls two *different* names equal —
+    /// nine rows of the recording: the two spellings of one accented letter, and
+    /// the characters the culture weighs as having no weight at all — Ferroan keeps
+    /// the order they came in and the pin has no single answer for them, which is
+    /// this side being more definite rather than differing.
+    /// `docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md`
+    /// names the measurement and what still differs, and the six cuts the probe
+    /// recorded are reproduced through this method by
     /// `the_picks_leave_in_the_pins_order` below.
     pub(super) fn send_picks_reply(
         &mut self,
@@ -719,17 +723,24 @@ mod tests {
     }
 
     /// The (178)'s sort on the pick name (4387), the cut at 4389 and the per-pick
-    /// name width (4390-4392), over the five cuts the Q860 probe recorded from the
+    /// name width (4390-4392), over the six cuts the Q860 probe recorded from the
     /// pin's own runtime: each case's names go in unsorted, in the order the probe
     /// gave them, and leave in the order the runtime answered, twenty of them where
-    /// the case holds more. The first four answer a different order than UTF-8 byte
-    /// order does — the first sends `Zoo` from last to first, and the fourth puts
-    /// `Zebra`, the name differing from `zebra` only in its first letter's case, at
-    /// the twentieth position and keeps it while `Zoo` is cut — so those are the
-    /// measurement the sort's divergence turns on and not a restatement of it. The
-    /// fifth answers the same twenty under bytes and under the culture, and what it
-    /// turns on is the fold: each name leaves with the id it came in with, so the
-    /// case is witnessed as an id and not only as a name.
+    /// the case holds more. Five of the six answer a different order, or a different
+    /// twenty, than UTF-8 byte order does, and the first is the one with no cut at
+    /// all: bytes put `Zoo` first on its 0x5A and the culture puts it last. The
+    /// second and third keep `apple` and `p01` to `p19` and cut `zebra`, `Zebra` and
+    /// `Zoo`, where bytes keep `Zebra`, `Zoo` and `apple` and cut `p18`, `p19` and
+    /// `zebra`, the third also cutting `p20`. The fourth is the mixed-case one: the
+    /// culture keeps `Zebra`, the name differing from `zebra` only in its first
+    /// letter's case, at the twentieth position and cuts `Zoo`, while bytes cut
+    /// `zebra` and keep `Zoo`. Those are the measurement the sort's divergence turns
+    /// on and not a restatement of it. The fifth answers the same twenty under bytes
+    /// and under the culture, and what it turns on is the case weight: each name
+    /// leaves with the id it came in with, so the case is witnessed as an id and not
+    /// only as a name. The sixth answers a different twenty under bytes: U+00C9 is
+    /// 0xC3 0x89 in UTF-8 and so sorts after `Elm`'s 0x45, while the culture sorts it
+    /// before, deciding on the `c` against the `l` and not on the initial at all.
     ///
     /// The widths come with it: nine names take the cap's 128, which is
     /// `(1400 - 128) / 9 - 1 = 140` taken down by the cap at 4392, and twenty take
@@ -821,63 +832,119 @@ mod tests {
         }
     }
 
-    /// The boundary the second review of Q860 named, and the id it asked to have
-    /// asserted: twenty-one stored picks, `01` to `19` and then `Alpine` and
-    /// `azalea`, so the cut at 4389 lands between the two mixed-case names and the
-    /// question is which pick id a viewer is still shown. The two differ in the case
-    /// of their initial *and* in the primary weight of their second letter, and the
-    /// pin answers on the second — `Alpine` against `azalea` is -1 measured in the
-    /// recording's `pairs` — so `Alpine` leaves in the twentieth place with the id it
-    /// came in with and `azalea`, the twenty-first, does not leave at all. A
-    /// comparator that answered at the first unequal code point ranks `A` above `a`,
-    /// puts `azalea` in the twentieth place and cuts `Alpine`: the wrong id in the
-    /// packet, and not a different order of the same twenty.
+    /// The two boundaries the reviews of Q860 named, and the ids they asked to have
+    /// asserted: twenty-one stored picks each, `01` to `19` and a pair of names the
+    /// cut at 4389 lands between, so the question is which pick id a viewer is still
+    /// shown and not merely which twenty names leave.
+    ///
+    /// The first is the second review's. `Alpine` against `azalea` is -1 measured in
+    /// the recording's `pairs`, decided by the `l` against the `z` at the second
+    /// position, so `Alpine` leaves in the twentieth place with the id it came in
+    /// with and `azalea`, the twenty-first, does not leave at all. A comparator that
+    /// answered at the first unequal code point ranks `A` above `a`, puts `azalea` in
+    /// the twentieth place and cuts `Alpine`.
+    ///
+    /// The second is the third review's, and it is the case the two rank tables this
+    /// file used to hold got wrong: `Éclair` against `Elm` is -1 measured too, and it
+    /// is decided by the `c` against the `l`, the accented initial not being the
+    /// difference that decides. A rank per character tells U+00C9 apart from `E` and
+    /// answers at the initial, which puts `Elm` in the twentieth place and cuts the
+    /// id the pin keeps. The accented name is written as an escape rather than a
+    /// literal so that the file cannot depend on how its own source is normalised:
+    /// U+00C9 and `e` followed by the combining acute are the two spellings the
+    /// recording compares, and a literal would settle that question by accident.
+    ///
+    /// Each case runs twice, over two input orders that answer the same twenty in
+    /// the same order: the numbered names then the pair, which is the order the
+    /// recording gives, and the pair then the numbered names. The second is the one
+    /// the id assertions bite on. Under the first, the sorted prefix *is* the input
+    /// prefix — `01` to `19` sort first and the kept name is next in both — so an
+    /// implementation that paired each leaving name with the id it found at that
+    /// position rather than with the id that came in with it sends the same packet,
+    /// and measured with only that order it reddens
+    /// `the_picks_leave_in_the_pins_order` and not this test. With the pair in front
+    /// the two orders part company at the first row, the twentieth place carries that
+    /// name and that id together or not at all, and that mutation reddens here too.
     #[test]
-    fn the_reviewed_boundary_case_leaves_the_id_the_pin_leaves() {
-        let agent = Uuid::from_u128(0x01);
-        let alpine = Uuid::from_u128(0x113);
-        let azalea = Uuid::from_u128(0x114);
-        let mut picks: Vec<(Uuid, String)> = (1..=19)
-            .map(|index| {
-                (
-                    Uuid::from_u128(0x100 + index as u128),
-                    format!("{index:02}"),
-                )
-            })
-            .collect();
-        picks.push((alpine, "Alpine".to_owned()));
-        picks.push((azalea, "azalea".to_owned()));
-        let mut state = state(agent);
-        state
-            .send_picks_reply(&expect(agent), Uuid::from_u128(0x02), picks)
-            .unwrap();
-        let packet = queued::<AvatarPicksReply>(&state);
-        assert_eq!(packet.data.len(), MAX_PROFILE_PICKS);
-        let names: Vec<String> = packet
-            .data
-            .iter()
-            .map(|row| field_str(&row.pick_name))
-            .collect();
-        assert_eq!(names.last().map(String::as_str), Some("Alpine"));
-        assert_eq!(
-            packet.data.last().map(|row| row.pick_id),
-            Some(alpine),
-            "the twentieth place carries the id `Alpine` came in with"
-        );
-        assert!(
-            !packet.data.iter().any(|row| row.pick_id == azalea),
-            "the twenty-first pick does not leave"
-        );
-        assert!(
-            names.iter().all(|name| name != "azalea"),
-            "and its name does not either"
-        );
+    fn the_reviewed_boundary_cases_leave_the_ids_the_pin_leaves() {
+        let cases = [("Alpine", "azalea"), ("\u{c9}clair", "Elm")];
+        for (kept, cut) in cases {
+            for pair_first in [false, true] {
+                let agent = Uuid::from_u128(0x01);
+                // Ids of their own and none of them the numbered names': `0x100 +
+                // 19` is 0x113, so a pair sharing that value would leave the
+                // twentieth place answered by two different picks.
+                let kept_id = Uuid::from_u128(0x120);
+                let cut_id = Uuid::from_u128(0x121);
+                let numbered: Vec<(Uuid, String)> = (1..=19)
+                    .map(|index| {
+                        (
+                            Uuid::from_u128(0x100 + index as u128),
+                            format!("{index:02}"),
+                        )
+                    })
+                    .collect();
+                let pair: Vec<(Uuid, String)> =
+                    vec![(kept_id, kept.to_owned()), (cut_id, cut.to_owned())];
+                let picks: Vec<(Uuid, String)> = if pair_first {
+                    pair.iter().chain(&numbered).cloned().collect()
+                } else {
+                    numbered.iter().chain(&pair).cloned().collect()
+                };
+                let mut state = state(agent);
+                state
+                    .send_picks_reply(&expect(agent), Uuid::from_u128(0x02), picks)
+                    .unwrap();
+                let packet = queued::<AvatarPicksReply>(&state);
+                let label = format!("{kept} against {cut}, pair first: {pair_first}");
+                assert_eq!(packet.data.len(), MAX_PROFILE_PICKS, "{label}");
+                let names: Vec<String> = packet
+                    .data
+                    .iter()
+                    .map(|row| field_str(&row.pick_name))
+                    .collect();
+                assert_eq!(
+                    packet.data.last().map(|row| row.pick_id),
+                    Some(kept_id),
+                    "{label}: the twentieth place carries the id that name came in \
+                     with"
+                );
+                assert_eq!(
+                    names.last().map(String::as_str),
+                    Some(kept),
+                    "{label}: the twentieth name"
+                );
+                assert!(
+                    !packet.data.iter().any(|row| row.pick_id == cut_id),
+                    "{label}: the twenty-first pick does not leave"
+                );
+                assert!(
+                    names.iter().all(|name| name != cut),
+                    "{label}: and its name does not either"
+                );
+                // Every leaving row carries the id its own name came in with, so the
+                // four assertions above are about the twentieth place and not about a
+                // pairing that holds for nineteen rows and fails for the last.
+                for row in &packet.data {
+                    let came_in = numbered
+                        .iter()
+                        .chain(pair.iter())
+                        .find(|(id, _)| *id == row.pick_id)
+                        .map(|(_, name)| name.clone());
+                    assert_eq!(
+                        came_in,
+                        Some(field_str(&row.pick_name)),
+                        "{label}: a row left with an id a different name came in with"
+                    );
+                }
+            }
+        }
     }
 
     /// The cut at 4389: `Constants.MaxProfilePicks` names leave and no more, so a
     /// dictionary of twenty-one answers with the twenty the sort puts first and
     /// the twenty-first is gone. The name width follows the cut, not the count. The
-    /// five cuts the probe recorded are the tests above; this one is the cap alone,
+    /// six cuts the probe recorded are the tests above; this one is the cap alone,
     /// over twenty-one names whose order byte order and the recorded culture agree
     /// on, so what it witnesses is the count and not the sort.
     #[test]

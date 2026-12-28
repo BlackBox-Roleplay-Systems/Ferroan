@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The four reads Q860's review turned on, measured at the pin in six sections,
-// five of them arrays: `ranks` is the object holding the recorded order.
+// The four reads Q860's review turned on, measured at the pin in five sections,
+// every one of them an array.
 //
 // `applied` is what `OSD.DeserializeMembers(ref parameters, resultmap)` —
 // `JsonRpcRequestManager.cs` 120, the one call every one of the module's four
@@ -25,16 +25,13 @@
 // comparator one pair at a time, beside the ordinal and the ignore-case answers,
 // over the faces a pick name can carry.
 //
-// `ranks` is the same comparator over the code points a name can be built from,
-// one character at a time: the table an ordering on the Rust side can hold, where
-// a name is ordered by its code points' ranks and a code point outside the blocks
-// has no rank and is recorded as having none. `folded` is the second table beside
-// it, the culture's own lowercase answer for each listed code point, and the two
-// together are what a whole-name compare needs: the ranks order a name by its
-// letters, and the fold says which differences of case a compare may set aside
-// while it weighs the rest of the name. `pairs` and `order` are the check that
-// those two compose into the order of two whole names, which is the only order the
-// (178) is built in.
+// `pairs` is the measurement a real collation on the Rust side is chosen against:
+// whole names, not characters, because that is what 4387 compares and because an
+// accent that counts only after the letters cannot be read off one code point. It
+// holds the faces the earlier reviews named beside a systematic cross product over
+// the atoms a pick name is built from — every atom against every other atom, both
+// orders — so the pair the Rust comparator still gets wrong is one the recording
+// holds rather than one someone has to think of. `order` is the check at the cut.
 //
 // `uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
 // `GridInfo.cs` 57-102) over the texts `Initialise` accepts and refuses, and
@@ -103,7 +100,6 @@ static class ReadsCases
             ["ids"] = Ids(),
             ["order"] = Orders(),
             ["pairs"] = Pairs(),
-            ["ranks"] = Ranks(),
             ["uri"] = Uris(),
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return 0;
@@ -295,6 +291,9 @@ static class ReadsCases
         rows.Add(Order(
             "twenty-one names with the reviewed pair at the cut",
             ReviewPairAtTheCut()));
+        rows.Add(Order(
+            "twenty-one names with the accented pair at the cut",
+            AccentedPairAtTheCut()));
         return rows;
     }
 
@@ -311,11 +310,38 @@ static class ReadsCases
     /// two names are otherwise equal.
     static string[] ReviewPairAtTheCut()
     {
+        var names = TwoDigitNames();
+        names.Add("Alpine");
+        names.Add("azalea");
+        return names.ToArray();
+    }
+
+    /// Nineteen two-digit names, `01` up to `19`, which fill the first nineteen
+    /// places of a twenty-one-name list under every order the reviews weighed:
+    /// digits sort before letters under the installed culture and under UTF-8 byte
+    /// order alike, so the cut at `Constants.MaxProfilePicks` lands between the two
+    /// names that follow them whatever those names are.
+    static List<string> TwoDigitNames()
+    {
         var names = new List<string>();
         for (int index = 1; index <= 19; index++)
             names.Add(index.ToString("00"));
-        names.Add("Alpine");
-        names.Add("azalea");
+        return names;
+    }
+
+    /// The boundary the third review of Q860 named and its FIX asks for: the same
+    /// nineteen names with `Éclair` and `Elm` in the last two places. Both names
+    /// carry a precomposed capital É and the two differ at the second letter —
+    /// `c` against `l` — so the accented initial is not the difference that
+    /// decides; what decides is whether the compare weighs the whole name far
+    /// enough to reach the `c` against the `l`. A comparator that ranks one code
+    /// point at a time distinguishes U+00C9 from `E` and answers at the initial,
+    /// which puts `Elm` in the twentieth place and cuts the id the pin keeps.
+    static string[] AccentedPairAtTheCut()
+    {
+        var names = TwoDigitNames();
+        names.Add("\u00c9clair");
+        names.Add("Elm");
         return names.ToArray();
     }
 
@@ -392,6 +418,17 @@ static class ReadsCases
     /// letters NFD decomposes and the ones it does not, the compatibility forms,
     /// the sharp s, the two Turkish dotted letters, and the two scripts a
     /// Latin-only rule has no answer for.
+    ///
+    /// Beside those faces stands every ordered pair of [`Atoms`], and that second
+    /// block is the measurement a whole-name collation is chosen against. The
+    /// review asked for a few hundred pairs of whole names across ten categories —
+    /// case, the two spellings of an accented letter, digits, spaces, hyphens and
+    /// apostrophes, punctuation, control characters, other scripts, one name the
+    /// beginning of another, and the pairs its own two reviews named — and the
+    /// atoms between them carry all ten, so a cross product covers the ground
+    /// systematically instead of by anyone's list of what to try. A pair already
+    /// in the faces above is not recorded twice, so the rows are one answer each
+    /// and the count is the count of answers.
     static JsonArray Pairs()
     {
         string[][] faces =
@@ -413,7 +450,7 @@ static class ReadsCases
             ["a-b", "ab"],
             ["a b", "a!b"],
             ["Éclair", "eclair"],
-            ["éclair", "Eclair"],
+            ["\u00e9clair", "Eclair"],
             ["zebra", "Éclair"],
             ["Ü", "u"],
             ["ñ", "n"],
@@ -468,27 +505,101 @@ static class ReadsCases
             ["a", "中"],
             ["中", "b"],
             ["日", "a"],
+            // A control character as a whole name rather than inside one, and a
+            // name the other begins with across an accent, which the `apple pie`
+            // atom does not reach: the two differ where the shorter one runs out and
+            // the accent sits on a letter they share.
+            ["\u0001", "a"],
+            ["Éclair", "Éclair aux amandes"],
+            // The faces a table of per-character ranks could not answer and the
+            // collation does: a name outside the BMP against a letter and against
+            // DEL, DEL against a space, and the three the old tables ordered as a
+            // cycle — U+206F before U+0020 by rank, U+0020 before U+007F by code
+            // point and U+007F before U+206F by class. Each is recorded here so
+            // what the collation answers for them is measured and not assumed.
+            ["\uD83D\uDE00", "a"],
+            ["a", "\uD83D\uDE00"],
+            ["\uD83D\uDE00", "\u007f"],
+            ["\u007f", " "],
+            [" ", "\u007f"],
+            ["\u206f", " "],
+            ["\u206f", "\u007f"],
             ["", "a"],
             ["", ""],
             ["apple", "apple"],
         };
         var rows = new JsonArray();
+        var recorded = new HashSet<string>();
         foreach (string[] face in faces)
         {
-            rows.Add(new JsonObject
+            rows.Add(Pair(face[0], face[1]));
+            recorded.Add(face[0] + "\u0000" + face[1]);
+        }
+        foreach (string left in Atoms)
+        {
+            foreach (string right in Atoms)
             {
-                ["left"] = face[0],
-                ["right"] = face[1],
-                ["compare"] = string.Compare(face[0], face[1]),
-                ["ordinal"] = string.Compare(face[0], face[1], StringComparison.Ordinal),
-                ["ignore_case"] = string.Compare(
-                    face[0],
-                    face[1],
-                    StringComparison.CurrentCultureIgnoreCase),
-            });
+                // A pair the faces above already hold is not recorded twice: the
+                // separator is a NUL, which no pick name below carries.
+                if (recorded.Add(left + "\u0000" + right))
+                    rows.Add(Pair(left, right));
+            }
         }
         return rows;
     }
+
+    /// The atoms [`Pairs`] takes its cross product over. Every one of them is a
+    /// whole name a pick list can hold, and between them they carry each category
+    /// the review named: three case forms of one word, an accented letter spelled
+    /// precomposed, spelled decomposed and spelled unaccented, two digit names, a
+    /// hyphen, an apostrophe, a space and an exclamation mark inside a name, a
+    /// control character inside a name and DEL as one, three scripts a Latin-only
+    /// rule has no answer for, and `apple pie`, the name `apple` is the beginning
+    /// of. The four the reviews named are here so both of their pairs come out of
+    /// the product as well as out of the faces. The empty name and a control
+    /// character on their own are atoms too, and they are the two that decide
+    /// whether the collation treats a name's ignorable and variable characters as
+    /// weight at all: `""` against a letter answers -1 at the pin, and whether a
+    /// control character carries any weight is the face a per-character rank
+    /// table has no answer for.
+    static readonly string[] Atoms =
+    [
+        "",
+        "\u0001",
+        "apple",
+        "Apple",
+        "APPLE",
+        "Alpine",
+        "azalea",
+        "\u00c9clair",
+        "e\u0301clair",
+        "eclair",
+        "Elm",
+        "10",
+        "9",
+        "a-b",
+        "a b",
+        "a!b",
+        "a'b",
+        "a\u0007b",
+        "\u007f",
+        "中",
+        "Борис",
+        "αβγ",
+        "apple pie",
+    ];
+
+    static JsonObject Pair(string left, string right) => new()
+    {
+        ["left"] = left,
+        ["right"] = right,
+        ["compare"] = string.Compare(left, right),
+        ["ordinal"] = string.Compare(left, right, StringComparison.Ordinal),
+        ["ignore_case"] = string.Compare(
+            left,
+            right,
+            StringComparison.CurrentCultureIgnoreCase),
+    };
 
     /// `UserProfileModule.Initialise` 294-304: `new OSHTTPURI(ProfileServerUri,
     /// true)`, then `IsResolvedHost` or a throw that leaves the region not started,
@@ -500,126 +611,6 @@ static class ReadsCases
     /// flag and never reaches the resolver. The uppercase row measures what 304
     /// writes back, `Host` being `DnsSafeHost.ToLowerInvariant()` at 79 and `URI`
     /// the `AbsoluteUri` at 84.
-    /// The blocks `Ranks` sorts: printable ASCII, the two Latin supplements, the
-    /// combining marks a decomposed name carries, the three scripts a Latin-only
-    /// rule has no answer for, and the compatibility forms `pairs` measures. A pick
-    /// name is arbitrary UTF-8, so the comparator this feeds cannot be a rule over
-    /// "characters" without one; what is recorded is the runtime's own answer for a
-    /// listed code point and nothing else.
-    static readonly (int Start, int End)[] Blocks =
-    [
-        (0x0020, 0x007E),
-        (0x00A0, 0x00FF),
-        (0x0100, 0x017F),
-        (0x0180, 0x024F),
-        (0x0300, 0x036F),
-        (0x0370, 0x03FF),
-        (0x0400, 0x04FF),
-        (0x0627, 0x064A),
-        (0x2000, 0x206F),
-        (0x20A0, 0x20CF),
-        (0x2150, 0x218F),
-        (0x2460, 0x24FF),
-        (0x3040, 0x309F),
-        (0x30A0, 0x30FF),
-        (0x31F0, 0x31FF),
-        (0x4E00, 0x4E0F),
-        (0x4E2D, 0x4E2D),
-        (0x65E5, 0x65E5),
-        (0xFB00, 0xFB06),
-        (0xFF00, 0xFFEF),
-    ];
-
-    /// The order the installed culture puts these code points in, one character at a
-    /// time: `sorted` is the permutation of the blocks read in order, so a code
-    /// point's rank is its index in `sorted` and a code point outside every block
-    /// has no rank. `ties` names the neighbours that compare equal, which the sort
-    /// orders by code point and not by the culture; an empty `ties` says no two
-    /// listed code points are equal under it.
-    ///
-    /// `folded` is the second table a whole-name compare needs, and it is measured
-    /// for the same reason `sorted` is: it is what the installed culture's own
-    /// lowercase mapping answers for each listed code point, as `[from, to]`
-    /// code-point pairs in code-point order, and a code point the culture leaves
-    /// alone is not in it. The rank table alone cannot answer a pair like `Alpine`
-    /// against `azalea`, because it ranks `A` above `a` and a comparison that
-    /// answers at the first unequal code point reaches that first letter before the
-    /// `l` against the `z` that decides the name; the runtime weighs the two names
-    /// across their whole length and treats case as a difference that only breaks an
-    /// otherwise equal tie. `folded` is that first weighing, read off the culture
-    /// rather than assumed from a folding rule — `CompareOptions.IgnoreCase` is not
-    /// it, measured here: the `ignore_case` column of `pairs` leaves `i` against
-    /// `İ` at -1, while the culture's own mapping answers `i` for U+0130 and that is
-    /// the row `folded` holds — and `sorted` is the tie-break it hands over to.
-    /// Twenty-three of the 476 answer with a code point the twenty blocks do not
-    /// list, and that count is recorded rather than hidden, because a rank the table
-    /// does not hold cannot weigh and what the Rust side does with those is its own
-    /// documented choice.
-    ///
-    /// Single characters are sorted and not pairs, because that is the measurement a
-    /// table can hold. `pairs` is the check that the ranks compose into the order of
-    /// two whole names, which is what `LLClientView.cs` 4387 sorts, and `order` is
-    /// the check at the cut 4389 takes.
-    static JsonObject Ranks()
-    {
-        var codepoints = new List<int>();
-        var text = new List<string>();
-        var folded = new JsonArray();
-        foreach ((int start, int end) in Blocks)
-        {
-            for (int code = start; code <= end; code++)
-            {
-                codepoints.Add(code);
-                text.Add(((char)code).ToString());
-                char lower = char.ToLower((char)code, CultureInfo.CurrentCulture);
-                if (lower != (char)code)
-                {
-                    var row = new JsonArray();
-                    row.Add(code);
-                    row.Add((int)lower);
-                    folded.Add(row);
-                }
-            }
-        }
-        var order = new List<int>();
-        for (int index = 0; index < text.Count; index++)
-            order.Add(index);
-        order.Sort((a, b) =>
-        {
-            int compared = string.Compare(text[a], text[b]);
-            return compared != 0 ? compared : codepoints[a].CompareTo(codepoints[b]);
-        });
-        var sorted = new JsonArray();
-        var ties = new JsonArray();
-        for (int index = 0; index < order.Count; index++)
-        {
-            sorted.Add(codepoints[order[index]]);
-            if (index > 0
-                && string.Compare(text[order[index - 1]], text[order[index]]) == 0)
-            {
-                ties.Add(string.Format("U+{0:X4}", codepoints[order[index - 1]]));
-                ties.Add(string.Format("U+{0:X4}", codepoints[order[index]]));
-            }
-        }
-        var blocks = new JsonArray();
-        foreach ((int start, int end) in Blocks)
-        {
-            var block = new JsonArray();
-            block.Add(start);
-            block.Add(end);
-            blocks.Add(block);
-        }
-        return new JsonObject
-        {
-            ["blocks"] = blocks,
-            ["count"] = codepoints.Count,
-            ["sorted"] = sorted,
-            ["ties"] = ties,
-            ["folded"] = folded,
-            ["folded_count"] = folded.Count,
-        };
-    }
-
     static JsonArray Uris()
     {
         string[] texts =
