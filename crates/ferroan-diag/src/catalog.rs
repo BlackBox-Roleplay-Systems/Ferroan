@@ -895,6 +895,23 @@ pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+/// Inventory operations the frame has admitted and the region has not answered
+/// yet (`region.inventory-op-jobs`, Q854). One job is one viewer
+/// `MoveInventoryItem` packet, and a place is taken when the frame admits it
+/// and freed when the frame applies that job's last delivery — or by the
+/// worker, where the job's read-backs found no row and post no completion —
+/// so the count holds jobs the worker has already taken and moved as well as
+/// the ones still sitting in the frame's channel. A packet carries up to 255
+/// blocks, because the template gives `InventoryData` a one-byte count, and the
+/// worker makes the one `MoveItems` call and every `GetItem` read-back for all
+/// of them, so this bounds packets in flight and not items. C# runs
+/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
+/// the packet's own handler thread, so the bound is a Ferroan one like
+/// `region.response-jobs` is: the frame thread does no I/O (D39). A full bound
+/// refuses the packet before any service call — nothing moves and the mover
+/// hears nothing. The pin has no queue to fill; a move the inventory service
+/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
+pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object

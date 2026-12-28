@@ -1,0 +1,6 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "a & b <ServerResponse><RESULT>True</RESULT></ServerResponse>",
+  "string_parsed": {},
+  "stream_error": "XmlException"
+}

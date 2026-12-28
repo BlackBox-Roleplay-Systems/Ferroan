@@ -182,6 +182,7 @@ pub(super) async fn serve(
         mut give_drive,
         mut remote_load_drive,
         mut response_drive,
+        mut inventory_ops_drive,
         mut notecard_drive,
         mut account_drive,
         mut owner_name_drive,
@@ -340,6 +341,7 @@ pub(super) async fn serve(
         &mut give_drive,
         &mut remote_load_drive,
         &mut response_drive,
+        &mut inventory_ops_drive,
         &mut notecard_drive,
         &mut account_drive,
         &mut owner_name_drive,
@@ -398,6 +400,7 @@ pub(super) async fn serve(
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut inventory_ops_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
         &mut start_chat,
@@ -1345,6 +1348,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1426,6 +1430,7 @@ async fn stage_workers(
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut response_drive = None;
+    let mut inventory_ops_drive = None;
     let mut notecard_drive = None;
     let mut account_drive = None;
     let mut owner_name_drive = None;
@@ -1949,6 +1954,41 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
+        // The inventory-operations worker (Q854). An admitted move the viewer
+        // itself queued waits here for the inventory service's `MoveItems` and
+        // its read-backs; the frame holds the admit and the worker is the queue's
+        // one receiver. A closed queue — no inventory-operations worker holds the
+        // receiver, a missing inventory URI, or an inbox already taken — is not
+        // the bound: the job drops with its own log line instead and nothing
+        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
+        // (docs/LIMITS.md).
+        match frame.inventory_op_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory moves will not run; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the inventory-operations queue was already taken");
+            }
+        }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
         // their misses here, as the pin queues every miss on the thread pool
         // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
@@ -2254,6 +2294,7 @@ async fn stage_workers(
         give_drive,
         remote_load_drive,
         response_drive,
+        inventory_ops_drive,
         notecard_drive,
         account_drive,
         owner_name_drive,
@@ -2909,6 +2950,7 @@ async fn stage_register(
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -3078,6 +3120,13 @@ async fn stage_register(
         // The response worker goes with it (Q665): a decline or task accept in
         // flight is abandoned the way the give worker's is.
         if let Some(task) = response_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The inventory-operations worker goes with it (Q854): a move in flight
+        // is abandoned the way the response worker's is, so its read-backs never
+        // reach the mover's queue and the rows stay moved in the store.
+        if let Some(task) = inventory_ops_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3414,6 +3463,7 @@ async fn stage_shutdown(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
@@ -3566,6 +3616,17 @@ async fn stage_shutdown(
     }
     // The account lookup worker goes with it (Q484b), as the notecard one does.
     if let Some(task) = account_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The inventory operations worker goes with it (Q854), as the account one
+    // does. It is not the only worker that holds something across a wait: this
+    // task owns the frame while it waits for the next job and the frame owns the
+    // sender the queue comes from, so a start that left it running kept both for
+    // the life of the runtime, and `main.rs` shares one runtime across the
+    // starts `region_restart::run_starts` loops over. Each restart therefore
+    // retained the generation before it.
+    if let Some(task) = inventory_ops_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -4103,6 +4164,90 @@ mod tests {
             "the shutdown stage does not close the route, so a scene call still \
              in flight finds its queue connected and the frame waits on a thread \
              the region has stopped serving"
+        );
+    }
+
+    /// Q854's independent review, the finding that an ordinary shutdown omits the
+    /// inventory worker's handle: `stage_workers` spawns the worker and returns
+    /// the handle, `serve` carries it to `stage_shutdown`, and the stage cancels
+    /// and joins it as it does the account worker's. The mutations this reddens
+    /// are the stage's own — a shutdown that leaves the task running — and the
+    /// driver's, a `serve` that hands the stage another handle instead of this
+    /// one (the shape D240 records for the instant-message route).
+    ///
+    /// What a leaked task holds is not one allocation. This task owns the frame
+    /// while it waits for the next job and the frame owns the sender the queue
+    /// comes from, and `main.rs` shares one runtime across the starts
+    /// `region_restart::run_starts` loops over, so each restart retained the
+    /// generation before it. It also holds the inbox receiver, so the start after
+    /// a leak finds `inventory_op_inbox` taken and every move logs the closed
+    /// queue instead of running.
+    #[test]
+    fn stage_shutdown_cancels_and_joins_the_inventory_worker() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage spawns the worker and hands its handle back in the tuple. The
+        // needle is the tuple's own neighbourhood and not the bare field name, so
+        // a comment naming the worker cannot satisfy it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        assert!(
+            stage
+                .contains("inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn("),
+            "the stage does not spawn the inventory operations worker, so no move \
+             ever runs"
+        );
+        assert!(
+            squash(stage).contains("response_drive,inventory_ops_drive,notecard_drive,"),
+            "the stage does not hand the worker's handle back, so the driver \
+             holds `None` for the whole run and the shutdown stage has nothing to \
+             cancel"
+        );
+
+        // The driver: the handle it received is the one the shutdown stage is
+        // given, and not another `None`.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let call = driver
+            .find("stage_shutdown(")
+            .expect("the driver calls the shutdown stage");
+        let after = &driver[call..];
+        let end = after
+            .find(".await")
+            .expect("the driver's call has no await");
+        assert!(
+            squash(&after[..end]).contains("&mutinventory_ops_drive,"),
+            "the driver does not carry the worker's handle to the shutdown stage, \
+             so the task outlives the region and every restart on the shared \
+             runtime retains the generation before it"
+        );
+
+        // And the stage cancels and joins it. The registration failure aborts the
+        // same handle further up the file; this is the ordinary shutdown's own
+        // text, from the stage's signature to its close, so the two cannot stand
+        // in for each other.
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3]).contains(
+                "ifletSome(task)=inventory_ops_drive.as_mut(){task.abort();let_=task.await;}"
+            ),
+            "the shutdown stage does not cancel and join the inventory worker, so \
+             a restart retains the task, the frame it owns and the inbox receiver \
+             it holds for the life of the runtime"
         );
     }
 

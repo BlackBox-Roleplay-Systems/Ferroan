@@ -137,6 +137,7 @@ pub mod iar;
 mod initial;
 pub mod instant_message;
 pub mod inventory_edits;
+pub mod inventory_ops;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
