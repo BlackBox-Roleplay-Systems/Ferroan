@@ -2698,6 +2698,27 @@ pub(crate) enum ScriptFieldEdit {
     /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
+    /// `llSetVelocity` (Q465): `SceneObjectPart.Velocity`'s setter
+    /// (`SceneObjectPart.cs` 1062-1072 at Pin10 7dbaf74dd6), which assigns
+    /// `m_velocity` and writes the actor only while its actor is physical. The
+    /// caller — `frame/scene_velocity_mass.rs` — has already run the pin's
+    /// five `SetVelocity` guards (2241-2260) and its
+    /// `Util.IsNanOrInfinity` replacement, so the value arrives finite, turned
+    /// into the frame the call asked for, and aimed at the group's root. The
+    /// setter marks the group nothing and schedules nothing, so this carries
+    /// the same three empties as Q480d's plain part writes. The column is
+    /// `VelocityX`/`VelocityY`/`VelocityZ` and the outbound encoders read it
+    /// (`prim_update.rs` 234-236, `terse.rs` 462, `xml.rs` 412,
+    /// `persist_pgsql.rs` 350).
+    Velocity { velocity: [f32; 3] },
+    /// `llSetAngularVelocity` (Q465): `SceneObjectPart.AngularVelocity`'s
+    /// setter (`SceneObjectPart.cs` 1108-1120), the velocity setter's twin
+    /// with the actor write narrowed to the root — `actor != null &&
+    /// actor.IsPhysical && ParentGroup.RootPart == this` — which the caller's
+    /// guard already holds, since it aims at the root. Same three empties, and
+    /// the same two readers as its twin — `xml.rs` 413's `AngularVelocity`
+    /// element and `persist_pgsql.rs` 353-355's three bindings.
+    AngularVelocity { angular: [f32; 3] },
     /// `osSetSitActiveRange` and `osSetLinkSitActiveRange` (Q542, P4.G21.3): the
     /// addressed part's `SitActiveRange`, a plain auto-property
     /// (`SceneObjectPart.cs` 1469 at Pin10 7dbaf74dd6) with no setter body, no
@@ -8256,6 +8277,22 @@ impl StoredScene {
             }
             ScriptFieldEdit::ForceMouselook { on } => {
                 part.force_mouselook = *on;
+                (0, false, false)
+            }
+            // Q465's two motion writes. The pin's setters
+            // (`SceneObjectPart.cs` 1062-1072 and 1108-1120) assign the cache
+            // and reach the actor, and mark the group nothing and schedule
+            // nothing, so both arms carry the same three empties as Q480d's
+            // plain part writes above. The finiteness replacement the setters
+            // run (`Util.IsNanOrInfinity`) is the caller's, which normalises
+            // once before it reaches either half, so a non-finite value never
+            // arrives here.
+            ScriptFieldEdit::Velocity { velocity } => {
+                part.velocity = *velocity;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AngularVelocity { angular } => {
+                part.angular_velocity = *angular;
                 (0, false, false)
             }
             // Q542's two sit writes. Neither field is in the update block, so
