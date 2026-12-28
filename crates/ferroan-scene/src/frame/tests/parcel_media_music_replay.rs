@@ -869,7 +869,7 @@ fn pmm_frame(section: &PmmSection) -> (TerrainFrame, Vec<PmmViewer>) {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame
             .attach(*agent, link)
@@ -1848,7 +1848,7 @@ fn the_group_membership_leg_admits_a_holder_and_refuses_the_rest() {
                 },
                 ..DeleteRights::default()
             },
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame
             .attach(member, link)

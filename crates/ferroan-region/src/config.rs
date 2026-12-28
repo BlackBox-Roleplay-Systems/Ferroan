@@ -250,6 +250,23 @@ pub struct RegionConfig {
     /// `RegionServerDefaults.ini` 2969-2971 carries the section with
     /// `DwellModule = DefaultDwellModule`, so a stock region answers.
     pub dwell_module: bool,
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
+    /// optional module the parcel capacity check belongs to is loaded, and so
+    /// enabled. `Initialise` reads `permissionmodules` through
+    /// `GetConfigVarFromSections` over `[Startup]` then `[Permissions]` with the
+    /// default `DefaultPermissionsModule`, splits it on commas and trims, and
+    /// returns without setting `m_enabled` unless `PrimLimitsModule` is one of
+    /// the names (61-66); `AddRegion` then returns early and registers **no**
+    /// `OnRezObject` handler while it is false (74-86). So a stock region — the
+    /// shipped list is `DefaultPermissionsModule` alone — runs no parcel
+    /// capacity check on a rez. The controller's gate is the second condition:
+    /// `RegionModulesControllerPlugin` reads `Setup_<ID>` from `[Modules]`
+    /// before it loads a module (155, 260, 353), so a listed module disabled by
+    /// `Setup_PrimLimitsModule = disabled` never reaches `Initialise`. Of the
+    /// four handlers `AddRegion` registers only the rez capacity check is
+    /// ported, and only its first branch: the `MaxPrimsPerUser` per-user
+    /// branch of `DoCommonChecks` (204-226) has no counterpart in Ferroan.
+    pub prim_limits_module: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -1025,6 +1042,7 @@ impl RegionConfig {
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
+        let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -1108,6 +1126,7 @@ impl RegionConfig {
             estate_ignore_anonymous,
             allow_region_restart_from_client,
             dwell_module,
+            prim_limits_module,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -3198,6 +3217,32 @@ fn dwell_module_enabled(config: &Config) -> bool {
     }
 }
 
+/// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
+/// (`RegionModulesControllerPlugin.cs` 155, 260, 353): the module is enabled
+/// when its name is in `permissionmodules` **and** `[Modules]` has not disabled
+/// it with `Setup_PrimLimitsModule`. A module the controller did not load never
+/// reaches `Initialise`, and one it loaded sets `m_enabled` on membership alone,
+/// so the two conditions together are the flag `AddRegion` (74-86) tests before
+/// it registers `OnRezObject`.
+///
+/// [`StaffPermissions::read`] walks the same list and the same key for the same
+/// name (2859-2861) and answers a three-valued mode for
+/// `DefaultPermissionsModule`; the enum cannot carry a second module's bit, so
+/// this reads the two keys again rather than widen it. The one combination that
+/// read refuses under secure loading — listed and disabled, which
+/// `StaffPermissions::read` 2864-2866 answers `MissingPermissionModule` for —
+/// answers false here, and startup has already stopped on it by then.
+fn prim_limits_module_enabled(config: &Config) -> bool {
+    let modules = config
+        .get("Permissions", "permissionmodules")
+        .or_else(|| config.get("Startup", "permissionmodules"))
+        .unwrap_or("DefaultPermissionsModule");
+    modules.split(',').map(str::trim).any(|name| {
+        name == "PrimLimitsModule"
+            && config.get("Modules", "Setup_PrimLimitsModule") != Some("disabled")
+    })
+}
+
 /// `[Permissions]` overwrites `[Startup]`, as `GetConfigVarFromSections` does.
 /// A missing key keeps `default`. Only `true` and `false` are accepted.
 fn permission_flag(
@@ -4856,6 +4901,125 @@ mod tests {
         // copy does not answer for it, as `m_Config.Configs["Dwell"]` reads.
         assert!(!read("[Startup]\n    DwellModule = DefaultDwellModule\n"));
         assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
+    }
+
+    /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
+    /// (`PrimLimitsModule.cs` 56-68 at Pin10) reaches, over the controller's own
+    /// gate — on when the list names the module and `[Modules]` has not disabled
+    /// it with `Setup_PrimLimitsModule`, off otherwise. The stock list is
+    /// `DefaultPermissionsModule` alone, so a region that added nothing answers
+    /// false and `m_enabled` keeps its field default (49); `AddRegion` (74-86)
+    /// then returns before it subscribes `CanRezObject` (80) and the parcel bound
+    /// `Scene::parcel_capacity_allows` reads is never read.
+    ///
+    /// `[Permissions]` overwrites `[Startup]`, as the pin's
+    /// `GetConfigVarFromSections` does with its `{"Startup", "Permissions"}`
+    /// order and its "latter sections overwrite any values previously found"
+    /// (`Util.cs` 2141-2172): a section that exists without the key leaves the
+    /// earlier section's value standing, and a section that exists with the key
+    /// empty overwrites it with the empty string. That is the precedence
+    /// [`StaffPermissions::read`] (2859-2861) already walks for the same name.
+    #[test]
+    fn the_prim_limits_module_follows_the_permission_modules_key() {
+        let load = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+        };
+        let read = |text: &str| load(text).unwrap().prim_limits_module;
+        // No key at all: the `GetString` default, which names no PrimLimitsModule.
+        assert!(!read(""));
+        // The shipped list, in either section.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(!read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        // Listed beside the stock module, in either section, with or without the
+        // space `split(',')` and `trim` have to survive.
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule, PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n"
+        ));
+        // A list that names a module Ferroan does not load stops startup instead
+        // of answering a flag: `StaffPermissions::read` 2871-2884 refuses every
+        // name but the two it knows under secure loading, and
+        // `secure_permissions_loading_names_the_first_missing_module` (6866-6890)
+        // records that verdict for this same key. The bound is therefore never
+        // read for such a region, which is the pin's own answer: its controller
+        // loads neither module and `AddRegion` returns at 74-76.
+        assert!(matches!(
+            load("[Startup]\n    permissionmodules = SamplePermissionsModule\n"),
+            Err(RegionConfigError::MissingPermissionModule(name))
+                if name == "SamplePermissionsModule"
+        ));
+        // An empty value is the empty string, not the default: `GetString`
+        // returns it and overwrites the earlier section's value. Secure loading
+        // is off for this read only, because under it the empty name is itself
+        // the missing module — `split(',')` on the empty string yields one empty
+        // element and the loader refuses it as `MissingPermissionModule("")`,
+        // the verdict `secure_permissions_loading_names_the_first_missing_module`
+        // already records for the `("", "")` case — and the overwrite the comment
+        // is about is still witnessed here by the named module it displaces.
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules =\n"
+        ));
+        // The latter section overwrites the former, in both directions.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        // A section that exists without the key leaves the earlier value standing.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n[Permissions]\n"
+        ));
+        // The controller's own disable, which stops `Initialise` ever running.
+        // Under secure loading the loader refuses the pair before the flag is
+        // read, as `a_disabled_required_module_is_missing_at_startup` (6893-6918)
+        // records for this same key, so startup never reaches the bound; with
+        // secure loading off — the one region that can name a module the
+        // controller skipped and still start — the flag is false, which is the
+        // pin's answer: the controller skips a module whose `Setup_*` is the word
+        // `disabled` (`RegionModulesControllerPlugin.cs` 157, 267, 356) and a
+        // module it never loads never reaches `Initialise` to set `m_enabled`.
+        assert!(matches!(
+            load(
+                "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+                 [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+            ),
+            Err(RegionConfigError::MissingPermissionModule(name)) if name == "PrimLimitsModule"
+        ));
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+        ));
+        // Any other value leaves the module enabled, as `Setup_*` reads do.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = Disabled\n"
+        ));
+        // The disable key in a section of its own does nothing when the module is
+        // not listed: the list is tested first (64-66).
+        assert!(!read("[Modules]\n    Setup_PrimLimitsModule = disabled\n"));
     }
 
     /// Q654: every config the dwell oracle recorded replays through the
