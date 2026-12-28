@@ -633,12 +633,14 @@ fn wait_held(
 /// object still speaking, and those lines are the witness the bound alone is
 /// not. A bound that passes is a failure of the run, not a wait to be resumed.
 ///
-/// This answers nothing. Its only exit short of the panic is the poll that
-/// found the session gone, so a value returned here would be `None` by
-/// construction, and a caller that carried it off would be recording a constant
-/// as a read of the run and asserting on a statement that cannot fail. A caller
-/// that wants the state takes its own read afterwards, the way the take copy
-/// leg does.
+/// This answers nothing, and a caller that wants the state does not take a read
+/// afterwards: its only exit short of the panic is the poll that found the
+/// session gone, so a read taken after it answers `None` by construction, and a
+/// caller that carried that off would be recording a constant as a read of the
+/// run and asserting on a statement that cannot fail. The bound and the witness
+/// in the panic are the whole answer this function gives. A caller that wants the
+/// transition takes its read of the held side before the departure, where the
+/// state can still differ, and this function's own exit is the far side.
 fn wait_end(
     frame: &TerrainFrame,
     rx: &mpsc::Receiver<RegionNote>,
@@ -780,7 +782,10 @@ struct Observations {
     /// The script thread still holds the subject's session. This is Ferroan's
     /// reading of the pin's `unloads-posted 0` and `row-after-copy false`: the
     /// session an unload would have retired, and Ferroan keeps no other record of
-    /// an end than the one this read answers.
+    /// an end than the one this holds. The take copy leg carries it off a read of
+    /// the thread's record; the two ending legs carry it off [`wait_end`]'s exit
+    /// condition, which is that same read and answers `None` by the time an arm
+    /// could take another.
     session_held: bool,
     /// The subject's own lines across the window held after the departure — the
     /// pin's `said-after-copy`, which for Ferroan's timer script is a count and
@@ -1035,27 +1040,32 @@ fn run(leg: Leg) -> Observations {
                 held(&frame, neighbour, "the neighbour while the subject is gone").is_some(),
                 "the departure released the neighbour's session too"
             );
-            // The subject's own session, read here and now and not carried off
-            // `wait_end`, whose only exit short of its panic answers `None` by
-            // construction: a value taken from it would make the assertion below a
-            // statement that cannot fail and `session_held` a constant rather than
-            // a read of the run. This one is the read at the far end of the window,
-            // the shape the take copy leg's read takes, and it goes red if the end
-            // landed with the session still held.
-            let subject_session = held(&frame, subject, "the subject after its end");
-            assert!(
-                subject_session.is_none(),
-                "{}'s end landed with the session still held: {subject_session:?}",
-                leg.name()
-            );
-            // Both booleans are carried off the reads above and not written as
-            // literals: `group_id` is the lookup the equality assert just made and
-            // `subject_session` the read the assertion just made. `said_after` is
-            // the delta the equality assert above just pinned to nothing.
+            // The subject's own session is not read again here, and the take copy
+            // leg's read above is not taken here either. `wait_end`'s only exit
+            // short of its panic is the poll in which the thread's record answered
+            // `None`, so any read taken after it answers `None` by construction: an
+            // assertion on that read is a statement that cannot fail, and carrying
+            // the value into `session_held` records a constant as a read of the
+            // run. Reading before the wait instead and asserting `Some` would be
+            // worse than redundant, because the frame runs the inbound message on
+            // its own thread and [`depart`] ends in a blocking flush, so the end
+            // can already have landed by the time this arm starts and the
+            // assertion would be a flake rather than a witness. The transition's
+            // two witnesses are the read before the departure, which asserts the
+            // session is held, and [`wait_end`] itself, which panics with the run's
+            // state when the bound passes and an end never landed.
+            //
+            // `group_in_scene` is still the lookup the equality assert just made,
+            // and `said_after` the delta that assert pinned to nothing.
+            // `session_held` is the `false` those two witnesses establish, written
+            // as a literal and not carried off a read: this struct's fields are
+            // read only by `a_taken_copy_is_read_against_the_pins_recording`,
+            // which drives `Leg::TakeCopy` and carries that leg's value off that
+            // leg's own read, and the two ending legs discard what `run` answers.
             let (alerts, kills) = viewer_sent(&feed);
             Observations {
                 group_in_scene: group_id.is_some(),
-                session_held: subject_session.is_some(),
+                session_held: false,
                 said_after: notes.count(SUBJECT_LINE) - alpha,
                 kills,
                 alerts,

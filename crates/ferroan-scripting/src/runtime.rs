@@ -335,8 +335,11 @@ pub struct SharedRuntime {
     /// and not the pin's per-item count because Ferroan's two doors cannot
     /// queue a second removal of one item before the first unload runs: the
     /// store records an end when its row leaves the prim or its group leaves
-    /// the scene, the drain takes the whole list and posts it once, and a
-    /// refused post puts the batch back rather than posting it twice.
+    /// the scene, the drain takes the whole list, marks every end let go and
+    /// posts it once, and a post the command queue refuses owes one retirement
+    /// sweep on the store instead of putting the batch back. The sweep is one
+    /// flag and carries every end the marks name, so nothing is posted twice
+    /// and no count of postings is needed here.
     ///
     /// The set carries no bound of its own and adds no limit id, because
     /// [`Self::let_go`] keeps an id only where the item is admitted or posted
