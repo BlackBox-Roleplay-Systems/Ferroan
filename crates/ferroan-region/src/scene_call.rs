@@ -610,6 +610,18 @@ pub(super) fn scene_call_with_address(
         // where the pin runs it (`GroupsModule.cs` 1644), so it is one post and
         // no answer the circuit reads.
         SceneCall::GroupTitle(title) => queued(frame.group_title(agent, title)),
+        SceneCall::RequestOnlineNotification(_) => {
+            // Q862: the login-scene closure routes this call to the presence
+            // bridge before it reaches the frame, as
+            // `PresenceModule.OnRequestOnlineNotification` answers it from the
+            // presence connector and not from the scene. The frame holds no
+            // presence record of its own to read, so the arm keeps the match
+            // exhaustive and answers with nothing if the call is reached
+            // directly, which is the pin's null `IPresenceService` reaching
+            // `HandleGenericMessage`'s catch (`LLClientView.cs` 9008-9012): no
+            // packet, no error, and the viewer's message simply goes unanswered.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match

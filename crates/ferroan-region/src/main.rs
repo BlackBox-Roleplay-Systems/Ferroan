@@ -103,6 +103,7 @@ use tokio::sync::watch;
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
 mod group_bridge;
+mod presence_bridge;
 mod scene_call;
 mod startup;
 
@@ -7055,6 +7056,629 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The presence-module recording `tools/presence-module-oracle` writes from
+    /// the pinned `PresenceModule`
+    /// (`fixtures/presence-module/observations.json`).
+    fn presence_fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/presence-module/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
+                .expect("it is JSON");
+        // The same guard the other three readers of this recording make, each
+        // covering one test of its own: the two walks in `presence_bridge`, the
+        // circuit's replay in `circuit_tests` and the uuid constructor test in
+        // `presence_module_uuid`. With the four tests that call this helper,
+        // seven tests read the recording and all seven carry the guard. The item's
+        // eighth test reads no fixture, so the oracle note's sentence names
+        // seven and not eight.
+        assert_eq!(
+            fixture["env"]["openmetaverse"].as_str(),
+            Some("1.2.0.0"),
+            "the recording is not the UtopiaSkye.OpenMetaverse 1.2.9 assembly's, whose \
+             uuid constructor the rows measure and which `Uuid::parse_str` only agrees \
+             with on canonical text"
+        );
+        fixture
+    }
+
+    /// One recorded case by name, cloned so the caller holds no borrow of the
+    /// fixture while it waits on a socket.
+    fn presence_case(fixture: &serde_json::Value, name: &str) -> serde_json::Value {
+        fixture["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["case"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording carries no {name} case"))
+            .clone()
+    }
+
+    /// Bytes from the hex the recording writes them in.
+    fn hex(text: &str) -> Vec<u8> {
+        assert!(text.len().is_multiple_of(2), "an even number of hex digits");
+        (0..text.len() / 2)
+            .map(|index| {
+                let pair = &text[index * 2..index * 2 + 2];
+                u8::from_str_radix(pair, 16)
+                    .unwrap_or_else(|error| panic!("{pair} is not hex: {error}"))
+            })
+            .collect()
+    }
+
+    /// The framing a presence stub answers in. `Declared` writes a
+    /// `Content-Length`, which `WebUtil.cs` 1280 reads; `Streamed` writes the
+    /// same text with none, which 1280 does not and
+    /// `PresenceServicesConnector.GetAgents` (322-326) answers its `null` on.
+    #[derive(Clone)]
+    enum PresenceFraming {
+        Declared(String),
+        Streamed(String),
+    }
+
+    /// One chunk and then the end: a body whose size the reply cannot declare,
+    /// so hyper frames it with `Transfer-Encoding: chunked` and reqwest reads no
+    /// `Content-Length`. Hand-rolled the way `object_in.rs`'s `FailingBody` is,
+    /// because `futures-core` carries the `Stream` trait and no constructor.
+    struct OneChunk(Option<axum::body::Bytes>);
+
+    impl futures_core::Stream for OneChunk {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.get_mut().0.take() {
+                Some(chunk) => std::task::Poll::Ready(Some(Ok(chunk))),
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    /// A presence service of the test's own: the endpoint the region's connector
+    /// posts to, every form it posted, and the reply it gave.
+    ///
+    /// It answers `getagents` with the text and the framing the test chose and
+    /// every other method with the success the grid mock answers, because the
+    /// region's own `verify` reads the same URI and a presence reply would not
+    /// be a reply to it. The forms are recorded as the raw text and not as a
+    /// parsed map, because the `[]` `ServerUtils.BuildQueryString` (355-376)
+    /// writes on a list is the part a parsed map erases.
+    struct PresenceStub {
+        uri: String,
+        forms: Arc<Mutex<Vec<String>>>,
+        reply: Arc<Mutex<PresenceFraming>>,
+    }
+
+    impl PresenceStub {
+        /// The row `verify` reads back for the agent every harness admits
+        /// (`fixtures/region-login/create-agent.request.json`), and the success
+        /// every other method gets. Both are the grid mock's own replies, copied
+        /// so this stub standing in for the presence URI changes nothing about
+        /// admission or departure.
+        const VERIFY_ROW: &'static str = concat!(
+            "<ServerResponse><result type=\"List\">",
+            "<UserID>00000000-0000-4000-8000-000000000001</UserID>",
+            "<RegionID>00000000-0000-0000-0000-000000000000</RegionID>",
+            "</result></ServerResponse>",
+        );
+        const SUCCESS: &'static str = "<ServerResponse><result>Success</result></ServerResponse>";
+
+        async fn start(framing: PresenceFraming) -> Self {
+            let forms: Arc<Mutex<Vec<String>>> = Arc::default();
+            let reply = Arc::new(Mutex::new(framing));
+            let seen = Arc::clone(&forms);
+            let answered = Arc::clone(&reply);
+            let app = axum::Router::new().fallback(move |body: String| {
+                let seen = Arc::clone(&seen);
+                let answered = Arc::clone(&answered);
+                async move {
+                    seen.lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(body.clone());
+                    // The framing is read under the lock and the lock is not
+                    // held across the response.
+                    let framing = answered
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .clone();
+                    let method = body
+                        .split('&')
+                        .find_map(|term| term.strip_prefix("METHOD="))
+                        .unwrap_or_default();
+                    let payload = match method {
+                        "getagents" => match framing {
+                            PresenceFraming::Declared(text) => axum::body::Body::from(text),
+                            PresenceFraming::Streamed(text) => axum::body::Body::from_stream(
+                                OneChunk(Some(axum::body::Bytes::from(text))),
+                            ),
+                        },
+                        // The region's own `verify` and the departure `logout`
+                        // read the same URI, and a presence reply is not a reply
+                        // to either. They get what the grid mock gives them, so
+                        // admission and departure behave here as they do on every
+                        // other harness and the stub's own claim stays about
+                        // `getagents` alone.
+                        "getagent" => axum::body::Body::from(PresenceStub::VERIFY_ROW),
+                        _ => axum::body::Body::from(PresenceStub::SUCCESS),
+                    };
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        payload,
+                    )
+                }
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { uri, forms, reply }
+        }
+
+        /// Switch the framing the next reply goes out in.
+        fn frame_as(&self, framing: PresenceFraming) {
+            *self
+                .reply
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = framing;
+        }
+
+        /// Every form the connector posted, in order, as raw text.
+        fn bodies(&self) -> Vec<String> {
+            self.forms
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+
+        /// The forms that asked for agents: the term `METHOD=getagents`, the one
+        /// `PresenceServicesConnector.GetAgents` (302-311) posts. `getagent`,
+        /// which the region's own verify reads, is a different term and is not
+        /// counted here.
+        fn agent_queries(&self) -> Vec<String> {
+            self.bodies()
+                .into_iter()
+                .filter(|body| body.split('&').any(|term| term == "METHOD=getagents"))
+                .collect()
+        }
+    }
+
+    /// Wait until the stub has seen `count` agent queries, or five seconds pass,
+    /// and hand back those queries in order.
+    ///
+    /// The count is of `METHOD=getagents` posts and not of every form the stub
+    /// saw. The region's own `PresenceClient::verify` reads the same URI during
+    /// admission and posts `METHOD=getagent`, so a wait on the whole list ends
+    /// before the packet under test has been answered — and a count on it reads
+    /// the verify as one of the module's calls.
+    async fn wait_for_agent_queries(stub: &PresenceStub, count: usize) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let queries = stub.agent_queries();
+                if queries.len() >= count {
+                    return queries;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the presence service saw {} of {} agent query(ies), and {} form(s) \
+                 in all: {:?}",
+                stub.agent_queries().len(),
+                count,
+                stub.bodies().len(),
+                stub.bodies()
+            )
+        })
+    }
+
+    /// The XML a presence service answers with, built from the recording's
+    /// `answer` list in the shape
+    /// `fixtures/http-status/presence-getagents-200.json` records the pinned
+    /// connector's reply taking: one `<presenceN type="List">` element per row,
+    /// each holding a `UserID` and a `RegionID`. The presence-module oracle
+    /// injects its service past the connector (`Program.cs` 949-952) and so
+    /// recorded no XML of its own; the rows, their order and what the module
+    /// made of them are the recording's.
+    fn presence_rows(case: &serde_json::Value) -> String {
+        let mut out = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+        for (index, row) in case["answer"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the case answered rows"))
+            .iter()
+            .enumerate()
+        {
+            out.push_str(&format!(
+                "<presence{index} type=\"List\"><UserID>{}</UserID>\
+                 <RegionID>00000000-0000-4000-8000-000000000002</RegionID></presence{index}>",
+                row.as_str().expect("a UserID is text")
+            ));
+        }
+        out.push_str("</ServerResponse>");
+        out
+    }
+
+    /// One recorded `GenericMessage` (261) datagram, re-addressed to the circuit
+    /// this harness admitted, at `sequence`.
+    ///
+    /// The packet's content is the pin's: `parse_packet` decodes the recording's
+    /// own `in`, and the method text, the parameter texts, the transaction id and
+    /// the block layout are those bytes untouched. The two identity fields are
+    /// the only ones replaced, because `valid_packet_ids` compares them against
+    /// the circuit's own and a circuit built from the recording's ids would drop
+    /// the packet at the door. The offsets they are replaced at are asserted
+    /// against the decoded message rather than assumed, so a layout that moves
+    /// fails here and not silently.
+    ///
+    /// The datagram is then rebuilt with `build_raw` over the patched payload and
+    /// the recording's own flags. That is framing and not content: no byte of
+    /// what a module reads is written by Ferroan's message encoder.
+    fn recorded_generic_datagram(
+        record: &serde_json::Value,
+        expect: &CircuitExpect,
+        sequence: u32,
+    ) -> Vec<u8> {
+        use ferroan_protocol::msgs::GenericMessage;
+        use ferroan_protocol::packet::build_raw;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+
+        let name = record["case"].as_str().unwrap_or("the recorded row");
+        let pinned = hex(record["in"]
+            .as_str()
+            .expect("the record carries a datagram"));
+        let parsed = parse_packet(&pinned).expect("the recording decodes");
+        assert_eq!(parsed.id, GenericMessage::ID, "{name}: the message");
+        assert_eq!(parsed.sequence, 0, "{name}: the recording carries none");
+        assert!(parsed.acks.is_empty(), "{name}: the recording carries none");
+
+        let decoded: GenericMessage = parsed.decode().expect("{name}: the body decodes");
+        let mut payload = Vec::new();
+        parsed.id.encode(&mut payload);
+        payload.extend_from_slice(&parsed.body);
+        // `agent_data` is the message's first block: the agent, then the
+        // session, sixteen bytes each, and those two are what the circuit checks.
+        let agent = 4;
+        let session = agent + 16;
+        assert_eq!(
+            &payload[agent..session],
+            decoded.agent_data.agent_id.as_bytes().as_slice(),
+            "{name}: the agent block is where the patch assumes"
+        );
+        assert_eq!(
+            &payload[session..session + 16],
+            decoded.agent_data.session_id.as_bytes().as_slice(),
+            "{name}: the session block is where the patch assumes"
+        );
+        payload[agent..session].copy_from_slice(expect.agent_id.as_bytes());
+        payload[session..session + 16].copy_from_slice(expect.session_id.as_bytes());
+
+        let mut wire = Vec::new();
+        build_raw(
+            &payload,
+            parsed.flags & PacketFlags::ZEROCODED != 0,
+            sequence,
+            parsed.reliable(),
+            parsed.resent(),
+            &parsed.acks,
+            &mut wire,
+        );
+        wire
+    }
+
+    /// Every `OnlineNotification` (322) and `OfflineNotification` (323) datagram
+    /// on a socket until `count` have been seen, in wire order, as the raw bytes
+    /// a recording's `sent` rows are compared with. Both ride the task outbox
+    /// behind the circuit's throttle like the estate floater reply does, so the
+    /// window is `floater_datagrams`' and every other packet an arrival sends is
+    /// read and dropped.
+    async fn notification_datagrams(socket: &tokio::net::UdpSocket, count: usize) -> Vec<Vec<u8>> {
+        use ferroan_protocol::msgs::{OfflineNotification, OnlineNotification};
+        let mut found = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while found.len() < count {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != OnlineNotification::ID && packet.id != OfflineNotification::ID {
+                    continue;
+                }
+                found.push(bytes[..len].to_vec());
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
+    /// How many (322) and (323) datagrams reach a socket in three seconds. The
+    /// negative half, and it runs before any notification exists on that socket:
+    /// both are reliable and this socket never acknowledges them, so a window
+    /// after a positive run would count the retransmissions instead of the
+    /// refusal. The window is `floater_datagrams_quiet`'s.
+    async fn notification_datagrams_quiet(socket: &tokio::net::UdpSocket) -> usize {
+        use ferroan_protocol::msgs::{OfflineNotification, OnlineNotification};
+        let mut count = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let id = parse_packet(&bytes[..len]).unwrap().id;
+                    if id == OnlineNotification::ID || id == OfflineNotification::ID {
+                        count += 1;
+                    }
+                }
+                Ok(Err(error)) => panic!("the socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        count
+    }
+
+    /// Q862's production route, end to end: a recorded `GenericMessage` (261)
+    /// datagram on an admitted circuit, through the login-scene closure
+    /// `dispatch_circuits` installs and `presence_notifications`, to a presence
+    /// service of this test's own, and back as the two notification packets the
+    /// pin's recording says `PresenceModule.OnRequestOnlineNotification` sent.
+    ///
+    /// This is the half of the door no other test reaches, and the half the
+    /// review's own mutation fell through. The client's replay
+    /// (`circuit_tests.rs`) substitutes the recorded lists for the region's
+    /// reply, and `presence_bridge.rs`'s walk test reads the service's answer
+    /// with no circuit at all; changing the outgoing method from `getagents` to
+    /// `getagent` left both green. Here the connector runs for real. The form
+    /// the stub records is the query string `PresenceServicesConnector.GetAgents`
+    /// (`PresenceServicesConnector.cs` 302-311) builds and `ServerUtils
+    /// .BuildQueryString` (355-376) encodes — three constants in that order and
+    /// one `uuids[]=` term per parameter, in packet order — and the packets on
+    /// the socket are compared byte for byte with the recording's `sent` rows,
+    /// flags and all but the four sequence bytes the circuit supplies.
+    ///
+    /// What is the test's own and not the pin's is stated in
+    /// [`recorded_generic_datagram`] and [`presence_rows`]: the datagram is
+    /// re-addressed to this circuit, and the XML is built here from the
+    /// recording's `answer` list. The ids, the order they are answered in, the
+    /// two lists the module built and the compared bytes are the recording's.
+    #[tokio::test]
+    async fn a_recorded_presence_packet_reaches_the_service_and_comes_back_as_the_recorded_notices()
+    {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let rows = presence_rows(&case);
+        let stub = PresenceStub::start(PresenceFraming::Declared(rows)).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_presence_service(Some(frame), stub.uri.clone(), String::new()).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+
+        let queries = wait_for_agent_queries(&stub, 1).await;
+        assert_eq!(
+            queries.len(),
+            1,
+            "one message made {} agent query(ies), and the handler asks once for \
+             the whole list (PresenceModule.cs 124)",
+            queries.len()
+        );
+        let asked: Vec<String> = case["calls"][0]
+            .as_array()
+            .expect("one call per case")
+            .iter()
+            .map(|term| term.as_str().expect("a parameter is text").to_string())
+            .collect();
+        let mut want = String::from("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagents");
+        for id in &asked {
+            want.push_str("&uuids[]=");
+            want.push_str(id);
+        }
+        assert_eq!(
+            queries[0], want,
+            "the form the region posted is not the query string \
+             PresenceServicesConnector.GetAgents builds (302-311) and \
+             BuildQueryString encodes (355-376)"
+        );
+
+        let wanted = case["sent"].as_array().expect("the recorded sends");
+        let sent = notification_datagrams(&socket, wanted.len()).await;
+        assert_eq!(
+            sent.len(),
+            wanted.len(),
+            "{} notification for {} recorded",
+            sent.len(),
+            wanted.len()
+        );
+        for (raw, row) in sent.iter().zip(wanted) {
+            let name = row["name"].as_str().expect("the row names its message");
+            let recorded = hex(row["bytes"].as_str().expect("the row carries bytes"));
+            // The flags and everything after the sequence, on the same
+            // exception the client's replay makes: the circuit's own counter
+            // supplies the four sequence bytes.
+            assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
+            assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
+        }
+        // Read again after the whole round trip, so a second query that landed
+        // while the packets were being compared is counted and not missed.
+        assert_eq!(
+            stub.agent_queries().len(),
+            1,
+            "the round trip made a second agent query"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The reply rule at the viewer's end: the same XML served chunked sends
+    /// nothing and served with a declared length sends the two packets
+    /// (`WebUtil.cs` 1280, and `PresenceServicesConnector.GetAgents` 322-326
+    /// which answers its `null` on exactly the empty text 1280 leaves).
+    ///
+    /// The chunked half runs first on the circuit, so its quiet window is clean:
+    /// both notifications are reliable and this socket never acknowledges them,
+    /// and a window after a positive run would count the retransmissions instead
+    /// of the refusal. The form is asserted on that half too, because a region
+    /// that posted nothing would also send nothing — the stub having seen the
+    /// query is what makes the silence the reply's and not the request's.
+    #[tokio::test]
+    async fn a_chunked_presence_reply_sends_nothing_and_a_declared_one_sends_both() {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let rows = presence_rows(&case);
+        let stub = PresenceStub::start(PresenceFraming::Streamed(rows.clone())).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_presence_service(Some(frame), stub.uri.clone(), String::new()).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+        let queries = wait_for_agent_queries(&stub, 1).await;
+        assert_eq!(
+            queries.len(),
+            1,
+            "the chunked run posted {} agent query(ies)",
+            queries.len()
+        );
+        assert_eq!(
+            notification_datagrams_quiet(&socket).await,
+            0,
+            "WebUtil.cs 1280 does not read a reply that declares no \
+             Content-Length, GetAgents (322-326) answers its null on that empty \
+             text, and the bridge refuses the post, so neither packet goes out"
+        );
+
+        // The same XML and the same packet, with a declared length.
+        stub.frame_as(PresenceFraming::Declared(rows));
+        let datagram = recorded_generic_datagram(&case, &owner, 5);
+        socket.send(&datagram).await.unwrap();
+        let queries = wait_for_agent_queries(&stub, 2).await;
+        assert_eq!(
+            queries.len(),
+            2,
+            "the declared run posted {} agent query(ies)",
+            queries.len()
+        );
+        assert_eq!(
+            queries[1], queries[0],
+            "the second run asked for the same ids as the first"
+        );
+        assert_eq!(
+            notification_datagrams(&socket, 2).await.len(),
+            2,
+            "the identical XML with a declared length answers one row and the \
+             module sends the (322) and the (323)"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// One region whose `[Modules]` section carries `Setup_PresenceModule =
+    /// <selector>`, one admitted viewer, and the recording's `two-of-three`
+    /// packet posted on that viewer's circuit: the agent queries the presence
+    /// stub saw, the notification datagrams the socket received and every form
+    /// the stub was posted.
+    ///
+    /// The two callers differ in the selector alone, which is what makes the
+    /// pair a gate and not a region that answers nothing.
+    async fn presence_module_selector_gate(selector: &str) -> (Vec<String>, usize, Vec<String>) {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let stub = PresenceStub::start(PresenceFraming::Declared(presence_rows(&case))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_presence_service(
+            Some(frame),
+            stub.uri.clone(),
+            format!("[Modules]\nSetup_PresenceModule={selector}\n"),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+        let notices = notification_datagrams_quiet(&socket).await;
+        // A short wait beside the socket's window, so a post that landed just
+        // after it is still counted.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let posted = stub.bodies();
+        let queries = stub.agent_queries();
+        harness.finish().await.unwrap();
+        (queries, notices, posted)
+    }
+
+    /// `[Modules] Setup_PresenceModule = disabled` and the packet the pin's
+    /// recording carries: zero service calls and zero notices.
+    ///
+    /// `RegionModulesControllerPlugin.cs` 104 asks `CheckModuleEnabled`
+    /// (256-284) about every shared module it discovered, which reads that key at
+    /// 259-260 and skips the module on the one word `disabled` at 267;
+    /// `PresenceModule.OnNewClient` (111-114) registers
+    /// `requestonlinenotification` only from a loaded module, and
+    /// `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 when the
+    /// table is empty — before it reads the packet. So the service is asked
+    /// nothing and the viewer is sent nothing.
+    ///
+    /// The control is the same packet on a region that names no key, which
+    /// `a_recorded_presence_packet_reaches_the_service_and_comes_back_as_the_recorded_notices`
+    /// runs. Without that pair this test would pass on a region that answered
+    /// nothing at all.
+    #[tokio::test]
+    async fn a_disabled_presence_module_asks_the_service_nothing_and_sends_nothing() {
+        let (queries, notices, posted) = presence_module_selector_gate("disabled").await;
+        assert_eq!(
+            notices, 0,
+            "a region that never loaded the module has the method unregistered, \
+             so HandleGenericMessage returns at 8985-8986 and sends nothing"
+        );
+        assert!(
+            queries.is_empty(),
+            "the presence service was asked for agents by a region whose module \
+             configuration says disabled: {posted:?}"
+        );
+    }
+
+    /// A selector whose class is not the module's, and the same packet: zero
+    /// service calls and zero notices, on the region's own route and not only in
+    /// the config pass.
+    ///
+    /// `CheckModuleEnabled` 271-277 takes the class after the first slash, or the
+    /// whole value when there is none, and 278-280 loads the module only on an
+    /// empty class or on `node.Type.ToString()`, the full type name
+    /// `PluginRegistration.cs` 60 registers. The review of 27 December 2026 found
+    /// this crate carrying neither branch, so any value that was not the one word
+    /// left the module loaded here and unregistered at the pin — the region
+    /// asking the presence service and sending the (322) and (323) for a module
+    /// the pin would not have loaded.
+    ///
+    /// The selector below is the module's own simple name under the namespace
+    /// OpenSim carried before the reorganisation the pin's tree records, which is
+    /// the mistake an operator's older ini makes; the config pass's own table is
+    /// `the_presence_module_gate_carries_the_pins_class_branch`, and the control
+    /// for a region that does load the module is the first of the
+    /// production-route tests.
+    #[tokio::test]
+    async fn a_presence_module_selector_naming_another_class_asks_the_service_nothing() {
+        let (queries, notices, posted) =
+            presence_module_selector_gate("OpenSim.Region.OptionalModules.Presence.PresenceModule")
+                .await;
+        assert_eq!(
+            notices, 0,
+            "a selector whose class is not the module's leaves the method \
+             unregistered, so HandleGenericMessage returns at 8985-8986"
+        );
+        assert!(
+            queries.is_empty(),
+            "the presence service was asked for agents by a region whose module \
+             selector names another class: {posted:?}"
+        );
+    }
+
     /// The (260) `simulatormessage`'s production routing (Q664): a blue-box
     /// packet on an admitted circuit that may issue estate commands reaches
     /// the frame through the login-scene closure `dispatch_circuits`
@@ -13865,6 +14489,35 @@ mod tests {
                 scene,
                 GodAccount::plain(),
                 format!("[AvatarService]\nAvatarServerURI={uri}\n"),
+            )
+            .await
+        }
+
+        /// The presence-service harness (Q862): `[PresenceService]`'s
+        /// `PresenceServerURI` names a stub the test owns, so the region's
+        /// connector posts to an endpoint whose forms the test reads and whose
+        /// reply the test chooses. The fixed ini points that key at the grid
+        /// mock, which answers `Success` to any method and would leave
+        /// `PresenceClient::get_agents` no row to read; a test that asserts the
+        /// form the connector posted needs its own endpoint. `extra_settings`
+        /// carries whatever else the run needs — `[Modules]
+        /// Setup_PresenceModule=disabled` among them — and is merged into the
+        /// sections the fixed ini already carries, for the reason
+        /// [`Harness::with_group_chat`] gives.
+        async fn with_presence_service(
+            scene: Option<Arc<TerrainFrame>>,
+            presence_uri: String,
+            extra_settings: String,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[PresenceService]\nPresenceServerURI={presence_uri}\n{extra_settings}"),
             )
             .await
         }

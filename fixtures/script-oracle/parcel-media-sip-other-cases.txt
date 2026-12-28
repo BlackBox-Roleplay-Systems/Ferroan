@@ -1,0 +1,3 @@
+other-music	osSetParcelMusicURL("http://oracle.invalid/q521-other"); llSay(0, "other-music");
+other-media	osSetParcelMediaURL("http://oracle.invalid/q521-other-media"); llSay(0, "other-media");
+other-sip	osSetParcelSIPAddress("sip:other@oracle.invalid"); llSay(0, "other-sip");
