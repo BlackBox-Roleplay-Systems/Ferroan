@@ -946,3 +946,93 @@ async fn setauthinfo_writes_only_the_columns_the_request_names() {
     ferroan_db::close_sqlx_pool(&closer).await;
     dir.finish(outcome);
 }
+
+/// A `setauthinfo` post that names none of the four authentication fields.
+///
+/// The pin reads the row, copies in nothing and hands the whole `AuthInfo` to its
+/// store, which writes back every column it read: `SetAuthInfo` in
+/// `AuthenticationServerPostHandler.cs` at Pin10 `7dbaf74dd6` and
+/// `SQLiteAuthenticationData.Store`. Its SQLite and PostgreSQL updates report one
+/// matched row however little the values differ, so the pin answers Success and
+/// the row keeps the values it was read with; MySQL's answer depends on whether
+/// its connector counts matched or changed rows and is not measured here, which
+/// `docs/found/Q870.md` says rather than covering. Ferroan runs no statement at
+/// all, because an `UPDATE` with an empty SET list is not a statement, and
+/// answers the Success the pin's update of an existing row answers (D79).
+///
+/// Reading the row back cannot tell those two apart: a whole-row store writes the
+/// values it read, so the row looks untouched either way. The trigger does. It
+/// refuses any update of the row whatever its SET list, so the Success below is
+/// evidence that no write ran, and the control at the end names one field to show
+/// the trigger is live and that the first half does not pass by refusing
+/// everything.
+#[tokio::test]
+async fn setauthinfo_naming_no_field_writes_nothing_and_keeps_a_live_key() {
+    let (dir, store, closer) = sqlite_store().await;
+    let trigger_pool = closer.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        // A live web key, the value a whole-row store would hand back unchanged.
+        let key = Uuid::new_v4().to_string();
+        assert!(
+            store
+                .store(&AuthRow {
+                    principal_id: principal(),
+                    password_hash: "h0".to_string(),
+                    password_salt: "s0".to_string(),
+                    web_login_key: key.clone(),
+                    account_type: "initial".to_string(),
+                })
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "CREATE TRIGGER refuse_any_write BEFORE UPDATE ON auth
+             BEGIN SELECT RAISE(ABORT, 'auth row written'); END",
+        )
+        .execute(&trigger_pool)
+        .await
+        .unwrap();
+        let app = http(password_service(store));
+        // The pin's `SuccessResult` is one fixed document and the fixture records
+        // its bytes from the compiled pin, so the reply is compared with what the
+        // pin answers and not with what this handler writes.
+        let reference = &pin8_auth_edges()["setauthinfo_fields"];
+        let (status, body) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, reference["body"].as_str().unwrap(), "{body}");
+        let (_, info) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
+        )
+        .await;
+        assert!(
+            info.contains("<AccountType>initial</AccountType>"),
+            "{info}"
+        );
+        assert!(info.contains("<PasswordHash>h0</PasswordHash>"), "{info}");
+        assert!(info.contains("<PasswordSalt>s0</PasswordSalt>"), "{info}");
+        assert!(
+            info.contains(&format!("<WebLoginKey>{key}</WebLoginKey>")),
+            "a post that named no field must leave a live key in place: {info}"
+        );
+        // The control: the same post naming one field is refused by the trigger,
+        // so the trigger fires and the Success above is not a table that refuses
+        // every write.
+        let (status, body) = call(
+            app,
+            "/auth/plain",
+            &format!("METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=changed"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
+}
