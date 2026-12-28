@@ -8664,6 +8664,38 @@ fn script_main(
                                     }
                                     if fault.killed {
                                         let message = fault.error.to_string();
+                                        // The kill clears the item's Running
+                                        // flag before it shouts (Q878,
+                                        // P4.G12.12a1): `TerminateWithError`
+                                        // (`PhloxExecutionScheduler.cs`
+                                        // 3452-3478) sets the run state at
+                                        // 3455, the engine flag at 3460 and the
+                                        // item's inventory flag at 3463, and
+                                        // only then logs (3470) and shouts
+                                        // (3475). 3464-3468 says why the write
+                                        // is not conditional on the script
+                                        // having run a while: the crash branch
+                                        // returns before its `ScriptChanged`,
+                                        // so a death in the first slice was
+                                        // never dirty and the next start would
+                                        // find the previous asset's row — the
+                                        // case this branch is. A compilation
+                                        // refusal is not a kill and takes no
+                                        // write: the pin's `StateLoadFailed`
+                                        // arm (376-381) never reaches
+                                        // `TerminateWithError`.
+                                        //
+                                        // The order is the pin's, so the write
+                                        // goes ahead of the shout. `None` is a
+                                        // start the routing carried no part for,
+                                        // and the pin's door leaves the flag
+                                        // alone there (`PhloxEngine.cs` 1002
+                                        // answering null, 1004 returning); a
+                                        // flag already off is the same no-op at
+                                        // 1004.
+                                        if let Some(bridge) = scene_bridge.as_ref() {
+                                            bridge.set_item_running(local, item, false);
+                                        }
                                         sink(RegionNote::Says(vec![kill_shout(asset, &message)]));
                                         sink(RegionNote::Killed { message });
                                     }
@@ -8799,7 +8831,8 @@ fn script_main(
                                     // `held_fresh` and `run` is the whole of the
                                     // start's shape.
                                     executor::region_open(
-                                        &source, change, false, 0, run, false, clock, facts, url_fresh,
+                                        &source, change, false, 0, run, false, clock, facts,
+                                        url_fresh,
                                     )
                                     .map(
                                         |(session, start, drive)| {
@@ -9153,6 +9186,20 @@ fn script_main(
                                         }
                                         if fault.killed {
                                             let message = fault.error.to_string();
+                                            // The same write as the
+                                            // [`Command::RegionStart`] kill
+                                            // branch, for the same reason and
+                                            // in the same order (Q878): a
+                                            // document start that dies in its
+                                            // first slice is the pin's
+                                            // `TerminateWithError` on a script
+                                            // with no saved state, and 3463
+                                            // clears the item's flag before the
+                                            // shout at 3475. A compilation
+                                            // refusal takes no write either.
+                                            if let Some(bridge) = scene_bridge.as_ref() {
+                                                bridge.set_item_running(local, item, false);
+                                            }
                                             sink(RegionNote::Says(vec![kill_shout(
                                                 asset, &message,
                                             )]));

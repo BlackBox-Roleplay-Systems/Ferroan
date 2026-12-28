@@ -41,6 +41,16 @@
 //! where it was. The kill's blocking write lands inside the scheduler pass
 //! that emits the `Killed` note, so a pump that returns with the kill in hand
 //! has the store write landed, and the reads are not a race.
+//!
+//! The third test moves that crash into the load's own first slice, which is a
+//! different door and the one the row's review FIX named: a script killed while
+//! the load's first drive is still running never reaches `started.insert`, so
+//! `close_faulted` — the write the second test holds — is never reached for it.
+//! The pin does not make the distinction — `TerminateWithError`'s comment at
+//! 3464-3468 and the dirty mark at 3469: the crash branch returns before its
+//! `ScriptChanged`, so a death in the first slice was never dirty and the next
+//! start would find the previous asset's row — and the write is now in
+//! `Command::RegionStart`'s fault arm too.
 
 use super::*;
 
@@ -61,6 +71,15 @@ const SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } }";
 /// script through `TerminateWithError`, and the `"after"` say the handler
 /// never reaches — the recording's `killed-line-after no`.
 const CRASH_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"crasher up\"); } touch_start(integer num) { llSay(0, \"touching\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
+
+/// The same crash moved into the load's own first slice, quoted from the
+/// fixture's `crashed-in-entry` scenario — `llModPow(1, 1, 0)` called directly in
+/// `state_entry`, so the engine ends the script while the load's first drive is
+/// still running and the `"after"` say is never reached
+/// (`killed-line-after no`). The distinction from [`CRASH_SOURCE`] is the whole
+/// subject of the last test: here the kill is the load's and not a touch's, and
+/// no session is ever inserted.
+const ENTRY_CRASH_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"crasher up\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
 
 /// The channel-0 says the sink has handed over so far, in order.
 ///
@@ -472,4 +491,72 @@ fn the_frames_door_writes_the_kill_s_flag_off_and_the_guard_refuses_a_value_alre
             "the unchanged-value guard refused the write and stamped nothing"
         );
     }
+}
+
+/// The load's own first slice, at the frame's door — the row's review FIX 2. The
+/// test above provokes its kill with a touch after the start, which reaches
+/// `close_faulted`; a script the engine ends while the load's first drive is
+/// still running never reaches `started.insert`, so that write is never reached
+/// for it and the fault arm has to make the write itself.
+///
+/// The pin does not make the distinction. `TerminateWithError`
+/// (`PhloxExecutionScheduler.cs` 3452-3478 at Pin10 `7dbaf74dd6`) writes the
+/// item's flag at 3463 whatever the script's age, and the comment at 3464-3468
+/// gives the reason: the crash branch returns before its `ScriptChanged`, so a
+/// death in the first slice was never dirty and the next start would find the
+/// previous asset's row. The capture's `crashed-in-entry` records the pair — `killed-item-flag
+/// no` beside `entry-item-flag-before yes` — so the row moves from on to off
+/// through the frame's own door, over `FrameBridge`, the request's dispatch arm
+/// and `StoredScene::set_item_running`, and stamps `timeLastChanged` doing it.
+/// A frame that dropped the write leaves the flag standing on; a store without
+/// the guard would stamp where the value already stood, which the second test's
+/// second phase holds.
+#[test]
+fn a_kill_inside_the_load_s_own_first_slice_writes_the_row_s_flag_off() {
+    let (frame, part_id, item_id) = frame_with_item(true);
+    let thread = thread_of(&frame);
+
+    assert!(
+        running_of(&frame, part_id, item_id),
+        "the row stands at its stored on value before the load"
+    );
+    let before = changed_ticks(&frame, part_id);
+
+    // The load answers the engine's error rather than a session's record: the
+    // first drive faulted, so nothing is held and `decide_async` maps the error
+    // to `Refused`.
+    let (outcome, rx) = start_item(&frame, part_id, item_id, ENTRY_CRASH_SOURCE);
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Refused(_)),
+        "the load that ended in its own first slice answered something other than \
+         the engine's error: {outcome:?}"
+    );
+
+    let (killed, said) = pump_until(
+        &thread,
+        &rx,
+        |killed, _| killed,
+        "the load's first slice never faulted into the kill",
+    );
+    assert!(
+        killed,
+        "the load's first slice did not report the kill the capture records"
+    );
+    assert_eq!(
+        said,
+        vec!["crasher up".to_owned()],
+        "the load ran up to the call that ends the script and no further, as the \
+         capture's killed-line-after no records"
+    );
+
+    assert!(
+        !running_of(&frame, part_id, item_id),
+        "the kill inside the load's first slice wrote the row's flag off through \
+         the frame's door"
+    );
+    assert!(
+        changed_ticks(&frame, part_id) > before,
+        "the write that landed stamped timeLastChanged, from {before} to {}",
+        changed_ticks(&frame, part_id)
+    );
 }

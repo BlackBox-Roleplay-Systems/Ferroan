@@ -40,8 +40,9 @@
 //! recorded `parcel-running` beside `parcel-enabled`, a `running()` that conjoined
 //! the pause would pass every test here.
 //!
-//! Q878 (P4.G12.12a1) added four more, over the load's own hold, the stored flag
-//! beside it and the review's first FIX. [`a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_ticks_the_box`]
+//! Q878 (P4.G12.12a1) added five more, over the load's own hold, the stored flag
+//! beside it and the two acts its review found unheld.
+//! [`a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_ticks_the_box`]
 //! holds the item whose flag is off against the capture's `stopped` scenario and
 //! then spends the owed `state_entry` on the owner's tick
 //! (`PhloxExecutionScheduler.cs` 395-405, 2049-2056);
@@ -51,11 +52,27 @@
 //! [`the_kill_writes_the_items_flag_off_and_the_reset_that_answers_it_writes_it_on`]
 //! holds the two acts the capture records a flag figure for — the kill at 3463 and
 //! the crashed reset at 866. The third act, the restore of a stopped row (488), is
-//! the save's and is held in `tests/thread_save.rs`. The fourth is
-//! [`the_first_enable_of_a_held_script_spends_the_state_entry_and_no_arrival_changed`],
-//! over the capture's `stopped-changed`: the held load owes its `state_entry` and
-//! neither arrival post, the load branch returning at 405 before the `on_rez` post
-//! (542-549) and the arrival changed (563-583).
+//! the save's and is held in `tests/thread_save.rs`.
+//!
+//! The review's two FIXes added the last two, and each needed its own capture
+//! scenario because no existing one can witness it.
+//! [`the_first_enable_of_a_held_script_spends_the_state_entry_and_no_arrival_changed`]
+//! holds the held load's two arrival debts against `stopped-changed` — the pin's
+//! load branch returns at 405 before the `on_rez` post (542-549) and the arrival
+//! changed (563-583), and the held-fresh arm posts the `state_entry` alone
+//! (2051-2056) — which `stopped` cannot show, its source having no `changed`
+//! handler for a stale post to run through.
+//! [`a_kill_in_the_load_s_own_first_slice_writes_the_items_flag_off_too`] holds
+//! the kill the load's *own* first slice ends against `crashed-in-entry`, the
+//! other door from the kill above: no session is inserted, so `close_faulted`'s
+//! write is never reached and the fault arm makes it
+//! (`PhloxExecutionScheduler.cs` 3463, whose comment at 3464-3468 says why the
+//! write is not conditional on the script's age).
+//! [`a_compilation_refusal_of_a_load_writes_no_item_flag`] is its other half —
+//! the pin's `StateLoadFailed` arm (376-381) returns before `TerminateWithError`
+//! and writes nothing, so a rule that wrote on every refused load is red here.
+//! The frame's own door over the same kill is
+//! `crates/ferroan-scene`'s `frame/tests/held_region_start.rs`.
 //!
 //! The kill's own readout is the decision Q799's brief settled: a script the
 //! engine ended keeps its session, so `region_state` still answers it. That
@@ -84,8 +101,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
-    RegionStart, SceneAnswer, SceneBridge, SceneCall, SceneOwner, ScriptLifecycle, ScriptThread,
-    StartRouting,
+    RegionStart, SceneAnswer, SceneBridge, SceneCall, SceneOwner, ScheduleError, ScriptLifecycle,
+    ScriptThread, StartRouting,
 };
 use trace_fixture::{Scenario, lifetime_flag, lifetime_word, scenario};
 use uuid::Uuid;
@@ -258,6 +275,41 @@ impl Side {
         hold: bool,
         local: Option<u32>,
     ) -> Side {
+        let (side, result) = Side::start_outcome(thread, source, tag, run, hold, local);
+        // `done` runs on this thread once the command is queued, whichever way the
+        // start goes (Q432c), and a refusal of the admission itself came back as
+        // the `Err` above — so the record is the outcome the pin's load answered,
+        // and a start that was refused is a refusal this file must see rather than
+        // one `settle` would report as a missing session.
+        let start = result.expect("the load answered a refusal, which this start did not ask for");
+        if hold {
+            // The pair the pin's branch turns on: the load posts the owed
+            // `state_entry` (395-405, the post landing in the session's pending
+            // bits as `region_open` with the drive refused reports it) and no
+            // drive ran it.
+            assert!(
+                start.queued_state_entry && !start.ran_state_entry,
+                "the held start did not owe the state_entry it left unrun: {start:?}"
+            );
+        }
+        side
+    }
+
+    /// The carried door with the load's answer handed over instead of unwrapped,
+    /// for the one start in this file whose answer *is* a failure: a kill in the
+    /// load's own first slice ends the script before the load returns, and
+    /// [`ScriptThread::region_start_async`]'s `done` carries the engine's error
+    /// rather than a session's record (`Command::RegionStart`'s fault arm,
+    /// `src/thread.rs`). Everything else here reads the record, so the unwrap
+    /// stays where the record is expected.
+    fn start_outcome(
+        thread: &ScriptThread,
+        source: &str,
+        tag: u128,
+        run: bool,
+        hold: bool,
+        local: Option<u32>,
+    ) -> (Side, Result<RegionStart, ScheduleError>) {
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
             let _ = tx.send(note);
@@ -285,15 +337,7 @@ impl Side {
                 }),
             )
             .unwrap();
-        // `done` runs on this thread once the command is queued, whichever way the
-        // start goes (Q432c), and a refusal of the admission itself came back as
-        // the `Err` above — so the record is the outcome the pin's load answered,
-        // and a start that was refused is a refusal this file must see rather than
-        // one `settle` would report as a missing session.
-        let start = done_rx
-            .recv()
-            .expect("the thread sent the start's record")
-            .unwrap();
+        let result = done_rx.recv().expect("the thread sent the start's record");
         let mut side = Side {
             item,
             notes: rx,
@@ -303,19 +347,31 @@ impl Side {
         };
         // The held start owes its `state_entry` and runs nothing, so the settle is
         // quiet by construction; it is still run, because a drive that did run
-        // would leave a say in the buffer and the tests compare the says.
+        // would leave a say in the buffer and the tests compare the says. A killed
+        // start's settle is not quiet — the kill's say and shout are in the buffer
+        // — and is run for the same reason.
         side.settle(thread);
-        if hold {
-            // The pair the pin's branch turns on: the load posts the owed
-            // `state_entry` (395-405, the post landing in the session's pending
-            // bits as `region_open` with the drive refused reports it) and no
-            // drive ran it.
-            assert!(
-                start.queued_state_entry && !start.ran_state_entry,
-                "the held start did not owe the state_entry it left unrun: {start:?}"
-            );
+        (side, result)
+    }
+
+    /// Q878's review FIX 2: the load that ends without a session. A plain running
+    /// start carrying the part's local id whose source ends in the load's *own*
+    /// first slice — the capture's `crashed-in-entry` scenario calls the engine's
+    /// divide-by-zero inside `state_entry`, and a source the compiler refuses ends
+    /// one step earlier. Both reach `Command::RegionStart`'s fault arm with no
+    /// session inserted, and the answer is the engine's error rather than a
+    /// session's record, so it is handed over and not unwrapped.
+    fn start_ended(
+        thread: &ScriptThread,
+        source: &str,
+        tag: u128,
+        local: Option<u32>,
+    ) -> (Side, ScheduleError) {
+        let (side, result) = Side::start_outcome(thread, source, tag, true, false, local);
+        match result {
+            Ok(start) => panic!("the load answered a session's record: {start:?}"),
+            Err(error) => (side, error),
         }
-        side
     }
 
     /// The bounded wait: pump-and-drain rounds until two consecutive rounds are
@@ -1425,7 +1481,9 @@ fn the_first_enable_of_a_held_script_spends_the_state_entry_and_no_arrival_chang
         pin_flag(&trace, "tick-general-enable"),
         "the tick did not write the owner's flag the capture says it did"
     );
-    let driven = run.state(&thread).expect("the session answers after the tick");
+    let driven = run
+        .state(&thread)
+        .expect("the session answers after the tick");
     assert!(
         driven.ran_state_entry,
         "the tick ran no state_entry: {driven:?}"
@@ -1674,6 +1732,163 @@ fn the_kill_writes_the_items_flag_off_and_the_reset_that_answers_it_writes_it_on
             },
         ],
         "the reset of a crashed script did not write the flag back on"
+    );
+    thread.stop().unwrap();
+}
+
+/// Q878's review FIX 2: the kill inside the load's *own* first slice, which is a
+/// different door from the one above. There the kill lands in a drive of a session
+/// the thread already holds, and `close_faulted` (`src/thread.rs`) writes the
+/// flag; here the engine ends the script during the load's first drive, so the
+/// fault arm answers before `started.insert` ever runs and writes nothing on its
+/// own. The pin does not make that distinction. `TerminateWithError`
+/// (`PhloxExecutionScheduler.cs` 3452-3478 at Pin10 `7dbaf74dd6`) sets the run
+/// state at 3455, the engine's flag at 3460, the reason at 3461 and the item's
+/// inventory flag at 3463, and only then logs (3470) and shouts (3475) — and
+/// 3464-3468 says why the write is not conditional on the script having run a
+/// while: the crash branch returns before its `ScriptChanged`, so a death in the
+/// first slice was never dirty and the next start would find the previous asset's
+/// row.
+///
+/// The capture's `crashed-in-entry` is that source and those figures: `llModPow`
+/// with a zero modulus called directly in `state_entry`, so the kill is the load's
+/// own and not a touch's. `crashed-then-reset` cannot witness the difference —
+/// its `state_entry` says one line and ends, and its kill waits for a touch —
+/// which is the limitation the review named, and why `entry-line-ran yes` and
+/// `killed-line-after no` are recorded beside the write rather than inferred
+/// from a later drive.
+///
+/// Four of the capture's figures have no counterpart here and are named rather
+/// than pinned. `killed-run-state Killed`, `killed-terminated yes`,
+/// `killed-running no` and `killed-general-enable False` all describe the
+/// interpreter the pin leaves in `m_AllScripts` — added at 371-372 before the
+/// first drive, and `TerminateWithError` removes nothing from it — while
+/// Ferroan's fault arm answers without inserting a session, so `region_state`,
+/// `region_lifecycle` and `session_state` answer `None` for the item, which is
+/// what the test holds and `docs/found/Q878.md` records. `killed-on-run-queue no`
+/// needs no pinning: the pin leaves the killed script off its run queue, and
+/// Ferroan never puts a session it did not insert on its own. The divergence is
+/// the session's and not the flag's — 3463's write is what this test pins, and
+/// the capture's `entry-item-flag-before yes` beside `killed-item-flag no` is
+/// its before and after.
+#[test]
+fn a_kill_in_the_load_s_own_first_slice_writes_the_items_flag_off_too() {
+    let recorder = Arc::new(ActBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    let trace = scenario("crashed-in-entry");
+    let (run, error) = Side::start_ended(&thread, trace.source_text(), 0x0878_0060, HELD_LOCAL);
+    let item = run.item;
+
+    // The kill is the load's answer, and it carries the engine's message the same
+    // way the later drive's does.
+    assert!(
+        matches!(error, ScheduleError::Engine(_)),
+        "the first drive's kill answered something other than the engine's error: {error:?}"
+    );
+    assert_eq!(
+        run.killed,
+        vec![CRASH_MESSAGE.to_owned()],
+        "the kill did not carry the engine's message"
+    );
+    assert_eq!(!run.shouted.is_empty(), pin_bool(&trace, "killed-shout"));
+    assert!(
+        run.shouted
+            .iter()
+            .any(|shout| shout.contains(CRASH_MESSAGE)),
+        "the kill's shout, carrying the engine's message, is not among {:?}",
+        run.shouted
+    );
+
+    // The load ran up to the call that ends it and no further, which is what makes
+    // this the first slice's kill and not a later drive's.
+    assert_eq!(
+        run.said,
+        vec!["crasher up".to_owned()],
+        "the load's first slice did not say exactly the line before the kill"
+    );
+    assert!(
+        pin_bool(&trace, "entry-line-ran"),
+        "the capture does not record the line before the kill running"
+    );
+    assert_eq!(
+        run.said.iter().any(|text| text == "after"),
+        pin_bool(&trace, "killed-line-after"),
+        "the line after the call that ends the script ran"
+    );
+
+    // The FIX: the write, before the shout, with the part the session carried.
+    assert_eq!(
+        recorder.writes(),
+        vec![FlagCall {
+            local: HELD_LOCAL,
+            item,
+            running: pin_bool(&trace, "killed-item-flag"),
+        }],
+        "the kill in the load's first slice did not write the item's flag the \
+         capture recorded (PhloxExecutionScheduler.cs 3463)"
+    );
+
+    // The session's own divergence, stated rather than asserted against the pin:
+    // the fault arm answers without inserting, so all three reads that would
+    // answer it find nothing, and the capture's interpreter figures have no
+    // counterpart here to be pinned against.
+    assert!(
+        thread.region_state(item).unwrap().is_none(),
+        "the faulted load left a session behind, which no read here claims"
+    );
+    assert!(
+        thread.region_lifecycle(item).unwrap().is_none(),
+        "the faulted load answers a lifecycle it never inserted"
+    );
+    assert!(
+        thread.session_state(item).unwrap().is_none(),
+        "the faulted load answers a session state it never inserted"
+    );
+    thread.stop().unwrap();
+}
+
+/// The other half of FIX 2's "keeping compilation refusals distinct": a source the
+/// compiler refuses never reaches a drive, so there is no kill and no write. The
+/// pin's `StateLoadFailed` arm (376-381) sets the local disable, holds the run
+/// state at `Waiting` and returns before `TerminateWithError` is ever reached,
+/// and so writes no item flag — while Ferroan's `fault.killed` gate keeps the two
+/// apart for the same reason. A rule that wrote on every refused load would pass
+/// the test above and fail here.
+#[test]
+fn a_compilation_refusal_of_a_load_writes_no_item_flag() {
+    let recorder = Arc::new(ActBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    // No capture records this: the pin's harness starts an item whose script
+    // compiles, and a refused load is the region's own admission rather than a
+    // scenario `tools/region-trace-oracle` can run. The figure held is the C#'s,
+    // at 376-381.
+    let (run, error) = Side::start_ended(
+        &thread,
+        "default { state_entry() { llNoSuchFunctionHere(); } }",
+        0x0878_0061,
+        HELD_LOCAL,
+    );
+    assert!(
+        matches!(error, ScheduleError::Engine(_)),
+        "the refused load answered something other than the engine's error: {error:?}"
+    );
+    assert!(
+        run.said.is_empty() && run.killed.is_empty(),
+        "a refused load ran a line or was killed rather than refused: said {:?}, killed {:?}",
+        run.said,
+        run.killed
+    );
+    assert!(
+        recorder.writes().is_empty(),
+        "a compilation refusal wrote the item's flag, which the pin's \
+         StateLoadFailed arm (376-381) never does: {:?}",
+        recorder.writes()
     );
     thread.stop().unwrap();
 }
