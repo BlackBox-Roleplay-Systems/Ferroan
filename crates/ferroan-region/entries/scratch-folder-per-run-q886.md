@@ -72,6 +72,15 @@ read cannot collide, and the sweep read every `create_dir` and `create_dir_all`
 in `crates/`, `tools/` and `xtask/` to confirm no test builds a fixed path as a
 literal.
 
+The census behind those counts is reproducible, and its one exclusion is worth
+naming because a grep does not make it: `temp_dir()` occurs on 41 lines of
+`crates/`, `tools/` and `xtask/` on origin/main, one of them the module-doc
+comment in `tests/restart_loop.rs` quoted above and not a call, which leaves 40
+call sites. Three are the sites above. Of the other 37, three create nothing and
+34 name their folder per run — with `Uuid::new_v4()`, with `std::process::id()`,
+with the guard's own sequence, or with a pid and a counter beside it. `tools/`
+holds no occurrence at all.
+
 ## What two runs started together showed
 
 The experiment is two copies of one test binary started at the same instant under
