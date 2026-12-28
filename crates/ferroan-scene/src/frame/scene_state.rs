@@ -194,6 +194,22 @@ pub(super) struct Scene {
     /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
     /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
     pub(super) dwell_module: bool,
+    /// `LureModule.m_Enabled` (`LureModule.cs` 46, 48-58), as the region's
+    /// config resolved the `[Messaging]` section's `LureModule` key and the
+    /// message transfer module's own selection of it (`MessageTransferModule.cs`
+    /// 74-77, `HGMessageTransferModule.cs` 65-77). False until the region
+    /// installs it before logins, as the pin's `Initialise` runs before the
+    /// first client; while it is false `AddRegion` (62-63) subscribes no
+    /// client, so `OnNewClient` (110-115) never wires the viewer's
+    /// `OnTeleportLureRequest` and a `TeleportLureRequest` (71) moves nobody.
+    /// The pin reaches the same field a second way: `RegionLoaded` (74-96)
+    /// clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what neither transfer module registers for once
+    /// `[Messaging] MessageTransferModule` names a third module. The region
+    /// folds both legs into the one boolean, as `hg_arrival.rs` folds the
+    /// transfer gate for the Hypergrid arrival.
+    pub(super) lure_module: bool,
     /// `PrimLimitsModule.m_enabled` (`PrimLimitsModule.cs` 49, 56-68), as the
     /// region's config resolved the `permissionmodules` key: on only when the
     /// list names `PrimLimitsModule` and `[Modules]` does not set
