@@ -815,6 +815,13 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q865's `ViewerEffect` row (P5.112): the frame half of
+// `Scene.ProcessViewerEffect` (`Scene.PacketHandlers.cs` 493-529) over
+// `SceneGraph.ForEachScenePresence` (1472-1488) — which presences one forwarded
+// packet serves. New methods of this row land there and not in this file, which
+// is busy; the declaration, the `Inbound` variant, the public method and the
+// dispatch arm are the whole of its edit here, as Q483's and Q758's rows did.
+mod scene_viewer_effect;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -9744,6 +9751,18 @@ impl TerrainFrame {
         changes: Vec<(Uuid, bool)>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::Animations { agent, changes })
+    }
+
+    /// One forwarded `ViewerEffect` (Q865): the sender's effect blocks, which
+    /// the frame's `process_viewer_effect` then decides who sees. One inbound
+    /// slot, no answer — the pin's handler returns void and every recipient is
+    /// told through their own feed.
+    pub fn viewer_effect(
+        &self,
+        agent: Uuid,
+        effects: Vec<crate::viewer_effect::Block>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ViewerEffect { agent, effects })
     }
 
     /// One forwarded `SetAlwaysRun`. A missing avatar is left alone. One
@@ -39533,6 +39552,9 @@ mod tests {
     mod velocity_mass_replay;
     mod velocity_mass_worker;
     mod viewer_cache_fixture;
+    // Q865's `ViewerEffect` row: the walk `Scene.ProcessViewerEffect` sets off,
+    // over real presences, on a frame of its own.
+    mod viewer_effect;
     mod viewer_time_replay;
     mod wind_replay;
     mod xfer_wiring;
@@ -62827,7 +62849,13 @@ mod tests {
                 // name and carries no key at all, so there is nothing here to
                 // report and the map test reads that packet off the feed by
                 // variant.
-                | AvatarPacket::ScriptTeleportRequest(_) => None,
+                | AvatarPacket::ScriptTeleportRequest(_)
+                // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378) reaches
+                // only the viewers the frame's walk served, never on an
+                // arrival, and its two `AgentData` assignments are commented
+                // out, so there is no id to report; the Q865 test reads that
+                // packet off the feed by variant.
+                | AvatarPacket::ViewerEffect(_) => None,
             })
             .collect()
     }

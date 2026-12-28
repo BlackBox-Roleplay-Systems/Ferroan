@@ -2617,6 +2617,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptTeleportRequest(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptTeleportRequest(packet));
                 }
+                // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378): the
+                // packet the frame built once for every served viewer, so both
+                // sides hold the same `Arc` and this is a move. The pin's two
+                // `AgentData` assignments are commented out, so there is no
+                // session for the circuit to stamp either.
+                ferroan_scene::AvatarPacket::ViewerEffect(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ViewerEffect(packet));
+                }
             }
         }
         out
@@ -21640,6 +21648,93 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             values, captured,
             "the row carries the arrival centre and not the 25.81 seat: {text}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q865's `ViewerEffect` row on the wire: one admitted circuit sends the
+    /// pin library's own recorded block, the other admitted circuit is served
+    /// it, and the sender is not.
+    ///
+    /// The block is `fixtures/oracle/packet/ViewerEffect.bin`'s, read off the
+    /// datagram libopenmetaverse wrote at the revision [REFERENCES.md] lists,
+    /// with only its `AgentData` replaced by the admitted circuit's — the
+    /// circuit's general id check reads that field, and the packet's own fill
+    /// ids are not this test's agent. The block's six fields travel as
+    /// recorded, so what this witnesses is the recorded bytes through decode,
+    /// dispatch, the frame's walk, the reply and the encoder, and not a round
+    /// trip of Ferroan's own writer.
+    ///
+    /// [REFERENCES.md]: ../../../docs/REFERENCES.md
+    #[tokio::test]
+    async fn a_viewer_effect_reaches_the_other_circuit_and_never_its_sender() {
+        use ferroan_protocol::msgs::ViewerEffect;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame.clone()),
+            GodAccount::plain(),
+        )
+        .await;
+        let sender = harness.admit(false, false).await;
+        let other = harness.admit_other().await;
+        let sender_socket = open(&harness, sender).await;
+        let other_socket = open(&harness, other).await;
+        for (socket, expect) in [(&sender_socket, sender), (&other_socket, other)] {
+            movement(socket, expect, 2).await;
+            wait_arrival(socket).await;
+        }
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet/ViewerEffect.bin");
+        let bytes = std::fs::read(path).expect("the packet oracle fixture");
+        let recorded = parse_packet(&bytes).expect("the recorded ViewerEffect datagram");
+        let mut message = recorded
+            .decode::<ViewerEffect>()
+            .expect("the recorded ViewerEffect datagram decodes");
+        message.agent_data.agent_id = sender.agent_id;
+        message.agent_data.session_id = sender.session_id;
+        let blocks = message.effect.clone();
+        assert_eq!(blocks.len(), 1, "the recording carries one block");
+
+        send(&sender_socket, &message, 3).await;
+
+        let served = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut buffer = [0; 4096];
+            loop {
+                let len = other_socket.recv(&mut buffer).await.unwrap();
+                let packet = parse_packet(&buffer[..len]).unwrap();
+                if packet.id == ViewerEffect::ID {
+                    break packet.decode::<ViewerEffect>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the other circuit was never served the effect");
+        assert_eq!(
+            served.effect, blocks,
+            "the block the other circuit received is not the recorded one"
+        );
+
+        // 517: the sender is skipped, so no packet with this id comes back to
+        // it. The other circuit's arrival settles the walk, so a short quiet
+        // window on this socket is enough to tell.
+        let served_self = tokio::time::timeout(Duration::from_millis(500), async {
+            let mut buffer = [0; 4096];
+            loop {
+                let len = sender_socket.recv(&mut buffer).await.unwrap();
+                if parse_packet(&buffer[..len]).unwrap().id == ViewerEffect::ID {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(served_self.is_err(), "the sender was served its own effect");
+
         harness.finish().await.unwrap();
     }
 }

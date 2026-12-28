@@ -1142,6 +1142,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                     .collect();
                 Ok(SceneReply::Places(places))
             }
+            // Q865's `ViewerEffect` reaches the frame and not the stub's poses:
+            // the pin's `ProcessViewerEffect` (`Scene.PacketHandlers.cs`
+            // 493-529) returns void, so a post of it reads as `Applied`.
+            SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
         };
         result.into()
     })
@@ -20371,5 +20375,73 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
             got.session, session,
             "dialog {want}: im.imSessionID is MessageBlock.ID"
         );
+    }
+}
+
+/// The pin library's own datagram for `ViewerEffect`:
+/// `fixtures/oracle/packet/ViewerEffect.bin`, 86 bytes from the same
+/// libopenmetaverse revision as the object grab's, reliable and *not*
+/// zero-coded (flags 64, so the template's `Zerocoded` earns nothing here),
+/// message id `FF 11`. Its `AgentData` and its one effect block carry the
+/// generator's fill values, so the circuit must post exactly those, the block
+/// `HandleViewerEffect` (`LLClientView.cs` 9026-9048) copies into its
+/// `ViewerEffectEventHandlerArg` at 9036-9044 — six fields, in template order,
+/// with nothing of the packet's own dropped. The type byte 42 is neither
+/// discardable type, so this is the packet the pin's walk serves to everyone;
+/// the duration is a `float` and not a `double`; the colour is the four bytes
+/// `Fixed 4` and not a vector of them; and the type data keeps its own length
+/// byte, three of them here.
+#[tokio::test]
+async fn the_pinned_viewer_effect_datagram_posts_every_field_of_its_block() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&posted);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+        result.into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ViewerEffect.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    match posted.as_slice() {
+        [SceneCall::ViewerEffect(blocks)] => assert_eq!(
+            blocks.as_slice(),
+            [ferroan_protocol::msgs::viewer_effect::Effect {
+                id: fill,
+                agent_id: fill,
+                type_: 42,
+                duration: 1.5,
+                color: vec![0xa5, 0xa5, 0xa5, 0xa5],
+                type_data: vec![0x11, 0x22, 0x33],
+            }],
+            "the posted block is not the one the recording carries"
+        ),
+        other => panic!("expected the effect, got {other:?}"),
     }
 }
