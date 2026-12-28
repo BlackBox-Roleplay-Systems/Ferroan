@@ -5,11 +5,20 @@
 //
 // A few sets use something of which the host has only one: http-requests binds
 // six fixed loopback TCP ports and probes an eighth closed, and linkinventory
-// deletes and recreates a fixed directory under the host's temp directory for
+// deleted and recreated a fixed directory under the host's temp directory for
 // each of its three sections. Two runs started on one computer reached those at
 // the same time and one died with "Address already in use" (measured: lane S,
 // Q503) or pulled a bytecode folder out from under the other. The numbers are
 // in the recordings, so they stay; the runs take turns instead.
+//
+// Q853 moved linkinventory's folder out of the host's temp directory and into a
+// folder of its own under each run's run root, inside the recording child's own
+// work folder — not into the child's working directory, which every child
+// deliberately shares because the pin loads its service assemblies by bare dll
+// name from there (`SceneHelpers.cs` 102 and 220). The second collision above
+// therefore no longer arises from it. Its lock is left standing: the ports below
+// are still the host's, and Q853 did not re-measure what else the set shares
+// with another run.
 //
 // One lock for the whole host, on one file every worktree and every user of the
 // host finds: /tmp/ferroan-script-oracle-host.lock on Linux and macOS,
@@ -185,11 +194,16 @@ internal static class HostLock
     /// Takes the host lock for <paramref name="what"/>, waiting while another
     /// run holds it: saying once a minute who holds it, and stopping with
     /// <see cref="HostContentionException"/> past <paramref name="timeoutSeconds"/>
-    /// (null: the environment's bound, 1800 seconds by default). The returned
-    /// object releases the lock; the system releases it too when this process
-    /// dies, lock or no release.
+    /// (null: the environment's bound, 1800 seconds by default).
+    /// <paramref name="waiting"/>, when the caller has one, runs before every
+    /// retry of the wait and not at all when the lock is taken at once: a
+    /// side-by-side run's child uses it to keep its busy file fresh, so the
+    /// parent's per-set bound measures the set's recording and not the wait for a
+    /// lock another run holds, which has its own bound and its own answer (Q853).
+    /// The returned object releases the lock; the system releases it too when
+    /// this process dies, lock or no release.
     /// </summary>
-    public static IDisposable Acquire(string action, string what, int? timeoutSeconds = null)
+    public static IDisposable Acquire(string action, string what, int? timeoutSeconds = null, Action? waiting = null)
     {
         string path = LockFilePath();
         int timeout = timeoutSeconds ?? TimeoutSeconds();
@@ -229,6 +243,9 @@ internal static class HostLock
             }
             if (elapsed >= timeout)
                 throw new HostContentionException($"gave up waiting for the host lock after {timeout} s; the last state read from {path} was: {state}. A lock the system holds for a process is released when that process dies, so a holder this long is a run still going — check the pid above before removing the file.");
+            // The caller's chance to say it is still alive and still waiting for
+            // this lock and not hung on its own set, before the wait goes on.
+            waiting?.Invoke();
             Thread.Sleep(RetryMilliseconds);
         }
     }

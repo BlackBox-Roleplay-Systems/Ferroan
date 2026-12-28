@@ -447,6 +447,8 @@ impl World {
                         born_ms: 0,
                         circuit_code: 0,
                         active_group_id: Uuid::nil(),
+                        profile_about: String::new(),
+                        profile_image: Uuid::nil(),
                     },
                 );
             }

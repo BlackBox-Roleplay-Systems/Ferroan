@@ -57,7 +57,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -116,7 +141,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -175,7 +225,32 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -238,7 +313,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -297,7 +397,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -356,7 +481,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -415,7 +565,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -474,7 +649,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -533,7 +733,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -592,7 +817,32 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -651,7 +901,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -710,7 +985,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -769,7 +1069,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -828,7 +1153,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -887,7 +1237,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -946,7 +1321,32 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1005,7 +1405,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1064,7 +1489,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1123,7 +1573,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 220
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1182,7 +1662,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1241,7 +1746,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 210
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1300,7 +1835,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 210
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1359,7 +1924,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1418,7 +2013,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1477,7 +2102,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1536,7 +2191,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1595,7 +2275,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1654,7 +2359,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1713,7 +2448,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1772,7 +2537,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1831,7 +2626,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1890,7 +2710,37 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1949,7 +2799,32 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2008,7 +2883,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2067,7 +2967,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2126,7 +3051,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2185,7 +3135,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2244,7 +3219,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2303,7 +3303,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2362,7 +3387,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2421,7 +3471,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2480,7 +3555,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2539,7 +3639,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2598,7 +3723,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2657,7 +3807,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2716,7 +3891,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2775,7 +3975,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2834,7 +4059,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2893,7 +4143,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2952,7 +4227,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3011,7 +4311,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3070,7 +4395,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3129,7 +4479,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3188,7 +4563,37 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3247,7 +4652,32 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3306,7 +4736,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3365,7 +4820,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3424,7 +4904,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3487,7 +4992,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3551,7 +5081,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3611,7 +5166,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3671,7 +5251,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3740,7 +5345,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3809,7 +5439,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3886,7 +5541,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3963,7 +5643,32 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4035,7 +5740,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4107,7 +5837,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4166,7 +5921,32 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4225,7 +6005,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4284,7 +6089,37 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4357,7 +6192,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4429,7 +6289,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4488,7 +6373,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4547,7 +6457,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4606,7 +6541,32 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4678,7 +6638,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4750,7 +6735,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4822,7 +6832,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4894,7 +6929,27 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4966,7 +7021,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5038,7 +7118,27 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5110,7 +7210,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5169,7 +7294,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5241,7 +7391,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5301,7 +7476,32 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5373,7 +7573,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5445,7 +7670,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5509,7 +7759,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5573,7 +7848,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5637,7 +7937,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5701,7 +8026,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5778,7 +8128,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5842,7 +8217,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5919,7 +8319,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5996,7 +8421,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -6060,7 +8510,32 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "on": {
+            "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     }
   ]
