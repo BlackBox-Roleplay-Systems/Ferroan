@@ -18,7 +18,9 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
-use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::group_bridge::{
+    arrival_active_group, group_activate, group_names, group_profile, group_titles,
+};
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
@@ -526,13 +528,18 @@ pub(super) async fn dispatch_circuits(
             // installed — and the walk starts behind it, off this thread
             // (D39). A walk the book refuses costs the arrival nothing: it is
             // already posted.
+            // Q451's review: the presence this arrival seats is named with the
+            // agent's active group behind it, as the pin's `ScenePresence`
+            // constructor names the client view's (`ScenePresence.cs` 1253), and
+            // the answer the circuit gets is the arrival's own — the refresh
+            // adds no reply of its own and refuses nothing.
             if matches!(call, SceneCall::Arrive(..)) {
                 let viewer_address = scene_addresses.address(agent);
                 let answer = scene_call_with_address(&frame, agent, call, viewer_address);
                 if let Some(inventory) = walk_inventory.as_ref() {
                     walks.start(Arc::clone(&frame), inventory.clone(), agent);
                 }
-                return answer;
+                return arrival_active_group(answer, Arc::clone(&frame), groups.clone(), agent);
             }
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its

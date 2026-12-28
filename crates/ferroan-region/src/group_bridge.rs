@@ -6,7 +6,11 @@
 //! answered from the group connector and not from the frame, as
 //! `GroupsModule` answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs`
 //! 323, 788-799, 803-826 and 891-924 at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the fifth read Q451's review
+//! added: the active group an arriving viewer's presence is named with, which the
+//! pin's `ScenePresence` constructor takes from the same connector
+//! (`ScenePresence.cs` 1253 over `LLClientView.RefreshGroupMembership`
+//! 13197-13241) and this crate can only read here.
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
 //! no body, so a feature that adds one of them lands here and not in `main.rs`,
@@ -23,7 +27,9 @@
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
 //! call sites are the four `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the four match arms in `scene_call_with_address`.
+//! closure and the four match arms in `scene_call_with_address`, and the fifth is
+//! that closure's `SceneCall::Arrive` seat, which answers the arrival through
+//! `arrival_active_group` behind the post it already made.
 
 use super::*;
 use ferroan_client::{SceneGroupMembership, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate};
@@ -111,6 +117,74 @@ pub(super) fn group_activate(
                 })
                 .collect(),
         }))
+    })
+}
+
+/// `ScenePresence`'s constructor ends with `RefreshGroupMembership()`
+/// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253, the last
+/// statement in it), so a presence exists with the client view's active group
+/// already named: `RefreshGroupMembership`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 13197-13241)
+/// reads the module's `GetActiveMembershipData`
+/// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 943-947) and, when the agent
+/// holds an active group that is among its memberships, takes that group's id
+/// (13224); with no active membership it zeroes the id, the name and the powers
+/// (13228-13233). Q451's review: a flags-zero transfer reads that field
+/// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981) and writes it to every
+/// part (`Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs` 3928),
+/// and Ferroan's presence starts at the zero id
+/// (`crates/ferroan-scene/src/frame/inbound.rs` 1670) and takes its group only
+/// from a 387 (`crates/ferroan-client/src/circuit.rs` 3355-3358), so a viewer who
+/// deeds an object before the first 387 named one deeds it to no group at all.
+///
+/// The read is here and not on the frame: the frame thread does no I/O (D6) and
+/// the connector lives in this crate, so the hook waits the arrival's own answer
+/// — the presence has to exist for the write to land on it — reads the
+/// membership and posts the group the way `SceneCall::ActiveGroup` posts it. The
+/// circuit awaits this answer before it sends the arrival packet
+/// (`send_arrival` awaits `login_position`), so the group is named before the
+/// viewer can act on it.
+///
+/// With the module off the post is not made, as the pin's `m_GroupsModule !=
+/// null` (13199) leaves the field at the zero id, and the arrival's answer is
+/// the one that was made. A failed lookup logs and posts nothing: the pin lets
+/// the exception reach `Scene.AddAgent`
+/// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3436) and the viewer never
+/// arrives, which this path cannot do once the arrival is posted;
+/// `docs/found/Q451.md` records the divergence.
+///
+/// An agent with no active membership is left alone rather than zeroed. The
+/// pin's constructor runs where `AddAgent` creates a presence —
+/// `GetScenePresence` first and `CreateAndAddChildScenePresence` only when it
+/// answers null (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3430-3436) —
+/// so its zeroing branch clears a field that is already zero, while Ferroan's
+/// arrival seat reuses the presence it already holds (`Request::Arrive`'s
+/// `or_insert_with`, `crates/ferroan-scene/src/frame.rs` 11424-11427), where a
+/// zero would clear a group a (368) named after the last arrival.
+pub(super) fn arrival_active_group(
+    answer: SceneAnswer,
+    frame: Arc<TerrainFrame>,
+    groups: GroupsClient,
+    agent: Uuid,
+) -> SceneAnswer {
+    if !groups.registered() {
+        return answer;
+    }
+    SceneAnswer::wait(async move {
+        let reply = answer.reply().await;
+        match groups.active_membership(agent).await {
+            Ok(Some(membership)) => {
+                // A stopped frame refuses the post, and the arrival it follows
+                // has already been refused by then, so there is nothing to log
+                // and nothing left to name a group on.
+                let _ = frame.active_group(agent, membership.group_id);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!("ferroan-region: arrival group membership lookup failed: {error}");
+            }
+        }
+        reply
     })
 }
 

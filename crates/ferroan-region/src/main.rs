@@ -2838,7 +2838,9 @@ mod tests {
     // shutdown tests reach the one-message `send_backup` the same way.
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
-    use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+    use super::group_bridge::{
+        arrival_active_group, group_activate, group_names, group_profile, group_titles,
+    };
     use super::*;
 
     /// The serialization lock over this binary's reads of the process-global
@@ -19701,6 +19703,233 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         assert!(active.is_some_and(|membership| membership.group_id == west));
         groups.close().await;
         scratch.assert_removed();
+    }
+
+    /// Where the two arrival-deed tests below put their box, and the ids the
+    /// script start names.
+    const ARRIVAL_DEED_AT: [f32; 3] = [128.0, 130.0, 25.0];
+    const ARRIVAL_DEED_PART: u128 = 0x451_0000_0000_000B;
+    const ARRIVAL_DEED_ITEM: u128 = 0x451_0000_0000_000C;
+    const ARRIVAL_DEED_ASSET: u128 = 0x451_0000_0000_000D;
+
+    /// The frame the two arrival-deed tests ride: one box holding one running LSL
+    /// item, owned by `agent` and masked the way the scene replay's flags-0 rig
+    /// masks its host (`DTO_MASKS_ALL`), so the deed's own gates read the rights
+    /// they read there and refuse nothing but the group.
+    fn arrival_deed_frame(agent: Uuid) -> (Arc<TerrainFrame>, ferroan_scene::RegionScriptItem) {
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(ARRIVAL_DEED_PART);
+        part.owner_id = agent;
+        part.name = "own-box".to_owned();
+        part.group_position = ARRIVAL_DEED_AT;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.rezzer_id = agent;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        let mut row = ferroan_scene::blank_item(1);
+        row.item_id = Uuid::from_u128(ARRIVAL_DEED_ITEM);
+        row.inv_type = ferroan_scene::INV_TYPE_LSL;
+        row.asset_type = ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        part.items.push(row);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .expect("the frame opened"),
+        );
+        (
+            frame,
+            ferroan_scene::RegionScriptItem {
+                item_id: Uuid::from_u128(ARRIVAL_DEED_ITEM),
+                part_id: Uuid::from_u128(ARRIVAL_DEED_PART),
+                asset_id: Uuid::from_u128(ARRIVAL_DEED_ASSET),
+            },
+        )
+    }
+
+    /// The box's script: the flags-0 deed to `agent`, then a say carrying the
+    /// deed's own answer, so the wait below ends on the deed and not on a clock.
+    /// The call's shape is the fixture's own
+    /// (`fixtures/script-oracle/derez-transfer-ownership-present-flags0.lsl`).
+    fn arrival_deed_script(agent: Uuid) -> String {
+        format!(
+            "default\n{{\n    state_entry()\n    {{\n        llSay(0, \"flags0=\" + (string)(llTransferOwnership((key)\"{agent}\", 0, [])));\n    }}\n}}\n"
+        )
+    }
+
+    /// Start the box's deed script and answer the lines it said on channel 0.
+    /// The start's own outcome is asserted here, so a test below reads one text
+    /// and one failure: an empty text is a script that never ran.
+    async fn arrival_deed_say(
+        frame: &TerrainFrame,
+        item: ferroan_scene::RegionScriptItem,
+        script: &str,
+    ) -> String {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: ferroan_scene::RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let outcome = frame
+            .start_region_script(
+                item,
+                script.as_bytes(),
+                true,
+                sink,
+                ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+            )
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the frame answered");
+        assert!(
+            matches!(
+                outcome,
+                ferroan_scene::RegionScriptOutcome::Started { .. }
+            ),
+            "the deed script did not start: {outcome:?}"
+        );
+        let mut says = Vec::new();
+        let mut wait = Duration::from_secs(60);
+        while let Ok(note) = rx.recv_timeout(wait) {
+            if let ferroan_scene::RegionNote::Says(driven) = note {
+                says.extend(driven);
+            }
+            wait = Duration::from_millis(250);
+        }
+        says.iter()
+            .filter(|say| say.channel == 0)
+            .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The region's own save of the one box the deed ran on, which is the read
+    /// that carries the group `SetOwner` writes to every part
+    /// (`SceneObjectGroup.cs` 3928): `admin_save_xml` serialises the store's
+    /// runtime layer — `StoredScene::snapshot_group` reads it ahead of the
+    /// admitted copy (`crates/ferroan-scene/src/stored_scene.rs`
+    /// 11988-12009) — while `stored_groups` answers the admitted copy and so
+    /// keeps the id the box arrived with. The frame exposes no narrower public
+    /// read of one part's group, and `Pending::blocking_wait` panics on a tokio
+    /// worker, so this awaits.
+    async fn arrival_deed_document(frame: &TerrainFrame) -> String {
+        frame
+            .admin_save_xml(ferroan_scene::SceneXmlFormat::Xml2)
+            .expect("the frame holds the box the deed ran on")
+            .wait()
+            .await
+            .expect("the frame answered the save")
+    }
+
+    /// Whether the save wrote `group` as the box's `<GroupID>`, in `Out::uuid`'s
+    /// own shape (`crates/ferroan-scene/src/xml.rs` 2061-2065). The region holds
+    /// one box with one part and the agent is its owner, its last owner and its
+    /// rezzer, so the group is the only uuid the deed moves and an element that
+    /// names anything else is the box's group and nothing's.
+    async fn arrival_deed_names(frame: &TerrainFrame, group: Uuid) -> bool {
+        arrival_deed_document(frame)
+            .await
+            .contains(&format!("<GroupID><UUID>{group}</UUID></GroupID>"))
+    }
+
+    /// Q451's review FIX A, end to end: the group an arriving viewer's presence
+    /// carries is the one the region's arrival refresh read from the connector,
+    /// and a flags-0 deed made before the first 387 carries it onto the part
+    /// `SceneObjectGroup.SetOwner` writes (`SceneObjectGroup.cs` 3928). The pin
+    /// names the group inside the presence's constructor
+    /// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253) and
+    /// `GiveToTempWearer` reads it off the wearer's client view
+    /// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981), so a viewer who deeds
+    /// an object in the seconds after arriving deeds it to the group it is in.
+    /// Ferroan's presence starts at the zero id
+    /// (`crates/ferroan-scene/src/frame/inbound.rs` 1670) and took its group only
+    /// from a 387 (`crates/ferroan-client/src/circuit.rs` 3357), so without the
+    /// refresh the box below is deed to no group.
+    ///
+    /// Every link runs for real: the arrival post the circuit makes, the hook the
+    /// region's arrival seat answers it through, the connector the fixture store
+    /// backs, the frame, a script on the frame's own script thread and the saved
+    /// document the group is read back from. No 387 is sent and none can be — this
+    /// test has no circuit — so the group on the part can only have come from the
+    /// arrival. The control below is the same chain with the module off.
+    #[tokio::test]
+    async fn the_arrival_names_the_group_a_deed_before_the_first_387_uses() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-arrival-group");
+        let groups = seeded_groups(&scratch).await;
+        // The fixture store leaves agent one active in East (`GroupsService.cs`
+        // 726-745's own row), which is the membership the pin's constructor reads
+        // and the one the refresh has to name.
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let member = groups.active_membership(agent).await.unwrap();
+        assert!(
+            member
+                .as_ref()
+                .is_some_and(|membership| membership.group_id == east),
+            "the fixture store leaves agent one active in East, which is the group the arrival has to name: {member:?}"
+        );
+
+        let (frame, item) = arrival_deed_frame(agent);
+        let answer = scene_call(&frame, agent, SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT));
+        let reply = arrival_active_group(answer, Arc::clone(&frame), groups.clone(), agent)
+            .reply()
+            .await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Pose(_))),
+            "the arrival's own answer did not reach the circuit unchanged behind the refresh"
+        );
+
+        let say = arrival_deed_say(&frame, item, &arrival_deed_script(agent)).await;
+        assert_eq!(
+            say, "flags0=0",
+            "the flags-0 deed did not answer the pin's 0, so the group below is not the deed's"
+        );
+        assert!(
+            arrival_deed_names(&frame, east).await,
+            "the box was not deed to East ({}): the deed ran and answered 0, so the group the arrival named did not reach the part `SetOwner` writes (3928)",
+            east
+        );
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The gate's other half and the control the test above needs: a region with
+    /// no groups module — the shipped configuration — has no `m_GroupsModule` for
+    /// the pin's constructor to read (`LLClientView.cs` 13199), so the client view
+    /// keeps the zero id and the deed deeds to no group. The hook posts nothing
+    /// here and still hands the circuit the arrival's own answer.
+    #[tokio::test]
+    async fn a_deed_before_the_first_387_in_a_region_with_no_groups_module_deeds_to_no_group() {
+        let agent = Uuid::from_u128(1);
+        // East is the group the fixture store would have named had a connector
+        // been behind the hook, which is the id the save below must not carry.
+        let east = Uuid::from_u128(10);
+        let (frame, item) = arrival_deed_frame(agent);
+        let answer = scene_call(&frame, agent, SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT));
+        let reply = arrival_active_group(answer, Arc::clone(&frame), GroupsClient::default(), agent)
+            .reply()
+            .await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Pose(_))),
+            "the arrival's own answer did not reach the circuit unchanged behind the refresh"
+        );
+
+        let say = arrival_deed_say(&frame, item, &arrival_deed_script(agent)).await;
+        assert_eq!(
+            say, "flags0=0",
+            "the flags-0 deed did not answer the pin's 0, so the group below is not the deed's"
+        );
+        assert!(
+            !arrival_deed_names(&frame, east).await,
+            "a region with no groups module named no group for the arrival, so the deed carried the zero id 3981 reads (13199)"
+        );
     }
 
     /// Q758's (237): one name per id the request carries, in the packet's own
