@@ -114,6 +114,28 @@ impl AssetClient {
     }
 
     /// POST an `AssetBase` document. Success requires the service to echo the id.
+    ///
+    /// `Ok(false)` is a **refusal**: the exchange completed and the service
+    /// answered with an id of its own that is not the one sent, which is what
+    /// `AssetService.Store` returns when its database would not take the
+    /// document — `UUID.Zero` (`AssetService.cs` 177–180 at Pin10
+    /// `7dbaf74dd6`), serialized by `AssetServerPostHandler.cs` 106–112 as a
+    /// **200** carrying that zero as its `<string>`, the handler setting no
+    /// status of its own on that path.
+    ///
+    /// A status that is not a success is **not** a refusal, and reads as the
+    /// `Err` a service that could not answer produces. The pin's own handler
+    /// catches nothing around `Store` (108) — `BaseStreamHandler.cs` 71 calls
+    /// `ProcessRequest` unguarded — so a fault inside the service leaves the
+    /// method and reaches the server's catch-all, which sets 500
+    /// (`BaseHttpServer.cs` 870–880). An outage, a proxy and a shut-down
+    /// listener answer the same way with a status and no document. Reading one
+    /// of those as the refusal would file a fault the service never answered
+    /// beside the answer it did give, and the two callers above tell apart on
+    /// that line: a save keeps the reference its item had on an `Err` and
+    /// persists the repoint on an `Ok(false)`. The inventory client in the same
+    /// crate reads its own service's status the same way (`inventory.rs`
+    /// 504–506), and that is the write the pin's 416 makes.
     pub async fn store(&self, asset: &Asset) -> Result<bool, AssetFailure> {
         let response = self
             .http
@@ -125,7 +147,7 @@ impl AssetClient {
             .await
             .map_err(|_| AssetFailure)?;
         if !response.status().is_success() {
-            return Ok(false);
+            return Err(AssetFailure);
         }
         let bytes = read_limited(response).await?;
         Ok(xml_string(&bytes).is_some_and(|text| {
