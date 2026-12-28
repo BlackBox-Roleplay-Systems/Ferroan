@@ -4962,6 +4962,13 @@ pub(crate) enum Request {
     /// [`Request::Wake`] and [`Request::SetViewerAddress`] do not: the pin's
     /// handler is void and its refusals are packets, so there is nothing for
     /// the region to carry back.
+    ///
+    /// The variant keeps the packet's name rather than the queue's: the same
+    /// three words name `SceneCall::TeleportLureRequest` in `ferroan-client`
+    /// and `TerrainFrame::teleport_lure_request` beside it, so
+    /// `clippy::enum_variant_names` is allowed here and not answered by
+    /// renaming one layer out of the other two.
+    #[allow(clippy::enum_variant_names)]
     TeleportLureRequest {
         agent: Uuid,
         lure_id: Uuid,
