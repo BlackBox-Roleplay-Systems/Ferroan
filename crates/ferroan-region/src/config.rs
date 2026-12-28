@@ -6988,6 +6988,9 @@ mod tests {
     /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
     /// every later slash, so a value with two slashes compares the whole tail and
     /// not its last part, and 278 accepts an empty class with or without a port.
+    /// `late_class` is the row that witnesses the first slash and not the last:
+    /// 271 refuses it although the module's own type name is its final part, and
+    /// a reading that split at the last slash would load it.
     #[test]
     fn the_module_selector_takes_the_class_after_the_first_slash() {
         let class = PRESENCE_MODULE_CLASS;
@@ -6995,6 +6998,7 @@ mod tests {
         let empty_port = format!("/{class}");
         let tail = format!("{class}/extra");
         let two_slashes = format!("8002/{class}/extra");
+        let late_class = format!("8002/extra/{class}");
         for (value, loaded) in [
             (None, true),
             (Some(""), true),
@@ -7008,6 +7012,7 @@ mod tests {
             (Some("a/b"), false),
             (Some(&tail), false),
             (Some(&two_slashes), false),
+            (Some(&late_class), false),
             (Some("8002/other"), false),
         ] {
             assert_eq!(
