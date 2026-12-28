@@ -129,6 +129,7 @@ pub mod fixed6;
 mod frame;
 pub mod frame_health;
 mod gltf;
+pub mod group_powers;
 pub mod health;
 mod height;
 pub mod http_request;

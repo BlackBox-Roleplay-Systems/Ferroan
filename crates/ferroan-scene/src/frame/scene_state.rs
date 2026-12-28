@@ -1044,6 +1044,17 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _owner_name_hold:
         Option<tokio::sync::mpsc::Receiver<crate::owner_names::OwnerNameJob>>,
+    /// Group-service revalidations the frame has asked the region for and the
+    /// region's group-powers worker has not taken yet (Q876), bounded by
+    /// [`GROUP_POWERS_JOBS`](crate::group_powers::GROUP_POWERS_JOBS). The
+    /// sender lives here and not on the frame's handle side, because the read
+    /// that posts one runs on the frame thread beside the copy it is asking to
+    /// have refreshed.
+    pub(super) group_powers_tx: tokio::sync::mpsc::Sender<crate::group_powers::GroupPowersJob>,
+    /// Keeps the group-powers channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _group_powers_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::group_powers::GroupPowersJob>>,
     /// The places Q484b's two requests hold for their outstanding account
     /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
     /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame

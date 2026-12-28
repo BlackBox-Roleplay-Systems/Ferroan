@@ -62,6 +62,7 @@
 
 use super::*;
 
+use crate::group_powers::{GROUP_POWERS_JOBS, GroupPowersJob};
 use serde::Deserialize;
 
 /// The acting viewer, the stranger who owns the objects, the group the parcel
@@ -721,6 +722,362 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
         age_readouts().len(),
         1,
         "the ring holds more than one line for an entry that reported once"
+    );
+}
+
+/// The revalidations the frame's queue holds, drained in the order they were
+/// posted (Q876).
+///
+/// No region worker runs in these scenes, so a job the frame posted stays where
+/// it landed and draining is how a case reads what the frame asked for. The
+/// queue is the hand-built scene's own `_group_powers_hold` — the receiver a
+/// production `TerrainFrame` holds and hands to its worker once
+/// (`frame/scene_open.rs`'s `group_powers_inbox`) — kept here so a `try_send`
+/// meets an open channel and not a closed one.
+fn queued_jobs(scene: &mut Scene) -> Vec<Uuid> {
+    let rx = scene
+        ._group_powers_hold
+        .as_mut()
+        .expect("the hand-built scene holds the group-powers queue");
+    let mut agents = Vec::new();
+    while let Ok(job) = rx.try_recv() {
+        agents.push(job.agent);
+    }
+    agents
+}
+
+/// The refusals counted for the revalidation queue's own id (Q876), read across
+/// the lock every case that reads one takes, as [`age_hits`] is for the age
+/// bound's.
+///
+/// The counter and not the ring is this bound's witness. `ferroan_diag` lets one
+/// line per id through per `RATE_INTERVAL` of sixty seconds (`lib.rs` 27, the
+/// `last_log` gate at 515–525) while its counter takes every report, and more
+/// than one case below raises this id, so a second case inside the first's
+/// minute would find its line suppressed and a ring assertion red with no defect
+/// in the code under test. The counter cannot go vacuous that way.
+fn job_hits() -> u64 {
+    crate::parcels::limit_hits(ferroan_diag::REGION_GROUP_POWERS_JOBS, "refuse")
+}
+
+/// A scene with one viewer attached over a group-deeded parcel whose copy is
+/// past [`GROUP_POWERS_MAX_AGE`], ready for a revalidation case (Q876).
+///
+/// The viewer holds [`rezzing`], so the gate admits while the copy stands and a
+/// case turns on what a door does to the copy and not on the masks. The aging is
+/// [`Scene::age_group_powers`]'s and the same `+ 1 s` the age case above uses, so
+/// every case here raises the age bound's counter the same amount and the
+/// readout they leave behind carries the same figures.
+fn stale_rezzing_viewer() -> Scene {
+    let (mut scene, _ids) = region(
+        CREATE_GROUP_OBJECTS,
+        true,
+        OWNER,
+        GROUP,
+        1,
+        STRANGER_GETS_NOTHING,
+    );
+    member(&mut scene, AGENT, rezzing(), &[]);
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(
+        scene.age_group_powers(AGENT, aged),
+        "the viewer has no group-service copy to age"
+    );
+    scene
+}
+
+/// A read past the age posts one revalidation and not one per read
+/// (Q876).
+///
+/// The pin never has to choose between the two, because its read *is* the fetch:
+/// an entry past its lifetime is removed (`ExpiringCacheOS.cs` 130) and the read
+/// that finds it gone fetches again on the spot (`RemoteConnectorCacheWrapper.cs`
+/// 350, `GetAgentGroupMemberships`'s `firstCall` branch). Ferroan's frame thread
+/// does no I/O (D39) and its check may not block, so the frame posts the agent
+/// and serves the copy while the answer is out — and `m_ActiveRequests` (52, held
+/// at 385, released in the `finally` at 401) is what keeps that to one fetch per
+/// agent per cache life rather than one per check.
+///
+/// Red on the code before the finding, which had no queue, no mark and no
+/// refresh at all: the copy the login fetch filled answered every object check
+/// until the viewer relogged, however far the service had moved.
+#[test]
+fn a_stale_copy_asks_the_region_once_per_cache_life() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a stale copy still answers rather than refusing every group right"
+    );
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "the first read past the bound did not ask the region exactly once"
+    );
+
+    for _ in 0..3 {
+        assert!(scene.can_rez_at(AGENT, SEAT));
+    }
+    assert!(
+        queued_jobs(&mut scene).is_empty(),
+        "every read until an answer landed asked again, which is one job per \
+         check and not the pin's one per cache life"
+    );
+}
+
+/// The answer door replaces the copy whole, re-stamps it and releases the mark
+/// (Q876).
+///
+/// `SceneAnswer`'s group read posts through
+/// [`TerrainFrame::group_powers_updated`], which is the pin's `Put` over
+/// `memberships-<AgentID>` (`RemoteConnectorCacheWrapper.cs` 397): the entry is
+/// overwritten, so the next cache life runs from the answer and not from the push
+/// that filled the copy before it, and `m_ActiveRequests`'s key is released
+/// because the fetch answered. Both halves are witnessed here through the queue
+/// rather than through the entry's own fields, which are private: the copy the
+/// check reads afterwards is the service's new answer, a read of it posts nothing
+/// because the age went back to zero, and the next read past that age posts
+/// again because the mark went back to clear.
+#[test]
+fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+
+    // An empty answer, which is the pin's null: `GroupMemberPowers` answers false
+    // when `GroupsModule` is null (549–550) and the parcel's group then holds no
+    // rez right however the masks read.
+    // No reply channel: the request carries no answer, because neither producer
+    // of the post waits on its delivery (`frame.rs`'s `GroupPowersUpdated` arm).
+    assert!(answer(
+        Request::GroupPowersUpdated {
+            agent: AGENT,
+            powers: Some(BTreeMap::new()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the check kept reading the copy the service's answer had replaced"
+    );
+    assert!(
+        queued_jobs(&mut scene).is_empty(),
+        "the replaced copy is fresh again, so the read after it asked a second \
+         time inside the same cache life"
+    );
+
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(scene.age_group_powers(AGENT, aged));
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "the answer did not release the mark, so no later read asks again"
+    );
+}
+
+/// A fetch that failed leaves the copy answering and releases the mark (Q876).
+///
+/// The pin's `finally` removes the key from `m_ActiveRequests` whether the
+/// delegate answered or threw (`RemoteConnectorCacheWrapper.cs` 393–401) and
+/// never writes the entry it was fetching for, so the next read past the age
+/// fetches again. This is the same two halves, and the second is the one a
+/// region's outage turns on: a service that cannot be reached is no reason to
+/// refuse every group right in the region, so the copy the check was reading
+/// stays and only the mark goes.
+#[test]
+fn a_failed_answer_leaves_the_copy_and_releases_the_mark() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+
+    assert!(answer(
+        Request::GroupPowersUpdated {
+            agent: AGENT,
+            powers: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a failed fetch emptied the copy, which refuses every group right in \
+         the region for as long as the service is down"
+    );
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "the failure did not release the mark, so the copy's next stale read \
+         waits out a cache life instead of asking again"
+    );
+}
+
+/// An answer that lands after the viewer left is dropped, not stored (Q876).
+///
+/// A revalidation is in flight across a departure more often than any other
+/// push: the fetch is a round trip to the group service and the viewer can leave
+/// inside it. `note_group_powers`' viewer guard is the same one the rights push
+/// carries, so a copy never outlives the viewer it was pushed for and a late
+/// answer is dropped rather than stored for an agent who is gone.
+#[test]
+fn an_answer_that_lands_after_the_departure_is_dropped() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: AGENT,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(!scene.group_powers.contains_key(&AGENT));
+
+    assert!(answer(
+        Request::GroupPowersUpdated {
+            agent: AGENT,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.group_powers.contains_key(&AGENT),
+        "a revalidation that landed after the departure was stored for an agent \
+         who is gone"
+    );
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// A full queue raises its own bound, drops the job and asks again when room
+/// frees (Q876).
+///
+/// `region.group-powers-jobs` is hard and its own file, because the queue is
+/// Ferroan's and the pin has no counterpart: its reader is the fetcher, so it has
+/// no "queue full" and no "no worker". Sixteen viewers all stale at once is what
+/// fills it — every one of them reads every frame — and the job the sixteenth
+/// read's ask finds no room for is dropped with the mark cleared, which is the
+/// pin's own shape for a read that could not fetch: its reader retries on the
+/// next call. So the copy keeps answering throughout and the next read after a
+/// slot frees posts the agent it was for.
+///
+/// The count is the witness that the refused job was not queued anyway: sixteen,
+/// not seventeen.
+#[test]
+fn a_full_queue_reports_the_bound_and_asks_again_when_room_frees() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+
+    for _ in 0..GROUP_POWERS_JOBS {
+        assert!(
+            scene
+                .group_powers_tx
+                .try_send(GroupPowersJob { agent: OTHER_AGENT })
+                .is_ok(),
+            "the queue took fewer than its bound"
+        );
+    }
+
+    let before = job_hits();
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a full queue refused the check instead of dropping the revalidation"
+    );
+    assert_eq!(
+        job_hits(),
+        before + 1,
+        "the full queue did not raise its bound exactly once"
+    );
+
+    // One slot frees when the worker takes a job, which is what the drain loop
+    // does and what `queued_jobs` stands in for.
+    {
+        let rx = scene
+            ._group_powers_hold
+            .as_mut()
+            .expect("the hand-built scene holds the queue");
+        assert!(
+            matches!(rx.try_recv(), Ok(job) if job.agent == OTHER_AGENT),
+            "the queue does not hold the fillers it was given"
+        );
+    }
+
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(
+        job_hits(),
+        before + 1,
+        "a freed slot made the read ask again, which raised the bound twice"
+    );
+    let queued = queued_jobs(&mut scene);
+    assert_eq!(
+        queued.len(),
+        GROUP_POWERS_JOBS,
+        "the queue holds the fillers and the new job, so the refused one was \
+         queued anyway"
+    );
+    assert_eq!(
+        queued.last(),
+        Some(&AGENT),
+        "the read that found room did not post the agent it was for"
+    );
+}
+
+/// A closed queue is the absence of a worker and not an overrun of the queue
+/// (Q876).
+///
+/// Two ways to reach it: a region with no groups connector takes the inbox and
+/// drops it (`ferroan-region`'s `startup.rs`), because a revalidation there could
+/// only re-store the empty map the arrival already put in the copy; and a region
+/// whose worker died leaves the receiver gone with it. Neither is a bound the pin
+/// has — its reader is the fetcher — so neither reports, and the copy keeps
+/// answering its own age exactly as it does with a worker.
+///
+/// The mark staying set on a closed channel is argued and not witnessed: it is a
+/// cost saving, because a `try_send` on a channel that can never take the job
+/// costs a frame's time on every stale read, and clearing it would report nothing
+/// either way.
+#[test]
+fn a_closed_queue_is_not_a_bound() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    scene._group_powers_hold = None;
+
+    let before = job_hits();
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a stale copy stopped answering while no worker could be asked"
+    );
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert_eq!(
+        job_hits(),
+        before,
+        "a closed queue raised the bound, which is a worker's absence and not a \
+         queue overrun"
     );
 }
 

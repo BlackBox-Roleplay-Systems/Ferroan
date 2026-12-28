@@ -3477,6 +3477,21 @@ pub(crate) enum Request {
         agent: Uuid,
         title: String,
     },
+    /// One viewer's group-service answer, fresh or failed (Q876). Two producers
+    /// post it and the frame treats both alike, because both are the pin's own
+    /// `GetAgentGroupMemberships` answering: the region's (386)
+    /// `AgentDataUpdateRequest` handler, whose read fills the pin's cache as a
+    /// side effect of the lookup `GroupsModule.SendDataUpdate` (`GroupsModule.cs`
+    /// 1608-1650) makes anyway, and the group-powers worker fetching a copy the
+    /// frame found past `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch: the
+    /// pin's cache entry is left as it was and the frame clears its one-fetch
+    /// mark, which is `RemoteConnectorCacheWrapper.cs` 401's `finally` removing
+    /// the key from `m_ActiveRequests` whether the delegate answered or threw.
+    /// No answer: neither producer waits on the delivery.
+    GroupPowersUpdated {
+        agent: Uuid,
+        powers: Option<BTreeMap<Uuid, u64>>,
+    },
     Height {
         x: f32,
         y: f32,
@@ -5580,6 +5595,15 @@ pub struct TerrainFrame {
     /// accepted but the region's owner-name worker has not taken yet, bounded by
     /// [`OWNER_NAME_JOBS`] (Q368). Handed out once by [`Self::owner_name_inbox`].
     owner_name_rx: Mutex<Option<tokio::sync::mpsc::Receiver<OwnerNameJob>>>,
+    /// Group-service revalidations the frame has posted and the region's
+    /// group-powers worker has not taken yet, bounded by
+    /// `GROUP_POWERS_JOBS` (Q876). Handed out once by
+    /// [`Self::group_powers_inbox`]. The sender lives on [`Scene`], because the
+    /// read that posts one runs on the frame thread beside the copy it asks to
+    /// have refreshed; the handle keeps only the receiver, to hand the worker
+    /// once, as Q450d's script rez does.
+    group_powers_rx:
+        Mutex<Option<tokio::sync::mpsc::Receiver<crate::group_powers::GroupPowersJob>>>,
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
@@ -8006,6 +8030,23 @@ impl TerrainFrame {
     /// frame refuses the post.
     pub fn group_title(&self, agent: Uuid, title: String) -> Result<(), TerrainError> {
         self.request(Request::GroupTitle { agent, title })
+    }
+
+    /// One viewer's group-service answer, fresh or failed (Q876). Two callers,
+    /// and the frame treats them alike because the pin does: the (386)
+    /// `AgentDataUpdateRequest` handler behind [`Self::group_title`]'s own module
+    /// (`ferroan-region`'s `agent_data_update`, `main.rs`), whose read of the
+    /// agent's memberships is the pin's cache fill, and the region's
+    /// group-powers worker fetching a copy the frame found past
+    /// `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch and leaves the copy
+    /// answering while it clears the frame's one-fetch mark. A stopped frame
+    /// refuses the post.
+    pub fn group_powers_updated(
+        &self,
+        agent: Uuid,
+        powers: Option<BTreeMap<Uuid, u64>>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::GroupPowersUpdated { agent, powers })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -12182,6 +12223,19 @@ fn answer(
         Request::GroupTitle { agent, title } => {
             scene.group_title(agent, title);
         }
+        Request::GroupPowersUpdated { agent, powers } => match powers {
+            // The pin's cache write: `Put(cacheKey, memberships, …)` at
+            // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
+            // whole entry and so re-stamps its age and clears its in-flight mark.
+            Some(rows) => {
+                let copy: HashMap<Uuid, u64> = rows.into_iter().collect();
+                scene.note_group_powers(agent, &copy);
+            }
+            // The pin's `finally` at 401: a fetch that answered nothing leaves
+            // the entry as it was and clears the mark, so the next read past the
+            // age asks again rather than waiting out a cache life.
+            None => scene.note_group_powers_failed(agent),
+        },
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
@@ -39624,6 +39678,8 @@ mod tests {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
+        let (group_powers_tx, group_powers_rx) =
+            tokio::sync::mpsc::channel(crate::group_powers::GROUP_POWERS_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
@@ -39822,6 +39878,8 @@ mod tests {
             owner_names: None,
             owner_name_tx,
             _owner_name_hold: Some(owner_name_rx),
+            group_powers_tx,
+            _group_powers_hold: Some(group_powers_rx),
             name_places: Arc::new(AtomicUsize::new(0)),
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
@@ -64731,6 +64789,8 @@ mod tests {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
+        let (group_powers_tx, group_powers_rx) =
+            tokio::sync::mpsc::channel(crate::group_powers::GROUP_POWERS_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
@@ -64936,6 +64996,8 @@ mod tests {
             owner_names: None,
             owner_name_tx,
             _owner_name_hold: Some(owner_name_rx),
+            group_powers_tx,
+            _group_powers_hold: Some(group_powers_rx),
             name_places: Arc::new(AtomicUsize::new(0)),
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
