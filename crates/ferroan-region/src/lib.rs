@@ -81,6 +81,7 @@ pub mod response_drive;
 pub mod rez_drive;
 pub mod script_http;
 pub mod script_http_door;
+pub mod script_outbound;
 pub mod script_rez_drive;
 pub mod service_door;
 pub mod set_home_drive;

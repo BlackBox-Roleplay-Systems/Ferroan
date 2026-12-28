@@ -12,10 +12,14 @@
 // thread answers this call (D39: it owns the scene state): the handler in
 // crates/ferroan-scene/src/frame.rs runs the grant check, the shout and the
 // registration against the stored part, the presence and the script thread,
-// and the Control record's Ferroan home is the registration the frame holds
-// per presence — the engine-side state note (MiscAttributes, the save's
-// reader) is the permission-lifecycle wiring a later row carries, as
-// docs/found/Q476.md carries the animation rows' gaps. The session's own
+// and the Control record's Ferroan home is `Scene::control_records`, the
+// per-item three words Q799's review round gave it beside the registration the
+// frame holds per presence, the registration alone not standing as the record
+// because `ControlState::register` collapses out-of-domain pairs to one
+// ambiguous `(0, 0)` and drops the `pass_on == 1 && accept == 0` row. The
+// engine-side note as a whole (MiscAttributes, the save's reader) is the
+// permission-lifecycle wiring a later row carries, as docs/found/Q476.md
+// carries the animation rows' gaps. The session's own
 // trampoline for the same pin body is `ll_take_controls_perm` in this file's
 // executor.cpp (P4.12's recording session), which carries the suffix so the
 // production binding takes the unsuffixed name.

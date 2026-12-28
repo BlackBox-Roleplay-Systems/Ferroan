@@ -323,6 +323,18 @@ pub(super) enum Inbound {
         owner_exists: bool,
         group_exists: bool,
     },
+    /// `RequestGodlikePowers` (Q858), the (257) a viewer sends to toggle its
+    /// own god mode. `godlike` is the packet's `RequestBlock.Godlike`; the
+    /// circuit's `NeedValidateIDs` gate has proved both of the packet's ids,
+    /// which is the only id check the pin's method makes that this side has a
+    /// counterpart for (`GodsModule.cs` 164-165). The frame moves the viewer's
+    /// `GodController` and answers on its feed
+    /// (`frame::scene_god_mode::Scene::apply_request_godlike_powers`). One
+    /// post, no answer.
+    RequestGodlikePowers {
+        agent: Uuid,
+        godlike: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -984,8 +996,9 @@ pub(super) struct Avatar {
     /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
     /// every presence the admission, hop and view-child paths seat, and `AddNpc`
     /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
-    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
-    /// the kind.
+    /// Q628), and both go through [`Self::set_presence`], which writes the
+    /// animator's sequence source beside the kind (Q637). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
     pub(super) presence: crate::npc::PresenceType,
     /// The NPC seat state (Q628): the look and the local id a created NPC
     /// carries on its presence, as `ScenePresence.Appearance` (set by
@@ -1419,6 +1432,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             owner_exists,
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::RequestGodlikePowers { agent, godlike } => {
+            scene.apply_request_godlike_powers(agent, godlike)
+        }
         Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
         Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
         Inbound::ParcelDeedToGroup {
@@ -1702,5 +1718,22 @@ impl Avatar {
             got_attachments_data: false,
             viewer_address: None,
         }
+    }
+
+    /// `ScenePresence.PresenceType`'s setter (`ScenePresence.cs` 130–137),
+    /// whose setter also sets `IsNPC`. It writes the animator's sequence source
+    /// beside the kind and not the kind alone (Q637): the pin's animator reads
+    /// `ControllingClient.NextAnimationSequenceNumber` at every site that takes
+    /// a sequence number, and an `IsNPC` presence's controlling client is the
+    /// `NPCAvatar`, which answers 1 and spends nothing (`NPCAvatar.cs`
+    /// 654–658) where a viewer's `LLClientView` counter climbs from a
+    /// clock-masked start. Seating an NPC through the field alone would leave
+    /// the animator taking from the wrong client, so the seat's two entries —
+    /// `Request::AddNpc` and `Scene::create_npc` — go through here, and a test
+    /// that seats an NPC to measure an animation does too.
+    pub(super) fn set_presence(&mut self, presence: crate::npc::PresenceType) {
+        self.presence = presence;
+        self.body
+            .set_bot_client(presence == crate::npc::PresenceType::Npc);
     }
 }

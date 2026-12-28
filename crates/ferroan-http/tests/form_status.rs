@@ -4,7 +4,9 @@
 //! Checked form calls fail on the final HTTP status before reading the body.
 //! Unchecked calls parse that body. The policy is chosen per call. The text
 //! helper answers the reply before the parse, an empty body as the empty
-//! string.
+//! string, and a reply that declares no `Content-Length` — a chunked one — as
+//! the empty string whatever its body holds, because `WebUtil.cs` 1280 does not
+//! read it. A declared length still reads and still meets the bound.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -141,8 +143,39 @@ async fn failed_status_wins_over_an_unread_stalled_oversized_body() {
     server.abort();
 }
 
+// Send a complete response and close, so the bound engages on bytes that
+// arrive rather than on a stream that never does.
+async fn served_response(prefix: Vec<u8>, body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert!(request.len() < 4096);
+            request.push(socket.read_u8().await.unwrap());
+        }
+        socket.write_all(&prefix).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        socket.shutdown().await.unwrap();
+    });
+    (url, task)
+}
+
+/// A reply the pin does not read is not read here either, however long the body
+/// would have been.
+///
+/// `WebUtil.cs` 1280 reads a form reply's body only inside
+/// `ContentLength is long contentLength && contentLength != 0`, so a chunked 200
+/// — which declares no `Content-Length` — leaves `respstring` at its
+/// `string.Empty` initialisation and 1312 returns it. The bound never engages,
+/// because no byte of the body is copied, and that is the whole of the
+/// difference the caller can observe: the same XML served with a declared length
+/// comes back as its text and the same XML served chunked comes back as nothing,
+/// which for `PresenceServicesConnector.GetAgents` (`PresenceServicesConnector.cs`
+/// 322-326) is its `null` and therefore no notification at all.
 #[tokio::test]
-async fn successful_chunked_body_is_bounded_before_the_stream_finishes() {
+async fn a_chunked_success_body_is_not_read() {
     let (url, server) = held_response(
         format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{XML}\r\n",
@@ -153,14 +186,47 @@ async fn successful_chunked_body_is_bounded_before_the_stream_finishes() {
     .await;
     let client = reqwest::Client::new();
     let fields = FieldMap::new();
-    let result = post_form_with_client(&client, &url, &fields, checked(Duration::from_secs(2), 16));
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), result)
-            .await
-            .unwrap(),
-        Err(HttpError::Limit { limit: 16, .. })
-    ));
+    // The bound is sixteen and `XML` is longer than that, so a reply that read
+    // the body would be refused instead of answered and this could not pass on
+    // the behaviour the rule replaces.
+    let result =
+        post_form_with_client_text(&client, &url, &fields, checked(Duration::from_secs(5), 16))
+            .await;
     server.abort();
+    assert_eq!(
+        result.unwrap(),
+        "",
+        "WebUtil.cs 1280 reads a chunked reply's body as nothing"
+    );
+}
+
+/// A declared, nonzero `Content-Length` still reads the body and still meets the
+/// bound. The rule above is about the framing and not a way past the limit.
+#[tokio::test]
+async fn a_declared_body_past_the_bound_is_refused() {
+    let body = vec![b'A'; 64];
+    let (url, server) = served_response(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes(),
+        body,
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let result = post_form_with_client(
+        &client,
+        &url,
+        &FieldMap::new(),
+        checked(Duration::from_secs(5), 16),
+    )
+    .await;
+    server.abort();
+    assert!(
+        matches!(result, Err(HttpError::Limit { limit: 16, .. })),
+        "a declared body past the bound: {result:?}"
+    );
 }
 
 #[tokio::test]

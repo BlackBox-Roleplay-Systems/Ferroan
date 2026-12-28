@@ -654,7 +654,9 @@ pub async fn start_loaded_scripts(
                             }
                         };
                         let state = match saved {
-                            Some(entry) if entry.asset == item.asset_id => Some(entry.state),
+                            Some(entry) if entry.asset == item.asset_id => {
+                                Some((entry.state, entry.lifecycle, entry.sleep_rest_ms))
+                            }
                             Some(entry) => {
                                 tracing::warn!(
                                     "ferroan-region: region start: item {}'s saved state was written under asset {}, which the stored item no longer carries; the script starts fresh",
@@ -667,10 +669,12 @@ pub async fn start_loaded_scripts(
                         };
                         let sink = chat.sink(part.uuid, item.item_id);
                         let started = match state {
-                            Some(state) => frame.restore_region_script(
+                            Some((state, lifecycle, sleep_rest_ms)) => frame.restore_region_script(
                                 offer,
                                 &asset.data,
                                 &state,
+                                lifecycle,
+                                sleep_rest_ms,
                                 true,
                                 sink,
                                 engines.clone(),
@@ -1395,6 +1399,8 @@ mod tests {
             item: item_id,
             asset: old_asset,
             state: b"the payload the stop wrote under the old asset".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }]);
         frame
             .set_script_store(Arc::clone(&store))
@@ -1459,11 +1465,15 @@ mod tests {
                 item: gone_item,
                 asset,
                 state: b"gone".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
             },
             ferroan_scripting::SavedScript {
                 item: foreign_item,
                 asset,
                 state: b"foreign".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
             },
         ]);
         frame
@@ -1521,6 +1531,8 @@ mod tests {
             item: stopped_item,
             asset,
             state: b"the payload the stop left for the stopped item".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }]);
         frame
             .set_script_store(Arc::clone(&store))
@@ -1696,6 +1708,174 @@ mod tests {
             ferroan_protocol::field_str(&heard[0].chat_data.message),
             "second",
             "the restarted region's one say is not the one after the wake"
+        );
+    }
+
+    /// The review's follow-up to the restart witness above: the same restart
+    /// over a saved row whose session is **stopped**, and over an inventory
+    /// item whose Running flag is the stores' own default of true. The witness
+    /// above restores a row that was running, and there the saved lifecycle and
+    /// [`SavedLifecycle::fresh`] agree, so substituting the fresh figure for the
+    /// saved one at the forward would leave it green. Here the two disagree, and
+    /// the disagreement is the test: the saved flag is off, so the restored
+    /// session is born frozen and the say the payload's sleep owes is never
+    /// made, while a fresh figure would schedule that sleep, let it run out
+    /// inside the wait below and deliver the say to the seated viewer.
+    ///
+    /// The stopped figure is written into the store by the test rather than by a
+    /// stop, because the frame exposes no door that stops a held script — the
+    /// pin's own stop is what writes the flag off
+    /// (`PhloxExecutionScheduler.cs` 2064) and the item's database column does
+    /// not carry it (485-488), so the saved row is the only place the figure
+    /// lives. The payload beside it is the engine's own, written by the first
+    /// region's exit hook exactly as the witness above gets its.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_region_restart_of_a_stopped_session_speaks_nothing_and_keeps_its_rest() {
+        let source =
+            b"default { state_entry() { llSay(0, \"first\"); llSleep(3.0); llSay(0, \"second\"); } }";
+        let asset = Uuid::from_u128(421);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(424);
+        let part_id = Uuid::from_u128(422);
+        let owner_id = Uuid::from_u128(423);
+        let groups = || {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            part.owner_id = owner_id;
+            part.group_position = [128.0, 128.0, 25.0];
+            // The stores' own default. This is the flag the walk's skip reads,
+            // and the review's case is the item that passes it with a stopped
+            // session waiting behind it.
+            part.items.push(lsl_item(item_id, asset, true));
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }])
+        };
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let engines = shipped_engines();
+
+        // The first region: the walk starts the item, which parks in its sleep,
+        // and the frame's store is installed.
+        let frame1 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame1
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat1 = StartChat::new(&frame1);
+        let records =
+            start_loaded_scripts(&frame1, Some(&assets), false, &engines, &mut chat1).await;
+        assert!(
+            matches!(
+                records[0].outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the script must still be asleep when the region stops: {:?}",
+            records[0].outcome
+        );
+
+        // The stop: dropping the frame ends its run loop, whose exit hook writes
+        // the held session's payload into the store. The save hook runs on the
+        // dropped frame's worker thread, so the test waits for the store's entry.
+        drop(frame1);
+        drop(chat1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while store.is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the stop's save wrote no entry into the store"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The row a stop leaves: the engine's payload unchanged, the owner's
+        // flag off and no engine reason beside it.
+        let entry = store.take(item_id).expect("the save wrote this item's row");
+        store.save(vec![ferroan_scripting::SavedScript {
+            lifecycle: ferroan_scripting::SavedLifecycle {
+                general_enable: false,
+                terminated: None,
+            },
+            ..entry
+        }]);
+
+        // The restart over the same groups and the same store.
+        let frame2 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame2
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat2 = StartChat::new(&frame2);
+        // A viewer seated before the walk, so the silence below is a say that
+        // reached nobody and not a say the harness could not have delivered:
+        // the witness above seats the same viewer on the same geometry and
+        // hears the one say a running restore makes.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat2.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let viewer = Uuid::from_u128(425);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame2
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let records =
+            start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
+        server.abort();
+
+        match &records[0].outcome {
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                assert!(*sleep > 0.0, "the restored script keeps the sleep: {sleep}");
+                assert!(!finished, "the restored session resumes mid-handler");
+            }
+            other => panic!("the restarted item did not restore: {other:?}"),
+        }
+        assert_eq!(store.len(), 0, "the restored entry did not leave the store");
+
+        // The witness. The wait outlives every sleep the row can carry: the
+        // first region's drop lands inside the three seconds the script owes, so
+        // a restore that took the fresh figure would schedule that sleep and
+        // deliver its say well inside this window, and the seated viewer would
+        // hear it. A frozen session makes no say at all, and the rest it keeps
+        // is the record's `sleep` above rather than a wake the start drops.
+        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert!(
+            heard.is_empty(),
+            "a stopped session spoke in the restarted region: {heard:?}"
         );
     }
 

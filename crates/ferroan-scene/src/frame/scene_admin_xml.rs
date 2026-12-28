@@ -352,11 +352,9 @@ impl Scene {
 
         // `AddSceneObject`'s `m_clampPrimSize` loop (474-487) and the scale
         // clamp `AttachToScene` reaches through `ApplyPhysics`
-        // (2408, the method at 3150); `clamp_new_part` is that pair, as on
-        // the OAR row.
-        for part in parts.iter_mut() {
-            self.objects.clamp_new_part(part);
-        }
+        // (2408, the method at 3150, into `ApplyPhysicsToParts` at 3163);
+        // `clamp_new_group` is that pair, as on the OAR row.
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `AttachToScene` (2378-2413) draws only the zeros: a part whose
         // `LocalId` the document gave it keeps that id — the root at
@@ -400,7 +398,9 @@ impl Scene {
         // 381-382), so the next backup persists the group where the document
         // placed it.
         let meta = (group.from_item_id, group.rez_parameter);
-        self.commit_new_group(&parts, &schedules, meta);
+        // No `CreateSelected`: a document places a group already built, and only
+        // `RezObject`'s `RezSelected` arm asks for the flag.
+        self.commit_new_group(&parts, &schedules, meta, false);
         self.offer_scheduled(&parts, &schedules);
     }
 }
