@@ -282,6 +282,7 @@ jobs:
           cargo xtask stand-pose verify
           cargo xtask local-teleport verify
           cargo xtask land-restriction verify
+          cargo xtask lure-acceptance verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify

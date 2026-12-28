@@ -186,6 +186,15 @@ pub(super) fn scene_call_with_address(
                 }))
             },
         ),
+        SceneCall::TeleportLureRequest { lure_id, flags } => {
+            // The lure's arrival half (Q863). The pin's handler is void and its
+            // refusals are packets, so this posts and answers nothing:
+            // `LureModule.OnTeleportLureRequest` 192-201 parses the lure id and
+            // calls `Scene.RequestTeleportLocation`, whose presence leg and
+            // sink the frame already holds for Q482c's server-initiated
+            // teleports.
+            queued(frame.teleport_lure_request(agent, lure_id, flags))
+        }
         SceneCall::Complete(pose) => answered(
             frame.complete_hop(
                 agent,
@@ -914,6 +923,33 @@ pub(super) fn grab_surface_of(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use ferroan_client::{
+        ArrivalConfig, CircuitExpect, CircuitServer, HomeOutcome, HomeSource,
+        LandmarkRegionOutcome, LandmarkRegionSource, ServerTeleportHub, TeleportNameOutcome,
+        TeleportNameSource, TeleportRegion, VIA_LOCATION, VIA_LOGIN,
+    };
+    use ferroan_protocol::msgs::{
+        RegionHandshake, TeleportFailed, TeleportLocal, TeleportLureRequest, TeleportStart,
+        UseCircuitCode,
+    };
+    use ferroan_protocol::{Msg, build_packet, parse_packet};
+    use ferroan_scene::ServerTeleport;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tokio::net::UdpSocket;
+
+    /// The lure id `fixtures/parcel-id/cases.txt` records as
+    /// `lure x=4 y=8 z=2`: `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+    /// (`Source/OpenSim.Framework/Util.cs` 2497-2507 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) over the fixture's first
+    /// region handle, which is what `LureModule.OnStartLure` 158-162 packs and
+    /// what the packet a lured viewer sends carries back as its `LureID`.
+    const LURE_ID: &str = "00000100-0000-0100-0400-020008000000";
+    const LURE_HANDLE: u64 = 281474976776192;
+
     /// The converter keeps the six fields apart, each carrying its own value.
     /// Neither of the two suites that reach this path can: the pin library's
     /// grab datagrams fill every vector with `1 2 3`, so a swap of `UVCoord`
@@ -944,5 +980,1004 @@ mod tests {
             })
         );
         assert_eq!(super::grab_surface_of(None), None);
+    }
+
+    /// Q863's lure arrival through the region's own arm and into the frame's
+    /// server-teleport door. The circuit's two tests stop at the posted
+    /// `SceneCall` and `scene_lure.rs`'s two stop at the conversion, so
+    /// neither reddens if this arm is deleted or if `teleport_lure_request`
+    /// stops calling `server_teleport`; this one does. The pin's handler is
+    /// void (`LureModule.cs` 192-201) and its refusals are packets, so what is
+    /// asserted is the door's own record and not a reply beyond the circuit's
+    /// `Applied`.
+    ///
+    /// The gate is installed first, as the region installs it at startup: the
+    /// frame's field defaults to false, the pin's `m_Enabled` initializer
+    /// (46), so a test that installs nothing proves the gate closed and not
+    /// the arm. `a_region_that_disabled_the_lure_module_moves_nobody` below is
+    /// the other side of the same install.
+    #[test]
+    fn the_lure_arm_carries_the_parsed_spec_to_the_server_teleport_door() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        frame
+            .set_lure_module(true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let agent = Uuid::from_u128(7);
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recording = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |who, spec| {
+                recording
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((who, spec));
+                true
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let answer = super::scene_call(
+            &frame,
+            agent,
+            SceneCall::TeleportLureRequest {
+                lure_id: Uuid::parse_str(LURE_ID).unwrap(),
+                flags: 0x0000_020a,
+            },
+        );
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "a handler the pin leaves void still answers the circuit Applied"
+        );
+
+        // The post is applied on the frame thread and not here, so the door's
+        // record is polled to a deadline and not read after a fixed sleep.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let landed = loop {
+            let guard = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(landed) = guard.first().cloned() {
+                break landed;
+            }
+            drop(guard);
+            assert!(
+                Instant::now() < deadline,
+                "the server-teleport door was never reached"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            landed,
+            (
+                agent,
+                ServerTeleport::Region {
+                    handle: LURE_HANDLE,
+                    position: [4.0, 8.0, 2.0],
+                    look_at: [0.0; 3],
+                    flags: 0x0000_020a,
+                }
+            )
+        );
+    }
+
+    /// Q863 FIX 1, the gate's other side: a region whose `[Messaging]` section
+    /// named another handler, or that names no message transfer module — which
+    /// `LureModule.RegionLoaded` (74-96) treats the same way — decodes the
+    /// packet and moves nobody. The pin gets there by never subscribing
+    /// (`AddRegion` 62-63, then `OnNewClient` 110-115) and by clearing
+    /// `m_Enabled` and unsubscribing (89-93); Ferroan gets there by the frame
+    /// thread reading the same flag in `Scene::lure_request`.
+    ///
+    /// Nothing is installed here, so `lure_module` keeps its false field
+    /// initializer, and the witness is not a sleep: the frame runs one queue in
+    /// order, so the read-back below answers only after every request posted
+    /// before it has run, and the door's record is complete when it does.
+    /// Delete the gate from `lure_request` and this reddens.
+    #[test]
+    fn a_region_that_disabled_the_lure_module_moves_nobody() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(8);
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recording = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |who, spec| {
+                recording
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((who, spec));
+                true
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let answer = super::scene_call(
+            &frame,
+            agent,
+            SceneCall::TeleportLureRequest {
+                lure_id: Uuid::parse_str(LURE_ID).unwrap(),
+                flags: 0x0000_020a,
+            },
+        );
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the pin's handler is void, so a disabled module still answers Applied"
+        );
+        // The drain. `ban_lines` is a read-back on the frame's one queue, so
+        // its answer lands after the lure post above has run.
+        frame.ban_lines().unwrap().blocking_wait().unwrap();
+        let guard = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(
+            guard.is_empty(),
+            "the lure moved a presence with the module disabled: {guard:?}"
+        );
+    }
+
+    /// This region's own world location, and the handle it packs to.
+    /// `RegionInfo.RegionHandle` is `Util.UIntsToLong(WorldLocX, WorldLocY)`
+    /// (`Source/OpenSim.Framework/RegionInfo.cs` 426-430 at Pin10
+    /// `7dbaf74dd6`, over `Util.cs` 398-401), which is also how
+    /// `IGridService.cs` 495-498 answers a region row, so the handle's high word
+    /// is the world X and its low word the world Y - and *not* `RegionLocX`,
+    /// which is the same figure divided by `Constants.RegionSize` (256,
+    /// `Constants.cs` 46) and is what `SceneHelpers.SetupScene`'s x and y
+    /// arguments are (`RegionInfo.cs` 397-401's setter scales by it). The pair
+    /// here is that legacy (1000, 1001) scaled, so it is a location the pin's own
+    /// rig builds and a world location any multiple of 256 is:
+    /// `fixtures/lure-acceptance` records the acceptance over exactly this
+    /// handle, and `Util.CompareRegionHandles` (`Util.cs` 455-467) reads
+    /// `region.WorldLocX` beside the lure's own high word.
+    const OWN_WORLD_X: u32 = 256_000;
+    const OWN_WORLD_Y: u32 = 256_256;
+    const OWN_HANDLE: u64 = ((OWN_WORLD_X as u64) << 32) | OWN_WORLD_Y as u64;
+
+    /// `TeleportFlags.ViaLure`, measured out of the pin's compiled enum by
+    /// `fixtures/estate-handler/teleport-flags.json` at Pin10
+    /// `7dbaf74dd6` rather than read off a comment. It is the value the
+    /// reference client passes when it accepts a lure
+    /// (`OpenMetaverse/AgentManager.cs` 2991, at the 1.2.9 library
+    /// `docs/REFERENCES.md` 14 names) and the one
+    /// `LureModule.OnTeleportLureRequest` 200 carries forward unchanged.
+    const VIA_LURE: u32 = 1 << 2;
+
+    /// `LLClientView.SendLocalTeleport`'s location id, the 2
+    /// `ferroan-client`'s `teleport::LOCATION_ID` holds and the recording's
+    /// `TeleportLocal` carries.
+    const LOCATION_ID: u32 = 2;
+
+    /// The recording's within-leg target and look:
+    /// `fixtures/script-teleport/README.md`, "the within and cross-back legs
+    /// both target (40, 200, 30) looking (1, 0, 0)".
+    const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
+    const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
+
+    /// The three grid reads `CircuitServer::install_server_teleport` takes and a
+    /// lure never reaches: `ServerTeleport::Region` carries its own handle, so
+    /// the leg resolves nothing (`EntityTransferModule.Teleport` 604-640 reads
+    /// the handle and the position and sends). Every answer here is the one that
+    /// sends no packet, so a mis-wired lure surfaces as a silence on the socket
+    /// and not as a region this test invented.
+    struct NoGrid;
+
+    impl HomeSource for NoGrid {
+        fn home(&self, _agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>> {
+            Box::pin(std::future::ready(HomeOutcome::Failed))
+        }
+    }
+
+    impl TeleportNameSource for NoGrid {
+        fn region_handle_by_name<'a>(
+            &'a self,
+            _scope: Uuid,
+            _name: &'a str,
+        ) -> Pin<Box<dyn Future<Output = TeleportNameOutcome> + Send + 'a>> {
+            Box::pin(std::future::ready(TeleportNameOutcome::Failed))
+        }
+    }
+
+    impl LandmarkRegionSource for NoGrid {
+        fn region_by_uuid(
+            &self,
+            _region_id: Uuid,
+        ) -> Pin<Box<dyn Future<Output = LandmarkRegionOutcome> + Send + '_>> {
+            Box::pin(std::future::ready(LandmarkRegionOutcome::Failed))
+        }
+    }
+
+    /// A viewer on a real circuit: the region's own `CircuitServer` serving one
+    /// login on a bound port, and a UDP socket connected to it that collects
+    /// every datagram the region sends. Both tasks die with the struct, as
+    /// `source_hop.rs`'s `Opened` does.
+    struct Viewer {
+        expect: CircuitExpect,
+        socket: Arc<UdpSocket>,
+        gathered: Arc<Mutex<Vec<Vec<u8>>>>,
+        serving: tokio::task::JoinHandle<()>,
+        collecting: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Viewer {
+        fn drop(&mut self) {
+            self.serving.abort();
+            self.collecting.abort();
+        }
+    }
+
+    impl Viewer {
+        /// The production install, in the order `startup.rs` 2023-2039 makes it:
+        /// the frame's sink pointed at the hub's own `deliver`, the hub and the
+        /// three grid reads seated on the circuit server, the frame's
+        /// scene-call door armed, and then one serve. Nothing here records a
+        /// command. The only witness is what arrives on the socket, which is
+        /// what the review's third FIX asks for.
+        async fn open(frame: Arc<TerrainFrame>, agent: Uuid) -> Self {
+            let expect = CircuitExpect {
+                agent_id: agent,
+                session_id: Uuid::from_u128(0x863_0002),
+                circuit_code: 71,
+                region_id: Uuid::from_u128(9),
+            };
+            let hub = ServerTeleportHub::new();
+            let sink = hub.clone();
+            frame
+                .set_server_teleport_sender(Arc::new(move |agent, spec| sink.deliver(agent, spec)))
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let circuit = CircuitServer::bind().await.unwrap();
+            let scene_frame = Arc::clone(&frame);
+            circuit.set_login_scene(Arc::new(move |agent, call| {
+                scene_call(&scene_frame, agent, call)
+            }));
+            circuit.install_server_teleport(
+                hub,
+                Arc::new(NoGrid),
+                Arc::new(NoGrid),
+                Arc::new(NoGrid),
+            );
+            let address = circuit.local_addr().unwrap();
+            // The region this one is: a 256 m square at world (256000, 256256),
+            // map tile (1000, 1001), so a lure over `OWN_HANDLE` lands inside it
+            // and the move stays within-grid.
+            let arrival = ArrivalConfig {
+                position: [128.0, 128.0, 25.0],
+                look_at: LOOK,
+                region_handle: OWN_HANDLE,
+                channel_version: "Ferroan lure test".to_owned(),
+                land: Vec::new(),
+                overlay: Vec::new(),
+                teleport_flags: VIA_LOGIN,
+                crossing_flags: 0,
+                avatar: None,
+                teleport: Some(TeleportRegion {
+                    world_x: OWN_WORLD_X,
+                    world_y: OWN_WORLD_Y,
+                    size_x: 256.0,
+                    size_y: 256.0,
+                    default_landing: [128.0, 128.0, 30.0],
+                    half_height: 0.9,
+                    allow_movement: true,
+                    godlike: false,
+                    position: Arc::new(Mutex::new([128.0, 128.0, 25.0])),
+                }),
+                source_hop: None,
+                return_slot: None,
+                movement: None,
+                updates: None,
+                bake: None,
+            };
+            let serving = tokio::spawn(async move {
+                let _ = circuit.serve_one_with_arrival(expect, arrival).await;
+            });
+            let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            socket.connect(address).await.unwrap();
+            let gathered = Arc::new(Mutex::new(Vec::new()));
+            let reading = Arc::clone(&socket);
+            let store = Arc::clone(&gathered);
+            let collecting = tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(len) = reading.recv(&mut buf).await {
+                    store.lock().unwrap().push(buf[..len].to_vec());
+                }
+            });
+            let viewer = Self {
+                expect,
+                socket,
+                gathered,
+                serving,
+                collecting,
+            };
+            let mut login = UseCircuitCode::default();
+            login.circuit_code.id = viewer.expect.agent_id;
+            login.circuit_code.session_id = viewer.expect.session_id;
+            login.circuit_code.code = viewer.expect.circuit_code;
+            viewer.send(&login, 1).await;
+            // The handshake is the serve's first send and it goes out after the
+            // seat is registered (circuit.rs 3661-3663 before 3679), so waiting
+            // for it is what makes the hub's `deliver` find the agent instead of
+            // answering the pin's silent null leg.
+            viewer.await_id(RegionHandshake::ID).await;
+            viewer
+        }
+
+        async fn send<M: Msg>(&self, message: &M, sequence: u32) {
+            let mut bytes = Vec::new();
+            build_packet(message, sequence, true, false, &[], &mut bytes);
+            self.socket.send(&bytes).await.unwrap();
+        }
+
+        /// Send bytes exactly as they stand, for the recorded datagram below.
+        async fn send_raw(&self, bytes: &[u8]) {
+            self.socket.send(bytes).await.unwrap();
+        }
+
+        /// Every datagram gathered so far whose message number is `id`, in
+        /// arrival order, each beside its index in the whole gather.
+        fn hits(&self, id: ferroan_protocol::MsgId) -> Vec<(usize, Vec<u8>)> {
+            self.gathered
+                .lock()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, bytes)| parse_packet(bytes).is_ok_and(|packet| packet.id == id))
+                .map(|(index, bytes)| (index, bytes.clone()))
+                .collect()
+        }
+
+        /// Waits for at least one `id` to arrive, then reads the gather. The
+        /// deadline is a guard and not the assertion: a refusal on the way
+        /// arrives as a `TeleportFailed`, which the caller looks for.
+        async fn await_id(&self, id: ferroan_protocol::MsgId) -> Vec<(usize, Vec<u8>)> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let hits = self.hits(id);
+                if !hits.is_empty() {
+                    return hits;
+                }
+                if Instant::now() >= deadline {
+                    let arrived: Vec<ferroan_protocol::MsgId> = self
+                        .gathered
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|bytes| parse_packet(bytes).ok().map(|packet| packet.id))
+                        .collect();
+                    panic!(
+                        "no {id:?} reached the viewer in 10 s; the {len} datagrams that did: {arrived:?}",
+                        len = arrived.len()
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// Q863 FIX 3, the closing test's other half: a lure's acceptance all the
+    /// way to the viewer's own circuit over a real socket, with the region's
+    /// production install and no recorder anywhere on the path.
+    ///
+    /// The lure's three other tests each stop one hop short of the viewer.
+    /// `the_lure_arm_carries_the_parsed_spec_to_the_server_teleport_door`
+    /// replaces the production sender with a recorder, so it witnesses the spec
+    /// and not the delivery, and `a_region_that_disabled_the_lure_module_moves_nobody`
+    /// witnesses the gate's other side the same way; `ferroan-client`'s
+    /// `a_teleport_lure_request_posts_for_the_circuits_own_agent` stops at the
+    /// scene-call post. Each stays green if the running region never puts the
+    /// answer on the wire. Here the frame's sink is [`ServerTeleportHub::deliver`]
+    /// itself, the circuit is the region's own [`CircuitServer`] serving one
+    /// login, and the assertions are the datagrams a viewer would read.
+    ///
+    /// The reference is Pin10's own within-grid acceptance, recorded from the
+    /// pinned C# region server in
+    /// [fixtures/script-teleport/neighbour.cap](../../../fixtures/script-teleport/README.md)
+    /// and read out of that file below rather than transcribed. The lure's
+    /// request names the same target, and the answer is compared against the
+    /// recorded one field by field. Two things differ and the test says so
+    /// instead of hiding them: the capture's leg carries `ViaLocation` because
+    /// it is the LSL `llTeleportAgent` empty-landmark body
+    /// (`LSLSystemAPI.cs` 4599-4611) while a lure carries `ViaLure`, and the
+    /// capture's agent id is the login fixture's placeholder, which the
+    /// fixture's own README names. `ferroan-client`'s
+    /// `a_server_within_region_spec_is_the_captured_pair` compares the two
+    /// datagrams byte for byte against what Ferroan's encoder writes for a
+    /// `WithinRegion` spec; this test compares the *values a lure's answer
+    /// carries* against the values the recording holds, which is the half a
+    /// fake IO cannot see. The parcel fixture establishes the coordinate
+    /// conversion only — that x, y and z land in their own slots — and says
+    /// nothing about an acceptance.
+    ///
+    /// The destination is this region's own handle, which is what makes the move
+    /// within-grid: `EntityTransferModule.TeleportAgentWithinRegion`
+    /// (`EntityTransferModule.cs` 695-775) is the pin's leg for a request whose
+    /// handle is `World.RegionInfo.RegionHandle`, and the capture's within leg
+    /// reaches it the same way.
+    #[tokio::test]
+    async fn a_lure_acceptance_reaches_the_viewer_over_a_real_circuit() {
+        let agent = Uuid::from_u128(0x863_0001);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The gate the first FIX added, installed as `load_terrain` installs it:
+        // the frame's field defaults to the pin's false `m_Enabled` initializer
+        // (`LureModule.cs` 46), so a test that installs nothing proves the gate
+        // closed and not the arrival.
+        frame.set_lure_module(true).unwrap().wait().await.unwrap();
+
+        let viewer = Viewer::open(frame, agent).await;
+        let mut request = TeleportLureRequest::default();
+        request.info.agent_id = viewer.expect.agent_id;
+        request.info.session_id = viewer.expect.session_id;
+        request.info.lure_id = ferroan_scene::land_id::build_fake_parcel_id_z(
+            OWN_HANDLE,
+            LEG_TARGET[0] as u32,
+            LEG_TARGET[1] as u32,
+            LEG_TARGET[2] as u32,
+        );
+        request.info.teleport_flags = VIA_LURE;
+        viewer.send(&request, 2).await;
+
+        let starts = viewer.await_id(TeleportStart::ID).await;
+        let locals = viewer.await_id(TeleportLocal::ID).await;
+        assert_eq!(
+            (starts.len(), locals.len()),
+            (1, 1),
+            "the pin sends one TeleportStart and one TeleportLocal per acceptance"
+        );
+        assert!(
+            starts[0].0 < locals[0].0,
+            "the start precedes the local, as `SendTeleportStart` then `SendLocalTeleport` write them (`EntityTransferModule.cs` 752, 761)"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty(),
+            "the acceptance was refused on the wire"
+        );
+        let sent_start = parse_packet(&starts[0].1).unwrap();
+        let sent_local = parse_packet(&locals[0].1).unwrap();
+        assert_eq!(
+            sent_start
+                .decode::<TeleportStart>()
+                .unwrap()
+                .info
+                .teleport_flags,
+            VIA_LURE,
+            "the flags the viewer sent are the ones the start carries"
+        );
+        let landed = sent_local.decode::<TeleportLocal>().unwrap();
+        assert_eq!(
+            landed.info.agent_id, viewer.expect.agent_id,
+            "the answer names the circuit's own agent"
+        );
+        assert_eq!(landed.info.location_id, LOCATION_ID);
+        assert_eq!(landed.info.position.to_array(), LEG_TARGET);
+        assert_eq!(landed.info.look_at.to_array(), LOOK);
+        assert_eq!(
+            landed.info.teleport_flags, VIA_LURE,
+            "the lure's flag rides through `TeleportAgentWithinRegion` unchanged, folded with `IsFlying` at 746-747 only for a flying presence"
+        );
+
+        // The recorded acceptance, read out of the pinned C# region's capture by
+        // the same rule the client's captured-pair test applies: the first
+        // `TeleportLocal`, which this capture holds exactly one of.
+        let capture = ferroan_capture::read_capture(include_bytes!(
+            "../../../fixtures/script-teleport/neighbour.cap"
+        ))
+        .unwrap();
+        let recorded_at = capture
+            .iter()
+            .position(|record| {
+                record.kind == ferroan_capture::Kind::UdpOut
+                    && parse_packet(&record.bytes)
+                        .is_ok_and(|packet| packet.id == TeleportLocal::ID)
+            })
+            .expect("the capture keeps the C# region's TeleportLocal");
+        let recorded = parse_packet(&capture[recorded_at].bytes)
+            .unwrap()
+            .decode::<TeleportLocal>()
+            .unwrap();
+        assert_eq!(recorded.info.location_id, LOCATION_ID);
+        assert_eq!(
+            recorded.info.position.to_array(),
+            landed.info.position.to_array(),
+            "the lure lands where the recording's within leg landed"
+        );
+        assert_eq!(
+            recorded.info.look_at.to_array(),
+            landed.info.look_at.to_array(),
+            "the recording's leg passes (1, 0, 0) itself, and the lure's `Vector3.Zero` (`LureModule.cs` 200) is rewritten to the same pair by `EntityTransferModule.cs` 753-759"
+        );
+        assert_ne!(
+            recorded.info.agent_id, landed.info.agent_id,
+            "the fixture replaced the owner with a placeholder, so the two agents differ by construction and the agent is compared against the circuit above and not here"
+        );
+        assert_eq!(
+            recorded.info.teleport_flags, VIA_LOCATION,
+            "the recording's leg is the LSL `llTeleportAgent` body, which passes `ViaLocation`; the lure's is `ViaLure`"
+        );
+    }
+
+    /// Q863 FIX 3 replayed against a recorded request instead of a built one:
+    /// `fixtures/oracle/packet/TeleportLureRequest.bin`, the 62 bytes
+    /// `cargo xtask oracle generate` wrote from the pinned libopenmetaverse
+    /// encoder — the library the reference client's `ViaLure` send rides — sent
+    /// over the same installed path with no byte of it edited.
+    ///
+    /// Its fields are the template's fixed values, so the lure id it names is
+    /// not a region this one is and the acceptance cannot succeed: the handle in
+    /// bytes 0-7 is `0x7766554433221100`, whose high word is nowhere near this
+    /// region's, so `CompareRegionHandles` puts the target outside and the pin's
+    /// leg answers `SendTeleportFailed` (`EntityTransferModule.Teleport` 604-640)
+    /// where Ferroan's circuit answers the same sentence. What the test asserts
+    /// is the answer the viewer would read — one `TeleportFailed`, no
+    /// `TeleportLocal`, and the failure naming the circuit's own agent and not
+    /// the `00112233-4455-6677-8899-aabbccddeeff` the packet's `Info` block
+    /// holds, which is the second FIX's outcome witnessed end to end rather than
+    /// at the circuit's own arm.
+    ///
+    /// The datagram goes on the wire unedited, sequence 0 and all. The circuit
+    /// rejects only a sequence it has already seen (`RecentSequences::note`,
+    /// `reliability.rs` 100-111) and the login above took 1, so 0 is fresh.
+    #[tokio::test]
+    async fn a_recorded_lure_request_answers_the_viewer_through_the_installed_path() {
+        let agent = Uuid::from_u128(0x863_0003);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.set_lure_module(true).unwrap().wait().await.unwrap();
+
+        let viewer = Viewer::open(frame, agent).await;
+        let recorded: &[u8] =
+            include_bytes!("../../../fixtures/oracle/packet/TeleportLureRequest.bin");
+        assert_eq!(recorded.len(), 62, "the manifest records 62 bytes");
+        viewer.send_raw(recorded).await;
+
+        let failed = viewer.await_id(TeleportFailed::ID).await;
+        assert_eq!(failed.len(), 1, "one refusal and nothing else");
+        assert!(
+            viewer.hits(TeleportLocal::ID).is_empty(),
+            "a lure whose handle is not this region must not land the viewer"
+        );
+        let refusal = parse_packet(&failed[0].1).unwrap();
+        let refusal = refusal.decode::<TeleportFailed>().unwrap();
+        assert_eq!(
+            refusal.info.agent_id, viewer.expect.agent_id,
+            "the failure names the circuit's own agent, not the packet's"
+        );
+        assert_eq!(
+            ferroan_protocol::field_str(&refusal.info.reason),
+            "Could not process the teleport",
+            "the sentence `ferroan-client`'s `teleport::FAIL_PROCESS` holds, which the pin's own leg sends"
+        );
+    }
+
+    /// `fixtures/lure-acceptance/answer.txt`, the pin's own answer to the packet
+    /// beside it: `key value...` lines under `#` comments. Small by construction -
+    /// a digest of one exchange and not a dump - so it is read whole at compile
+    /// time and owes no run-time bound.
+    const ANSWER: &str = include_str!("../../../fixtures/lure-acceptance/answer.txt");
+
+    /// `fixtures/lure-acceptance/request.bin`, the bytes the pinned OpenMetaverse
+    /// encoder wrote for that exchange, replayed below unedited.
+    const REQUEST: &[u8] = include_bytes!("../../../fixtures/lure-acceptance/request.bin");
+
+    /// The answer's rows, as the key and the rest of the line split on spaces.
+    /// Comments and blank lines are dropped, so a fixture that grows a header
+    /// cannot slide a row into another row's place.
+    fn answer_rows() -> Vec<(&'static str, Vec<String>)> {
+        ANSWER
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let mut fields = line.split(' ');
+                let key = fields.next().unwrap_or("");
+                (key, fields.map(String::from).collect())
+            })
+            .collect()
+    }
+
+    /// Every recorded row under `key`, in the file's order.
+    fn answer_rows_for(key: &'static str) -> Vec<Vec<String>> {
+        answer_rows()
+            .into_iter()
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    /// The recorded value of `key`. A fixture that lost the line fails here by
+    /// name rather than passing one row off as another's.
+    fn answer_value(key: &str) -> String {
+        let (_, value) = answer_rows()
+            .into_iter()
+            .find(|(name, _)| *name == key)
+            .unwrap_or_else(|| panic!("answer.txt carries no `{key}` line"));
+        match value.into_iter().next() {
+            Some(text) => text,
+            None => panic!("the `{key}` line of answer.txt carries no value"),
+        }
+    }
+
+    /// The number a single-value answer line carries.
+    fn answer_number(key: &str) -> u64 {
+        let text = answer_value(key);
+        match text.parse() {
+            Ok(number) => number,
+            Err(error) => panic!("answer.txt's `{key}` figure {text:?} is not a number: {error}"),
+        }
+    }
+
+    /// The text a recorded row carries after `tag`.
+    fn recorded_text(values: &[String], tag: &str) -> String {
+        let start = values
+            .iter()
+            .position(|value| value == tag)
+            .unwrap_or_else(|| panic!("the recorded row carries no `{tag}`: {values:?}"));
+        match values.get(start + 1) {
+            Some(text) => text.clone(),
+            None => panic!("the `{tag}` figure is missing: {values:?}"),
+        }
+    }
+
+    /// The number a recorded row carries after `tag`.
+    fn recorded_number(values: &[String], tag: &str) -> u64 {
+        let text = recorded_text(values, tag);
+        match text.parse() {
+            Ok(number) => number,
+            Err(error) => panic!("the recorded `{tag}` figure {text:?} is not a number: {error}"),
+        }
+    }
+
+    /// The three numbers a recorded row carries after `tag`.
+    fn recorded_vector(values: &[String], tag: &str) -> [f32; 3] {
+        let start = values
+            .iter()
+            .position(|value| value == tag)
+            .unwrap_or_else(|| panic!("the recorded row carries no `{tag}`: {values:?}"));
+        let tail = values
+            .get(start + 1..start + 4)
+            .unwrap_or_else(|| panic!("the `{tag}` figures are short: {values:?}"));
+        let mut figures = [0f32; 3];
+        for (slot, value) in figures.iter_mut().zip(tail) {
+            match value.parse() {
+                Ok(number) => *slot = number,
+                Err(error) => {
+                    panic!("the recorded `{tag}` figure {value:?} is not a number: {error}")
+                }
+            }
+        }
+        figures
+    }
+
+    /// Q863's closing FIX, and the only one of the three that replays a *success*.
+    ///
+    /// The review's words: both earlier tests could pass without replaying a
+    /// successful request of the kind the reference client sends. `a_lure_acceptance_reaches_the_viewer_over_a_real_circuit`
+    /// builds its packet 71 with Ferroan's own encoder and compares the answer
+    /// against `fixtures/script-teleport/neighbour.cap`, whose leg is an LSL
+    /// `llTeleportAgent` and carries `ViaLocation`; this one sends a recorded
+    /// packet unedited and compares the answer against the recording of the pin
+    /// answering those very bytes.
+    ///
+    /// The fixture is one exchange taken in one run
+    /// ([tools/lure-acceptance-oracle](../../../tools/lure-acceptance-oracle/README.md)):
+    /// `request.bin` is packet 71 as `UtopiaSkye.OpenMetaverse` 1.2.9's encoder
+    /// writes it for a lure the reference client accepts, and `answer.txt` is the
+    /// ordered `TeleportStart` and `TeleportLocal` the pin's
+    /// `LureModule.OnTeleportLureRequest` (192-201) and `EntityTransferModule`'s
+    /// within-region leg (695-775) answered *those* bytes with - the program
+    /// decodes them again with the pinned decoder, the read
+    /// `LLClientView.HandleTeleportLureRequest` 12280-12287 makes, and drives the
+    /// handler from what it read. Every expectation below is read out of that
+    /// file. Nothing here decodes the packet with Ferroan's own reader: that
+    /// would be a round trip and proves nothing (D150).
+    ///
+    /// What the recording carries that neither earlier test does: a request whose
+    /// handle *is* this region's, so the acceptance succeeds; the flag word a lure
+    /// actually carries, `ViaLure`, on both packets of the answer; and the
+    /// (1, 0, 0) look the pin writes for the `Vector3.Zero` its handler passes
+    /// (`EntityTransferModule.cs` 753-759). The rig's premises are recorded beside
+    /// them - a normal resident and not the rig's default god, a walking presence
+    /// and not a flying one, movement allowed, and nothing sent to the viewer
+    /// beside the pair - because each of those would fold another bit into the
+    /// flags or refuse the request outright, and a recording that did not say so
+    /// could not be told from a different exchange.
+    #[tokio::test]
+    async fn a_recorded_lure_acceptance_lands_the_viewer_where_the_pin_landed_it() {
+        let agent = Uuid::from_u128(0x863_0001);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.set_lure_module(true).unwrap().wait().await.unwrap();
+
+        let viewer = Viewer::open(frame, agent).await;
+
+        // The recording's premises, read before the wire is touched.
+        assert_eq!(
+            Uuid::parse_str(&answer_value("agent")).ok(),
+            Some(viewer.expect.agent_id),
+            "the recorded packet is for the circuit's own agent, which is what `circuit.rs` 3939 posts for"
+        );
+        assert_eq!(
+            Uuid::parse_str(&answer_value("session")).ok(),
+            Some(viewer.expect.session_id),
+            "and carries the session id `Viewer::open` seats"
+        );
+        assert_eq!(
+            answer_number("region-handle"),
+            OWN_HANDLE,
+            "the pin's own `RegionInfo.RegionHandle` (`RegionInfo.cs` 426-430) is the handle this circuit installs"
+        );
+        assert_eq!(
+            answer_number("handle"),
+            OWN_HANDLE,
+            "and so is the figure the program packed the lure from"
+        );
+        assert_eq!(
+            answer_number("region-world-x") as u32,
+            OWN_WORLD_X,
+            "the region's world X, the handle's high word"
+        );
+        assert_eq!(
+            answer_number("region-world-y") as u32,
+            OWN_WORLD_Y,
+            "the region's world Y, the handle's low word"
+        );
+        assert_eq!(
+            answer_number("region-tile-x"),
+            u64::from(OWN_WORLD_X / 256),
+            "the same region as the map tile `SceneHelpers.SetupScene` was handed, `Constants.RegionSize` 256 apart"
+        );
+
+        let lure = match Uuid::parse_str(&answer_value("lure")) {
+            Ok(id) => id,
+            Err(error) => panic!("answer.txt's `lure` is not a UUID: {error}"),
+        };
+        let (handle, x, y, z) = ferroan_scene::land_id::parse_fake_parcel_id_with_z(lure);
+        assert_eq!(
+            handle, OWN_HANDLE,
+            "the lure's handle is this region's, which is what makes the acceptance within-grid and not a refusal"
+        );
+        assert_eq!(
+            (x, y, z),
+            (
+                LEG_TARGET[0] as u32,
+                LEG_TARGET[1] as u32,
+                LEG_TARGET[2] as u32,
+            ),
+            "and the point inside it the lure names, read back by `Util.ParseFakeParcelID`'s five-argument body (2521-2528)"
+        );
+        assert_eq!(
+            ferroan_scene::land_id::build_fake_parcel_id_z(OWN_HANDLE, x, y, z),
+            lure,
+            "Ferroan's builder and the pin's `Util.BuildFakeParcelID` (2497-2507) agree on the recorded lure id, byte for byte"
+        );
+
+        assert_eq!(
+            answer_number("request-bytes") as usize,
+            REQUEST.len(),
+            "the answer describes the request the fixture carries"
+        );
+        assert_eq!(
+            answer_number("request-flags"),
+            u64::from(VIA_LURE),
+            "the request carries `TeleportFlags.ViaLure`"
+        );
+        assert_eq!(
+            answer_value("request-flag-name"),
+            "ViaLure",
+            "the flag word's own name in the pin's enum, the second witness beside `fixtures/estate-handler/teleport-flags.json`"
+        );
+        // The pinned decoder's read-back of the bytes the pinned encoder wrote:
+        // what the rig was driven from is what the file carries, so the answer
+        // below is an answer to *these* bytes and not to figures beside them.
+        assert_eq!(
+            answer_value("decoded-agent"),
+            answer_value("agent"),
+            "the decoder reads the agent back off the bytes it was written from"
+        );
+        assert_eq!(
+            answer_value("decoded-session"),
+            answer_value("session"),
+            "and the session with it"
+        );
+        assert_eq!(
+            answer_value("decoded-lure"),
+            answer_value("lure"),
+            "and the lure id"
+        );
+        assert_eq!(
+            answer_number("decoded-flags"),
+            answer_number("request-flags"),
+            "and the flag word"
+        );
+        assert_eq!(
+            answer_value("sent-other"),
+            "-",
+            "the region sent the viewer nothing beside the pair, so the two rows below are the whole answer"
+        );
+        assert_eq!(
+            answer_value("grid-god"),
+            "0",
+            "a normal resident: `IsGridGod` answers true with no handler registered (`Scene.Permissions.cs` 897-910) and `Teleport` folds `Godlike` into the flags at 626-629"
+        );
+        assert_eq!(
+            answer_value("flying"),
+            "0",
+            "a walking presence, so `TeleportAgentWithinRegion` folds no `IsFlying` at 746-747"
+        );
+        assert_eq!(
+            answer_value("allow-movement"),
+            "1",
+            "`Teleport` refuses a frozen agent at 656-661"
+        );
+
+        let events = answer_rows_for("event");
+        assert_eq!(
+            events.len(),
+            2,
+            "the pin answered one start and one local and nothing else"
+        );
+        assert_eq!(
+            events[0].first().map(String::as_str),
+            Some("1"),
+            "the rows are numbered in the order they went out"
+        );
+        assert_eq!(
+            events[0].get(1).map(String::as_str),
+            Some("TeleportStart"),
+            "the first is the start"
+        );
+        assert_eq!(events[1].first().map(String::as_str), Some("2"));
+        assert_eq!(
+            events[1].get(1).map(String::as_str),
+            Some("TeleportLocal"),
+            "the second is the local"
+        );
+        let recorded_start_flags = recorded_number(&events[0], "flags");
+        let recorded_local_flags = recorded_number(&events[1], "flags");
+        let recorded_position = recorded_vector(&events[1], "position");
+        let recorded_look = recorded_vector(&events[1], "look");
+        assert_eq!(
+            recorded_start_flags, recorded_local_flags,
+            "one flag word on both packets, as `TeleportAgentWithinRegion` passes it from `SendTeleportStart` (752) to `SendLocalTeleport` (761)"
+        );
+        assert_eq!(
+            recorded_local_flags,
+            answer_number("request-flags"),
+            "with `flying` and `grid-god` both 0 the leg folds nothing into the flags, so what went in is what came out"
+        );
+        assert_eq!(
+            recorded_position, LEG_TARGET,
+            "the recording lands on the point the lure names, so it is the same target the test above builds"
+        );
+
+        // The recorded packet, unedited, over the installed circuit.
+        viewer.send_raw(REQUEST).await;
+
+        let starts = viewer.await_id(TeleportStart::ID).await;
+        let locals = viewer.await_id(TeleportLocal::ID).await;
+        assert_eq!(
+            (starts.len(), locals.len()),
+            (1, 1),
+            "the pin's leg answered one start and one local, and so must this one"
+        );
+        assert!(
+            starts[0].0 < locals[0].0,
+            "the start precedes the local, in the order the pin's leg writes them (`EntityTransferModule.cs` 752, 761)"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty(),
+            "the recording is an acceptance, so a refusal on the wire is the wrong answer"
+        );
+        let sent_start = parse_packet(&starts[0].1)
+            .unwrap()
+            .decode::<TeleportStart>()
+            .unwrap();
+        let landed = parse_packet(&locals[0].1)
+            .unwrap()
+            .decode::<TeleportLocal>()
+            .unwrap();
+        assert_eq!(
+            u64::from(sent_start.info.teleport_flags),
+            recorded_start_flags,
+            "the start carries the flags the pin recorded"
+        );
+        assert_eq!(
+            landed.info.agent_id, viewer.expect.agent_id,
+            "the answer names the circuit's own agent"
+        );
+        assert_eq!(
+            landed.info.location_id, LOCATION_ID,
+            "`LLClientView.SendLocalTeleport`'s location id (2299-2306), which the recording's packet carries"
+        );
+        assert_eq!(
+            landed.info.position.to_array(),
+            recorded_position,
+            "the viewer lands where the pin landed it"
+        );
+        assert_eq!(
+            landed.info.look_at.to_array(),
+            recorded_look,
+            "and looks where the pin made it look"
+        );
+        assert_eq!(
+            u64::from(landed.info.teleport_flags),
+            recorded_local_flags,
+            "the local carries the same flag word, `ViaLure` and nothing folded into it"
+        );
     }
 }
