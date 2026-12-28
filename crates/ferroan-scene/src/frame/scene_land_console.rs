@@ -41,6 +41,26 @@ impl TerrainFrame {
         self.request(Request::LandClear { reply })?;
         Ok(answer)
     }
+
+    /// `land show`'s one live read (Q703). One door per report call, because
+    /// both of the pin's legs read the region as it is: `HandleShowCommand`
+    /// (`LandManagementModule.cs` 2755 and 2783 at Pin10) takes `m_landList`
+    /// under its lock and builds the whole report from what it holds, while
+    /// [`TerrainFrame::parcels`] is the **load-time** copy an edit never moves.
+    /// A reset followed by `land show` therefore has to answer through here or
+    /// it prints the parcel the region started with and refuses the id the
+    /// reset just gave it.
+    ///
+    /// `None` is the scene holding no parcel map — the window `open_scene` has
+    /// not finished, or a shutdown — and the handler serves it as a region with
+    /// no parcels, the answer [`TerrainFrame::parcels`] already gave.
+    pub fn land_snapshot(
+        &self,
+    ) -> Result<Pending<Option<crate::land_console::LandSnapshot>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LandSnapshot { reply })?;
+        Ok(answer)
+    }
 }
 
 impl Scene {
@@ -73,7 +93,17 @@ impl Scene {
     /// an avatar standing on the region would otherwise go on showing parcels
     /// that no longer exist until it moved or logged in again. docs/found/Q703.md
     /// records the divergence.
-    pub(super) fn apply_land_clear(&mut self) -> crate::land_console::LandCleared {
+    ///
+    /// `heightmap` is the terrain this frame's run loop owns, and the reset's
+    /// parcel is built over it: `UpdateGeometryValues` samples
+    /// `m_scene.Heightmap` for both box corners (`LandObject.cs` 1309 and 1327
+    /// at Pin10), so a region with hills whose corners stand at 22 m and 31 m
+    /// answers those two numbers and not a zero, which is what the parcel
+    /// properties a standing viewer is sent then carry.
+    pub(super) fn apply_land_clear(
+        &mut self,
+        heightmap: Option<&Heightmap>,
+    ) -> crate::land_console::LandCleared {
         let region = self.region_info.sim_name.clone();
         let Some(current) = self.parcels.clone() else {
             // A scene with no parcel map holds no parcels and cannot reset any.
@@ -84,18 +114,46 @@ impl Scene {
             );
             return crate::land_console::LandCleared {
                 region,
+                refusal: Some(crate::land_console::LandClearRefusal::NoParcelMap),
                 ..Default::default()
             };
         };
-        let crate::parcels::clear::Cleared { map, removed } = current.cleared(land_claim_now());
+        let crate::parcels::clear::Cleared { map, removed } =
+            current.cleared(land_claim_now(), heightmap);
         let local_id = map.default_local_id().unwrap_or_default();
         let parcels = map.parcels().len();
         let next = Arc::new(map);
-        self.parcels = Some(Arc::clone(&next));
         // 888's store, then 890-895's removals. The removal list is bounded by
         // `region.land-removals`, whose ceiling is `region.parcels`, so one
         // clear's old parcels always fit in a single call.
-        if let Some(land) = Self::stored_land_write(&next, local_id) {
+        let land = Self::stored_land_write(&next, local_id);
+        // **Reserve the reset's store before the map is published** (Q703). The
+        // pin's `Clear` stores and deletes synchronously on its own thread, so
+        // it has no leg where the row is lost; Ferroan's frame posts to a writer
+        // that may be behind, and publishing the map first turns a full queue
+        // into a parcel a restart loses. `queue_land_write` would refuse the
+        // store on `region.land-stores` and go on, then `queue_land_removals`
+        // would cancel the pending writes for the parcels this clear drops and
+        // glue the deletions to whatever is left — the old rows deleted, the new
+        // one never stored, and the handler answering success. The drain comes
+        // first for the reason `queue_land_write` gives: a store the writer can
+        // take now is not refused by the bound.
+        if land.is_some() {
+            self.flush_pending_land();
+            if crate::persist::land_stores_accepted(self.land_queue.pending.len(), 1) == 0 {
+                log::warn!(
+                    "ferroan-scene: a land clear arrived behind {store} pending land stores the writer has not taken; nothing was reset",
+                    store = self.land_queue.pending.len()
+                );
+                return crate::land_console::LandCleared {
+                    region,
+                    refusal: Some(crate::land_console::LandClearRefusal::WriterFull),
+                    ..Default::default()
+                };
+            }
+        }
+        self.parcels = Some(Arc::clone(&next));
+        if let Some(land) = land {
             self.queue_land_write(land);
         }
         self.queue_land_removals(removed.clone());
@@ -116,7 +174,34 @@ impl Scene {
             parcels,
             local_id,
             removed,
+            refusal: None,
         }
+    }
+
+    /// `land show`'s one live read (Q703), the four inputs both report legs take
+    /// off the scene as it is now. `None` is the shutdown window `open_scene` has
+    /// not finished, and the handler serves it as a region with no parcels.
+    ///
+    /// The counts are [`Scene::prim_tally`]'s, which is `PrimCountModule`'s walk
+    /// over the region's objects (`PrimCountModule.cs` 229-244 and its
+    /// `PrimCounts` class 483-557 at Pin10) keyed by parcel global id — the key
+    /// `LandManagementModule.cs` 751 hands `GetPrimCounts`. A parcel the map holds
+    /// but no prim stands on answers the zero counts `PrimCounts`' default does,
+    /// which is what `GetParcelCounts` gives for a parcel with no entries.
+    ///
+    /// The endpoints are one pass over the map's own grid
+    /// ([`crate::parcels::ParcelMap::parcel_endpoints`]) and not a walk of the
+    /// parcels beside it, so the summary leg's 2783-2803 loop stays linear in the
+    /// region's parcels rather than quadratic in parcels-times-cells.
+    pub(super) fn land_snapshot(&self) -> Option<crate::land_console::LandSnapshot> {
+        let map = Arc::clone(self.parcels.as_ref()?);
+        Some(crate::land_console::LandSnapshot {
+            object_capacity: self.parcel_region.object_capacity,
+            object_bonus: self.parcel_region.object_bonus,
+            prim_counts: self.prim_tally(),
+            endpoints: map.parcel_endpoints(),
+            map,
+        })
     }
 }
 

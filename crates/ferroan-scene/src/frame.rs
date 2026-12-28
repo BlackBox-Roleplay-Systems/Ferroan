@@ -3583,6 +3583,16 @@ pub(crate) enum Request {
     LandClear {
         reply: oneshot::Sender<crate::land_console::LandCleared>,
     },
+    /// `land show`'s one live read (Q703): the scene answers with the parcel map
+    /// its edits have been replacing, the two capacity inputs, the prim counts
+    /// and every parcel's bitmap-derived endpoints, so both report legs print
+    /// the region as it is and not as it started. `HandleShowCommand`
+    /// (`LandManagementModule.cs` 2755 and 2783 at Pin10) reads `m_landList`
+    /// under its lock for the same three reads; the body is
+    /// `frame::scene_land_console` and the types are `crate::land_console`.
+    LandSnapshot {
+        reply: oneshot::Sender<Option<crate::land_console::LandSnapshot>>,
+    },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
     /// answers the asker's prim through the dataserver fan-out, or moves the
@@ -12204,7 +12214,16 @@ fn answer(
             let _ = reply.send(item_experience);
         }
         Request::LandClear { reply } => {
-            let _ = reply.send(scene.apply_land_clear());
+            // The heightmap this loop owns (Q703): `UpdateGeometryValues`
+            // samples `m_scene.Heightmap` for both box corners
+            // (`LandObject.cs` 1309, 1327 at Pin10), so the reset's parcel has
+            // to be built over the region's real terrain and not over an empty
+            // map, or the parcel properties a standing viewer is sent carry a
+            // zero Z on a region with hills.
+            let _ = reply.send(scene.apply_land_clear(map));
+        }
+        Request::LandSnapshot { reply } => {
+            let _ = reply.send(scene.land_snapshot());
         }
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);

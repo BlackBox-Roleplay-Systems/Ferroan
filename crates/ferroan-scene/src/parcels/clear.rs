@@ -55,6 +55,7 @@
 //! — the two writers that build a map under construction — are reachable.
 
 use super::ParcelMap;
+use crate::height::Heightmap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -90,7 +91,13 @@ impl ParcelMap {
     /// dictionaries and replaces the grid, and `AddLandObject`'s overlap test
     /// (769-793) then finds no cell taken, so the parcel it adds always goes
     /// in; that is why this answers a value and not an `Option`.
-    pub fn cleared(&self, now: i32) -> Cleared {
+    ///
+    /// `heightmap` is the terrain `AddLandObject` samples for the new parcel's
+    /// box (`LandObject.cs` 1309 and 1327 at Pin10), and the caller that has it
+    /// is the frame's run loop, which holds the region's heightmap for the whole
+    /// of its turn. `None` is the ground answer [`super::oar::installed_oar`]
+    /// gives a parcel an OAR load builds, which has no scene to sample either.
+    pub fn cleared(&self, now: i32, heightmap: Option<&Heightmap>) -> Cleared {
         // `Clear` 876-881, read before the map this replaces is dropped.
         let removed: Vec<Uuid> = self.parcels.iter().map(|parcel| parcel.id).collect();
         // `ResetSimLandObjects` (291-306): the three dictionaries cleared,
@@ -125,12 +132,18 @@ impl ParcelMap {
         // `UpdateGeometryValues` and `UpdateLandBitmapByteArray`
         // (`LandObject.cs` 1188-1192). Without it the new parcel's box is the
         // zero box `Parcel::estate_land` gives it and the ban lines, which read
-        // the box's X and Y bounds, would read a degenerate parcel. The
-        // heightmap is none for the reason [`super::oar::installed_oar`]
-        // records: the pin samples `m_scene.Heightmap` for the box's Z (1309,
-        // 1327) and this region's frame thread holds no door to it, so the Z is
-        // the ground answer rather than a terrain sample.
-        map.update_geometry(None);
+        // the box's X and Y bounds, would read a degenerate parcel.
+        //
+        // The terrain is the frame's own, and it has to be (Q703): the pin
+        // samples `m_scene.Heightmap` for both box corners (`LandObject.cs`
+        // 1309 and 1327), so a clear on a hilly region answers those two heights
+        // and the parcel properties every standing viewer is sent after the
+        // reset carry them. Passing `None` here zeroed both corners, which is a
+        // divergence from the pin's observable behavior and not a bound: the
+        // ground answer is what `sample` gives an absent heightmap, and the
+        // frame's run loop holds the region's heightmap for the whole of its
+        // turn, so there is no window in which the sample is unavailable.
+        map.update_geometry(heightmap);
         Cleared { map, removed }
     }
 }
@@ -138,6 +151,7 @@ impl ParcelMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::height::DEFAULT_HEIGHT;
 
     const OWNER: Uuid = Uuid::from_u128(0x11);
     const EAST: Uuid = Uuid::from_u128(2);
@@ -158,7 +172,7 @@ mod tests {
     fn a_reset_leaves_one_estate_parcel_over_every_cell() {
         let map = two_parcels();
         map.set_estate(Some(ESTATE), Vec::new(), false);
-        let Cleared { map: cleared, .. } = map.cleared(NOW);
+        let Cleared { map: cleared, .. } = map.cleared(NOW, None);
 
         assert_eq!(cleared.parcels().len(), 1);
         let parcel = &cleared.parcels()[0];
@@ -186,7 +200,7 @@ mod tests {
     fn the_default_parcel_takes_a_fresh_global_id() {
         let map = two_parcels();
         let old: Vec<Uuid> = map.parcels().iter().map(|parcel| parcel.id).collect();
-        let Cleared { map: cleared, .. } = map.cleared(NOW);
+        let Cleared { map: cleared, .. } = map.cleared(NOW, None);
         let new = cleared.parcels()[0].id;
         for id in &old {
             assert_ne!(&new, id);
@@ -200,7 +214,7 @@ mod tests {
     fn the_reset_answers_every_id_it_dropped() {
         let map = two_parcels();
         let before: Vec<Uuid> = map.parcels().iter().map(|parcel| parcel.id).collect();
-        let Cleared { removed, .. } = map.cleared(NOW);
+        let Cleared { removed, .. } = map.cleared(NOW, None);
         assert_eq!(removed, before, "every id the map held, in its own order");
         assert_eq!(removed.len(), 2);
         assert!(
@@ -219,7 +233,7 @@ mod tests {
     #[test]
     fn the_reset_leaves_the_map_it_replaced_alone() {
         let map = two_parcels();
-        let _ = map.cleared(NOW);
+        let _ = map.cleared(NOW, None);
         assert_eq!(map.parcels().len(), 2);
         assert_eq!(
             map.parcels()[1].id,
@@ -236,7 +250,7 @@ mod tests {
     fn the_estate_row_survives_a_reset() {
         let map = two_parcels();
         map.set_estate(Some(ESTATE), vec![MANAGER], true);
-        let cleared = map.cleared(NOW).map;
+        let cleared = map.cleared(NOW, None).map;
         assert_eq!(cleared.estate_owner(), ESTATE);
         assert!(cleared.is_estate_staff(MANAGER));
         // The estate owner is the parcel the reset makes, which is the same
@@ -254,10 +268,46 @@ mod tests {
         let Cleared {
             map: cleared,
             removed,
-        } = map.cleared(NOW);
+        } = map.cleared(NOW, None);
         assert!(removed.is_empty());
         assert_eq!(cleared.parcels().len(), 1);
         assert_eq!(cleared.parcels()[0].local_id, 1);
         assert_eq!(cleared.parcels()[0].area, 256 * 256);
+    }
+
+    /// The reset samples the terrain for the new parcel's two box corners
+    /// (`LandObject.cs` 1309 and 1327 at Pin10), so a clear on a hilly region
+    /// carries those two heights and not a zero into the parcel properties every
+    /// standing viewer is sent after the reset (Q703). The map is the 256 m one
+    /// `two_parcels` makes, so the heightmap is 256 × 256 metres — one sample per
+    /// metre, the resolution the region's own terrain channel uses — and the two
+    /// corners a whole-region parcel's box samples are metre `(0, 0)` for
+    /// `AABBMin` and `(255, 255)` for `AABBMax`.
+    #[test]
+    fn a_reset_samples_the_terrain_for_its_parcel_box() {
+        let map = two_parcels();
+        let mut heights = vec![DEFAULT_HEIGHT; 256 * 256];
+        heights[0] = 22.0;
+        heights[255 * 256 + 255] = 31.0;
+        let terrain = Heightmap::from_cells(256, 256, heights);
+
+        // The ground answer the reset used to take unconditionally: `sample`
+        // gives an absent heightmap zero, which is what put a zero Z on both
+        // corners of a hilly region's only parcel.
+        let flat = map.cleared(NOW, None).map;
+        assert_eq!(flat.parcels()[0].aabb_min, [0.0, 0.0, 0.0]);
+        assert_eq!(flat.parcels()[0].aabb_max, [256.0, 256.0, 0.0]);
+
+        let Cleared { map: hilly, .. } = map.cleared(NOW, Some(&terrain));
+        assert_eq!(
+            hilly.parcels()[0].aabb_min,
+            [0.0, 0.0, 22.0],
+            "`AABBMin`'s Z is `Heightmap[tx, ty]` (1309)"
+        );
+        assert_eq!(
+            hilly.parcels()[0].aabb_max,
+            [256.0, 256.0, 31.0],
+            "`AABBMax`'s Z is `Heightmap[tx - 1, ty - 1]` (1327)"
+        );
     }
 }

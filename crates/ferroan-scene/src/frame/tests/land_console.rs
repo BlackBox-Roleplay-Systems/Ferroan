@@ -26,6 +26,7 @@
 //! grid and the bitmap bytes.
 
 use super::*;
+use crate::height::DEFAULT_HEIGHT;
 use base64::Engine as _;
 use serde_json::Value;
 
@@ -112,13 +113,44 @@ fn scene_before_the_clear(estate: Uuid) -> (Scene, ParcelRecords, Arc<ViewerFeed
 }
 
 /// `land clear` through the frame's own request arm, which is the door
-/// [`TerrainFrame::land_clear`] posts through. The arm is synchronous and sends
-/// the reply before it returns, so the answer is already in the channel and no
-/// await collects it.
+/// [`TerrainFrame::land_clear`] posts through, over no terrain.
+///
+/// The arm is synchronous and sends the reply before it returns, so the answer is
+/// already in the channel and no await collects it. `None` is the heightmap the
+/// arm's `map` parameter carries for a region whose terrain is flat or unread:
+/// the reset's parcel box then answers the ground height on both corners, which
+/// [`hilly_regions_reset_over_their_own_terrain`] is the test for.
 fn run_land_clear(scene: &mut Scene) -> crate::land_console::LandCleared {
+    run_land_clear_over(scene, None)
+}
+
+/// `run_land_clear` over the region's own terrain, which is what
+/// `frame/run.rs:697` hands the dispatcher on a live region and what
+/// `LandObject.UpdateGeometryValues` samples for both box corners (`LandObject.cs`
+/// 1309 and 1327 at Pin10).
+fn run_land_clear_over(
+    scene: &mut Scene,
+    heightmap: Option<&Heightmap>,
+) -> crate::land_console::LandCleared {
     let (reply, mut done) = oneshot::channel();
     assert!(answer(
         Request::LandClear { reply },
+        scene,
+        heightmap,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    done.try_recv().expect("the frame answered the clear")
+}
+
+/// `land show`'s one live read through the frame's own request arm, the door
+/// [`TerrainFrame::land_snapshot`] posts through (Q703).
+fn run_land_snapshot(scene: &mut Scene) -> Option<crate::land_console::LandSnapshot> {
+    let (reply, mut done) = oneshot::channel();
+    assert!(answer(
+        Request::LandSnapshot { reply },
         scene,
         None,
         &[],
@@ -126,7 +158,17 @@ fn run_land_clear(scene: &mut Scene) -> crate::land_console::LandCleared {
         no_physics(),
         None
     ));
-    done.try_recv().expect("the frame answered the clear")
+    done.try_recv().expect("the frame answered the read")
+}
+
+/// A 256 m region's terrain, one sample per metre the way the region's own
+/// heightmap is sized (`height.rs`'s `BLOB_CAP`), with the two corners a
+/// whole-region parcel's box samples standing at `low` and `high`.
+fn hilly_terrain(low: f32, high: f32) -> Heightmap {
+    let mut heights = vec![DEFAULT_HEIGHT; 256 * 256];
+    heights[0] = low;
+    heights[255 * 256 + 255] = high;
+    Heightmap::from_cells(256, 256, heights)
 }
 
 /// The frame's own door over the scene's live parcel map: `Request::ParcelKnown`,
@@ -554,5 +596,283 @@ async fn land_show_reads_the_live_map_before_and_after_a_clear() {
     assert!(
         run_parcel_known(&mut scene, local_id),
         "the local id the pin's recording names is the one the clear left"
+    );
+}
+
+/// Q703 FIX 1: `land show`'s two report legs read **one live snapshot** per call,
+/// and a clear followed by both forms answers with the parcel the clear left.
+///
+/// The test the review names as insufficient (`run_parcel_known`'s own, above)
+/// watches the parcel-capability lookup, a different door. What this one watches
+/// is the read both report legs go through — `Request::LandSnapshot`, the arm
+/// `Scene::land_snapshot` answers — and the fact that makes the door necessary:
+/// the scene's map is the **same `Arc`** the region started with before the clear
+/// and a **different** one after it, so a report built from
+/// [`TerrainFrame::parcels`] would go on printing the two seeded halves and
+/// refuse local id 1, which is what the review's probe recorded at
+/// `crates/ferroan-region/src/land_console.rs:721`, `:762` and `:680`.
+///
+/// The endpoints are the pin's `LandObject.StartPoint` and `EndPoint`
+/// (`LandObject.cs` 1236-1239 and 1274-1275): the first and last marked cells of
+/// the parcel's bitmap times `Constants.LandUnit`, the last one plus a whole cell.
+/// `test_east_west` splits the 64 × 64 grid at x = 32, so the west half spans
+/// cells (0, 0) to (31, 63) and answers `<0, 0>` to `<128, 256>`, and the east
+/// half answers `<128, 0>` to `<256, 256>`. After the clear the one parcel spans
+/// the region and answers the two corners the god-land capture records at
+/// `fixtures/god-land/observations.json`'s `landConsole.parcel`.
+#[tokio::test]
+async fn land_show_reads_the_live_snapshot_after_a_clear() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, _sent, _feed, seeded) = scene_before_the_clear(estate);
+
+    let before = run_land_snapshot(&mut scene).expect("the scene holds a map");
+    assert!(
+        Arc::ptr_eq(&before.map, &seeded),
+        "before the clear the live map is the one the region started with"
+    );
+    assert_eq!(before.map.parcels().len(), 2);
+    assert_eq!(
+        before.rows().count(),
+        before.map.parcels().len(),
+        "every parcel zips an endpoint pair"
+    );
+    let (west, west_ends) = before.row(1).expect("the west half");
+    assert_eq!(west.local_id, 1);
+    assert_eq!(west_ends.start, [0.0, 0.0], "`m_startPoint` (1236-1239)");
+    assert_eq!(west_ends.end, [128.0, 256.0], "`m_endPoint` (1274-1275)");
+    let (_east, east_ends) = before.row(2).expect("the east half");
+    assert_eq!(east_ends.start, [128.0, 0.0]);
+    assert_eq!(east_ends.end, [256.0, 256.0]);
+    assert!(
+        before.row(3).is_none(),
+        "`m_landList.TryGetValue` (2757) answers nothing for an id the map holds no parcel for"
+    );
+
+    run_land_clear(&mut scene);
+
+    let after = run_land_snapshot(&mut scene).expect("the scene holds a map");
+    assert!(
+        !Arc::ptr_eq(&after.map, &seeded),
+        "the clear replaced the scene's map, which is the leg a report built off \
+         `TerrainFrame::parcels` never sees"
+    );
+    let local_id = i32::try_from(number(&record["parcels"][0], "localId"))
+        .expect("the recording's local id fits an i32");
+    assert_eq!(after.map.parcels().len(), 1);
+    assert_eq!(after.rows().count(), 1);
+    let (parcel, ends) = after.row(local_id).expect("the parcel the clear left");
+    assert_eq!(parcel.owner, estate);
+    assert_eq!(
+        ends.start,
+        [0.0, 0.0],
+        "the whole-region parcel's first cell, the capture's `startPoint`"
+    );
+    assert_eq!(
+        ends.end,
+        [256.0, 256.0],
+        "the last cell plus one `LandUnit`, the capture's `endPoint`"
+    );
+    assert!(
+        after.row(2).is_none(),
+        "the id the clear removed: 2759's `No parcel found with local ID`"
+    );
+}
+
+/// Q703 FIX 5: a clear samples the region's own terrain for the new parcel's two
+/// box corners (`LandObject.cs` 1309 and 1327 at Pin10), so the parcel
+/// properties a standing viewer is sent after the reset carry the corner heights
+/// and not a zero. The review's probe put 22 m and 31 m on the two corners and
+/// observed 0 m at both, because the clear arm dropped the heightmap the
+/// dispatcher already holds (`frame/run.rs:697`) on the floor at
+/// `crates/ferroan-scene/src/parcels/clear.rs:133`.
+#[tokio::test]
+async fn hilly_regions_reset_over_their_own_terrain() {
+    let estate = pin_estate_owner(&pin_reset());
+    let (mut scene, _sent, _feed, _seeded) = scene_before_the_clear(estate);
+
+    let terrain = hilly_terrain(22.0, 31.0);
+    let cleared = run_land_clear_over(&mut scene, Some(&terrain));
+    assert!(cleared.reset);
+    let map = scene.parcels.as_ref().expect("the scene holds a map");
+    let parcel = map.by_local_id(cleared.local_id);
+    let parcel = parcel.expect("the parcel the clear left");
+    assert_eq!(
+        parcel.aabb_min,
+        [0.0, 0.0, 22.0],
+        "`AABBMin`'s Z is `m_scene.Heightmap[tx, ty]` (1309)"
+    );
+    assert_eq!(
+        parcel.aabb_max,
+        [256.0, 256.0, 31.0],
+        "`AABBMax`'s Z is `m_scene.Heightmap[tx - 1, ty - 1]` (1327)"
+    );
+
+    // The same clear over no terrain answers the ground height on both corners,
+    // which is the divergence the review measured and what `sample` gives an
+    // absent heightmap.
+    let (mut flat, _sent, _feed, _seeded) = scene_before_the_clear(estate);
+    run_land_clear(&mut flat);
+    let map = flat.parcels.as_ref().expect("the scene holds a map");
+    let parcel = map.by_local_id(1).expect("the parcel the clear left");
+    assert_eq!(parcel.aabb_min[2], 0.0);
+    assert_eq!(parcel.aabb_max[2], 0.0);
+}
+
+/// Q703 FIX 4: a `land clear` behind a persistence writer that has not moved
+/// refuses **before** it publishes the new map, so the old rows are neither
+/// deleted nor left superseded by a store the writer will not take.
+///
+/// The defect the review's probe recorded: the arm installed the new map first
+/// and offered its store second, a full channel refused the store on
+/// `region.land-stores`, `queue_land_removals` then cancelled the pending writes
+/// for the parcels the clear drops, and the console still answered success —
+/// two old ids queued for deletion and zero replacement stores, so a restart
+/// lost the new parcel's global id.
+///
+/// The second half is the drain and the reload the review asks for: once the
+/// channel has room the same clear runs, its two messages are applied to a
+/// copied fixture store the way the region's writer applies them, and the reload
+/// reads back the one parcel the refusal had protected.
+#[tokio::test]
+async fn a_full_writer_refuses_the_reset_before_it_publishes_the_map() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, _sent, _feed, seeded) = scene_before_the_clear(estate);
+
+    // The writer's four-slot channel is full and the pending list is at
+    // `MAX_PENDING_LAND_STORES`, so `land_stores_accepted` has no room for the
+    // reset's one store.
+    for _ in 0..4 {
+        scene
+            .backup_tx
+            .try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land: None,
+                removals: Vec::new(),
+                done: None,
+                finish: false,
+            })
+            .expect("the four-slot channel takes its fillers");
+    }
+    let bound =
+        usize::try_from(crate::persist::MAX_PENDING_LAND_STORES).expect("the bound fits a usize");
+    let west = Scene::stored_land_write(&seeded, 1).expect("a held parcel stores");
+    let east = Scene::stored_land_write(&seeded, 2).expect("a held parcel stores");
+    for index in 0..bound {
+        scene.land_queue.pending.push(if index % 2 == 0 {
+            west.clone()
+        } else {
+            east.clone()
+        });
+    }
+
+    let refused = run_land_clear(&mut scene);
+    assert!(!refused.reset, "the reset ran no reset");
+    assert_eq!(
+        refused.refusal,
+        Some(crate::land_console::LandClearRefusal::WriterFull),
+        "the refusal names the leg"
+    );
+    assert!(refused.removed.is_empty(), "no parcel was dropped");
+    assert!(
+        Arc::ptr_eq(
+            scene.parcels.as_ref().expect("the scene holds a map"),
+            &seeded
+        ),
+        "the map the region started with is still the live one"
+    );
+    assert!(
+        scene.land_queue.removals.is_empty(),
+        "the old parcels' rows are neither deleted nor scheduled"
+    );
+    assert_eq!(
+        scene.land_queue.pending.len(),
+        bound,
+        "the 64 stores the writer has not taken are untouched"
+    );
+
+    // The drain: the channel takes its fillers again, so the next flush has room.
+    for _ in 0..4 {
+        take_queued(&mut scene).expect("the four fillers leave");
+    }
+    let cleared = run_land_clear(&mut scene);
+    assert!(cleared.reset);
+    assert_eq!(cleared.refusal, None);
+    assert_eq!(cleared.removed.len(), 2, "the two parcels the clear drops");
+
+    // The messages, applied the way the region's writer applies each.
+    let dir = ferroan_testkit::TempDir::new("ferroan-scene-land-console-full-writer");
+    let path = dir.path().join("store.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist/seeded.db"),
+        &path,
+    )
+    .expect("the fixture store copied");
+    let connection = format!("Data Source={};Version=3", path.display());
+    let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+        .await
+        .expect("the pool opens");
+    let mut messages = 0;
+    loop {
+        // Drain the channel, then offer the frame more: the channel holds four,
+        // so the stores the refusal protected leave four at a time and the
+        // reset's own store rides behind them with the removals glued to it, the
+        // pairing `queue_land_removals`'s doc and `write_land`'s order describe.
+        let mut drained = 0;
+        while let Some(queued) = take_queued(&mut scene) {
+            drained += 1;
+            messages += 1;
+            for removed in &queued.removals {
+                crate::persist::remove_land_object(&pool, *removed)
+                    .await
+                    .expect("the removal runs");
+            }
+            if let Some(store) = &queued.land {
+                crate::persist::store_land_object(&pool, RESTARTED, store)
+                    .await
+                    .expect("the store runs");
+            }
+        }
+        if drained == 0
+            && scene.land_queue.pending.is_empty()
+            && scene.land_queue.removals.is_empty()
+        {
+            break;
+        }
+        scene.flush_pending_land();
+    }
+    assert!(
+        messages >= 2,
+        "the reset's store and its removals both left"
+    );
+    let sqlite = pool.sqlite().expect("the pool is SQLite");
+    assert_eq!(
+        land_rows(sqlite, RESTARTED).await,
+        1,
+        "one row: the reset's parcel, its store never refused"
+    );
+
+    let reloaded = crate::parcels::open_stored_parcels_at(
+        Some(&connection),
+        crate::objects::ObjectStoreKind::Sqlite,
+        RESTARTED,
+        [256, 256],
+        estate,
+        CLAIM,
+    )
+    .await
+    .expect("the store loads");
+    assert_eq!(reloaded.parcels().len(), 1);
+    let parcel = &reloaded.parcels()[0];
+    let want = &record["parcels"][0];
+    assert_eq!(parcel.local_id as i64, number(want, "localId"));
+    assert_eq!(parcel.owner.to_string(), text(want, "ownerId"));
+    assert_eq!(parcel.name.as_str(), text(want, "name"));
+    assert!(
+        !seeded.parcels().iter().any(|old| old.id == parcel.id),
+        "the reloaded parcel is the clear's own new global id, not one of the two \
+         the refusal protected: a restart reads back the replacement, which is the \
+         leg the dropped store lost"
     );
 }

@@ -3,14 +3,29 @@
 
 //! The land console's seam types (Q703): what a `land clear` answers back from
 //! the frame to the region's console handler, the way
-//! [`crate::estate_console::ConsoleRegion`] answers an `estate show`.
+//! [`crate::estate_console::ConsoleRegion`] answers an `estate show`, and what
+//! [`TerrainFrame::land_snapshot`] answers a `land show` with.
 //!
 //! [`TerrainFrame::land_clear`] (`frame.rs`) is the door and
 //! `frame/scene_land_console.rs` the apply behind it; the commands themselves
 //! are `crates/ferroan-region/src/land_console.rs`. The map the reset leaves is
 //! [`crate::parcels::clear`].
+//!
+//! [`LandSnapshot`] exists because [`TerrainFrame::parcels`] is the **load-time**
+//! map: a parcel edit replaces the scene's own copy and that handle never moves,
+//! so a report built from it answers with the parcels the region started with
+//! (`LandManagementModule.cs` 2755 and 2783 read `m_landList`, the live one, at
+//! Pin10). The snapshot is one post to the frame thread and carries everything
+//! both report legs read off the live scene: the map, the two capacity inputs,
+//! [`PrimCountModule`]'s per-parcel counts and every parcel's bitmap-derived
+//! endpoints.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use uuid::Uuid;
+
+use crate::parcels::{Parcel, ParcelMap, PrimCounts};
 
 /// What `land clear` (Q703) answers once the frame has run the reset.
 ///
@@ -38,4 +53,126 @@ pub struct LandCleared {
     /// `landworkList` (876-881), which `Clear` fires `TriggerLandObjectRemoved`
     /// for at 890-895 and which the frame queues for the database.
     pub removed: Vec<Uuid>,
+    /// Why the reset did not run, when it did not.
+    ///
+    /// The pin has no leg where `Clear` fails: `ResetSimLandObjects` empties
+    /// three dictionaries and `AddLandObject`'s overlap test then finds no cell
+    /// taken, so the parcel it adds always goes in (874-897). Ferroan's reset
+    /// also writes a row, and a row the region's persistence writer cannot take
+    /// is a parcel a restart loses — the old rows deleted and the new one never
+    /// stored — so [`LandClearRefusal::WriterFull`] refuses the whole reset
+    /// **before** the new map is published, which is the one point at which
+    /// refusing costs nothing.
+    pub refusal: Option<LandClearRefusal>,
+}
+
+/// The two reasons a `land clear` ran no reset (Q703).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandClearRefusal {
+    /// The scene holds no parcel map: the window `open_scene` has not finished,
+    /// or a shutdown. `LandCleared::default`'s own leg.
+    NoParcelMap,
+    /// The region's pending land stores are at
+    /// [`crate::persist::MAX_PENDING_LAND_STORES`] behind a writer that has not
+    /// moved, so the reset's one store would have been refused by
+    /// [`crate::persist::land_stores_accepted`] on `region.land-stores`. The
+    /// map, the removals and the viewer sends all stay as they were.
+    WriterFull,
+}
+
+/// One parcel's `LandObject.StartPoint` and `EndPoint` (`LandObject.cs` 1236-1239
+/// and 1274-1275 at Pin10), the two cells the summary report's fourth and fifth
+/// columns (2778-2779) print, each as `cell * Constants.LandUnit` in metres.
+///
+/// [`ParcelMap::parcel_endpoints`](crate::parcels::ParcelMap::parcel_endpoints)
+/// collects the whole map's pairs in one pass over the grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParcelEndpoints {
+    /// `m_startPoint`: the first marked cell of the parcel's bitmap, x outer and
+    /// y inner, as `<x, y>`.
+    pub start: [f32; 2],
+    /// `m_endPoint`: the last marked cell, plus one `LandUnit` on each axis.
+    pub end: [f32; 2],
+}
+
+/// One live read of the region's parcels, what `land show`'s two report legs
+/// are served from (Q703).
+///
+/// [`TerrainFrame::land_snapshot`] answers `None` for a scene holding no parcel
+/// map — the window `open_scene` has not finished, or a shutdown — and the
+/// handler serves that as the region holding no parcels: an empty table under
+/// the summary's header, and 2759's not-found line for the detail leg. The pin's
+/// module always holds a land list, so this is Ferroan's own leg and not one a
+/// capture settles.
+///
+/// `HandleShowCommand` (2737-2768) reads `m_landList` — the module's own live
+/// dictionary — at 2755 for the detail leg's lookup and at 2783 for the summary
+/// leg's walk, and `AppendParcelReport` (2806-2878) reads `lo.StartPoint`,
+/// `lo.EndPoint`, `lo.FakeID`, `lo.GetParcelMaxPrimCount()`,
+/// `lo.GetSimulatorMaxPrimCount()` and `lo.PrimCounts` off the land object it
+/// was handed. Every one of those is a read of the region as it is now, and
+/// [`TerrainFrame::parcels`] is a read of the region as it started: a parcel
+/// edit replaces the scene's copy and leaves that handle alone. So the handler
+/// posts one request per report and the frame thread answers with what the two
+/// legs need from the live scene.
+///
+/// The pin builds its report inside the lock at 2783 and 2755-2761; this answers
+/// one snapshot per report call and the builder then works over it, so a parcel
+/// an edit lands between the post and the build is in neither the report nor the
+/// next one's predecessor. Nothing in the report is read twice.
+///
+/// No `Debug`: the snapshot carries the whole [`ParcelMap`], which does not
+/// implement it, and nothing prints a snapshot — the report builder reads fields
+/// off it and a test asserts on those.
+pub struct LandSnapshot {
+    /// The scene's live parcel map, the one `m_landList` holds.
+    pub map: Arc<ParcelMap>,
+    /// `RegionInfo.ObjectCapacity`, the first input of both capacity formulas
+    /// (`LandObject.cs` 448 and 470).
+    pub object_capacity: i32,
+    /// `RegionSettings.ObjectBonus`, the second (`LandObject.cs` 449 and 471).
+    pub object_bonus: f64,
+    /// `PrimCountModule`'s counts per parcel, keyed by the parcel's global id —
+    /// the key `LandManagementModule.cs` 751 hands `GetPrimCounts` — and so the
+    /// `lo.PrimCounts` the detail report's six count rows (2846-2850) print.
+    /// Empty for a scene holding no map, which holds no parcel to count into.
+    pub prim_counts: HashMap<Uuid, PrimCounts>,
+    /// Every parcel's bitmap-derived endpoints, in [`Self::map`]'s vector order,
+    /// so the summary leg zips the two.
+    pub endpoints: Vec<ParcelEndpoints>,
+}
+
+impl LandSnapshot {
+    /// The parcels the summary leg walks (2783-2803), each beside its endpoints.
+    pub fn rows(&self) -> impl Iterator<Item = (&Parcel, ParcelEndpoints)> {
+        self.map
+            .parcels()
+            .iter()
+            .zip(self.endpoints.iter().copied())
+    }
+
+    /// `m_landList.TryGetValue(landLocalId)` (2757): the parcel and its
+    /// endpoints, or nothing for an id the live map holds no parcel for.
+    pub fn row(&self, local_id: i32) -> Option<(&Parcel, ParcelEndpoints)> {
+        let index = self
+            .map
+            .parcels()
+            .iter()
+            .position(|parcel| parcel.local_id == local_id)?;
+        Some((
+            &self.map.parcels()[index],
+            *self.endpoints.get(index).unwrap_or(&ParcelEndpoints {
+                start: [0.0, 0.0],
+                end: [0.0, 0.0],
+            }),
+        ))
+    }
+
+    /// `lo.PrimCounts` (2845): the counts keyed by this parcel's global id.
+    pub fn prim_counts(&self, parcel: &Parcel) -> PrimCounts {
+        self.prim_counts
+            .get(&parcel.id)
+            .copied()
+            .unwrap_or_default()
+    }
 }
