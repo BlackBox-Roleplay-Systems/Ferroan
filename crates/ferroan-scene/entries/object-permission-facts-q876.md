@@ -19,8 +19,8 @@ finding: `service`, the viewer's own copy, and `carried`, an answer read for
 this very agent off the frame thread, which wins over `service` and is read
 instead of it rather than after it. `src/frame.rs` carries the `mod` declaration
 (522), the test module's own `mod` line (39411), the attach stamp (11569), the
-`Request::GroupPowersUpdated` arm (12226) and the two calls inside it (12232,
-12237), the departure removal (12995), `with_target`'s `IsAttachment` read
+`Request::GroupPowersUpdated` arm (12223) and the two calls inside it (12229,
+12234), the departure removal (12995), `with_target`'s `IsAttachment` read
 (38346), `object_media_write`'s own `ActionTarget` (35777–35788),
 `apply_permission_packet` (35873), `can_rez_at_with` (23248) and the twelve
 gates' bodies; `src/frame/scene_state.rs` (508) carries the `group_powers` field
@@ -78,7 +78,7 @@ by-id handlers answered from the client's cache where the pin asks the service.
 They were also equal in production, and the entry used to say so plainly: the
 region fetched `config.groups.memberships(agent)` once per arrival and put the
 same map in `DeleteRights.groups` (`ferroan-region`'s `circuit_dispatch.rs`
-712–724, 839–842), the attach stamped the copy from that map, and nothing moved
+717–727, 844–847), the attach stamped the copy from that map, and nothing moved
 either one afterwards. The review round's first finding gave the region fetches
 of its own — the (386) read and the revalidation — and those move the copy and
 not `DeleteRights.groups`, so the presence-form gates now read a login snapshot
@@ -190,17 +190,23 @@ the two slots apart, and `the_group_powers_copy_dies_with_its_viewer` is the
 regression the copy's own guard exists for: without the attach stamp every
 production check would read no service answer at all.
 
-Two batteries ran, and [docs/found/Q876.md](../../../docs/found/Q876.md)
-records the site and the verdict of every mutation in both. The first was the
-row's own, fifteen mutations: seven on the facts the door gathers, two on its
-accessors, one on the stamp that puts the group powers into the copy, and five
-on the age bound's gate, its once-latch and its readout, each driven red against
-the tree as it stood then and none surviving. The second is the review round's,
-sixteen mutations over sixteen witnesses in five files: one or two for each of
-the six findings — finding four is two hunks with two witnesses between them, so
-it runs as four — and seven on the machinery finding one's fix added, the mark,
-the full queue, the closed queue, the failed fetch and the answer door. The
-second round's harness refuses to read green where it has not looked: every
+Two batteries ran and a third replayed the first at the tip, and
+[docs/found/Q876.md](../../../docs/found/Q876.md) records the site and the
+verdict of every mutation in all three. The first was the row's own, fifteen
+mutations: seven on the facts the door gathers, two on its accessors, one on the
+stamp that puts the group powers into the copy, and five on the age bound's gate,
+its once-latch and its readout, each driven red against the tree as it stood then
+and none surviving. The review's fixes then took the door file from 347 lines to
+538 and the case list from nine to eighteen, which staled every site in that first
+table and left nine of the fifteen patches addressing text that had moved, so a
+third run re-pointed all fifteen and re-ran them against all eighteen; its sites
+and its verdicts are the record's first table, and again none survived. The
+second is the review round's, sixteen mutations over sixteen witnesses in five
+files: one or two for each of the six findings — finding four is two hunks with
+two witnesses between them, so it runs as four — and seven on the machinery
+finding one's fix added, the mark, the full queue, the closed queue, the failed
+fetch and the answer door. The second round's harness refuses to read green where
+it has not looked: every
 witness is resolved to its full path from `-- --list` and required to match
 exactly one test, because a libtest filter that selects nothing exits 0 and a
 battery whose filter misses would call every mutation a survivor; a crate that
