@@ -219,10 +219,21 @@ pub(super) async fn dispatch_circuits(
         // into the dispatch context below.
         let scene_addresses = circuit.viewer_addresses();
         // Q720: the region's door over one queued estate Experience request,
-        // installed before the closure below can post one. The pin's worker asks
-        // the client's liveness and the requester's rights at dequeue
-        // (`EstateManagementModule.cs` 1359-1360 and 1376-1382) because its
-        // queue is a queue of its own, and this frame's request channel is one
+        // installed before the closure below can post one. This task is the
+        // region's one accept loop and not one per circuit — `stage_circuits`
+        // spawns it once per region start and `serve_agent` is the per-circuit
+        // half — so the door and the counter inside it are built once per
+        // region, which is what makes `estate.experience-inflight` the
+        // per-region bound its own limit file states, and what keeps the door
+        // the closure below posts through and the one the frame's arm settles
+        // through one counter and not two. A later start builds a later frame
+        // (`load_terrain`) and installs its own door on it, and `run_starts`
+        // runs the starts one after another, so no frame holds two.
+        //
+        // The pin's worker asks the client's liveness and the requester's
+        // rights at dequeue (`EstateManagementModule.cs` 1359-1360 and
+        // 1376-1382) because its queue is a queue of its own, and this frame's
+        // request channel is one
         // for the same reason — the frame loop runs on its own thread (D6) and
         // the circuit is free to accept the next packet the moment it posts — so
         // the door carries both answers across to the arm that consumes the
