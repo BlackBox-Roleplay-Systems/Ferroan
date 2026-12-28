@@ -535,20 +535,7 @@ impl ProfilesClient {
         if !response.status().is_success() {
             return Err(ProfileError::Transport);
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| ProfileError::Transport)?;
-        if bytes.len() > MAX_PROFILE_REPLY {
-            ferroan_diag::refuse(
-                ferroan_diag::REGION_PROFILE_REPLY_BYTES,
-                Kind::Hard,
-                MAX_PROFILE_REPLY as u64,
-                bytes.len() as u64,
-                "profiles",
-            );
-            return Err(ProfileError::Body(bytes.len() as u64));
-        }
+        let bytes = read_limited(response).await?;
         let outer = canonicalize(&bytes)?;
         match outer.get("_Result") {
             Osd::Map(map) => Ok(Osd::Map(map.clone())),
@@ -558,6 +545,40 @@ impl ProfilesClient {
             _ => Err(ProfileError::Malformed),
         }
     }
+}
+
+/// The reply body, read a chunk at a time and stopped at [`MAX_PROFILE_REPLY`].
+///
+/// `Response::bytes` collects the whole body before any length can be tested, so
+/// testing the length afterwards bounds the decode and not the allocation: a
+/// service that answers a gigabyte would still cost the region a gigabyte, which
+/// is the case [docs/limits/region.profile-reply-bytes.md](../../../docs/limits/region.profile-reply-bytes.md)
+/// says this bound closes. `read_limited` in `crates/ferroan-region/src/inventory.rs`
+/// is the same shape for the same reason, down to the `saturating_add`. The
+/// refusal reports the running total's length, which is the body's length up to
+/// the chunk that crossed the bound and not necessarily its whole length: the read
+/// stops there, so the rest is never taken.
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, ProfileError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ProfileError::Transport)?
+    {
+        let next = bytes.len().saturating_add(chunk.len());
+        if next > MAX_PROFILE_REPLY {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_REPLY_BYTES,
+                Kind::Hard,
+                MAX_PROFILE_REPLY as u64,
+                next as u64,
+                "profiles",
+            );
+            return Err(ProfileError::Body(next as u64));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// `CanonicalizeResults` (`WebUtil.cs` 706-743): the four default members
