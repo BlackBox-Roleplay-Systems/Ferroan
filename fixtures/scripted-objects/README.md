@@ -25,7 +25,7 @@ it.
 | `objects[].physics` | `ObjectFlags` bit `0x1` (`PrimFlags.Physics`) |
 | `objects[].temporary` | `ObjectFlags` bit `0x40000000` (`PrimFlags.Temporary`) |
 | `objects[].scripts[].name` | the `primitems.name` of the script entry |
-| `objects[].scripts[].source` | the LSL file beside `set.json`, read as UTF-8 |
+| `objects[].scripts[].source` | the LSL file beside `set.json`, read as UTF-8; a bare file name, never a path |
 | `objects[].scripts[].item` | the `primitems.itemID`, fixed |
 | `objects[].scripts[].asset` | the `primitems.assetID` and the asset store's `assets.UUID`, fixed |
 | `objects[].scripts[].witness` | the fixed line the script says from `state_entry` |
@@ -39,6 +39,13 @@ ldata.OwnerID`, and again through `GenericEstatePermission(part.OwnerID)`. The
 test account is the other named owner; a set that gives an object to it depends
 on the parcel's `AllowOtherScripts` flag instead, which a region that created
 its own land has not been shown to set.
+
+A source's name is the one field that is also a path, so it is checked twice:
+it must end in `.lsl` and carry no separator, and the join to this folder is
+then resolved and required to land inside it, so a link placed in a set folder
+cannot pull a source from outside. Every field is bounded before it is written
+and each refusal names its bound and what it saw; the five ids are the
+`live.scripted-*` files under `docs/limits/`.
 
 ## How the harness installs it
 

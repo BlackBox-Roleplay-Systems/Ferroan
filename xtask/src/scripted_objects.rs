@@ -462,7 +462,9 @@ fn finite(where_: &str, field: &str, values: &[f32; 3]) -> Result<(), String> {
 }
 
 /// One `.lsl` file the set names. The name is a file name and not a path: it is
-/// joined to the set's own folder and the result has to stay inside it.
+/// joined to the set's own folder, and the join is then resolved and required to
+/// land inside that folder, so a name carrying a separator is refused before the
+/// join and a link inside the folder that points out of it is refused after it.
 fn source_file(dir: &Path, where_: &str, name: &str) -> Result<Vec<u8>, String> {
     plain(where_, "source", name, NAME_BYTES)?;
     if !name.ends_with(".lsl") {
@@ -472,8 +474,27 @@ fn source_file(dir: &Path, where_: &str, name: &str) -> Result<Vec<u8>, String> 
         return Err(format!("{where_}: source {name:?} is not a file name"));
     }
     let path = dir.join(name);
-    if !path.starts_with(dir) {
-        return Err(format!("{where_}: source {name:?} leaves the set's folder"));
+    // The lexical `starts_with` a name without a separator always satisfies is
+    // not the check that binds; the resolved path is, because that is where a
+    // symlink inside a set folder would show. A source that is not there is left
+    // to `read_bounded`, which owns the not-found refusal, so only what exists
+    // is resolved here and any other failure to resolve is a refusal and not a
+    // skip.
+    match fs::canonicalize(&path) {
+        Ok(resolved) => {
+            let folder = fs::canonicalize(dir).map_err(|error| {
+                format!("{where_}: the set's folder could not be resolved: {error}")
+            })?;
+            if !resolved.starts_with(&folder) {
+                return Err(format!("{where_}: source {name:?} leaves the set's folder"));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "{where_}: source {name:?} could not be resolved: {error}"
+            ));
+        }
     }
     read_bounded(
         &path,
@@ -1634,6 +1655,40 @@ mod tests {
             let error = source_file(Path::new("/nowhere"), "the set", name).unwrap_err();
             assert!(error.contains(expected), "{name}: {error}");
         }
+    }
+
+    /// The three refusals above all fire before the join, because a name that
+    /// carries a separator never reaches it, and a name that does not always
+    /// satisfies a lexical `starts_with`. A link inside the set's folder is the
+    /// one case the resolved-path check exists for, and so the only one that can
+    /// reach it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_source_that_links_out_of_the_set_folder_is_refused() {
+        let dir = scratch("source-link");
+        let folder = dir.join("linked");
+        fs::create_dir_all(&folder).unwrap();
+        let outside = scratch("source-link-outside");
+        fs::write(outside.join("probe.lsl"), b"default {\n}\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("probe.lsl"), folder.join("probe.lsl")).unwrap();
+
+        let error = source_file(&folder, "the set", "probe.lsl").unwrap_err();
+        assert!(
+            error.contains("leaves the set's folder"),
+            "the link was read instead of refused, and the refusal says {error:?}"
+        );
+        // The same folder holding a source that is really there is not refused,
+        // so the check bounds where a source may come from and not that it must
+        // be absent.
+        fs::remove_file(folder.join("probe.lsl")).unwrap();
+        fs::write(folder.join("probe.lsl"), b"default {\n}\n").unwrap();
+        assert!(
+            source_file(&folder, "the set", "probe.lsl").is_ok(),
+            "a source inside the folder was refused"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]
