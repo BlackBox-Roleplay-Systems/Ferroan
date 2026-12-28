@@ -502,10 +502,35 @@ impl<'a> Cursor<'a> {
     /// keeps a decode failure instead of swallowing it — would fail a move the
     /// pin refuses. Only markup that does not parse is a failure here, and
     /// `read_start`, `read_text` and `expect_end` are what report it.
-    fn skip_text(&mut self) {
+    ///
+    /// Reading past text is not reading past anything, and the two strings XML
+    /// forbids inside character data are failures like the markup ones. An `&`
+    /// opens an entity reference or a character reference and nothing else is
+    /// character data, and `]]>` outside a CDATA section ends the data, so the
+    /// reader raises on both where it reaches them and `ReadToFollowing` throws
+    /// instead of finding a root after them. `fixtures/http` records the pin's
+    /// answer for each: `xml-stream-bare-ampersand`,
+    /// `xml-stream-ampersand-before-root`,
+    /// `xml-stream-ampersand-between-children` and `xml-stream-close-bracket`
+    /// throw, while `xml-stream-entity-in-skipped-text` and
+    /// `xml-stream-character-reference-in-skipped-text` — a reference the reader
+    /// resolves — read past to the root exactly as `xml-stream-leading-text`
+    /// does. [`Cursor::read_entity`] is the test for the first, and it is the
+    /// same one [`Cursor::read_text`] and [`Cursor::read_attr`] already make, so
+    /// the three reads of character data refuse the same bytes.
+    fn skip_text(&mut self) -> Result<(), Fail> {
         while !self.eof() && !self.starts_with("<") {
-            self.bump();
+            if self.starts_with("]]>") {
+                return Err(Fail::Bad);
+            }
+            if self.bump().ok_or(Fail::Bad)? == '&' {
+                // The character a resolved reference answers is text this scan
+                // is throwing away, so it is dropped here; what is kept is the
+                // refusal of one it cannot resolve.
+                self.read_entity()?;
+            }
         }
+        Ok(())
     }
 
     fn skip_comment(&mut self) -> Result<(), Fail> {
@@ -549,7 +574,7 @@ impl<'a> Cursor<'a> {
                 // rather than refuses; see [`Cursor::skip_text`]. The `continue`
                 // puts the next `<` back through `skip_misc`, so a comment or a
                 // processing instruction after the text is still skipped.
-                self.skip_text();
+                self.skip_text()?;
                 continue;
             }
             let saved = self.byte;
@@ -605,7 +630,7 @@ impl<'a> Cursor<'a> {
                 // element that is not the response does not end the search for
                 // it whatever text it carries, and only markup that does not
                 // parse does. See [`Cursor::skip_text`].
-                self.skip_text();
+                self.skip_text()?;
                 continue;
             }
             self.skip_element(depth + 1)?;
@@ -624,7 +649,7 @@ impl<'a> Cursor<'a> {
                 // `ScanXmlResponse`'s reads move past as `ReadToFollowing` does
                 // before the root, so a child list carrying text still answers
                 // its children. See [`Cursor::skip_text`].
-                self.skip_text();
+                self.skip_text()?;
                 continue;
             }
             let (name, is_list, empty) = self.read_start()?;

@@ -90,3 +90,9 @@ xml-stream-unterminated-element
 xml-stream-doctype
 xml-stream-text-before-child
 xml-stream-text-between-children
+xml-stream-bare-ampersand
+xml-stream-ampersand-before-root
+xml-stream-ampersand-between-children
+xml-stream-entity-in-skipped-text
+xml-stream-character-reference-in-skipped-text
+xml-stream-close-bracket
