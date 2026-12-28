@@ -1,4 +1,51 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37.
+// The full Halcyon terms are also in licenses/Halcyon.txt.
+//
+// This port remains available under the licence above and forms part of
+// Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llHTTPResponse 15337–15344, llGetHTTPHeader 15346–15352,
+//      llSetContentType 15354–15374 with the mime `switch` at 15360–15370,
+//      IsFromOwnersViewerInRegion 15381–15391, osSetContentType 12681–12686
+//      and the OsslCheck helper that gate runs at 11747–11749)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q844b's URL-response bindings: the four scene handlers of P4.33b and
@@ -13,10 +60,10 @@
 //! the URL module they call in
 //! `Source/OpenSim.Region.CoreModules/Scripting/LSLHttp/UrlModule.cs`. The
 //! module itself is the port in `crate::lsl_http` (Q334) and the bridge is
-//! `crate::url_host` (Q373, Q844a); what is new here is the four bodies, the
-//! mime table `llSetContentType`'s `switch` carries, and
+//! `crate::url_host` (Q373, Q844a). This file is itself a port, of the four
+//! bodies, of the mime table `llSetContentType`'s `switch` carries, and of
 //! `IsFromOwnersViewerInRegion`, the first reader of the circuit address Q374a
-//! put on the presence.
+//! put on the presence; the header above carries the source's notice.
 //!
 //! All four are inline shims in the pin (`SyscallShim.cs` 4429-4437,
 //! 4439-4447, 5067-5073 and 8045-8050), so the module runs inside the call and
