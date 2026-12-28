@@ -381,11 +381,15 @@ missing-pick reply's `GlobalPos` alone leaves the two
 identifiers the request carried. `ids` is what `AsUUID` answers for a row id
 that is not a UUID text, over nine rows, with the pin's own unguarded indexer
 beside the row that has no id member at all. `order` is the permutation
-`LLClientView.cs` 4387's sort produces over four name sets, before and after the
-cut at 4389; `pairs` is the same comparator over fifty faces beside the ordinal
-and the ignore-case answers; `ranks` is it over the 1,932 code points of the
-twenty blocks, with the 258 adjacencies over 170 distinct code points the
-culture calls equal and broken by the code point so the order is total. `uri` is
+`LLClientView.cs` 4387's sort produces over five name sets, before and after the
+cut at 4389, the fifth being the review's own boundary case of twenty-one picks
+named `01`–`19`, `Alpine` and `azalea`; `pairs` is the same comparator over
+fifty-nine faces beside the ordinal and the ignore-case answers; `ranks` is it
+over the 1,932 code points of the twenty blocks, with the 258 adjacencies over
+170 distinct code points the culture calls equal and broken by the code point so
+the order is total, and beside them `folded` and `folded_count`, the 476 of those
+code points whose case the installed culture changes and what `char.ToLower`
+answers for each. `uri` is
 `new OSHTTPURI(ProfileServiceURL, true)` over the eight texts `Initialise`
 accepts and refuses, recording the four members written back into
 `ProfileServerUri`.
@@ -400,3 +404,28 @@ measurement `ProfilesClient::request_members`'s merge, `profile_bridge::row_uuid
 and the connector's canonical host were written against, and each of the three
 has its own test that writes the answer out as a literal and cites the array
 beside it.
+
+`redirects.json` is `ProfilesOracle.dll redirects` at the same revision, and it
+is the one fixture here that measures a policy rather than a format. It holds
+`pin`, `runtime`, a `handler` object — the settings the probe read off the
+`SharedSocketsHttpHandler` `WebUtil.SetupHTTPClients` built, with the source,
+builder and consumer named beside them — `hops`, five rows of a source answering
+a 3xx and a destination counting what reached it, and `chains`, two endless
+ones. The measurement it exists for is the first hop: a secure source answering
+a 307 whose `Location` is cleartext leaves the cleartext destination with
+`received_by_destination: 0` and `destination_failures: 0`, so refused and not
+unreachable, and hands the caller the 307 back; the four other hops are followed,
+the 307 with the POST and its 56 bytes and the 302 as a GET with nothing; and
+both chains reach eleven requests to the source.
+
+Two tests in `crates/ferroan-region/src/profiles.rs` read it through
+`include_str!`. `the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed`
+requires the handler's two settings, the rule's answer to be the recording's
+`followed` inverted on all five pairs, the refused destination to have received
+nothing with no failure to explain it, and every followed one to have received
+the verb and body its status turns.
+`the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at` requires both
+chains at eleven requests with the caller handed the 307. No Rust test can
+produce the refusal itself: the workspace carries no certificate generator and no
+committed key, so nothing here can stand up a secure source, and mutating
+`leaves_tls` to `false` leaves both redirect integration tests green.

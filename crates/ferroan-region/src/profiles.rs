@@ -26,8 +26,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcRequestManager.cs (47-122,
 //     124-184)
-//   Source/OpenSim.Framework/WebUtil.cs (107, 113, 511-514, 584-696, 706-743,
-//     869-877)
+//   Source/OpenSim.Framework/WebUtil.cs (107, 113, 143-273, 278-285, 511-514,
+//     584-696, 706-743, 869-877)
 //   Source/OpenSim.Framework/ExpiringCacheOS.cs (34-68, 101-144, 168-199,
 //     286-323)
 //   Source/OpenSim.Framework/UserProfiles.cs (70-86, 126-138)
@@ -149,7 +149,80 @@ pub const PROFILE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 /// is the pin's and not a bound Ferroan added, and a chain past it is refused and
 /// reported under
 /// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md).
+///
+/// The ceiling is half of the handler's redirect behaviour and the other half is a
+/// rule the runtime applies under it: a hop that leaves HTTPS for a scheme that is
+/// not HTTPS is not followed either. That is
+/// [`region.profile-redirect-scheme`](../../../docs/limits/region.profile-redirect-scheme.md),
+/// and the two are composed by [`profile_redirects`] rather than read off the same
+/// const.
 pub const PROFILE_REDIRECTS: usize = 10;
+
+/// Whether one hop of a profile service's redirect chain is a hop the pin's runtime
+/// refuses: a chain that was secure leaving it for a scheme that is not secure.
+///
+/// The rule is measured and not read out of `WebUtil.cs`. `tools/profiles-oracle
+/// redirects` drives the pin's own `WebUtil.PostToService` into
+/// `ServiceOSDRequest` (`WebUtil.cs` 511-514 into 584-696) against loopback sources
+/// the probe owns, five scheme pairs and two endless chains, and
+/// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json)
+/// records what the caller was handed and what each destination received: a secure
+/// source answering a 307 whose `Location` is cleartext leaves the cleartext
+/// destination with **nothing** — `received_by_destination: 0` with
+/// `destination_failures: 0`, so refused and not unreachable — and hands the caller
+/// the 307 back, while an ordinary hop, an upgrade to HTTPS and a same-scheme hop
+/// are all followed with the POST and its 56-byte body. So the rule is the change of
+/// scheme and not the start of the call, and only downward: an upgrade is followed.
+///
+/// A third scheme is refused by the same rule. The measurement covers HTTP and
+/// HTTPS, which are the two `new OSHTTPURI(ProfileServiceURL, true)` accepts
+/// (`UserProfileModule.cs` 297), and `reqwest` will not follow a `Location` naming
+/// any other either — that is a URL error with no readout, where this rule leaves
+/// the operator the one at
+/// [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md).
+fn leaves_tls(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.scheme() == "https" && to.scheme() != "https"
+}
+
+/// The redirect policy the profile client runs on: the pin's ceiling and the pin's
+/// runtime's rule, both of them, on every hop.
+///
+/// [`Policy::limited`](reqwest::redirect::Policy::limited) alone counts hops the way
+/// `MaxAutomaticRedirections = 10` counts them — `previous` holds the configured URL
+/// and every hop, so ten are followed and the eleventh is refused with
+/// `Error::is_redirect` — and follows whatever scheme the `Location` names, which is
+/// the half the pin's runtime does not do. The two are composed here rather than one
+/// wrapped in the other, because `Policy::custom` does not handle a loop for itself.
+///
+/// The scheme rule is asked first: a chain that both loops and downgrades is
+/// reported at the hop that asked for it, and not at the ceiling. A hop refused here
+/// is **stopped** and not errored, which hands the caller the 3xx exactly as the pin
+/// hands it back (`EnsureSuccessStatusCode`, `WebUtil.cs` 652) and leaves
+/// `Error::is_redirect` false, so this readout and
+/// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md)
+/// cannot both fire on one call.
+fn profile_redirects(attempt: reqwest::redirect::Attempt) -> reqwest::redirect::Action {
+    let Some(from) = attempt.previous().last() else {
+        // Unreachable, and delegating is what an unreachable arm should do here
+        // rather than unwrapping a slice this crate does not build: `reqwest` 0.12.28
+        // `src/redirect.rs` starts `TowerRedirectPolicy` with an empty `urls` and
+        // pushes the URL the 3xx came from *before* it calls the policy (305-318), so
+        // the first call already sees one — the configured URL, which is the URL the
+        // chain was secure at.
+        return reqwest::redirect::Policy::limited(PROFILE_REDIRECTS).redirect(attempt);
+    };
+    if leaves_tls(from, attempt.url()) {
+        ferroan_diag::refuse(
+            ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME,
+            Kind::Hard,
+            attempt.previous().len() as u64,
+            1,
+            "profiles",
+        );
+        return attempt.stop();
+    }
+    reqwest::redirect::Policy::limited(PROFILE_REDIRECTS).redirect(attempt)
+}
 
 /// `CanonicalizeResults`' two bare-word bodies (`WebUtil.cs` 717-725): the
 /// service may answer the literal text `true` or `false` instead of a JSON map,
@@ -460,7 +533,7 @@ impl ProfilesClient {
         };
         let http = reqwest::Client::builder()
             .timeout(PROFILE_RPC_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(PROFILE_REDIRECTS))
+            .redirect(reqwest::redirect::Policy::custom(profile_redirects))
             .build()
             .map_err(|_| {
                 value(
@@ -642,7 +715,12 @@ impl ProfilesClient {
                 // A chain past [`PROFILE_REDIRECTS`] is the one transport failure
                 // that is a bound being hit rather than a service being unreachable,
                 // so it leaves a readout; every other failure is the pin's `false`
-                // out of `PostToService` and answers the same empty reply.
+                // out of `PostToService` and answers the same empty reply. A hop
+                // [`profile_redirects`] refused for leaving TLS is not among them:
+                // it is stopped and not errored, so the caller gets the 3xx back as
+                // an `Ok`, `is_redirect` is false here, and the readout that hop
+                // leaves is the one at
+                // [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md).
                 if error.is_redirect() {
                     ferroan_diag::refuse(
                         ferroan_diag::REGION_PROFILE_REDIRECTS,
@@ -1040,6 +1118,183 @@ mod tests {
             limit_hits(ferroan_diag::REGION_PROFILE_REDIRECTS),
             before + 1,
             "the ceiling refused a chain and left no readout"
+        );
+    }
+
+    /// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json):
+    /// what the pin's own handler did to each hop, recorded by
+    /// `tools/profiles-oracle redirects` driving `WebUtil.PostToService` at Pin10 on
+    /// .NET 10.0.15 against loopback sources the probe owns. It is read here and not
+    /// retyped, because which hops the runtime follows is a fact about the runtime and
+    /// the recording is its only witness.
+    fn redirects_recording() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/redirects.json"))
+            .expect("the recording")
+    }
+
+    /// The scheme rule under the ceiling, checked hop by hop against the recording:
+    /// the one pair [`leaves_tls`] refuses is the one pair whose destination the pin
+    /// left with nothing, and the four it follows are the four whose destination
+    /// received the request.
+    ///
+    /// What is asked of the rule is the URL just left and the `Location`, which is
+    /// what [`profile_redirects`] hands it — `previous().last()` is that URL, pushed
+    /// before the policy is called — so a first hop is judged against the configured
+    /// URL, and [`check_uri`] has already answered that is `http` or `https`.
+    ///
+    /// **This is the whole of the Rust witness for the refusal.** The two integration
+    /// tests above drive the real client through the composed policy, but neither can
+    /// reach a secure source: the workspace has no certificate generator and no
+    /// committed key, and generating one here would mean a dependency the crate does
+    /// not carry. So the arm that reads out and stops is witnessed by the recording —
+    /// `received_by_destination: 0` with `destination_failures: 0` — and by the rule
+    /// below, and not by a request this crate made.
+    #[test]
+    fn the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed() {
+        let recording = redirects_recording();
+        let handler = &recording["handler"];
+        assert_eq!(
+            handler["allow_auto_redirect"].as_bool(),
+            Some(true),
+            "the handler the recording measured is not the redirect behaviour this policy replaces"
+        );
+        assert_eq!(
+            handler["max_automatic_redirects"].as_u64(),
+            Some(PROFILE_REDIRECTS as u64),
+            "the ceiling the recording measured is not the one [`profile_redirects`] composes"
+        );
+
+        let mut downgrades = 0;
+        for hop in recording["hops"].as_array().expect("the recorded hops") {
+            let label = hop["label"].as_str().expect("the label");
+            let scheme = |key: &str| {
+                reqwest::Url::parse(&format!(
+                    "{}://127.0.0.1",
+                    hop[key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{label}: no {key}"))
+                ))
+                .expect("the scheme parses")
+            };
+            let followed = hop["followed"].as_bool().expect("followed");
+            assert_eq!(
+                !leaves_tls(&scheme("source"), &scheme("destination")),
+                followed,
+                "{label}: the rule and the recording disagree about which way this hop goes"
+            );
+
+            // A refusal is the destination receiving nothing, and not the destination
+            // being unreachable: the probe counts a handshake or write failure
+            // separately, so zero received with zero failures is a hop the runtime
+            // never made.
+            assert_eq!(
+                hop["destination_failures"]
+                    .as_u64()
+                    .expect("the destination failures"),
+                0,
+                "{label}: the destination failed to serve, so what it received is not the rule"
+            );
+            let received = hop["received_by_destination"].as_u64().expect("received");
+            if !followed {
+                downgrades += 1;
+                assert_eq!(
+                    received, 0,
+                    "{label}: a refused hop still reached its destination, which is the leak \
+                     [region.profile-redirect-scheme](../../../docs/limits/\
+                     region.profile-redirect-scheme.md) exists to close"
+                );
+                assert!(
+                    hop.get("destination_request").is_none(),
+                    "{label}: a refused hop recorded a request the destination never saw"
+                );
+                continue;
+            }
+            assert_eq!(
+                received, 1,
+                "{label}: a followed hop did not reach its destination"
+            );
+
+            // The verb is the recording's and not this crate's, and it is not always
+            // the POST: `tower-http` 0.6.11 `follow_redirect/mod.rs` 274-282 turns a
+            // 301 or a 302 into a GET and drops the body and the payload headers, and
+            // the pin's runtime does the same, so a 307 keeps the POST and its 56 bytes
+            // and a 302 keeps neither. Both were measured, and both agree.
+            let sent = &hop["destination_request"];
+            let verb = match hop["status"].as_u64().expect("the status") {
+                301 | 302 | 303 => "GET",
+                307 | 308 => "POST",
+                other => panic!(
+                    "{label}: the recording carries status {other}, which this test does not know"
+                ),
+            };
+            assert_eq!(
+                sent["method"].as_str().expect("the method"),
+                verb,
+                "{label}: the follow did not carry the verb a {verb}-turning hop carries"
+            );
+            let length = sent["body_length"].as_u64().expect("the body length");
+            assert_eq!(
+                length > 0,
+                verb == "POST",
+                "{label}: a {verb} follow carried {length} bytes of body"
+            );
+        }
+        assert_eq!(
+            downgrades, 1,
+            "the recording must carry exactly one downgrade, which is the case [`leaves_tls`] exists for"
+        );
+    }
+
+    /// Both recorded endless chains — cleartext and secure — reach eleven requests to
+    /// the source and hand the caller the 3xx back. That is the ceiling
+    /// [`PROFILE_REDIRECTS`] holds measured at the pin: the configured URL and every
+    /// hop are visited, so ten are followed and the eleventh is refused, and the
+    /// refusal is a *response* and not an error — `ErrorResponseMap`
+    /// (`WebUtil.cs` 869-877) answers a failed call with `Success` as the text
+    /// `false` and a `Message` carrying the status, which
+    /// `JsonRpcRequestManager.cs` 99 turns into the pin's `false`. A success answers
+    /// `Success` as a boolean, so the two are told apart by the JSON type and not by
+    /// the text.
+    ///
+    /// The secure chain is the one worth naming here: a scheme rule that fired before
+    /// the ceiling would report a loop that never downgrades at its first hop instead,
+    /// and this chain — `https` to `https`, eleven requests — is the recording's proof
+    /// that it does not.
+    #[test]
+    fn the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at() {
+        let recording = redirects_recording();
+        let mut chains = 0;
+        for chain in recording["chains"].as_array().expect("the recorded chains") {
+            let label = chain["label"].as_str().expect("the label");
+            assert_eq!(
+                chain["requests_to_source"].as_u64().expect("the requests"),
+                (PROFILE_REDIRECTS + 1) as u64,
+                "{label}: the pin did not stop where [`profile_redirects`] stops"
+            );
+            assert_eq!(
+                chain["source_failures"]
+                    .as_u64()
+                    .expect("the source failures"),
+                0,
+                "{label}: the source failed to serve, so the chain says nothing about the ceiling"
+            );
+            let returned = &chain["returned"];
+            assert_eq!(
+                returned["Success"].as_str().expect("the Success text"),
+                "False",
+                "{label}: the caller was not handed the failed call the pin answers"
+            );
+            let status = chain["status"].as_u64().expect("the status");
+            let message = returned["Message"].as_str().expect("the Message");
+            assert!(
+                message.contains(&format!("[{status}]")),
+                "{label}: the caller was handed {message:?} and not the {status} it was refused"
+            );
+            chains += 1;
+        }
+        assert_eq!(
+            chains, 2,
+            "the recording must carry both chains, cleartext and secure"
         );
     }
 

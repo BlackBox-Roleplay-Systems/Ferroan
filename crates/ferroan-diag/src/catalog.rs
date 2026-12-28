@@ -2870,3 +2870,24 @@ pub const REGION_PROFILE_REPLY_BYTES: &str = "region.profile-reply-bytes";
 /// failed call. The configured count is the ceiling and the observed count is the
 /// hop the ceiling refused.
 pub const REGION_PROFILE_REDIRECTS: &str = "region.profile-redirects";
+
+/// The hop of a profile service redirect chain that leaves TLS
+/// (`region.profile-redirect-scheme`, Q860, row P5.107).
+/// `WebUtil`'s shared handler sets `AllowAutoRedirect = true` and
+/// `MaxAutomaticRedirections = 10` (`WebUtil.cs` 213-214 at Pin10), and the
+/// runtime behind it refuses a hop whose `Location` leaves HTTPS for a scheme
+/// that is not HTTPS. `tools/profiles-oracle redirects` drives
+/// `WebUtil.PostToService` against a secure source answering a 307 to a cleartext
+/// destination at Pin10 on .NET 10.0.15 and records the cleartext destination
+/// receiving nothing while the caller is handed the 307 back, whose
+/// `EnsureSuccessStatusCode` (652) then throws into the `catch` at 659; the same
+/// run records an ordinary hop, an upgrade and a same-scheme hop all followed, so
+/// the rule is the change of scheme and not the start. Ferroan runs the rule
+/// (`profile_redirects` in `crates/ferroan-region/src/profiles.rs`) and reports
+/// here under the convention `docs/LIMITS.md` names for a rule rather than a
+/// capacity: the hops measured and the one that broke it. A refused hop is
+/// stopped, so the caller is handed the 3xx exactly as the pin hands it back and
+/// the call answers the pin's empty reply for a failed call; without the rule the
+/// POST — which for a (176) or a (178) read carries the requester's and the
+/// target's ids — would reach the cleartext destination.
+pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme";

@@ -2507,9 +2507,12 @@ fn fold(code_point: u32) -> u32 {
 /// U+0020 at 139, so the rank answers U+206F before U+0020; U+007F has no rank, so
 /// the code point answers U+0020 before U+007F and U+007F before U+206F; and the
 /// three are a cycle, which leaves the sort's answer to the algorithm and not to
-/// the names. Two classes cannot cycle, and the key is one-to-one over code points
-/// — ranks are positions in one recorded order and a code point is itself — so two
-/// different names never compare equal.
+/// the names. Two classes cannot cycle, and this key — unlike [`primary`], which
+/// folds and so does carry two code points to one key — is one-to-one over code
+/// points, ranks being positions in one recorded order and a code point being
+/// itself. That is what makes [`compare`]'s equality equality of text and not of
+/// collation: the second walk is reached only where the first left the two names
+/// equal, and it answers Equal only for two names that are the same text.
 fn key(code_point: char) -> (u8, u32) {
     match rank(code_point as u32) {
         Some(rank) => (0, rank),

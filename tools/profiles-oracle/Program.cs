@@ -10,8 +10,9 @@
 // the four reads the viewer's profile requests turn on — what a reply applied
 // over a request leaves, what a row's id member coerces to, what the region's
 // en-US culture orders a pick list into, and what the startup `OSHTTPURI` check
-// answers. stdout is one JSON object; the connection string stays in the
-// environment.
+// answers — or what the pin's own handler does to a redirect, which hop it follows
+// and which it hands back. stdout is one JSON object; the connection string stays
+// in the environment.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -88,6 +89,19 @@ if (args.Length == 1 && args[0] == "reads")
     try
     {
         return ReadsCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "redirects")
+{
+    try
+    {
+        return RedirectCases.Run();
     }
     catch (Exception error)
     {
@@ -174,7 +188,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

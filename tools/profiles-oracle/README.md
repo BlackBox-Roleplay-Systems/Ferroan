@@ -278,18 +278,27 @@ the send sits after it.
 `order` is the permutation `spicks.Sort((a, b) => string.Compare(a.Value,
 b.Value))` (`LLClientView.cs` 4387) produces under that culture, before and
 after the twenty-pick cut at 4389 with `Constants.MaxProfilePicks`
-(`Constants.cs` 41), over four name sets: the four names the review named,
+(`Constants.cs` 41), over five name sets: the four names the review named,
 twenty-three names with the case pair past the cut, twenty-four with it at the
-cut, and the mixed-case name at the twentieth position. `List.Sort` is an
+cut, the mixed-case name at the twentieth position, and the review's own
+boundary case — twenty-one picks named `01`–`19`, `Alpine` and `azalea`, where
+`Alpine` is in the twenty and `azalea` is not. `List.Sort` is an
 unstable introsort, so the permutation is recorded and not only the pairwise
 answers — names the culture calls equal can come out in either order.
 
-`pairs` is the same comparator one pair at a time over the fifty faces a pick
-name can carry, beside the ordinal and the ignore-case answers: `apple` against
-`Apple` is -1 where the ordinal is 32, which is the case difference the culture
-weighs and the byte order does not.
+`pairs` is the same comparator one pair at a time over the fifty-nine faces a
+pick name can carry, beside the ordinal and the ignore-case answers: `apple`
+against `Apple` is -1 where the ordinal is 32, which is the case difference the
+culture weighs and the byte order does not. The ignore-case column is
+`string.Compare(left, right, StringComparison.CurrentCultureIgnoreCase)`, and it
+is recorded because it is the measured reason the port's fold is `char.ToLower`
+and not an ignore-case comparison: over the fifty-nine pairs it answers **Equal
+for the five the runtime answers non-zero** — `apple` against `Apple` at -1, and
+`A` against `a`, `ﬁle` against `file`, `Ⅻ` against `XII` and `²` against `2` all
+at 1 — so it collapses the very difference the runtime keeps.
 [D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order](../../docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md)
-names the three faces the rank table cannot see and what this measures of each.
+names the two faces the rank table cannot see, records the third — `Straße`
+against `STRASSE` — as closed by the fold, and gives what this measures of each.
 
 `ranks` is the same comparator over the code points a name can be built from,
 one character at a time: `blocks` the twenty ranges, `sorted` the 1,932 code
@@ -298,10 +307,19 @@ the 258 adjacencies over 170 distinct code points the culture calls equal.
 `ReadsCases.cs` 510-514 breaks every one of those ties by the code point, so
 the permutation is a total order and the unstable sort cannot move it. A code
 point outside the twenty blocks has no rank and is recorded as having none,
-which is the table's one named gap. `crates/ferroan-client/src/pick_order.rs`
-holds `sorted` as its table and its `the_table_is_the_recorded_order` test
-fails if a block is widened and the table is not regenerated, so the two cannot
-drift apart silently.
+which is the table's one named gap. Beside them in the same object, `folded`
+and `folded_count` are the second table a whole-name compare needs: the 476 of
+those 1,932 code points whose case the installed culture changes, each as a
+`[from, to]` pair in code-point order, read off `char.ToLower` under that
+culture and not from a folding rule — a code point the culture leaves alone is
+not in it and neither is one outside the blocks. The rank table alone cannot
+answer `Alpine` against `azalea`, because it ranks `A` above `a` and a
+comparison that answers at the first unequal code point reaches that initial
+before the `l` against the `z` that decides the name.
+`crates/ferroan-client/src/pick_order.rs` holds `sorted` and `folded` as its two
+tables, and its `the_table_is_the_recorded_order` and
+`the_fold_is_the_recorded_lowercase` tests fail if a block is widened and either
+table is not regenerated, so the two cannot drift apart silently.
 
 `uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
 `GridInfo.cs` 57-102) over the eight texts `Initialise` accepts and refuses —
@@ -312,6 +330,66 @@ records the four members `UserProfileModule.cs` 302 writes back into
 Seven of the eight are literal facts; the `.invalid` host carries what this
 machine's resolver answered, and RFC 6761 is what makes that name the one that
 cannot resolve.
+
+```sh
+# What the pin's own handler does to a redirect, which hop it follows and which
+# it hands back.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll redirects
+```
+
+`redirects` (Q860's review) measures the pin's redirect policy instead of reading
+it out of `WebUtil.cs`, and writes
+[`fixtures/profiles/redirects.json`](../../fixtures/profiles/redirects.json).
+Like `reads` it needs no database and no stdin, but it does own loopback
+listeners: a source per case, cleartext or over a self-signed certificate the
+probe mints at run time with `CertificateRequest`, and a destination answering
+the canned envelope. Each drives the pin's own chain into them —
+`WebUtil.PostToService` (511–514) into `ServiceOSDRequest` (584–696) into
+`GetNewGlobalHttpClient` (278–285) and the `SharedSocketsHttpHandler`
+`SetupHTTPClients` built (213–214) — so the answer is the handler's and not a
+model of it.
+
+Before it measures anything the run asserts the handler it is about to use
+carries `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10`, and
+throws otherwise, so a pin that changed either fails the run rather than
+recording a different handler's answer. The `handler` object names the source,
+the builder and the consumer of those settings and records the rest of them
+beside — decompression, the connect timeout, cookies, pre-authentication, the
+proxy, the connection cap and the two pool lifetimes — including the two
+certificate settings, `verify_certificate_chain` and
+`verify_certificate_hostname`, both `false` at the pin.
+
+`hops` carries five rows, each a source answering the 3xx once and a 500
+afterwards and a destination answering the envelope: HTTPS to HTTP and HTTP to
+HTTP over a 307, HTTP to HTTP over a 302, HTTP to HTTPS and HTTPS to HTTPS. A
+row records `requests_to_source`, `source_failures`, `received_by_destination`,
+`destination_failures`, whether the hop was followed, what the caller was handed
+and — where the destination was reached — the method, path, content type,
+connection, body and body length it saw. The row the fixture exists for is the
+first: a secure source answering a 307 whose `Location` is cleartext leaves the
+cleartext destination with `received_by_destination: 0` and
+`destination_failures: 0`, so refused and not unreachable, and hands the caller
+the 307 back as `ErrorResponseMap` (`WebUtil.cs` 869–877), whose `Success` is
+the text `"False"` and not the boolean a success answers. The other four are
+followed, the 307 with the POST and its 56 bytes and the 302 as a GET with
+nothing — which is what `tower-http` 0.6.11 `follow_redirect/mod.rs` 274–282
+does to a 301 or a 302, so `reqwest` needs no divergence for it.
+
+`chains` carries two, a source redirecting to itself and answering a 500 past
+forty requests, cleartext and secure. Both reach **eleven** requests to the
+source: the configured URL and every hop are visited, so ten are followed and
+the eleventh is refused, which is `MaxAutomaticRedirections = 10` counted the
+way `reqwest::redirect::Policy::limited` counts it and not the way a count of
+hops alone would.
+
+The ports are ephemeral, nothing in the recorded text carries one, and the file
+was installed only after two runs were shown to agree byte for byte.
+`crates/ferroan-region/src/profiles.rs` reads it through `include_str!` in two
+tests. What neither of them can do is stand up a secure source from Rust: the
+workspace carries no certificate generator and no committed key, so no test in
+this repository can make a real HTTPS request, and the refusal is witnessed by
+this recording and by the rule over its five recorded pairs rather than by a
+request.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.
