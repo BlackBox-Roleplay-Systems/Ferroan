@@ -26143,10 +26143,18 @@ impl Scene {
     /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
     /// 2934-2940) ends it through `RemoveScriptInstances` →
     /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
-    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
-    /// its state. It unregisters no presence on the way, so the stale
-    /// registration's deferral [`crate::controls`] states is the pin's own and
-    /// not a Ferroan one.
+    /// the engine's `OnRemoveScript`, which ends the instance. The removal does
+    /// not release every hold itself: the pin's Phlox engine releases the
+    /// holder's taken controls there, `ReleaseCoreHoldsOnRemove` naming them
+    /// first among "what the core keeps for a script by its item id and the
+    /// region's removal does not release itself" (`PhloxEngine.cs` 909-927). The
+    /// pin's YEngine body (`XMREngine.OnRemoveScript` 1550-1602) releases
+    /// nothing, and Phlox is the reading carried — Ferroan's own thread runs the
+    /// pinned SLua engine that Phlox drives (D151), and `docs/found/Q448.md`
+    /// records the same pair for another disagreement. So the registration does
+    /// not stand: `Scene::scene_script_end` walks every root presence holding
+    /// one, and the stale-registration deferral [`crate::controls`] states is
+    /// the YEngine body's and not this door's.
     ///
     /// Ferroan keeps the record per item on the scene instead, so the same end
     /// needs an end of its own here. Without it a region that deletes, takes or
@@ -26161,8 +26169,8 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
     /// drops the item's own script instance at 1482 and raises
     /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
-    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
-    /// the item and not with the group. Ferroan's five doors that take one item
+    /// `OnRemoveScript`, which ends the instance, so the record ends with the
+    /// item and not with the group. Ferroan's five doors that take one item
     /// out of a surviving prim each retire what they removed:
     /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
     /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents

@@ -9354,10 +9354,13 @@ impl StoredScene {
         // script rez consuming its no-copy source and
         // `iwRemoveLinkInventory`. Every one of them is the pin's
         // `RemoveInventoryItem`, and every one of them raises the event.
-        // Ferroan holds no script state, so the pin's `ItemLeftItsPrim`
-        // choice between `QueueUnloadDelete` and `QueueUnloadSave`
-        // (`PhloxExecutionScheduler.cs` 1264, 1276, 1294-1301) has one
-        // outcome here (Q274).
+        // The pin's `ItemLeftItsPrim` choice between `QueueUnloadDelete` and
+        // `QueueUnloadSave` (`PhloxExecutionScheduler.cs` 1264, 1276,
+        // 1294-1301) is not one outcome here: the delete arm drops the row
+        // through the drain's `ScriptStore::forget`, and the save arm has no
+        // outcome to reach — P4.22 (Q274) puts no script state in object XML
+        // leaving Ferroan, so a write here would have no reader.
+        // `frame/script_ends.rs` records the pair the same way.
         self.record_script_ends(ended.into_iter().map(|item| (part, item)));
         removed
     }
