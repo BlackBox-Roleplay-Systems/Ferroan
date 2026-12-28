@@ -107,10 +107,10 @@ use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
-    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    AvatarNotesUpdate, ChatFromViewer, ClassifiedDelete, CompleteAgentMovement, CompletePingCheck,
+    ConfirmXferPacket, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    GenericMessage, GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
     MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
     ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
@@ -121,14 +121,14 @@ use ferroan_protocol::msgs::{
     ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
     ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
     ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
+    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode,
+    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
+    logout_reply, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -991,6 +991,30 @@ pub enum SceneCall {
     /// the pin's `foreach` (8997) allocates a list of the same length from the
     /// same packet.
     GenericMessage { method: String, args: Vec<String> },
+    // Q861: the four profile writes whose whole handler is one JSON-RPC call to
+    // the same `[UserProfiles] ProfileServiceURL` the four (261) reads above
+    // already ride. `UserProfileModule.OnNewClient` subscribes all eight write
+    // events (429-450) and the other four need the region's scene beside the
+    // connector, so they are the proposed rest of the row. All eight are
+    // registered `doAsync: true` on the one `m_asyncPacketProcess` engine
+    // (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727, 8728), so
+    // these four go through the same worker and the same bound as the (261).
+    /// `AvatarNotesUpdate` (177): the target and the notes the packet carries,
+    /// through `HandleAvatarNotesUpdate` (12408-12414) into
+    /// `UserProfileModule.NotesUpdate` (1440-1470).
+    AvatarNotesUpdate(SceneAvatarNotes),
+    /// `ClassifiedDelete` (46): the classified id the packet carries, through
+    /// `HandleClassifiedDelete` (12323-12329) into `ClassifiedDelete` (828-860).
+    ClassifiedDelete(Uuid),
+    /// `PickDelete` (186): the pick id the packet carries, through
+    /// `HandlePickDelete` (12371-12375) into `PickDelete` (1352-1383). The one
+    /// of the four whose success answers a packet — a (178) — so it is
+    /// [`SceneReply::Picks`] and not [`SceneReply::Missing`].
+    PickDelete(Uuid),
+    /// `UpdateUserInfo` (401): the two preferences the packet carries, already
+    /// reduced to a bool pair by `HandleUpdateUserInfo` (9556-9568), into
+    /// `UserProfileModule.UpdateUserPreferences` (1487-1507).
+    UpdateUserInfo(SceneUserInfo),
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -1586,6 +1610,31 @@ pub struct ScenePickInfo {
     pub enabled: bool,
 }
 
+/// `AvatarNotesUpdate` (177) as `LLClientView.HandleAvatarNotesUpdate`
+/// (`LLClientView.cs` 12408-12414 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`)
+/// hands `OnAvatarNotesUpdate`: the packet's `Data.TargetID` and its `Notes`
+/// field through `Utils.BytesToString`. The author is **not** here, because the
+/// pin does not take it from the packet — `UserProfileModule.NotesUpdate` (1454)
+/// writes `UserId = remoteClient.AgentId`, the circuit's own agent, and the
+/// packet's `AgentData.AgentID` never reaches the module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAvatarNotes {
+    pub target: Uuid,
+    pub notes: String,
+}
+
+/// `UpdateUserInfo` (401) as `LLClientView.HandleUpdateUserInfo`
+/// (`LLClientView.cs` 9556-9568) hands `OnUpdateUserInfo`: `IMViaEMail` straight
+/// from the packet and `DirectoryVisibility` through `Utils.BytesToString`,
+/// compared with the literal `"hidden"` (9564) — any other text is visible, so
+/// the pair is a bool and not the packet's own string. The subject is again the
+/// circuit's agent (`UserProfileModule.cs` 1491) and not the packet's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneUserInfo {
+    pub im_via_email: bool,
+    pub visible: bool,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -1652,9 +1701,21 @@ pub enum SceneReply {
     /// argument, a blank service URI and a position that does not parse all
     /// answer [`SceneReply::Missing`] and send nothing; only a call that
     /// answered `false` differs from the three list methods, and it raises an
-    /// alert rather than a reply (1061), which this answer cannot carry —
-    /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
+    /// alert rather than a reply (1061), which Q860's answer could not carry.
     PickInfo(ScenePickInfo),
+    /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
+    /// text the region raised and whether it is modal. Q861's four profile
+    /// writes raise one on the service's `false` return and no packet at all
+    /// when the call lands, so this is the whole of three of their answers and
+    /// the first half of the fourth's. It carries the text and not a packet,
+    /// because the "/" a non-modal message gets, the receiving viewer's agent id
+    /// and the 255-byte field are all the client stack's
+    /// ([`crate::entity_feed::agent_alert`]), and the region holds none of the
+    /// three.
+    Alert {
+        message: String,
+        modal: bool,
+    },
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -1772,12 +1833,13 @@ struct ProfileRequests {
     jobs: mpsc::Sender<ProfileJob>,
 }
 
-/// One (261) generic message the worker has to take to the region: the method name
-/// and its arguments, both already through the pin's `ToLower().Trim()` and
-/// `Util.FieldToString` in the decode arm.
+/// One job the worker has to take to the region. Q860's (261) generic message
+/// carries the method name and its arguments, both already through the pin's
+/// `ToLower().Trim()` and `Util.FieldToString` in the decode arm; Q861's four
+/// profile writes carry the scene call their packet decoded to. Both are on the
+/// one engine in the pin, so both are one job here and one bound between them.
 struct ProfileJob {
-    method: String,
-    args: Vec<String>,
+    call: SceneCall,
 }
 
 /// One finished profile request's answer, on the channel the serve loop reads.
@@ -1802,6 +1864,12 @@ enum ProfileRequest {
     },
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
+    /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
+    /// raises on the service's `false` return (`UserProfileModule.cs` 1466, 846,
+    /// 1364 and 1504). The text is the pin's own and the region holds none of
+    /// the client stack's rules — the "/" a non-modal message gets, the
+    /// receiving viewer's agent id, the 255-byte field — so those stay here.
+    Alert { message: String, modal: bool },
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -5394,6 +5462,74 @@ impl State {
                     .map(|block| field_to_string(&block.parameter))
                     .collect();
                 self.request_profile(method.to_lowercase().trim().to_owned(), args)?;
+            }
+            // Q861: the four profile writes whose whole handler is one
+            // JSON-RPC call to the same endpoint. They ride the same worker and
+            // the same bound as the (261) above, because in the pin they are on
+            // the same engine: all eight write events are registered
+            // `doAsync: true` on `m_asyncPacketProcess` (`LLClientView.cs`
+            // 8544, 8570, 8713, 8714, 8723, 8725, 8727 and 8728) and that engine
+            // runs one job at a time (`JobEngine.cs` 71, 75-81). The packet's
+            // ids already matched this circuit — `valid_packet_ids` ran first, as
+            // the pin's `NeedValidateIDs` check (`LLUDPServer.cs` 1327-1331) runs
+            // it before the handler — and every one of the four carries both ids
+            // in its `AgentData` block.
+            //
+            // The subject of each write is the circuit's agent and not the
+            // packet's `AgentData.AgentID`: the pin takes it from
+            // `remoteClient.AgentId` in the module (`UserProfileModule.cs`
+            // 854, 1354, 1454 and 1491) and never reads the packet's copy, which
+            // `valid_packet_ids` has already proved is this circuit's.
+            //
+            // The three of the four whose handler has no null-guard on its event
+            // (`HandleClassifiedDelete` 12323, `HandlePickDelete` 12371 and
+            // `HandleAvatarNotesUpdate` 12408) parse the packet and invoke
+            // nothing when no module is subscribed; `HandleUpdateUserInfo`
+            // (9556-9560) returns first. Both reach the same answer, and the
+            // region's `registered()` test is where that answer is made here.
+        } else if packet.id == AvatarNotesUpdate::ID {
+            // `HandleAvatarNotesUpdate` (`LLClientView.cs` 12408-12414): the
+            // target and the notes off `Data`, the notes through
+            // `Utils.BytesToString`, which keeps an embedded NUL and drops one
+            // trailing one ([`message_str`]) and cuts nothing. The pin's handler
+            // raises no alert of its own; the module's `NotesUpdate` (1440-1470)
+            // does, on the service's `false`.
+            if let Ok(request) = packet.decode::<AvatarNotesUpdate>() {
+                self.request_profile_write(SceneCall::AvatarNotesUpdate(SceneAvatarNotes {
+                    target: request.data.target_id,
+                    notes: message_str(&request.data.notes),
+                }))?;
+            }
+        } else if packet.id == ClassifiedDelete::ID {
+            // `HandleClassifiedDelete` (12323-12329): the classified id off
+            // `Data`, and nothing else — the pin passes no owner with it, and the
+            // module's `ClassifiedDelete` (828-860) sends the id to the service
+            // as it stands.
+            if let Ok(request) = packet.decode::<ClassifiedDelete>() {
+                self.request_profile_write(SceneCall::ClassifiedDelete(
+                    request.data.classified_id,
+                ))?;
+            }
+        } else if packet.id == PickDelete::ID {
+            // `HandlePickDelete` (12371-12375): the pick id off `Data`. The
+            // module's `PickDelete` (1352-1383) is the one of the four that
+            // answers a packet when the call lands.
+            if let Ok(request) = packet.decode::<PickDelete>() {
+                self.request_profile_write(SceneCall::PickDelete(request.data.pick_id))?;
+            }
+        } else if packet.id == UpdateUserInfo::ID {
+            // `HandleUpdateUserInfo` (9556-9568): `IMViaEMail` straight off
+            // `UserData`, and `DirectoryVisibility` through `Utils.BytesToString`
+            // and compared with the literal `"hidden"` (9564), so the bool the
+            // module receives is `true` for every text but that one. The
+            // comparison runs here and not on the region side because the pin
+            // runs it in the client stack, before the event.
+            if let Ok(request) = packet.decode::<UpdateUserInfo>() {
+                let visibility = message_str(&request.user_data.directory_visibility);
+                self.request_profile_write(SceneCall::UpdateUserInfo(SceneUserInfo {
+                    im_via_email: request.user_data.im_via_e_mail,
+                    visible: visibility != "hidden",
+                }))?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -9185,6 +9321,9 @@ async fn serve_socket_reporting(
                     Some(ProfileRequest::PickInfo(info)) => {
                         state.send_pick_info_reply(&expect, info)?;
                     }
+                    Some(ProfileRequest::Alert { message, modal }) => {
+                        state.send_agent_alert(&expect, &message, modal)?;
+                    }
                     None => profile_request_rx = None,
                 }
                 continue;
@@ -10063,6 +10202,13 @@ mod tests {
                 // module, not by a scene, so this pose stub answers them the way
                 // the region's bridge answers with the connector unregistered.
                 SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
+                // Q861's four profile writes belong to the same module and the
+                // same connector, and the stub holds no profile record for any
+                // of them, so the same answer stands.
+                SceneCall::AvatarNotesUpdate(_)
+                | SceneCall::ClassifiedDelete(_)
+                | SceneCall::PickDelete(_)
+                | SceneCall::UpdateUserInfo(_) => Ok(SceneReply::Missing),
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),

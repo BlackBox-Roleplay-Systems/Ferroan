@@ -118,8 +118,9 @@
 
 use super::*;
 
+use crate::entity_feed::agent_alert;
 use ferroan_protocol::msgs::{
-    AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, PickInfoReply,
+    AgentAlertMessage, AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, PickInfoReply,
     avatar_classified_reply, avatar_picks_reply, pick_info_reply,
 };
 
@@ -244,10 +245,24 @@ impl State {
         method: String,
         args: Vec<String>,
     ) -> Result<(), CircuitError> {
+        self.enqueue_profile_job(SceneCall::GenericMessage { method, args })
+    }
+
+    /// One profile write (Q861): the scene call its packet decoded to, onto this
+    /// circuit's queue for the one worker. The four writes are on the pin's one
+    /// `m_asyncPacketProcess` engine beside the four (261) reads
+    /// (`LLClientView.cs` 8544, 8570, 8713, 8714, 8723, 8725, 8727, 8728;
+    /// `JobEngine.cs` 71), so they share this queue, its bound and its
+    /// one-at-a-time order, and a flood of one cannot overtake the other.
+    pub(super) fn request_profile_write(&mut self, call: SceneCall) -> Result<(), CircuitError> {
+        self.enqueue_profile_job(call)
+    }
+
+    fn enqueue_profile_job(&mut self, call: SceneCall) -> Result<(), CircuitError> {
         let Some(profiles) = self.profile_requests.as_ref() else {
             return Ok(());
         };
-        match profiles.jobs.try_send(ProfileJob { method, args }) {
+        match profiles.jobs.try_send(ProfileJob { call }) {
             Ok(()) => {}
             // The queue is full, so the circuit has [`MAX_PROFILE_REQUESTS`] of
             // them out and this one is dropped with the readout and its packet gets
@@ -444,13 +459,38 @@ impl State {
         }
         Ok(())
     }
+
+    /// `LLClientView.SendAgentAlertMessage` (3232-3244): the alert the profile
+    /// writes raise on the service's `false` return. Every one of the four
+    /// passes `modal` false, so each of them takes the "/" branch (3237-3238)
+    /// and the whole rule lives in [`agent_alert`], which the rez path already
+    /// reads; this only puts the receiving viewer's own id on it and queues the
+    /// packet. The text is the pin's and is not cut here a second time — the
+    /// 255-byte field is `agent_alert`'s, and a message that does not fit loses
+    /// its tail there exactly as `StringToBytes256` loses it at the pin.
+    pub(super) fn send_agent_alert(
+        &mut self,
+        expect: &CircuitExpect,
+        message: &str,
+        modal: bool,
+    ) -> Result<(), CircuitError> {
+        let alert: AgentAlertMessage = agent_alert(expect.agent_id, message, modal);
+        if let Err(error) = self.enqueue_task(&alert)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
-/// The one mapping the four methods share, and the only place a [`SceneReply`] is
-/// read: the region decides which of the four it answered and the circuit turns
-/// that answer into the packet the serve loop queues. Anything else —
-/// [`SceneReply::Missing`], a refusal, or a reply another row added — maps to no
-/// answer and sends nothing.
+/// The one mapping Q860's four methods and Q861's four writes share, and the
+/// only place a [`SceneReply`] is read: the region decides what it answered and
+/// the circuit turns that answer into the packet the serve loop queues. Anything
+/// else — [`SceneReply::Missing`], a refusal, or a reply another row added —
+/// maps to no answer and sends nothing, which is what three of the four writes
+/// reach when the service takes the call: the pin sends them no packet at all
+/// (`UserProfileModule.cs` 1470, 860 and 1507).
 fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
     match result {
         Ok(SceneReply::Classifieds {
@@ -463,6 +503,7 @@ fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
         Ok(SceneReply::Notes { target, notes }) => Some(ProfileRequest::Notes { target, notes }),
         Ok(SceneReply::Picks { target, picks }) => Some(ProfileRequest::Picks { target, picks }),
         Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
+        Ok(SceneReply::Alert { message, modal }) => Some(ProfileRequest::Alert { message, modal }),
         _ => None,
     }
 }
@@ -503,15 +544,7 @@ pub(super) fn spawn_profile_worker(
             if answers.is_closed() {
                 break;
             }
-            let result = scene(
-                agent,
-                SceneCall::GenericMessage {
-                    method: job.method,
-                    args: job.args,
-                },
-            )
-            .reply()
-            .await;
+            let result = scene(agent, job.call).reply().await;
             let Some(request) = answer_profile(result) else {
                 continue;
             };
@@ -1521,6 +1554,288 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// One (177) with the target and the notes a viewer writes, the notes
+    /// NUL-terminated the way `Utils.StringToBytes` leaves them.
+    fn notes_update(agent: Uuid, session: Uuid, target: Uuid, notes: &str) -> AvatarNotesUpdate {
+        let mut message = AvatarNotesUpdate::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.session_id = session;
+        message.data.target_id = target;
+        message.data.notes = terminated(notes);
+        message
+    }
+
+    /// One (46) with the classified a viewer deletes.
+    fn classified_delete(agent: Uuid, session: Uuid, classified: Uuid) -> ClassifiedDelete {
+        let mut message = ClassifiedDelete::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.session_id = session;
+        message.data.classified_id = classified;
+        message
+    }
+
+    /// One (186) with the pick a viewer deletes.
+    fn pick_delete(agent: Uuid, session: Uuid, pick: Uuid) -> PickDelete {
+        let mut message = PickDelete::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.session_id = session;
+        message.data.pick_id = pick;
+        message
+    }
+
+    /// One (401) with the two preferences a viewer writes, the directory
+    /// visibility NUL-terminated.
+    fn update_user_info(
+        agent: Uuid,
+        session: Uuid,
+        email: bool,
+        visibility: &str,
+    ) -> UpdateUserInfo {
+        let mut message = UpdateUserInfo::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.session_id = session;
+        message.user_data.im_via_e_mail = email;
+        message.user_data.directory_visibility = terminated(visibility);
+        message
+    }
+
+    fn terminated(text: &str) -> Vec<u8> {
+        let mut field = text.as_bytes().to_vec();
+        field.push(0);
+        field
+    }
+
+    /// The four Q861 calls as text, naming the variant and every field its decode
+    /// arm fills. `SceneCall` carries no `PartialEq` and this crate's public enum
+    /// does not grow one for a test, so the leg below compares these strings; the
+    /// field order is the arm's own, so a swapped target and notes or an inverted
+    /// `visible` reddens on the string and not only on a count.
+    fn render_profile_call(call: &SceneCall) -> String {
+        match call {
+            SceneCall::AvatarNotesUpdate(notes) => format!(
+                "AvatarNotesUpdate target={} notes={:?}",
+                notes.target, notes.notes
+            ),
+            SceneCall::ClassifiedDelete(id) => format!("ClassifiedDelete {id}"),
+            SceneCall::PickDelete(id) => format!("PickDelete {id}"),
+            SceneCall::UpdateUserInfo(info) => format!(
+                "UpdateUserInfo im_via_email={} visible={}",
+                info.im_via_email, info.visible
+            ),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// The whole door for Q861's four writes, from the packet to what the module
+    /// leaves: each one reaches the scene as the call its packet decodes to, and
+    /// three of them answer **nothing** while the fourth answers a (178) and a
+    /// failed one an alert.
+    ///
+    /// This is the leg [`a_generic_message_leaves_as_the_reply_its_method_asks_for`]
+    /// runs for the (261), over the four packet ids: the scene's recorded calls
+    /// are what witnesses the decode arm's own work — the notes' text through
+    /// [`message_str`], and `DirectoryVisibility` compared with the literal
+    /// `"hidden"` at `LLClientView.cs` 9564 — because a scene that only counted
+    /// calls would stay green under an arm that passed the packet's raw bytes or
+    /// inverted the comparison. The three silent legs run **before** the (178)
+    /// leg, for the resend reason that test's first leg gives: the circuit resends
+    /// an unacked reliable packet and this viewer never acks, so a (178) or an
+    /// alert sent earlier could come back inside a later window and witness the
+    /// resend rather than the silence.
+    #[tokio::test]
+    async fn four_profile_writes_leave_what_the_module_leaves() {
+        let server = CircuitServer::bind().await.unwrap();
+        let agent = Uuid::from_u128(0x01);
+        let target = Uuid::from_u128(0x02);
+        let pick = Uuid::from_u128(0x03);
+        let classified = Uuid::from_u128(0x04);
+        let stranger = Uuid::from_u128(0x05);
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = Arc::clone(&calls);
+        server.set_login_scene(Arc::new(move |agent, call| {
+            recorded
+                .lock()
+                .expect("the calls")
+                .push(render_profile_call(&call));
+            let result: crate::circuit::SceneResult = match &call {
+                // 1379-1382: a delete that landed answers the sender's remaining
+                // picks, and one the service refused answers 1364-1365's alert.
+                SceneCall::PickDelete(id) if *id == pick => Ok(SceneReply::Picks {
+                    target: agent,
+                    picks: vec![(pick, "A Pick".to_owned())],
+                }),
+                SceneCall::PickDelete(_) => Ok(SceneReply::Alert {
+                    message: "Error picks delete".to_owned(),
+                    modal: false,
+                }),
+                // 1470, 860 and 1507: three methods that end with no packet.
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = expect(agent);
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(agent, expect.session_id, expect.circuit_code),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        let mut seen = false;
+        let mut sequences: Vec<u32> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) && !seen {
+            seen = recv(&sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == RegionHandshake::ID);
+        }
+        assert!(seen, "the handshake never arrived");
+
+        // The (177): the target and the notes as the packet carried them, and no
+        // packet back — 1470 is the end of a method that sends nothing.
+        send(
+            &sock,
+            addr,
+            2,
+            &notes_update(agent, expect.session_id, target, "a note"),
+            true,
+        )
+        .await;
+        assert!(
+            collect::<AgentAlertMessage>(
+                &sock,
+                &mut buf,
+                Duration::from_millis(600),
+                &mut sequences
+            )
+            .await
+            .is_empty(),
+            "1470 sends no packet"
+        );
+
+        // The (46): the classified id, and no packet back — 860.
+        send(
+            &sock,
+            addr,
+            3,
+            &classified_delete(agent, expect.session_id, classified),
+            true,
+        )
+        .await;
+        assert!(
+            collect::<AgentAlertMessage>(
+                &sock,
+                &mut buf,
+                Duration::from_millis(600),
+                &mut sequences
+            )
+            .await
+            .is_empty(),
+            "860 sends no packet"
+        );
+
+        // The (401), twice: `"hidden"` is the one text 9564 turns into `false`,
+        // and every other one — including an empty field — is visible.
+        send(
+            &sock,
+            addr,
+            4,
+            &update_user_info(agent, expect.session_id, true, "hidden"),
+            true,
+        )
+        .await;
+        send(
+            &sock,
+            addr,
+            5,
+            &update_user_info(agent, expect.session_id, false, ""),
+            true,
+        )
+        .await;
+        assert!(
+            collect::<AgentAlertMessage>(
+                &sock,
+                &mut buf,
+                Duration::from_millis(600),
+                &mut sequences
+            )
+            .await
+            .is_empty(),
+            "1507 sends no packet on either"
+        );
+
+        // The (186) that lands: one (178), 1379-1380.
+        send(
+            &sock,
+            addr,
+            6,
+            &pick_delete(agent, expect.session_id, pick),
+            true,
+        )
+        .await;
+        let replies =
+            collect::<AvatarPicksReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences)
+                .await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(
+            replies[0].agent_data.agent_id, agent,
+            "4374-4409 carries the sender's own id"
+        );
+        assert_eq!(replies[0].agent_data.target_id, agent, "1380's target");
+        assert_eq!(replies[0].data.len(), 1);
+        assert_eq!(replies[0].data[0].pick_id, pick);
+        assert_eq!(field_str(&replies[0].data[0].pick_name), "A Pick");
+
+        // The (186) the service refused: 1364-1365's alert, non-modal, and the
+        // "/" 3237-3238 puts on it.
+        send(
+            &sock,
+            addr,
+            7,
+            &pick_delete(agent, expect.session_id, stranger),
+            true,
+        )
+        .await;
+        let alerts =
+            collect::<AgentAlertMessage>(&sock, &mut buf, Duration::from_secs(1), &mut sequences)
+                .await;
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0].agent_data.agent_id, agent, "3232-3243");
+        assert!(!alerts[0].alert_data.modal, "1365 passes false");
+        assert_eq!(
+            field_str(&alerts[0].alert_data.message),
+            "/Error picks delete",
+            "3237-3238's slash on a non-modal message"
+        );
+
+        let logged = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            logged,
+            vec![
+                format!("AvatarNotesUpdate target={target} notes={:?}", "a note"),
+                format!("ClassifiedDelete {classified}"),
+                "UpdateUserInfo im_via_email=true visible=false".to_owned(),
+                "UpdateUserInfo im_via_email=false visible=true".to_owned(),
+                format!("PickDelete {pick}"),
+                format!("PickDelete {stranger}"),
+            ],
+            "the six packets reached the scene as the calls they decode to, in order"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 8, &logout, true).await;
+        task.await.unwrap().unwrap();
+    }
+
     /// The recorded datagram re-encodes byte for byte through Ferroan's framer.
     /// `40` is [`ferroan_protocol::PacketFlags::RELIABLE`] and the four bytes
     /// behind it the sequence, zero in all five recordings; no acks were appended
@@ -1679,6 +1994,104 @@ mod tests {
         assert_eq!(&raw[79..80], &[0x03], "the parameter's one-byte length");
         assert_eq!(message.param_list[0].parameter, text);
         assert_reencoded(raw, &message, "the (261)");
+    }
+
+    /// Q861's four **inbound** recordings — the packets a viewer writes a profile
+    /// with — read at the offsets the four decode arms in `circuit.rs` take.
+    ///
+    /// [`the_five_recordings_carry_the_fields_the_four_handlers_read`] covers the
+    /// five packets the region *sends*, and
+    /// `crates/ferroan-protocol/tests/oracle_fixtures.rs` re-encodes all 478
+    /// fixtures byte for byte, which witnesses framing and widths but not where a
+    /// field sits. These four are the other direction: every one of them is a
+    /// packet whose `AgentData` the circuit reads only to check the session, and
+    /// whose payload block is what reaches the module. The three ids at 10, 26 and
+    /// 42 are the same deterministic UUID in each recording, so a reader that
+    /// took the target from `AgentData.AgentID` instead of `Data` — the mistake
+    /// `LLClientView.HandleAvatarNotesUpdate` (12411) is careful to avoid — would
+    /// decode these to the same bytes and stay green here. What reddens is the
+    /// offset: 42 is where `Data` starts in all four, and 58 and 43 are where the
+    /// two text fields' lengths are.
+    #[test]
+    fn the_four_write_recordings_carry_the_fields_the_four_decode_arms_read() {
+        let deterministic = Uuid::from_bytes([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ]);
+        let text = vec![0x11, 0x22, 0x33];
+
+        // The (177): `AgentData.AgentID` at 10, `AgentData.SessionID` at 26, then
+        // `Data.TargetID` at 42 and the notes behind a `Variable 2` length at 58
+        // — `03 00`, little-endian, the width `Utils.StringToBytes(text, 1022)`
+        // writes into. `Data` is the block the module reads; `AgentData` is not.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/AvatarNotesUpdate.bin");
+        assert_eq!(raw.len(), 63);
+        let parsed = parse_packet(raw).expect("the (177) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(177));
+        let message: AvatarNotesUpdate = parsed
+            .decode()
+            .expect("the (177) recording decodes as an AvatarNotesUpdate");
+        assert_eq!(message.agent_data.agent_id, deterministic);
+        assert_eq!(message.agent_data.session_id, deterministic);
+        assert_eq!(message.data.target_id, deterministic, "the offset at 42");
+        assert_eq!(
+            &raw[58..60],
+            &[0x03, 0x00],
+            "the notes' little-endian length at 58"
+        );
+        assert_eq!(message.data.notes, text);
+        assert_reencoded(raw, &message, "the (177)");
+
+        // The (46) and the (186): both are `AgentData` plus one UUID, so the
+        // classified and the pick sit at 42 and the packet ends at 58.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/ClassifiedDelete.bin");
+        assert_eq!(raw.len(), 58);
+        let parsed = parse_packet(raw).expect("the (46) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(46));
+        let message: ClassifiedDelete = parsed
+            .decode()
+            .expect("the (46) recording decodes as a ClassifiedDelete");
+        assert_eq!(message.agent_data.agent_id, deterministic);
+        assert_eq!(message.agent_data.session_id, deterministic);
+        assert_eq!(
+            message.data.classified_id, deterministic,
+            "the offset at 42"
+        );
+        assert_reencoded(raw, &message, "the (46)");
+
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/PickDelete.bin");
+        assert_eq!(raw.len(), 58);
+        let parsed = parse_packet(raw).expect("the (186) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(186));
+        let message: PickDelete = parsed
+            .decode()
+            .expect("the (186) recording decodes as a PickDelete");
+        assert_eq!(message.agent_data.agent_id, deterministic);
+        assert_eq!(message.agent_data.session_id, deterministic);
+        assert_eq!(message.data.pick_id, deterministic, "the offset at 42");
+        assert_reencoded(raw, &message, "the (186)");
+
+        // The (401), the one of the four whose payload block holds a bool beside
+        // its text: `IMViaEmail` is the single byte at 42 and `DirectoryVisibility`
+        // follows behind a `Variable 1` length at 43. The bool is the byte the
+        // circuit's arm passes straight through to
+        // `UserProfileModule.UpdateUserPreferences` (1490), and the text is the one
+        // `LLClientView.cs` 9564 compares with the literal `"hidden"` — so both
+        // offsets are load-bearing and a wrong one here is a wrong preference on a
+        // grid.
+        let raw: &[u8] = include_bytes!("../../../fixtures/oracle/packet/UpdateUserInfo.bin");
+        assert_eq!(raw.len(), 47);
+        let parsed = parse_packet(raw).expect("the (401) recording parses");
+        assert_eq!(parsed.id, MsgId::Low(401));
+        let message: UpdateUserInfo = parsed
+            .decode()
+            .expect("the (401) recording decodes as an UpdateUserInfo");
+        assert_eq!(message.agent_data.agent_id, deterministic);
+        assert_eq!(message.agent_data.session_id, deterministic);
+        assert!(message.user_data.im_via_e_mail, "the byte at 42 is one");
+        assert_eq!(&raw[43..44], &[0x03], "the visibility's length at 43");
+        assert_eq!(message.user_data.directory_visibility, text);
+        assert_reencoded(raw, &message, "the (401)");
     }
 
     /// One row of
