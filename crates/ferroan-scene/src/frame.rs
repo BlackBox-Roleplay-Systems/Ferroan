@@ -714,6 +714,11 @@ mod scene_position;
 // `impl Scene` from the start and this file carries only the declaration and the
 // two arm groups.
 mod scene_prim_params_faces;
+// Q504's own module, for the same reason as the two above: the row adds no
+// banner group to this file, so the physics, sit and behaviour rules it widens
+// the two prim-params switches with live in their own `impl Scene` from the
+// start and this file carries only the declaration and the two arm groups.
+mod scene_prim_params_physics_sit;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
@@ -1405,15 +1410,49 @@ fn resolve_texture_arg(items: &[InventoryItem], text: &str) -> TextureArg {
     }
 }
 
-/// A rule's own `ShoutError`, the first of them. The pin's `ShoutError` speaks
-/// inside the rule and the walk runs on (`SetPrimParams` 7801-7854), so a list
-/// whose rules shout twice speaks twice, and [`SceneAnswer::ValueDelayed`]
-/// carries one shout; the walk's own stop shout wins over this one in
-/// [`Scene::prim_params_set`], being the one Q501's recording witnesses.
-fn record_shout(slot: &mut Option<String>, body: String) {
-    if slot.is_none() {
-        *slot = Some(body);
+/// The rule-body `ShoutError`s one setter walk collects, in the order the walk
+/// met them. The pin's `ShoutError` speaks inside the rule and the walk runs on
+/// (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks twice;
+/// `Scene::prim_params_set` carries every line the pin spoke on the one answer
+/// the call gives and the shim speaks them inside the call in this order
+/// (Q504's review FIX, replacing the repeats Q372's seam posted once the drive
+/// had ended), the walk's own stop joining them after when the walk stopped.
+struct RuleShouts {
+    /// The lines collected so far, each already cut to the pin's chat width by
+    /// `script_error_shout` and carrying the `Script error:` prefix the pin's
+    /// `ShoutError` prefixes with, so one entry is at most `MaxChatBytes`
+    /// (1024) and the block one answer holds is at most the cap times that.
+    lines: Vec<String>,
+    /// Every miss the walk met, the ones past the cap included: the count the
+    /// readout's observed value reports, and the only number that still grows
+    /// once the collection has stopped. The width is the diagnostics' own, as
+    /// both walk caps are, so the refusal needs no conversion.
+    seen: u64,
+}
+
+impl RuleShouts {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            seen: 0,
+        }
     }
+
+    /// True once the walk met more misses than the cap collects.
+    fn over_cap(&self) -> bool {
+        self.seen > crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP
+    }
+}
+
+/// One rule-body `ShoutError`, cut and pushed in the order the walk met it.
+/// The cut happens here and once: the answer carries these lines as the pin
+/// spoke them, so nothing downstream cuts a second time.
+fn record_shout(slot: &mut RuleShouts, body: String) {
+    slot.seen += 1;
+    if slot.over_cap() {
+        return;
+    }
+    slot.lines.push(script_error_shout(&body));
 }
 
 // ── The Q376 notecard answers ───────────────────────────────────────────────
@@ -4029,6 +4068,23 @@ pub(crate) enum Request {
     MoveForwarded {
         reply: oneshot::Sender<Vec<(u32, MoveWrite)>>,
     },
+    /// One row a viewer inventory move's read-back found, posted by the region's
+    /// inventory worker as it arrives (Q854). The frame seats one
+    /// `BulkUpdateInventory` event for it on the mover's own viewer, as
+    /// [`Self::ResponseDone`] seats a decline's packets; the worker does not
+    /// wait, and one post carries one row and not the job's rows gathered.
+    MoveItemDone {
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
+    },
+    /// One viewer inventory move's last delivery, posted by the region's
+    /// inventory worker once it has posted the job's rows (Q854). The frame
+    /// applies it and frees the job's place in [`INVENTORY_OP_JOBS`], so the
+    /// bound counts moves the region has admitted and not yet answered. It
+    /// carries no row and seats nothing.
+    MoveJobDone {
+        slot: crate::inventory_ops::MoveSlot,
+    },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
     /// refusals, and `ScenePresence.MoveToTarget` (3229–3306) — the extent
@@ -5848,6 +5904,30 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 /// that move.
 pub const RESPONSE_JOBS: usize = 16;
 
+/// Viewer inventory operations the region has admitted and not yet answered
+/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
+/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
+/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
+/// (D39) and the move needs a worker. One job is one packet, not one item: a
+/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
+/// as one byte) and the worker makes the one `MoveItems` call and the
+/// read-backs for all of them, so the bound is on how much inventory work a
+/// region has taken on at once, not on how many items one viewer may move.
+///
+/// The count is jobs admitted *and not yet answered*, and not only the ones
+/// still in the queue: a place is reserved before the job is built and freed
+/// when the frame applies the job's last delivery, so a job the worker has
+/// taken and a frame that has not seated its rows still hold one. A channel of
+/// the same capacity on its own gives its place back when the worker receives
+/// the job, and a slow frame would then accumulate completions without bound
+/// (Q854's independent review). A full bound refuses the packet before any
+/// service call: nothing moves, no element is sent and the mover hears nothing.
+/// The pin has no queue-full condition to answer that with, and a move the
+/// inventory service refuses is a different case: 1691-1692 logs the answer and
+/// the read-backs run regardless, which is the order the worker keeps.
+pub const INVENTORY_OP_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -6046,6 +6126,20 @@ pub struct TerrainFrame {
     /// holds only the dialogs that move a copy.
     response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
+    /// Inventory operations the viewer sent and the region's inventory worker
+    /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
+    /// packet's worth of moves. Handed out once by [`Self::inventory_op_inbox`],
+    /// as `response_rx` above is.
+    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
+    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
+    /// Moves the frame has admitted and the region has not answered yet — the
+    /// `region.inventory-op-jobs` count (Q854). A [`MoveSlot`]
+    /// (`crate::inventory_ops::MoveSlot`) is reserved here before the job is
+    /// built and freed when the frame applies the job's last delivery, so the
+    /// count holds the jobs the worker has taken as well as the ones still in
+    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
+    /// completions piling up behind it.
+    inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -8311,6 +8405,119 @@ impl TerrainFrame {
         outcome: inventory_transfer::ResponseOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::ResponseDone { job, outcome })
+    }
+
+    /// A viewer's `MoveInventoryItem` (id 268, Q854), as the circuit decoded
+    /// it. `agent` is the mover — the circuit's authenticated agent — and is
+    /// the principal every service call in the job carries; nothing in `packet`
+    /// names an agent.
+    ///
+    /// `LLClientView.HandleMoveInventoryItem` (10525-10545) reads the packet's
+    /// blocks into a list of `InventoryItemBase` and raises
+    /// `OnMoveInventoryItem` once for the whole list;
+    /// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) then makes
+    /// one `MoveItems` call for the list and one `GetItem` read-back per block,
+    /// sending the mover a `BulkUpdateInventory` event for each row that came
+    /// back. All of it runs on the packet's own handler thread at the pin, so
+    /// the frame admits the job onto the region's inventory worker and the
+    /// worker answers [`Self::move_item_done`] for each row as it reads it
+    /// back.
+    ///
+    /// There is no gate here and the pin has none either: the move carries no
+    /// permission test, and who may move what is the inventory service's to
+    /// decide. A packet whose blocks the service refuses moves nothing and
+    /// still answers with whatever the read-backs find, which is the pin's
+    /// order at 1691-1699.
+    pub fn inventory_move_items(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::MoveItems,
+    ) -> Result<(), TerrainError> {
+        // The place in the bound is reserved before the job is built, as the
+        // buy, take and set-home doors reserve theirs, so a refused packet
+        // allocates nothing. The place is freed when the frame applies the
+        // job's last delivery and not when the worker takes the job, so a slow
+        // frame holds capacity instead of the completions piling up behind it.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
+            actor: agent,
+            items: packet.items,
+            slot,
+        });
+        Ok(())
+    }
+
+    /// Hand one admitted inventory operation to the region's inventory worker.
+    /// A closed queue, with no worker, drops it with a log line; either way
+    /// nothing moves and nobody is told, and the job's place in the bound goes
+    /// with it. The pin has no queue to fill or close, and a move the inventory
+    /// service refuses still answers with its read-backs (1691-1692).
+    ///
+    /// The full arm is the transport's and not the bound's:
+    /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot) has already counted
+    /// this job against [`INVENTORY_OP_JOBS`], and a job counted is a job in
+    /// the channel, so a channel of the same capacity cannot be full here. The
+    /// arm stays as the shape the other workers' sends carry, and reports
+    /// nothing, because the bound's one readout is the slot's.
+    fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
+        // Read off before the send moves the job, and the send's own error hands
+        // it back for the closed arm's line.
+        let (actor, blocks) = (job.actor, job.items.len());
+        match self.inventory_op_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    "ferroan-scene: the inventory queue is full past its bound; the {blocks} inventory moves of {actor} were not made"
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no inventory worker; the {} inventory moves of {} were not made",
+                    job.items.len(),
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's inventory worker takes this once.
+    pub fn inventory_op_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>> {
+        self.inventory_op_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One row a move's read-back found, posted by the region's inventory worker
+    /// as it arrives. `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+    /// 1694-1699) sends `SendBulkUpdateInventory(n)` where it reads each block,
+    /// so the frame seats one `BulkUpdateInventory` element on the mover's own
+    /// viewer per post and in the order the posts arrive; the worker does not
+    /// wait, as [`Self::response_done`] does not. A stopped frame refuses the
+    /// post.
+    pub fn move_item_done(
+        &self,
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::MoveItemDone { actor, update })
+    }
+
+    /// One admitted move's last delivery, posted by the region's inventory worker
+    /// once it has posted the job's rows. The frame applies it and frees the
+    /// job's place in [`INVENTORY_OP_JOBS`], which is what lets the worker take
+    /// the next packet: the bound counts moves the region has admitted *and not
+    /// yet answered*, so a frame that falls behind holds capacity instead of
+    /// accumulating completions (Q854's independent review). A job whose
+    /// read-backs found no row posts nothing here and its worker frees the place
+    /// itself, as there is nothing on the frame's channel to wait for. A stopped
+    /// frame refuses the post and the slot frees with it.
+    pub fn move_job_done(&self, slot: crate::inventory_ops::MoveSlot) -> Result<(), TerrainError> {
+        self.request(Request::MoveJobDone { slot })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -13108,6 +13315,14 @@ fn answer(
         Request::MoveForwarded { reply } => {
             let _ = reply.send(scene.move_forwarded.clone());
         }
+        Request::MoveItemDone { actor, update } => {
+            scene.deliver_move_item(actor, &update);
+        }
+        // The job's place in the bound, freed here and not when the worker took
+        // the job: applying the job's last delivery is what releases the
+        // capacity, so a frame that falls behind holds it (Q854's review). The
+        // slot carries no row and seats nothing.
+        Request::MoveJobDone { slot: _slot } => {}
         Request::MoveToTarget {
             agent,
             pos,
@@ -20443,22 +20658,35 @@ impl Scene {
     }
 
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
-    /// the parcel properties.
-    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+    /// the parcel properties. `dropped` completes the log line below with what
+    /// the agent was going to be told by the element the region could not
+    /// queue: a give's answer and a move's answer are not the same thing to a
+    /// reader of that line, and each caller names its own.
+    fn emit_event(&self, agent: Uuid, element: &[u8], dropped: &str) {
         match &self.give_out {
             Some(send) => send(agent, element),
             // The two docs on `give_out` and `set_give_sender` promise this log,
             // and the state is worth one: the region installs the sink before
-            // logins, so a give that reaches here is a mis-wired region, and the
-            // recipient still gets the instant message at 250-257 telling them of
-            // a copy whose element never reached their queue. `emit_parcel` stays
-            // silent because its own doc says so.
+            // logins, so an element that reaches here is a mis-wired region, and
+            // the agent still gets whatever the caller sends after it without the
+            // element that was meant to precede it. `emit_parcel` stays silent
+            // because its own doc says so.
             None => tracing::warn!(
-                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and the recipient is told of a copy they cannot see",
+                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and {}",
                 element.len(),
-                agent
+                agent,
+                dropped
             ),
         }
+    }
+
+    /// One element of a give's answer on the recipient's queue (Q625).
+    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+        self.emit_event(
+            agent,
+            element,
+            "the recipient is told of a copy they cannot see",
+        );
     }
 
     /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
@@ -20536,6 +20764,35 @@ impl Scene {
             // move the service took stays.
             inventory_transfer::ResponseOutcome::Stopped => {}
         }
+    }
+
+    /// One row a viewer inventory move's read-back found (Q854).
+    /// `Scene.MoveInventoryItem` 1694-1699 sends `SendBulkUpdateInventory(n)`
+    /// for every block whose read-back was not null, in packet order, to the
+    /// mover's own client and with no presence gate — the rule Q665's
+    /// create-update reply follows (`InventoryTransferModule.cs` 371, 325) and
+    /// not the IAR walk's, which [`Self::iar_present_gate`] gates.
+    ///
+    /// `SendBulkUpdateInventory` (2843-2853) routes an `InventoryItemBase` to
+    /// `SendBulkUpdateInventoryItem` (2855-2859), which hands the event queue
+    /// the item, the viewer's own agent id and **no** transaction id, so the
+    /// queue draws one per element (`EventQueueGetHandlers.cs` 474,
+    /// `transationID ?? UUID.Random()`). The element itself is
+    /// [`inventory_transfer::bulk_update_element`], the writer
+    /// `SendBulkUpdateInventoryItem` 466-516 was recorded from, over the row
+    /// the service holds after the move.
+    ///
+    /// One row per call and not the job's rows in a loop: 1696 sends each where
+    /// it reads it, so the mover is told the first row while the second block is
+    /// still being read, and a worker that gathered them would hold the first
+    /// behind the last.
+    fn deliver_move_item(&self, actor: Uuid, update: &inventory_transfer::GiveCopy) {
+        let element = inventory_transfer::bulk_update_element(actor, Uuid::new_v4(), update);
+        self.emit_event(
+            actor,
+            element.as_bytes(),
+            "the mover is not told the move landed",
+        );
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
@@ -27789,19 +28046,26 @@ impl Scene {
     /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
     /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
     /// returns; the prim the script names spins, so a child writes its own
-    /// angular velocity, not the root's. The physical-actor branch
-    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
-    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
-    /// exists — and every harness recording takes the else branch: a gain of
-    /// zero stops the spin, and otherwise the axis times the spin rate, the
-    /// axis not normalized (the pin's doc at 11210-11217).
-    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
-    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
-    /// `!=` — a NaN omega differs from the stored one — and the drag's
-    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
-    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
-    /// setter's NaN/infinity guard, the revised block, the stamp and the
-    /// terse offer.
+    /// angular velocity, not the root's. The omega is the pin's else branch: a
+    /// gain of zero stops the spin, and otherwise the axis times the spin rate,
+    /// the axis not normalized (the pin's doc at 11210-11217). The physical
+    /// branch beside it (11220-11222) has no Ferroan counterpart — no
+    /// scene-prim rotational-velocity seam exists for `actor.RotationalVelocity`
+    /// (1115-1119) and the getter's refresh off it (1101-1105) to ride, as
+    /// [docs/found/Q467.md] records — and this row's capture cannot witness it
+    /// either, the harness that recorded it registering no physics module, as
+    /// `Scene::prim_omega_write` records.
+    ///
+    /// All of it after the arguments runs through
+    /// [`Self::prim_omega_write`], the one body the pin's `PrimTargetOmega`
+    /// reaches from its three entry points, so this function and PRIM_OMEGA's
+    /// rule share the omega, the `NotEqual` gate of `UpdateAngularVelocity`
+    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094) and the
+    /// unsaved `s_primOmegas` entry (11225). The entry is what
+    /// [`StoredScene::prim_omega`] reads back: before Q504's review round this
+    /// path left it unwritten, so a script that called `llTargetOmega` and then
+    /// read `PRIM_OMEGA` got the gain the scene synthesises — 1 for a spin —
+    /// and not the gain it asked for.
     fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -27819,29 +28083,12 @@ impl Scene {
         let Some(gain) = call.args.floats.get(1) else {
             return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
         };
-        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
         // The describe above resolved the addressed part through the same
-        // runtime map and by_local_id index this read resolves, so within the
+        // runtime map and by_local_id index the write resolves, so within the
         // frame loop the two cannot disagree; should they ever, the pin's
         // gone-part answer is the void — not a gate read against a zero the
         // part does not hold.
-        let Some(current) = self
-            .objects
-            .script_part(local_id)
-            .map(|part| part.angular_velocity)
-        else {
-            return gone;
-        };
-        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
-            && self.objects.script_angular_velocity(local_id, omega)
-        {
-            let offer = if facts.attachment {
-                Offer::Full(local_id)
-            } else {
-                Offer::Terse(local_id)
-            };
-            self.offer_edit(&[offer]);
-        }
+        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain);
         gone
     }
 
@@ -31640,30 +31887,39 @@ impl Scene {
     // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
-    /// setter bodies answer: nothing for a walk that ran to its end, and the
-    /// walk's own shout for a walk that stopped with one. The pin's
-    /// `ShoutError` speaks inside the call and the call still answers its
-    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
-    /// way Q432d's inventory reads ride it; the sleep the pin closes the two
-    /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero. A walk that stops on the application cap — Ferroan's guard,
-    /// `script.prim-params-set-applies`, which the pin has none of — refuses
-    /// the call: the frame thread answers the scene call (D39), so the cap
-    /// bounds one call's scene work, and the rules before it stay applied as
-    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md). A rule
-    /// the pin's own case threw out of the syscall ends the walk at this prim
-    /// too, and its answer carries the exception's own text, which stops the
-    /// script the way a divide by zero does rather than failing one call
-    /// (Q502's review round, docs/found/Q502.md).
+    /// setter bodies answer: nothing for a walk that ran to its end with no
+    /// rule body shouting, every line the pin spoke for one that ran to its end
+    /// over bodies that did, and the walk's own shout joining them for a walk
+    /// that stopped with one. The pin's `ShoutError` speaks inside the call and
+    /// the call still answers its void, so the lines ride the answer and the
+    /// shim speaks them before it pushes, in the order the pin spoke them —
+    /// `ValueSpoken`, Q504's review FIX, replacing the shape Q372's seam gave,
+    /// which carried the first line and posted each later one once the drive
+    /// had ended, so behind whatever the script said next. The sleep the pin
+    /// closes the two non-fast forms with is not carried (docs/found/Q501.md),
+    /// and `sleep_ms` is zero. A walk that stops on the application cap —
+    /// Ferroan's guard, `script.prim-params-set-applies`, which the pin has
+    /// none of — refuses the call: the frame thread answers the scene call
+    /// (D39), so the cap bounds one call's scene work, and the rules before it
+    /// stay applied as a pin stop leaves them (Q501's review round,
+    /// docs/found/Q501.md). A walk whose rule bodies missed past the shout cap
+    /// refuses the same way on `script.prim-params-set-shouts`, that cap
+    /// bounding the block one answer holds and not the walk: the rules after it
+    /// ran as the pin runs them, and the readout names the count the walk met.
+    /// A rule the pin's own case threw out of the syscall ends the walk at this
+    /// prim too, and its answer carries the exception's own text ahead of every
+    /// line the rules spoke before it, which stops the script the way a divide
+    /// by zero does rather than failing one call (Q502's review round,
+    /// docs/found/Q502.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
-        // The one shout a rule of this row can raise itself: the projector's
-        // missing texture (7701). The pin's `ShoutError` speaks inside the rule
-        // and the walk runs on, so a list whose rules shout twice speaks twice
-        // where [`SceneAnswer::ValueDelayed`] carries one shout; the first is
-        // kept, and the walk's own stop shout — the one Q501's recording
-        // witnesses — wins over both.
-        let mut rule_shout: Option<String> = None;
+        // The lines the rule bodies raise themselves: the projector's missing
+        // texture (7701) and the collision sound's missing name (9895-9899). The
+        // pin's `ShoutError` speaks each inside the rule and the walk runs on
+        // (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks
+        // twice, and every line the walk met is collected here in that order and
+        // cut to the pin's chat width as it goes, ready for the answer to carry.
+        let mut rule_shouts = RuleShouts::new();
         // The one exception a rule of this row can throw and its own case cannot
         // catch: `case PRIM_TYPE`'s conversions (`LSLSystemAPI.cs` 8395-8486). The
         // rule answers the pin's text with it, the walk ends at this prim, and the
@@ -31683,67 +31939,101 @@ impl Scene {
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| {
+            &mut |part, code, values, pass| {
                 self.prim_param_write(
                     host_part.as_ref(),
                     part,
                     code,
                     values,
-                    &mut rule_shout,
+                    pass,
+                    &mut rule_shouts,
                     &mut thrown,
                 );
                 thrown.take()
             },
         );
-        let walk_shout = match &end {
-            crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
-            // A thrown rule carries no walk shout of its own: on the pin the
-            // exception left the syscall and stopped the script before the walk
-            // could speak. What a rule spoke before it threw rides the kill
-            // below and not this arm.
+        // A walk that stopped on the application cap refuses on that id first:
+        // the work bound is the reason the walk stopped, and a miss count past
+        // the shout cap beside it would report a second fact under the first's
+        // cause.
+        if let crate::prim_params::SetWalkEnd::Capped { observed } = &end {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::SET_WALK_APPLY_CAP,
+                *observed,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its application cap".into());
+        }
+        // Then the cap on what one answer holds. The collection stopped at the
+        // cap and the count did not, so this is the guard on the block the answer
+        // carries (`script.prim-params-set-shouts`, docs/LIMITS.md), and the
+        // rules after it ran as the pin runs them: the refusal costs the call its
+        // answer and not its work, the shape the application cap above has.
+        if rule_shouts.over_cap() {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP,
+                rule_shouts.seen,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its shout cap".into());
+        }
+        // The pin's spoken sequence: the rule-body misses in the order the walk
+        // met them, then the walk's own stop if it stopped. A miss always precedes
+        // the stop — the walk runs the miss's rule and reaches the stop's rule
+        // after it — so this is the order the pin spoke them, and the order the
+        // answer carries them in.
+        let mut sequence = rule_shouts.lines;
+        if let crate::prim_params::SetWalkEnd::Shouted(stop) = &end {
+            sequence.push(script_error_shout(&stop.body()));
+        }
+        // A thrown rule carries no walk stop of its own — on the pin the exception
+        // left the syscall and stopped the script before the walk could speak — so
+        // its sequence is the misses before the throw, and the kill carries every
+        // one of them ahead of its own text: the pin spoke each as its rule ran,
+        // and the termination follows the last.
+        let thrown = match end {
+            crate::prim_params::SetWalkEnd::Threw(message) => Some(message),
+            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
+            // sit outside any `try`/`catch`, so the exception left `SetPrimParams`
+            // and its caller stopped the script (`PhloxExecutionScheduler.cs`
+            // 1441-1449), the same kill a divide by zero raises. The rules after
+            // it never run; the three ends below are the walk's own, and the cap
+            // one returned above.
             crate::prim_params::SetWalkEnd::Done
-            | crate::prim_params::SetWalkEnd::Threw(_)
+            | crate::prim_params::SetWalkEnd::Shouted(_)
             | crate::prim_params::SetWalkEnd::Capped { .. } => None,
         };
-        let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
-        match end {
-            crate::prim_params::SetWalkEnd::Done | crate::prim_params::SetWalkEnd::Shouted(_) => {
-                match shout {
-                    Some(shout) => SceneAnswer::ValueDelayed {
-                        value: SceneValue::Void,
-                        sleep_ms: 0,
-                        shout: Some(shout),
-                    },
-                    None => SceneAnswer::Value(SceneValue::Void),
+        match thrown {
+            // A rule that spoke before the throw — the projector's missing texture
+            // at 7701, which runs through 662 and then lets 8398 raise — carries
+            // every line it spoke with the kill, so the diagnostic the pin already
+            // issued is not lost to the termination that follows it. The recorded
+            // case speaks the one warning and then the kill.
+            Some(message) => {
+                if sequence.is_empty() {
+                    SceneAnswer::Failed(message.into())
+                } else {
+                    SceneAnswer::FailedSpoken {
+                        shouts: sequence,
+                        message: message.into(),
+                    }
                 }
             }
-            crate::prim_params::SetWalkEnd::Capped { observed } => {
-                ferroan_diag::refuse(
-                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
-                    ferroan_diag::Kind::Hard,
-                    crate::prim_params::SET_WALK_APPLY_CAP,
-                    observed,
-                    "script.scene",
-                );
-                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            None => {
+                if sequence.is_empty() {
+                    SceneAnswer::Value(SceneValue::Void)
+                } else {
+                    SceneAnswer::ValueSpoken {
+                        value: SceneValue::Void,
+                        sleep_ms: 0,
+                        shouts: sequence,
+                    }
+                }
             }
-            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
-            // sit outside any `try`/`catch`, so the exception left
-            // `SetPrimParams` and its caller stopped the script
-            // (`PhloxExecutionScheduler.cs` 1441-1449), the same kill a divide by
-            // zero raises. The rules after it never run. A rule that spoke before
-            // it threw — the projector's missing texture at 7701, which runs
-            // through 662 and then lets 8398 raise — carries that one shout with
-            // the kill, so the diagnostic the pin already issued is not lost to
-            // the termination that follows it. `record_shout` kept the first, and
-            // the recorded case speaks the one warning and then the kill.
-            crate::prim_params::SetWalkEnd::Threw(message) => match shout {
-                Some(shout) => SceneAnswer::FailedShouted {
-                    shout,
-                    message: message.into(),
-                },
-                None => SceneAnswer::Failed(message.into()),
-            },
         }
     }
 
@@ -31907,21 +32197,26 @@ impl Scene {
     /// `LogUnimplementedPrimRule` (7859-7865) writes its one line to the
     /// server log, which no recording sees and Ferroan does not carry.
     ///
-    /// `values` is the rule's arguments without its code, and `shout` collects
-    /// the one `ShoutError` a rule can raise itself — the projector's missing
-    /// texture (7701), which the pin speaks inside the rule and the walk runs
-    /// on past. Every other refusal in these arms is the pin's `break`: the
-    /// rule is skipped, nothing is said and nothing is written. `thrown`
-    /// collects the exception text of the one rule whose conversions the pin's
-    /// own case did not catch — PRIM_TYPE (Q502's review round) — and the walk
-    /// ends there, so the caller answers the kill instead of a walk.
+    /// `values` is the rule's arguments without its code, `pass` is the
+    /// `RulePass` this rule's applications share — rebuilt by the walk for every
+    /// rule, so a group-wide rule settles its group once and skips the rest of
+    /// it — and `shout` collects the one `ShoutError` a rule body can raise
+    /// itself: the projector's missing texture (7701) and the collision sound's
+    /// missing name (9895-9899), which the pin speaks inside the rule and the
+    /// walk runs on past. Every other refusal in these arms is the pin's
+    /// `break`: the rule is skipped, nothing is said and nothing is written.
+    /// `thrown` collects the exception text of the one rule whose conversions
+    /// the pin's own case did not catch — PRIM_TYPE (Q502's review round) — and
+    /// the walk ends there, so the caller answers the kill instead of a walk.
+    #[allow(clippy::too_many_arguments)]
     fn prim_param_write(
         &self,
         host: Option<&ObjectPart>,
         local_id: u32,
         code: i32,
         values: &[ListValue],
-        shout: &mut Option<String>,
+        pass: &mut crate::prim_params::RulePass,
+        shout: &mut RuleShouts,
         thrown: &mut Option<String>,
     ) {
         use crate::prim_params::{
@@ -32563,6 +32858,65 @@ impl Scene {
             }
             crate::prim_params::PRIM_TEXGEN => self.prim_face_texgen_set(local_id, values),
             crate::prim_params::PRIM_TEXTURE => self.prim_face_texture_set(host, local_id, values),
+            // ── Q504's physics, sit and behaviour rules ─────────────────────
+            //
+            // The pin's cases at 8017 PRIM_PHYSICS, 8018 PRIM_PHANTOM and 8019
+            // PRIM_TEMP_ON_REZ (one shared case), 8057 PRIM_OMEGA, 8072
+            // PRIM_CLICK_ACTION, 8080 PRIM_SIT_TARGET, 8090 PRIM_PHYSICS_SHAPE_TYPE,
+            // 8250 PRIM_CAST_SHADOWS, 8255 PRIM_ALLOW_UNSIT and 8256
+            // PRIM_SCRIPTED_SIT_ONLY (one shared case), 8267 PRIM_SIT_FLAGS,
+            // 8273 PRIM_DAMAGE, 8282 PRIM_HEALTH, 8287 PRIM_COLLISION_SOUND and
+            // 8384 PRIM_PHYSICS_MATERIAL. The bodies are in
+            // `scene_prim_params_physics_sit`, so this file carries the dispatch
+            // and nothing else, and the paths are spelled out rather than added to
+            // the `use` above so the group merges against whatever another row adds
+            // to that list at the same time.
+            //
+            // 8057 PRIM_OMEGA and 8287 PRIM_COLLISION_SOUND join the group in
+            // Q504's second pass: the first stores the pin's unsaved
+            // `s_primOmegas` entry beside the part's own angular velocity and
+            // the second writes the part's two collision-sound columns, so
+            // neither needed a store the walk could not reach. The physics actor
+            // the shape write rebuilds is still not here and is D147's.
+            // docs/found/Q504.md names each.
+            crate::prim_params::PRIM_ALLOW_UNSIT | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                self.prim_sit_bit_set(local_id, code, values)
+            }
+            // 8250-8253 and 8282-8285 are the pin's two no-op cases, and the walk
+            // has already advanced past each rule's values before it reaches
+            // either: PRIM_CAST_SHADOWS stores nothing ("a no-op in SL ... Halcyon
+            // has no rule") and PRIM_HEALTH accepts a float and drops it, the
+            // scene keeping no health for a prim. Neither tests its value, so an
+            // arm that reads none is the pin's own behaviour and not a gap.
+            crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
+            crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
+            crate::prim_params::PRIM_COLLISION_SOUND => {
+                // The rule runs whatever the slot holds. The pin's `ShoutError`
+                // speaks inside the rule and its `return` leaves the list to run
+                // on, so a miss costs the call its shout and not the rules after
+                // it: every miss is recorded in order and every line rides the
+                // answer the call gives, and a resolving name that follows a miss
+                // still stores (gating the call on the slot would drop it — this
+                // row's first self-review round).
+                if let Some(body) = self.prim_collision_sound_set(local_id, values) {
+                    record_shout(shout, body);
+                }
+            }
+            crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
+            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
+            crate::prim_params::PRIM_PHYSICS
+            | crate::prim_params::PRIM_PHANTOM
+            | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                self.prim_object_status_set(local_id, code, values, pass)
+            }
+            crate::prim_params::PRIM_PHYSICS_MATERIAL => {
+                self.prim_physics_material_set(local_id, values)
+            }
+            crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                self.prim_physics_shape_set(local_id, values)
+            }
+            crate::prim_params::PRIM_SIT_FLAGS => self.prim_sit_flags_set(local_id, values),
+            crate::prim_params::PRIM_SIT_TARGET => self.prim_sit_target_set(local_id, values),
             _ => {}
         }
     }
@@ -33072,6 +33426,62 @@ impl Scene {
                 crate::prim_params::PRIM_TEXTURE => {
                     self.prim_face_texture_get(host, local_id, &slice[idx..], out);
                     idx += 1;
+                }
+                // ── Q504's physics, sit and behaviour reads ──────────────────
+                //
+                // The pin's cases at 9146 PRIM_CAST_SHADOWS, 9150
+                // PRIM_ALLOW_UNSIT, 9154 PRIM_SCRIPTED_SIT_ONLY, 9158
+                // PRIM_SIT_FLAGS, 9162 PRIM_DAMAGE, 9168 PRIM_HEALTH, 9172
+                // PRIM_COLLISION_SOUND, 9254 PRIM_PHYSICS, 9258 PRIM_TEMP_ON_REZ,
+                // 9262 PRIM_PHANTOM, 9277 PRIM_CLICK_ACTION, 9281 PRIM_SIT_TARGET
+                // and 9292 PRIM_PHYSICS_SHAPE_TYPE.
+                //
+                // PRIM_PHYSICS_MATERIAL has **no** getter case in the pin, and
+                // `get_value_count` answers 0 for it, so the default arm below is
+                // its read: it consumes nothing and contributes nothing.
+                // 9266 PRIM_OMEGA and 9172 PRIM_COLLISION_SOUND join the group in
+                // Q504's second pass, over `PrimOmega` 11244-11259 and
+                // `PrimCollisionSound` 9909-9914.
+                crate::prim_params::PRIM_ALLOW_UNSIT
+                | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                    self.prim_sit_bit_get(local_id, code, out);
+                }
+                // 9146-9148: "SL: it will always return 0". The literal is the
+                // pin's and not the part's stored bit, so a prim that casts shadows
+                // still reads 0 here and reads its bit through `llGetObjectDetails`.
+                crate::prim_params::PRIM_CAST_SHADOWS => {
+                    out.push(ListValue::Int(0));
+                }
+                crate::prim_params::PRIM_CLICK_ACTION => {
+                    self.prim_click_action_get(local_id, out);
+                }
+                crate::prim_params::PRIM_COLLISION_SOUND => {
+                    self.prim_collision_sound_get(local_id, out);
+                }
+                crate::prim_params::PRIM_DAMAGE => {
+                    self.prim_damage_get(local_id, out);
+                }
+                // 9168-9170: "Objects start with 0 health by default"; the scene
+                // keeps none, so the read is the literal the pin adds.
+                crate::prim_params::PRIM_HEALTH => {
+                    out.push(ListValue::Float(0.0));
+                }
+                crate::prim_params::PRIM_OMEGA => {
+                    self.prim_omega_get(local_id, out);
+                }
+                crate::prim_params::PRIM_PHYSICS
+                | crate::prim_params::PRIM_PHANTOM
+                | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                    self.prim_object_status_get(local_id, code, out);
+                }
+                crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                    self.prim_physics_shape_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_FLAGS => {
+                    self.prim_sit_flags_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_TARGET => {
+                    self.prim_sit_target_get(local_id, out);
                 }
                 _ => {
                     // 9400-9402: the unknown rule consumes its getter value
@@ -40727,6 +41137,7 @@ mod tests {
     mod prim_media_past_list;
     mod prim_media_replay;
     mod prim_params_faces_replay;
+    mod prim_params_physics_sit_replay;
     mod prim_params_replay;
     mod probes;
     mod push_replay;
@@ -86266,6 +86677,282 @@ mod tests {
         assert!(
             recipient_feed.take_avatar_packets(64).is_empty(),
             "and the recipient in the region hears nothing"
+        );
+    }
+
+    /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
+    /// admitted onto the region's inventory worker as one job carrying the
+    /// circuit's agent, the worker's read-backs seated on the mover's own queue
+    /// one `BulkUpdateInventory` element per row as each arrives, and the bound
+    /// that holds a place until the frame has applied them.
+    ///
+    /// The decode from the wire packet is
+    /// `crates/ferroan-client/src/circuit_tests.rs`'s, the worker's calls,
+    /// principal and ordering are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s and the recording
+    /// is `every_recorded_move_replays`. None of the three reaches this wiring
+    /// — `SceneCall::InventoryMove`'s arm in `scene_call.rs`,
+    /// `inventory_move_items`, `MoveSlot::take`, `Request::MoveItemDone`'s and
+    /// `Request::MoveJobDone`'s arms and `deliver_move_item` — so this is the
+    /// test that reddens when any of them is deleted.
+    ///
+    /// The mover is attached to nothing and logs in nowhere: the move carries
+    /// no gate, as the pin's carries none, so an element's destination is the
+    /// agent id alone and the sink is the whole of the witness.
+    #[test]
+    fn an_inventory_move_travels_from_the_queue_to_the_movers_viewer() {
+        // The refusal counter is process-global, so this test takes the lock in
+        // turn, as the script-rez queue bound test does.
+        static MOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = MOVE_METRICS.lock().unwrap();
+
+        let mover = Uuid::from_u128(0x854_0001);
+        let stranger = Uuid::from_u128(0x854_0002);
+        let first_item = Uuid::from_u128(0x854_0040);
+        let second_item = Uuid::from_u128(0x854_0041);
+        let first_folder = Uuid::from_u128(0x854_0010);
+        let second_folder = Uuid::from_u128(0x854_0011);
+        let asset_id = Uuid::from_u128(0x854_0042);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(mover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let queued = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Vec<u8>)>::new()));
+        let sink = Arc::clone(&queued);
+        // Kept as a handle so the sink can be re-installed below: a second
+        // `set_give_sender` is another request on the frame's own channel, and
+        // the frame answers it only after everything posted before it. That is
+        // how the test waits for the frame to have applied a delivery without
+        // watching a log line.
+        let sender: GiveSender = Arc::new(move |agent, bytes| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, bytes.to_vec()));
+        });
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 10525-10545: the packet's blocks in packet order and the circuit's
+        // agent as the mover. No block carries an agent id of its own.
+        let blocks = || crate::inventory_ops::MoveItems {
+            items: vec![
+                crate::inventory_ops::MoveItem {
+                    id: first_item,
+                    folder: first_folder,
+                    name: "First".to_owned(),
+                },
+                crate::inventory_ops::MoveItem {
+                    id: second_item,
+                    folder: second_folder,
+                    name: String::new(),
+                },
+            ],
+        };
+        frame.inventory_move_items(mover, blocks()).unwrap();
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = inbox.try_recv().expect("the admitted move is queued");
+        assert_eq!(job.actor, mover, "the circuit's authenticated agent");
+        assert_ne!(job.actor, stranger, "and not some other agent");
+        assert_eq!(
+            job.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first_item, second_item],
+            "the blocks in packet order"
+        );
+        assert_eq!(
+            job.items.iter().map(|item| item.folder).collect::<Vec<_>>(),
+            vec![first_folder, second_folder],
+            "each block to the folder its own packet named"
+        );
+        assert_eq!(
+            job.items[1].name, "",
+            "10540: a block with no name carries the empty string"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one packet is one job and not one per block"
+        );
+        assert!(
+            frame.inventory_op_inbox().is_none(),
+            "the region's worker takes the inbox once"
+        );
+
+        // The bound: sixteen jobs admitted and not yet answered, and the
+        // seventeenth refused and reported. Nothing answers a job while this
+        // runs — no worker is spawned here and the two rows below are not yet
+        // posted — so the place the job above holds is still held, fifteen more
+        // admissions fill the bound, and the count is jobs admitted and not jobs
+        // refused.
+        //
+        // Admitted *and not yet answered*, and not only queued, is the whole of
+        // Q854's independent review's fourth finding: the queue is a channel of
+        // the same capacity, and a tokio channel gives its slot back when the
+        // worker receives the job, so a worker that had received all sixteen and
+        // posted their rows to the frame's request channel was free to take the
+        // next packet while a frame behind on that channel accumulated
+        // completions without bound. The places come back when the frame applies
+        // the deliveries, and the second bound check below is what witnesses it.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        for _ in 0..INVENTORY_OP_JOBS - 1 {
+            frame.inventory_move_items(stranger, blocks()).unwrap();
+        }
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once"
+        );
+        assert!(
+            queued.lock().unwrap().is_empty(),
+            "a refused move sends nothing"
+        );
+
+        // The worker's answer: the two rows the read-backs found, each posted as
+        // it arrived and the job's end posted after them — the order
+        // `Scene.MoveInventoryItem` 1694-1699 reads and sends them in, and the
+        // one that keeps the job's place held until the mover has been told.
+        let row = |id: Uuid, folder: Uuid, name: &str| crate::inventory_transfer::GiveCopy {
+            id,
+            owner: mover,
+            asset_id,
+            name: name.to_owned(),
+            description: String::new(),
+            asset_type: 6,
+            inv_type: 6,
+            folder,
+            flags: 0,
+            creator_id: mover.to_string(),
+            creator_data: String::new(),
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_456,
+        };
+        let updates = vec![
+            row(first_item, first_folder, "First"),
+            row(second_item, second_folder, "Second"),
+        ];
+        for update in &updates {
+            frame.move_item_done(mover, update.clone()).unwrap();
+        }
+        frame.move_job_done(job.slot).unwrap();
+
+        // 1696-1698: one element per row, on the mover's own queue, in packet
+        // order, and each one exactly what `SendBulkUpdateInventoryItem`
+        // (`EventQueueGetHandlers.cs` 466-516) builds over that row.
+        let mut transactions = Vec::new();
+        for (index, update) in updates.iter().enumerate() {
+            let (agent, bytes) = wait_for_give("a move element", || {
+                let held = queued.lock().unwrap_or_else(|poison| poison.into_inner());
+                held.get(index).cloned()
+            });
+            assert_eq!(agent, mover, "the mover's own queue");
+            let element = String::from_utf8(bytes).expect("the element is text");
+            assert!(
+                element.contains("<key>message</key><string>BulkUpdateInventory</string>"),
+                "the element is a bulk update: {element}"
+            );
+            for (key, id) in [
+                ("AgentID", mover),
+                ("ItemID", update.id),
+                ("FolderID", update.folder),
+            ] {
+                assert!(
+                    element.contains(&format!("<key>{key}</key><uuid>{id}</uuid>")),
+                    "the element names {key} {id}: {element}"
+                );
+            }
+            // The transaction is the frame's own draw (474), so the element is
+            // compared with it read back out and not with a fixed id.
+            let at = element
+                .find("<key>TransactionID</key><uuid>")
+                .expect("the element carries a transaction id");
+            let from = at + "<key>TransactionID</key><uuid>".len();
+            let transaction =
+                Uuid::parse_str(&element[from..from + 36]).expect("a transaction uuid");
+            assert_eq!(
+                element,
+                crate::inventory_transfer::bulk_update_element(mover, transaction, update),
+                "the frame queued exactly the element the module builds"
+            );
+            transactions.push(transaction);
+        }
+        // 474: `transationID ?? UUID.Random()` draws one per element and
+        // `SendBulkUpdateInventoryItem` is handed no transaction id, so two
+        // rows carry two ids and not one draw for the whole move.
+        assert_ne!(
+            transactions[0], transactions[1],
+            "the queue drew a transaction per element"
+        );
+        assert_eq!(
+            queued.lock().unwrap().len(),
+            2,
+            "a move sends one element per row and nothing else"
+        );
+
+        // The place came back through delivery. Re-installing the sink is another
+        // request on the frame's channel and the frame answers it only after it
+        // has applied the job's end above, so the fifteen stranger jobs are the
+        // only places left held: one more admission fills the bound and the next
+        // is refused and reported. An end-of-job request that did not free its
+        // slot — forgotten in the arm, or never posted by the worker — leaves
+        // sixteen held here and refuses the first admission instead, which reads
+        // as two reports and not one.
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the answered job's place is free, and the bound reports once more"
+        );
+
+        // A closed queue is not this bound: with the receiver gone the packet
+        // drops with its own log line and the bound reports nothing.
+        let closed = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(mover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        drop(closed.inventory_op_inbox().expect("the inbox"));
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        closed.inventory_move_items(mover, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before,
+            "a closed queue is not the bound and reports nothing"
         );
     }
 

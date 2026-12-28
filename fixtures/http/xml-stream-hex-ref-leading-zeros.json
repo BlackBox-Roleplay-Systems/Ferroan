@@ -1,0 +1,16 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "<ServerResponse><RESULT>&#x0041;</RESULT></ServerResponse>",
+  "string_parsed": {
+    "RESULT": {
+      "t": "str",
+      "v": "A"
+    }
+  },
+  "stream_parsed": {
+    "RESULT": {
+      "t": "str",
+      "v": "A"
+    }
+  }
+}
