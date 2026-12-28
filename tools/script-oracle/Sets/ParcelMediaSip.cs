@@ -119,12 +119,21 @@
 // side rather than one against the other.
 //
 // The Rust compare is
-// `crates/ferroan-scene/src/frame/tests/parcel_media_sip_replay.rs`. It drives
-// the three calls through the frame's scene-call channel — the request the
-// bridge's shim posts and the frame thread answers (D39) — one case at a time,
-// off the `call` lines this recording carries, and compares each case's answer,
-// its shout, the `after` fields, the `update` ids and the `sent properties`
-// lines to the lines beside them.
+// `crates/ferroan-scene/src/frame/tests/parcel_media_sip_replay.rs`, and it runs
+// on two drives. The first posts the three calls through the frame's scene-call
+// channel — the request the bridge's shim posts and the frame thread answers
+// (D39) — one case at a time, off the `call` lines this recording carries, and
+// compares each case's answer, its shout, both bands' `after` fields, the nine
+// `stored` fields after the last case and the `sent properties` lines to the
+// lines beside them. The `update` lines enter that compare as a **count** and
+// not as ids, because the pin's local ids run from zero and
+// `test_parcel_media_bands` assigns Ferroan's from one: the pin raised one per
+// write, so the recording's count is set against the sends Ferroan's walk made
+// plus the one the bound case's refusal withheld. The second drive rezzes
+// `owner` and both gate sections through `TerrainFrame::start_rez_script`, the
+// door the agent-inventory rez runs, and compares every say the engine handed
+// over in order beside that section's kill, its run state, its stored fields and
+// its sends.
 
 using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.Framework.Interfaces;
