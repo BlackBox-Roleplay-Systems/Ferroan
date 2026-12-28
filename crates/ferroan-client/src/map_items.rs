@@ -65,10 +65,10 @@
 //!   `MAXPAYLOAD`, and a cut datagram that carries a long row re-arms lower.
 //!   [`item_replies`] charges the same arm the pin charges.
 
-use ferroan_protocol::msgs::{map_item_reply, MapItemReply};
+use ferroan_protocol::msgs::{MapItemReply, map_item_reply};
 use uuid::Uuid;
 
-use crate::world_map::{name_field, NAME_FIELD, MAX_PAYLOAD};
+use crate::world_map::{MAX_PAYLOAD, NAME_FIELD, name_field};
 
 /// `GridItemType`'s numbers at Pin10. There is no value 5. A viewer asks for one
 /// of these in a `MapItemRequest`'s `ItemType` and the reply names the type it
@@ -176,7 +176,12 @@ fn row(item: &MapItem) -> map_item_reply::Data {
 /// datagram and neither does this. The cut branch is written as the pin writes
 /// it and the guard records why the empty case is unreachable rather than
 /// papering over it.
-pub fn item_replies(agent: Uuid, flags: u32, item_type: u32, items: &[MapItem]) -> Vec<MapItemReply> {
+pub fn item_replies(
+    agent: Uuid,
+    flags: u32,
+    item_type: u32,
+    items: &[MapItem],
+) -> Vec<MapItemReply> {
     let mut replies = Vec::new();
     let mut data: Vec<map_item_reply::Data> = Vec::new();
     let mut pos = ITEM_HEADER;

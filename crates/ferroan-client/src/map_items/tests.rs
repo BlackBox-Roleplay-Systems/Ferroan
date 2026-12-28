@@ -126,7 +126,12 @@ fn the_name_field_carries_its_terminator_inside_its_length() {
     // `int len = Util.osUTF8Getbytes(mr.name, data, pos + 1, 255, true);
     // data[pos++] = (byte)len;` (2070-2071) with `Util.cs` 3062-3067 adding the
     // NUL to the count. The name starts at `pos + 1`, one byte past the length.
-    let messages = item_replies(AGENT, FLAGS, TYPE, &items(1, "A very long parcel name indeed"));
+    let messages = item_replies(
+        AGENT,
+        FLAGS,
+        TYPE,
+        &items(1, "A very long parcel name indeed"),
+    );
     let bytes = datagram(&messages[0]);
     let len = bytes[67] as usize;
     assert_eq!(len, b"A very long parcel name indeed".len() + 1);
@@ -327,12 +332,20 @@ fn a_row_keeps_its_own_fields_and_the_negative_extras() {
         extra: i32::MIN,
         extra2: -1,
     };
-    let messages = item_replies(AGENT, FLAGS, item_type::LAND_FOR_SALE, &[one.clone()]);
+    let messages = item_replies(
+        AGENT,
+        FLAGS,
+        item_type::LAND_FOR_SALE,
+        std::slice::from_ref(&one),
+    );
     let bytes = datagram(&messages[0]);
     assert_eq!(word(&bytes, 35), u32::MAX);
     assert_eq!(word(&bytes, 39), 0);
     assert_eq!(&bytes[43..59], Uuid::from_u128(u128::MAX).as_bytes());
-    assert_eq!(i32::from_le_bytes(bytes[59..63].try_into().unwrap()), i32::MIN);
+    assert_eq!(
+        i32::from_le_bytes(bytes[59..63].try_into().unwrap()),
+        i32::MIN
+    );
     assert_eq!(i32::from_le_bytes(bytes[63..67].try_into().unwrap()), -1);
     assert_eq!(&bytes[68..73], b"Sold\0");
     assert_eq!(messages[0].data[0], row(&one));
@@ -349,7 +362,10 @@ fn fixture(name: &str) -> PathBuf {
 
 fn unhex(text: &str) -> Vec<u8> {
     let text = text.as_bytes();
-    assert!(text.len() % 2 == 0, "an odd hex length is not bytes");
+    assert!(
+        text.len().is_multiple_of(2),
+        "an odd hex length is not bytes"
+    );
     text.chunks(2)
         .map(|pair| {
             let high = (pair[0] as char).to_digit(16).expect("a hex digit");
@@ -378,10 +394,16 @@ fn sent(message: &MapItemReply) -> Vec<u8> {
 /// which is all `SendMapItemReply` writes (LLClientView.cs 2043-2073).
 #[test]
 fn the_pin_s_datagrams_are_reproduced_byte_for_byte() {
-    let text = std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
+    let text =
+        std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
     let recorded: Value = serde_json::from_str(&text).expect("items.json");
     let cases = recorded["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 15, "ItemCases.cs records {} cases", cases.len());
+    assert_eq!(
+        cases.len(),
+        15,
+        "ItemCases.cs records {} cases",
+        cases.len()
+    );
     let mut checked = 0;
     for case in cases {
         let name = case["name"].as_str().expect("a name");
@@ -406,7 +428,10 @@ fn the_pin_s_datagrams_are_reproduced_byte_for_byte() {
             rows.len(),
             "{name}: the recording's own count"
         );
-        let made: Vec<Vec<u8>> = item_replies(agent, flags, item_type, &rows).iter().map(sent).collect();
+        let made: Vec<Vec<u8>> = item_replies(agent, flags, item_type, &rows)
+            .iter()
+            .map(sent)
+            .collect();
         let theirs: Vec<Vec<u8>> = case["datagrams"]
             .as_array()
             .unwrap_or_else(|| panic!("{name} has no datagrams"))
@@ -456,7 +481,8 @@ fn the_pin_s_datagrams_are_reproduced_byte_for_byte() {
 /// shows it rather than an empty packet.
 #[test]
 fn the_empty_case_records_no_datagram() {
-    let text = std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
+    let text =
+        std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
     let recorded: Value = serde_json::from_str(&text).expect("items.json");
     let empty = recorded["cases"]
         .as_array()
@@ -473,7 +499,8 @@ fn the_empty_case_records_no_datagram() {
 /// once, and the row that crossed starts the second datagram.
 #[test]
 fn the_recording_s_cut_is_the_cut_the_arm_says() {
-    let text = std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
+    let text =
+        std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
     let recorded: Value = serde_json::from_str(&text).expect("items.json");
     let case = recorded["cases"]
         .as_array()
@@ -505,14 +532,21 @@ fn the_recording_s_cut_is_the_cut_the_arm_says() {
 /// this module asserts.
 #[test]
 fn the_item_type_numbers_are_the_pinned_enum_s() {
-    let text = std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
+    let text =
+        std::fs::read_to_string(fixture("items.json")).expect("fixtures/world-map/items.json");
     let recorded: Value = serde_json::from_str(&text).expect("items.json");
     let grid = &recorded["grid_item_type"];
     // The enum ships in the package, not in the Tranquillity source tree, so the
     // recording names the assembly and its version: a pin that moves the package
     // moves this file and the numbers with it.
-    assert_eq!(grid["assembly"].as_str().expect("an assembly"), "OpenMetaverse");
-    assert_eq!(grid["type"].as_str().expect("a type"), "OpenMetaverse.GridItemType");
+    assert_eq!(
+        grid["assembly"].as_str().expect("an assembly"),
+        "OpenMetaverse"
+    );
+    assert_eq!(
+        grid["type"].as_str().expect("a type"),
+        "OpenMetaverse.GridItemType"
+    );
     let values: Vec<(String, u64)> = grid["values"]
         .as_array()
         .expect("values")
