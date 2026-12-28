@@ -11549,9 +11549,16 @@ int ran_code(int event) {
 // event kind" rather than running one (P4.10), while the handler query
 // takes any kind the ran-event codes name, because the question it is
 // asked is whether a script would take the event and not whether the
-// region posts it. The link message is the second of the two (Q275): the
-// fan-out asks it per receiver to drop the message a handler-less script
-// would refuse, as the pin's queue does before it takes one.
+// region posts it. The link message is this mapper's third case and the
+// handler query's alone (Q275): the fan-out asks it per receiver to drop
+// the message a handler-less script would refuse, as the pin's queue does
+// before it takes one. The post entry does not take it either way — the
+// guard in ferroan_executor_region_post refuses every kind but the two
+// stimuli before it runs one, and answers "unknown posted event kind" for
+// the rest — so this case widens the query and leaves that refusal
+// exactly as P4.10 left it. The second reason is the entry's own shape:
+// it takes one int32_t arg and carries no string and no key, so a posted
+// link message could not reach the handler's text or its sender's key.
 int region_event_for_code(int32_t code) {
     switch (code) {
     case FERROAN_RAN_TOUCH_START:

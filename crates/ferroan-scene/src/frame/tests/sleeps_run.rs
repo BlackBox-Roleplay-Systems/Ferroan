@@ -705,6 +705,14 @@ fn region_say_sleep(outcome: &RegionScriptOutcome) -> f32 {
 /// of, and the reason a literal stands here where every recorded run reads its
 /// figure off the file: there is no line to read.
 ///
+/// The figure is the pin's and **not** `crate::sleeps::CHAT_SLEEP_MS`, which
+/// these four runs are the witness for: a run that read the constant back would
+/// stay green at any value the constant were retuned to, because the engine
+/// writes what the handler answers and the test would then ask the same constant
+/// what that was. The literal is what reddens a retune, and the way
+/// `vehicle_replay.rs`'s `an_invalid_type_is_shouted_and_stores_nothing` states
+/// its own source figure.
+///
 /// The state is `Sleeping` and not `Completed` for the reason the move runs
 /// give: `ScriptSleep` sets `RunState.Sleeping` (241-250) and the scheduler
 /// parks the handler on it after every interpreter tick
@@ -718,16 +726,14 @@ fn the_region_say_sleep_is_what_the_source_names() {
     let (wake, name) = run.read(&state);
     assert_eq!(
         wake,
-        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        Some(15),
         "`llRegionSay` left the session at {wake:?} ms of sleep, and the source \
-         names {} (`LSLSystemAPI.cs` 1617)",
-        crate::sleeps::CHAT_SLEEP_MS
+         names 15 (`LSLSystemAPI.cs` 1617)"
     );
     assert_eq!(name, "Sleeping", "`llRegionSay` left the script {name}");
     assert!(
-        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
-        "the answer left {sleep} s of sleep, and the source names {} ms",
-        crate::sleeps::CHAT_SLEEP_MS
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the answer left {sleep} s of sleep, and the source names 15 ms"
     );
     run.drain();
 }
@@ -751,17 +757,16 @@ fn the_region_say_zero_refusal_sleep_is_what_the_source_names() {
     let (wake, name) = run.read(&state);
     assert_eq!(
         wake,
-        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        Some(15),
         "the channel-0 refusal left the session at {wake:?} ms of sleep, and \
-         `ScriptShoutError` names {} (269-272, 1611)",
-        crate::sleeps::CHAT_SLEEP_MS
+         `ScriptShoutError` names 15 (269-272, 1611)"
     );
     assert_eq!(
         name, "Sleeping",
         "the channel-0 refusal left the script {name}"
     );
     assert!(
-        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
         "the refusal's answer left {sleep} s of sleep"
     );
     run.drain();
@@ -779,14 +784,13 @@ fn the_region_say_to_sleep_is_what_the_source_names() {
     let (wake, name) = run.read(&state);
     assert_eq!(
         wake,
-        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        Some(15),
         "`llRegionSayTo` left the session at {wake:?} ms of sleep, and the \
-         source names {} (`LSLSystemAPI.cs` 1675)",
-        crate::sleeps::CHAT_SLEEP_MS
+         source names 15 (`LSLSystemAPI.cs` 1675)"
     );
     assert_eq!(name, "Sleeping", "`llRegionSayTo` left the script {name}");
     assert!(
-        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
         "the answer left {sleep} s of sleep"
     );
     run.drain();
@@ -808,17 +812,16 @@ fn the_region_say_to_debug_refusal_sleep_is_what_the_source_names() {
     let (wake, name) = run.read(&state);
     assert_eq!(
         wake,
-        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        Some(15),
         "the DEBUG_CHANNEL refusal left the session at {wake:?} ms of sleep, \
-         and `ScriptShoutError` names {} (269-272, 1644-1647)",
-        crate::sleeps::CHAT_SLEEP_MS
+         and `ScriptShoutError` names 15 (269-272, 1644-1647)"
     );
     assert_eq!(
         name, "Sleeping",
         "the DEBUG_CHANNEL refusal left the script {name}"
     );
     assert!(
-        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
         "the refusal's answer left {sleep} s of sleep"
     );
     run.drain();

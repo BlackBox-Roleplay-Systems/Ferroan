@@ -1786,6 +1786,7 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
 /// two shout paths read. A thread that never got one runs with the switch on,
 /// the pin's default (`PhloxEngine.cs` 185).
 pub(crate) fn set_chat_throttle(chat_throttle: bool) -> bool {
+    let on: c_int = if chat_throttle { 1 } else { 0 };
     // SAFETY: ownership: `chat_throttle` crosses as a flag by value and the
     // shim copies it into its own thread-local bool, keeping no pointer into
     // the caller. Lifetime: nothing is borrowed across the call. Threading:
@@ -1793,7 +1794,6 @@ pub(crate) fn set_chat_throttle(chat_throttle: bool) -> bool {
     // this thread runs and no other thread's copy, and the call touches no
     // engine state. Bounds: there is no size to bound — one flag in, one code
     // out, and the shim reads no argument beyond the flag.
-    let on: c_int = if chat_throttle { 1 } else { 0 };
     let code = unsafe { ferroan_executor_set_chat_throttle(on) };
     code == 0
 }
