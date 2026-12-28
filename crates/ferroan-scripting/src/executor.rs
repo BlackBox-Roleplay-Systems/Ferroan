@@ -15273,6 +15273,109 @@ seen = 1
         );
     }
 
+    /// A void answer that speaks releases the pause it carried (Q504's review
+    /// FIX). The test above reads the entry's own contract and frees the slot
+    /// itself, so it passes with the shim's leak in place: the leak is in the
+    /// arm of `scene_invoke` that answers a status carrying no block to push,
+    /// and only a run through the shim can see it. This one drives a real
+    /// script whose scene call answers `result=void` with two shouts — the
+    /// `SetPrimParams` collision-sound shape, where the pin's rule speaks each
+    /// miss and the walk runs on (`LSLSystemAPI.cs` 7801-7854 at Pin10) — and
+    /// reads the thread's in-flight count back after every run.
+    ///
+    /// The count is the witness for both allocations the write transfers: the
+    /// shout array and the message buffers inside it are `ManuallyDrop`ed at
+    /// the write and released by the one `ferroan_scene_free_result` the arm
+    /// now makes, so a count that returns to its baseline is the release of
+    /// the whole field, and a count that grows is an arm that returned without
+    /// it. The run repeats because one leaked field per call is what grows a
+    /// process, and the repetition is what makes the growth the reading: with
+    /// the leak restored the count moves by one per run and the first run
+    /// already fails, so the loop is the witness and not a threshold.
+    ///
+    /// The mutation that proves this test is removing the
+    /// `ferroan_scene_free_result(&result)` from the `FERROAN_SCENE_VOID` arm
+    /// of `scene_invoke`; the four scalar arms' copies are proved by the same
+    /// mutation on the bridge below answering another kind, which the kind
+    /// check refuses, so the void binding is the one this row's shape reaches.
+    #[test]
+    fn a_void_answer_that_speaks_releases_its_pause() {
+        /// The frame's side of the collision-sound miss: a void answer with
+        /// both misses riding it, in the order the pin spoke them.
+        struct VoidSpokenBridge;
+
+        impl SceneBridge for VoidSpokenBridge {
+            fn call(&self, _call: SceneCall) -> SceneAnswer {
+                SceneAnswer::ValueSpoken {
+                    value: SceneValue::Void,
+                    sleep_ms: 0,
+                    shouts: vec![
+                        "Script error: Could not find sound 'Missing bell'".to_string(),
+                        "Script error: Could not find sound 'Another bell'".to_string(),
+                    ],
+                }
+            }
+        }
+
+        let baseline = scene_blocks_in_flight();
+        let bridge: Arc<dyn SceneBridge> = Arc::new(VoidSpokenBridge);
+        // The say after the call is the window detector, as the arena tests'
+        // is: it proves the script ran past the scene call, so the count read
+        // back is the post-answer count and not the count of a run that died
+        // inside the call.
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        let runs = 8u32;
+        for run_index in 1..=runs {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default())
+                .unwrap_or_else(|error| panic!("the answered call did not run: {error:?}"));
+            assert!(
+                run.fault.is_none(),
+                "run {run_index}: the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(
+                run.says,
+                vec![
+                    HostSay {
+                        channel: 0,
+                        message: b"before".to_vec(),
+                    },
+                    HostSay {
+                        channel: i32::MAX,
+                        message: b"Script error: Could not find sound 'Missing bell'".to_vec(),
+                    },
+                    HostSay {
+                        channel: i32::MAX,
+                        message: b"Script error: Could not find sound 'Another bell'".to_vec(),
+                    },
+                    HostSay {
+                        channel: 0,
+                        message: b"after".to_vec(),
+                    },
+                ],
+                "run {run_index}: the void answer did not speak both misses in order"
+            );
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline,
+                "run {run_index} of {runs}: the void answer that spoke held its pause"
+            );
+        }
+    }
+
     /// The contract refusal an answer that speaks can trip (Q432d): a
     /// `ValueDelayed` answer carrying a value the marker's `result` does
     /// not name answers the internal status with the text the contract
