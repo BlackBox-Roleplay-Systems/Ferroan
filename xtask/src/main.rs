@@ -805,6 +805,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask god-land generate|verify
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
+       cargo xtask temp-objects generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
        cargo xtask telehub generate|verify
@@ -1106,6 +1107,12 @@ fn main() -> ExitCode {
         }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
+        ["temp-objects", "generate"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", true)
+        }
+        ["temp-objects", "verify"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
