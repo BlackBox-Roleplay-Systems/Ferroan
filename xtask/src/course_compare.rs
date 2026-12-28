@@ -42,9 +42,10 @@
 //! The table names its rows by case - standing, walking, a step, a ramp, a wall,
 //! a landing - and a recording carries no case label. The case is therefore read
 //! off the plane the block itself carried, which is the only case information the
-//! file holds: no plane computed, a flat support, a tilted walkable support, or a
-//! support the pin's `MaxSlopeAngle` refuses. Nothing is inferred from the
-//! position, because the position is what is being measured.
+//! file holds: no plane computed, a flat support, a tilted walkable support, a
+//! support the pin's `MaxSlopeAngle` refuses, or the pin's forced landing, whose
+//! zero normal names no surface at all and so carries no slope. Nothing is
+//! inferred from the position, because the position is what is being measured.
 //!
 //! # What the recording cannot witness
 //!
@@ -137,6 +138,11 @@ struct Sample {
 impl Sample {
     /// The surface class this sample's own plane reports.
     fn face(&self) -> Face {
+        // Before the tilt is read: a zero normal is not a surface, and reading it
+        // as one puts it with the wall and gives it an angle.
+        if is_forced_landing(&self.plane) {
+            return Face::Forced;
+        }
         let Some(tilt) = self.plane.tilt_degrees() else {
             return Face::None;
         };
@@ -171,6 +177,9 @@ enum Face {
     Ramp,
     /// A support the pin's `MaxSlopeAngle` refuses: the wall.
     Wall,
+    /// A forced landing: the pin's `StopFlying` plane, a zero normal and a
+    /// nonzero height term, which names no surface at all.
+    Forced,
 }
 
 impl Face {
@@ -181,7 +190,30 @@ impl Face {
             Face::Ground => "flat ground",
             Face::Ramp => "the ramp",
             Face::Wall => "a wall",
+            Face::Forced => "a forced landing",
         }
+    }
+}
+
+/// Whether a block carries the pin's forced-landing plane.
+///
+/// `ScenePresence.StopFlying` at Pin10 `7dbaf74dd6` raises the avatar by
+/// `AvatarHeight / 6` and attaches `new Vector4(0, 0, 0, Z)` to it
+/// (`ScenePresence.cs` 2022 and 2024) so the client lands wherever the server put
+/// it, and `LLClientView.cs` 7108 writes that nonzero fourth component on the
+/// wire as it stands, because only an all-zero `Vector4` is replaced by
+/// `Vector4.UnitW`. The shape - three zero words and a height term - is therefore
+/// the pin's own marker for "the server is putting you here", and not a statement
+/// about any surface.
+///
+/// Reading it as one is what made a recording fail against itself: a zero normal
+/// has a tilt of 90 degrees, which the pin's `MaxSlopeAngle` refuses, so the class
+/// put it with the wall, and the angle between two identical zero normals came out
+/// 180 degrees because neither has a direction.
+fn is_forced_landing(plane: &Plane) -> bool {
+    match plane.measured() {
+        Some((normal, height)) => normal == [0.0; 3] && height != 0.0,
+        None => false,
     }
 }
 
@@ -439,14 +471,22 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording) {
         let sample = index + 1;
         match (left.plane.measured(), right.plane.measured()) {
             (None, None) => {}
-            (Some((normal_a, _)), Some((normal_b, _))) => {
+            (Some((normal_a, height_a)), Some((normal_b, height_b))) => {
+                // A forced landing names no surface, so no slope belongs to it and
+                // no angle may be read off one. Its meaningful fields are the
+                // height term, compared here, and the position, which `positions`
+                // judges under the walking row.
+                if is_forced_landing(&left.plane) || is_forced_landing(&right.plane) {
+                    forced_landing(report, a, b, index, height_a, height_b);
+                    continue;
+                }
                 let degrees = normal_degrees(normal_a, normal_b);
                 // Whether this sample has already failed on some measure, so the
                 // bytes note below cannot claim the sample is inside its
                 // envelopes when a line above has just failed it.
-                let mut failed = degrees > PLANE_DEGREES;
-                if degrees > PLANE_DEGREES {
-                    report.push(
+                let mut failed = degrees.is_some_and(|degrees| degrees > PLANE_DEGREES);
+                match degrees {
+                    Some(degrees) if degrees > PLANE_DEGREES => report.push(
                         Verdict::Fail,
                         "collision plane",
                         format!(
@@ -463,7 +503,27 @@ normal within 1 degree on an isolated flat face, away from edges",
                             normal_b[1],
                             normal_b[2]
                         ),
-                    );
+                    ),
+                    // A zero vector has no direction, so there is no angle between
+                    // two of them and the table's one degree cannot be read off
+                    // one. This is not the pin's forced landing, which is
+                    // separated out above; it is a block whose plane is a zero
+                    // vector with a zero height term, and the report says that
+                    // rather than inventing an angle for it.
+                    None => report.push(
+                        Verdict::Report,
+                        "collision plane",
+                        format!(
+                            "sample {sample}: side {} carries {} and side {} carries {}, so there \
+is no angle to compare; the table's one degree is a band between two directions and a zero \
+normal has none",
+                            side_a,
+                            direction_word(normal_a),
+                            side_b,
+                            direction_word(normal_b)
+                        ),
+                    ),
+                    _ => {}
                 }
                 let (depth_a, depth_b) = (left.depth(), right.depth());
                 if let (Some(depth_a), Some(depth_b)) = (depth_a, depth_b) {
@@ -525,20 +585,111 @@ byte-exactness for the plane",
                     "sample {sample}: side {} carries {} and side {} carries {}, so the two \
 sides disagree on whether a plane was computed at all; against \"collision plane / all six\"",
                     side_a,
-                    if left.plane.is_none() {
-                        "no plane computed"
-                    } else {
-                        "a plane"
-                    },
+                    presence_word(left),
                     side_b,
-                    if right.plane.is_none() {
-                        "no plane computed"
-                    } else {
-                        "a plane"
-                    }
+                    presence_word(right)
                 ),
             ),
         }
+    }
+}
+
+/// What one side's plane is called in the line that says the two sides disagree
+/// about whether a plane was computed at all.
+///
+/// The face's own name and not "a plane": a forced landing and a flat support are
+/// both a plane, and a reader told only that one side carries "a plane" has to
+/// decode the column to find out which state the two sides were in.
+fn presence_word(sample: &Sample) -> &'static str {
+    if sample.plane.is_none() {
+        "no plane computed"
+    } else {
+        sample.face().name()
+    }
+}
+
+/// One sample on which at least one side carries the pin's forced landing.
+///
+/// The state is preserved and its meaningful fields are compared, and no surface
+/// angle is assigned to it: the pin's own comment says `StopFlying` lands the
+/// avatar regardless of the actual situation, so a slope is not a property of the
+/// block. The height term is what the pin computes from the Z it raised the
+/// avatar to, and the position is judged in `positions`.
+///
+/// The table has no case for a state the server put the avatar in rather than a
+/// surface it landed on, so a difference here is reported and never failed.
+fn forced_landing(
+    report: &mut Report,
+    a: &Recording,
+    b: &Recording,
+    index: usize,
+    height_a: f32,
+    height_b: f32,
+) {
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    let sample = index + 1;
+    let (left, right) = (&a.samples[index], &b.samples[index]);
+    let (forced_a, forced_b) = (
+        is_forced_landing(&left.plane),
+        is_forced_landing(&right.plane),
+    );
+    let (verdict, detail) = match (forced_a, forced_b) {
+        (true, true) if left.plane.raw() == right.plane.raw() => (
+            Verdict::Print,
+            format!(
+                "sample {sample}: both sides carry a forced landing at a height term of \
+{height_a:.6} m: the pin's `StopFlying` plane, a zero normal and the Z the avatar had before the \
+raise, which names no surface, so no slope and no angle are read off it"
+            ),
+        ),
+        (true, true) => (
+            Verdict::Report,
+            format!(
+                "sample {sample}: both sides carry a forced landing and the height terms differ, \
+{height_a:.6} m against {height_b:.6} m, {} apart; the pin computes the term from the Z it \
+raised the avatar to, so the difference is a difference in where the two servers put it",
+                (height_a - height_b).abs()
+            ),
+        ),
+        _ => (
+            Verdict::Report,
+            format!(
+                "sample {sample}: side {} carries {} and side {} carries {}, so one side was \
+raised by the server and the other was not, and the two are not the same kind of state",
+                side_a,
+                if forced_a {
+                    "a forced landing"
+                } else {
+                    left.face().name()
+                },
+                side_b,
+                if forced_b {
+                    "a forced landing"
+                } else {
+                    right.face().name()
+                },
+            ),
+        ),
+    };
+    report.push(
+        verdict,
+        "collision plane",
+        format!(
+            "{detail}; against no row of the table, which carries no case for a state the server \
+put the avatar in rather than a surface it landed on"
+        ),
+    );
+}
+
+/// How one normal is named when there is no angle to take between two of them.
+fn direction_word(normal: [f32; 3]) -> &'static str {
+    if normal == [0.0; 3] {
+        "a zero normal, which has no direction"
+    } else {
+        "a normal with a direction"
     }
 }
 
@@ -565,6 +716,32 @@ fn positions(report: &mut Report, a: &Recording, b: &Recording) {
                         "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, on \
 a sample whose plane is {} on one side and {} on the other; against \"feet height / walking\": \
 1 mm of position per sample on the samples that are not in contact",
+                        side_a,
+                        join_position(left.position),
+                        side_b,
+                        join_position(right.position),
+                        off,
+                        face_a.name(),
+                        face_b.name()
+                    ),
+                );
+            }
+            continue;
+        }
+        // The pin's forced landing is not a contact with a surface: `StopFlying`
+        // raised the avatar and attached a plane that names nothing, so the depth
+        // against a support is meaningless and the position is judged under the
+        // walking row, exactly as an airborne sample's is.
+        if face_a == Face::Forced || face_b == Face::Forced {
+            if off > PER_SAMPLE_METRES {
+                report.push(
+                    Verdict::Fail,
+                    "position",
+                    format!(
+                        "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, and \
+{} on one side and {} on the other is a state the server put the avatar in rather than a surface \
+it landed on; against \"feet height / walking\": 1 mm of position per sample on the samples that \
+are not in contact",
                         side_a,
                         join_position(left.position),
                         side_b,
@@ -724,7 +901,13 @@ has no such change",
 /// marks the ones it did not as unjudged rather than letting the silence read as
 /// green.
 fn coverage(report: &mut Report, a: &Recording, b: &Recording) {
-    for face in [Face::Ground, Face::Ramp, Face::Wall, Face::None] {
+    for face in [
+        Face::Ground,
+        Face::Ramp,
+        Face::Wall,
+        Face::Forced,
+        Face::None,
+    ] {
         let on = |recording: &Recording| {
             recording
                 .samples
@@ -821,6 +1004,15 @@ moment on a ramp has no row, which is Q830's first gap"
             "\"feet height / a wall\", \"collision plane / a ramp and a wall\", \"obstacle \
 collision / a wall\""
         }
+        // A forced landing is a state the server put the avatar in and not a
+        // surface it landed on, so no contact row reaches it either. The walking
+        // row's per-sample millimetre is the one line that comes near it, and it
+        // is the line the `positions` half judges it under.
+        Face::Forced => {
+            "no row: a forced landing names no surface, so the only line that reaches it is \
+\"feet height / walking\"'s 1 mm of position per sample, and the pin's height term is compared \
+between the sides without an envelope of its own"
+        }
         // A sample with no plane computed is not a contact, so no contact row
         // reaches it; the walking row's per-sample millimetre is the one line
         // that does, and it is the line the `positions` half judges it under.
@@ -905,6 +1097,18 @@ and the order of simultaneous contacts are under the hard wait, so a difference 
 reported difference and not a failure"
             ),
         ),
+        // The pin's forced landing is not a step and not a landing the avatar made
+        // on geometry: the server raised it and attached a plane that names no
+        // surface, so the table's row for a transition onto geometry does not
+        // reach it and the moment is reported rather than judged.
+        Face::Forced => report.push(
+            Verdict::Report,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which covers a transition onto geometry \
+and not a state the server put the avatar in"
+            ),
+        ),
         // Contact ending has no row either, and is reported beside the ones that
         // do rather than dropped.
         _ => report.push(
@@ -939,17 +1143,25 @@ fn verdict_word(walkable: bool) -> &'static str {
     if walkable { "walkable" } else { "unwalkable" }
 }
 
-/// The angle in degrees between two normals.
-fn normal_degrees(first: [f32; 3], second: [f32; 3]) -> f32 {
+/// The angle in degrees between two normals, or `None` when either is a zero
+/// vector.
+///
+/// The `None` is the point of it: a zero vector carries no direction, so the
+/// angle between two of them is not zero and not 180 but undefined, and the
+/// `180.0` this used to return invented a difference where the block said
+/// nothing. The one shape a recording actually carries with a zero normal - the
+/// pin's forced landing - is separated out by [`Sample::face`] before an angle is
+/// asked for, and what is left is reported as having no direction.
+fn normal_degrees(first: [f32; 3], second: [f32; 3]) -> Option<f32> {
     let length = |normal: [f32; 3]| {
         (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt()
     };
     let (la, lb) = (length(first), length(second));
     if la <= f32::EPSILON || lb <= f32::EPSILON {
-        return 180.0;
+        return None;
     }
     let dot = (first[0] * second[0] + first[1] * second[1] + first[2] * second[2]) / (la * lb);
-    dot.clamp(-1.0, 1.0).acos().to_degrees()
+    Some(dot.clamp(-1.0, 1.0).acos().to_degrees())
 }
 
 fn distance(first: &[f32; 3], second: &[f32; 3]) -> f32 {
@@ -1210,6 +1422,20 @@ mod tests {
     /// A vertical face: a normal along the walk line, 130.0 m down it, and the
     /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
     const WALL_FACE: &str = "0000803f000000000000000000000242";
+    /// A forced landing, `ScenePresence.StopFlying` at Pin10 `7dbaf74dd6`: the
+    /// method raises the avatar by `AvatarHeight / 6` and attaches
+    /// `new Vector4(0, 0, 0, Z)` to it (`ScenePresence.cs` 2022 and 2024) so the
+    /// client lands wherever the server put it, and `LLClientView.cs` 7108 writes
+    /// that nonzero fourth component on the wire as it stands, because only an
+    /// all-zero `Vector4` is replaced by `Vector4.UnitW`.
+    ///
+    /// The row below is the capture's own arrival Z, `25.9987`, raised by the
+    /// legacy branch's `1.56f / 6f` = `0.25999999046325684`, which puts the sent
+    /// position at `26.258699417114258` - the column `26.2587` - and leaves the
+    /// height term the pin's formula computes at `25.998699188232422`, the Z the
+    /// avatar had before the raise, whose word is `56fdcf41` little-endian. The
+    /// normal is three zero words.
+    const FORCED_LANDING: &str = "00000000000000000000000056fdcf41";
 
     /// One recording, with the header the course run writes above `rows`. The
     /// count in the header is derived from `rows` and not stated beside it, so a
@@ -1782,6 +2008,64 @@ carried, in hex, unnormalised\n\
         assert!(
             error.contains("declares 8 samples and carries 7"),
             "the refusal does not name both counts: {error}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **An identical Pin10 landing plane fails against itself.**
+    ///
+    /// `ScenePresence.StopFlying` at Pin10 `7dbaf74dd6` raises the avatar by
+    /// `AvatarHeight / 6` and attaches `new Vector4(0, 0, 0, Z)` to force the
+    /// client to land (`ScenePresence.cs` 2022 and 2024), and `LLClientView.cs`
+    /// 7108 puts that nonzero fourth component on the wire as it stands, because
+    /// only an all-zero `Vector4` becomes `Vector4.UnitW`. The plane therefore
+    /// arrives with a zero normal, and a zero normal is what this comparator read
+    /// as a vertical face: the class called it a wall and the angle between two
+    /// identical zero normals came out 180 degrees, so the capture compared with
+    /// itself failed at the forced landing and exited 1.
+    ///
+    /// A forced landing names no surface - the pin's own comment says it lands the
+    /// avatar regardless of the actual situation - so no slope belongs to it and
+    /// no angle may be read off it. What it does carry is the height term and the
+    /// position, and those are what is compared here.
+    ///
+    /// Source of the expectation: the pin's two cited files at `7dbaf74dd6` for
+    /// the shape of the plane, and [`CSHARP_ROWS`]' own captured arrival Z,
+    /// `25.9987`, for the height the raise leaves behind.
+    #[test]
+    fn an_identical_forced_landing_does_not_fail_against_itself() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-forced");
+        let rows = format!("{CSHARP_ROWS}5270 130.2530 128.0946 26.2587 {FORCED_LANDING}\n");
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &rows),
+            &recording("csharp", &rows),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "one recording compared with itself failed:\n{}",
+            transcript(&report)
+        );
+        let text = transcript(&report);
+        assert!(
+            !text.contains("180.000 degrees"),
+            "two identical zero normals were given an angle:\n{text}"
+        );
+        let walls = selected(&report, "PRINT", "coverage")
+            .iter()
+            .find(|line| line.starts_with("PRINT") && line.contains("a wall:"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            walls.contains("0 sample(s) on side a and 0 on side b"),
+            "the forced landing was counted as a wall: {walls}"
+        );
+        assert!(
+            selected(&report, "PRINT", "collision plane")
+                .iter()
+                .any(|line| line.contains("forced landing")),
+            "the report does not say what state it preserved:\n{text}"
         );
         dir.assert_removed();
     }
