@@ -821,6 +821,51 @@ pub struct HttpResponsePost {
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
+/// An inbound `http_request` event's three values (Q844a), in the order the
+/// pin's handler posts them (`UrlModule.cs` 807 at Pin10
+/// `7dbaf74dd6`: `url.engine.PostScriptEvent(url.itemID, "http_request", new
+/// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`). The
+/// request id is the poll service's own per-request `UUID.Random()`
+/// (`PollServiceHttpRequest.cs` 54), not the URL's code, and the body is the
+/// request's bytes read off the `InputStream` (794-802) as text — the pin
+/// hands the handler a `string`, so the bytes cross as UTF-8 text here too.
+///
+/// This is a [`SessionPost`] kind and rides [`PostedQueue`] as
+/// [`SessionPost::HttpRequest`], which is what Q844a's review found missing:
+/// the pin appends every event one script takes to the one
+/// `RuntimeState.QueueEvent` and delivers the oldest
+/// (`PhloxExecutionScheduler.cs` 1527 at Pin10 `7dbaf74dd6`), so a request
+/// arriving between two posted events runs between them and not after both,
+/// and one arriving while a service call owns the session queues until the
+/// script resumes instead of waking it. The engine's URL events keep the
+/// grant and the denial a URL call answers — those two are posted from inside
+/// the script's own handler, so nothing the script queued can be behind one —
+/// and the drive takes them only once the posted queue is empty.
+/// `ScriptThread::post_http_request` (`thread.rs`) carries the post.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequestPost {
+    /// The request's own id as its text, at most [`POST_KEY_BYTES`] bytes:
+    /// every posting path carries the 36-character UUID spelling.
+    pub request_id: Vec<u8>,
+    /// The request's method text (`request.HttpMethod`), at most
+    /// [`POST_KEY_BYTES`] bytes. Ferroan's own bound, not the pin's: the pin
+    /// posts the parser's text whole, and the parser reads it off the request
+    /// line, so the only ceiling is the server's request-line limit.
+    pub method: Vec<u8>,
+    /// The request's body, at most [`POST_HTTP_REQUEST_BODY_BYTES`] bytes.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted inbound `http_request` event's body bytes
+/// (Q844a). Ferroan's own bound, not the pin's, and the module's number
+/// reused: the inbound body is read under the URL module's own cap before the
+/// post is built (`lsl_http.rs`'s `BODY_BYTE_CAP`, reported under
+/// `lsl-http.body-bytes`), so 16,384 is that cap, the shape
+/// [`POST_HTTP_BODY_BYTES`] takes from the outbound module's. A body past it
+/// is refused before the command queues and reported under
+/// `script.http-request-post-bytes`.
+pub const POST_HTTP_REQUEST_BODY_BYTES: usize = 16_384;
+
 /// The two damage events one posted damage post carries (Q474): the pin's
 /// `PhloxEngine` raises `on_damage` before the amounts land and
 /// `final_damage` after them, to every script on every worn attachment
@@ -1080,7 +1125,8 @@ pub struct TargetPost {
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
-/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the request id, status and body (Q372), an inbound
+/// `http_request` with the request's own three (Q844a), a `linkset_data`
 /// event with the store's three (Q440), an `object_rez` event with the
 /// rezzed root's key (Q450c), a damage event with the batch's count and
 /// the adjust handoff (Q474) or a target event with the values it posts
@@ -1147,6 +1193,20 @@ pub enum SessionPost {
     /// and the metadata list the pin always leaves empty
     /// (`HttpRequest.cs` 76-110 at Pin10).
     HttpResponse(HttpResponsePost),
+    /// An `http_request` event the region's URL listener posts when a client
+    /// reaches a granted URL, with the three values its `http_request()`
+    /// handler reads (Q844a): the pin's `UrlModule.HttpRequestHandler` ends
+    /// with `url.engine.PostScriptEvent(url.itemID, "http_request", new
+    /// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), and that call appends to
+    /// the script's one event queue as every other event does
+    /// (`RuntimeState.cs` 482, `PhloxExecutionScheduler.cs` 1527), so this
+    /// kind queues here and not in a queue of the engine's own — a request
+    /// that arrives between two posted events runs between them, and one
+    /// that arrives while a service call owns the session waits for the
+    /// resume. The detect array is the one the pin's `PostScriptEvent`
+    /// overload builds, which [`PostedEvent::new`] carries.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event, with the rezzed object's root key its
     /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
     /// posts one per rezzed group to the calling prim
@@ -1226,6 +1286,7 @@ impl SessionPost {
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_)
+            | Self::HttpRequest(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
             | Self::Attach(_)
@@ -1268,6 +1329,10 @@ enum PostPayload {
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
+    /// An inbound `http_request` event's three values (Q844a): the request's
+    /// id, its method and its body. The detect array is the empty one the
+    /// pin's post builds, so the payload carries no slot for it.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
     /// An `attach` event's wearer key (Q478).
@@ -1306,6 +1371,8 @@ pub enum PostRef<'a> {
     LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
+    /// An inbound `http_request` event, with its three values (Q844a).
+    HttpRequest(&'a HttpRequestPost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
     /// An `attach` event, with the wearer's key (Q478).
@@ -1329,7 +1396,8 @@ pub enum PostRef<'a> {
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
-/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// id, status and body (Q372), an `HttpRequest` kind's the request's own
+/// three (Q844a), a `LinksetData` kind's the store's three
 /// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), an `Attach`
 /// kind's the wearer's key (Q478), a `Damage` kind's the batch's count and
 /// handoff (Q474) and a `Target` kind's the values the target check posts
@@ -1341,8 +1409,10 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
-/// event waits in (Q440). Delivery takes the front, as that queue runs.
+/// the queue an `email` event waits in (Q273a), the queue a `linkset_data`
+/// event waits in (Q440) and the queue an inbound `http_request` waits in
+/// while a service call owns the session or the minimum delay holds it
+/// (Q844a). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -1382,6 +1452,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
+            Some(Some(PostPayload::HttpRequest(post))) => Some(PostRef::HttpRequest(post)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Attach(key))) => Some(PostRef::Attach(key)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
@@ -1427,6 +1498,7 @@ impl PostedQueue {
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
             SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
+            SessionPost::HttpRequest(post) => Some(PostPayload::HttpRequest(post)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Attach(key) => Some(PostPayload::Attach(key)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
@@ -1453,6 +1525,7 @@ impl PostedQueue {
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
             Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
+            Some(PostPayload::HttpRequest(post)) => Some(SessionPost::HttpRequest(post)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Attach(key)) => Some(SessionPost::Attach(key)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
@@ -1541,7 +1614,9 @@ impl PostedQueue {
     /// the pin's enum member at 60 in `SupportedEventList.cs`'s
     /// `LINKSET_DATA`), `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
-    /// at 47, whose value is 24), `ATTACH` for an `attach` event (Q478, the
+    /// at 47, whose value is 24), `HTTP_REQUEST` for an inbound request (Q844a,
+    /// the pin's own enum member `SupportedEventList.Events.HTTP_REQUEST` at 35,
+    /// whose value is 12), `ATTACH` for an `attach` event (Q478, the
     /// pin's own enum member `SupportedEventList.Events.ATTACH` at 26, whose
     /// value is 3) and the event's own name for a target event (Q466, the pin's
     /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
@@ -1560,6 +1635,7 @@ impl PostedQueue {
             Some(PostPayload::Email(_)) => "EMAIL",
             Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
+            Some(PostPayload::HttpRequest(_)) => "HTTP_REQUEST",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Attach(_)) => "ATTACH",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),

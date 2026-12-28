@@ -855,6 +855,15 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q844a's URL-source row (P4.33a): the region's source of URL bridges, the one
+// the frame boxes per session at a start and hands to the script thread as that
+// start's URL slot. Q445's shape and not Q445's mechanism — the bridge is a
+// start's argument and not a thread's state, so the source stays as scene state
+// and no thread-side call carries it. New methods of this row land there and not
+// in this file, which is busy; the declaration, the `Request::UrlSource` variant
+// and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
+// did.
+mod scene_url_source;
 // Q520's sun row (P4.G15.4), not a Q795 move: the seven bodies of the legacy
 // region sun settings, the estate sun settings stub, the current sun hour and
 // the sun parameters under both names, and the four private reads they share,
@@ -2856,6 +2865,25 @@ pub(crate) struct InertiaObservation {
     /// Every `(root, data)` pair [`submit_inertia`] has forwarded, in
     /// hand-off order.
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+}
+
+/// One alert a region module sends to one viewer's client: the two forms
+/// `IClientAPI` declares (1240 and 1243) and `LLClientView` builds, an
+/// `AlertMessage` packet and an `AgentAlertMessage` packet, which are two
+/// different packets and not two texts of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewerAlert {
+    /// `SendAlertMessage(text)`: `LLClientView.cs` 3186-3192 builds an
+    /// `AlertMessage` packet whose `AlertInfo` is empty, carried here as
+    /// [`AvatarPacket::Alert`].
+    Chat(String),
+    /// `SendAgentAlertMessage(text, modal)`: `LLClientView.cs` 3232-3244
+    /// stamps the receiving viewer's own agent id and carries the caller's
+    /// `modal`, prepending the "/" a non-modal message keeps unless it is one
+    /// of the four the method excludes; `ferroan_client::agent_alert` writes
+    /// that rule on the circuit's side. The module's save refusals pass
+    /// `false`.
+    Dialog(String, bool),
 }
 
 pub(crate) enum Request {
@@ -5131,6 +5159,16 @@ pub(crate) enum Request {
         lure_id: Uuid,
         flags: u32,
     },
+    /// The region's URL source (Q844a): the region's URL module behind one
+    /// bridge per session, held as scene state so every start after it boxes
+    /// its session's bridge over the seat the pin's `RequestURL` reads off the
+    /// script's host and hands it to the script thread as that start's URL
+    /// slot. The answer carries nothing; the arm writes the field and no thread
+    /// is reached, which is the difference from `ServiceSource` above.
+    UrlSource {
+        source: Arc<dyn ferroan_scripting::UrlHostSource>,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -5156,6 +5194,13 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// One module's alert to one viewer, with no answer: the packet is queued
+    /// on the viewer's own circuit and the caller carries on, as
+    /// `InventoryAccessModule.cs` 341-358 does.
+    ViewerAlert {
+        agent: Uuid,
+        alert: ViewerAlert,
     },
     /// One `ChatFromViewer` line raised for the region's listens before the
     /// avatars are served (Q836, P4.F3.3a), as the pin raises it
@@ -6212,6 +6257,17 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::AdminDialog { message, reply })?;
         Ok(answer)
+    }
+
+    /// One module's alert to one viewer: the pin's `IClientAPI.SendAlertMessage`
+    /// and `IClientAPI.SendAgentAlertMessage` (1240 and 1243), which are two
+    /// packets and not two texts of one. No answer, because neither call waits
+    /// on the delivery — `InventoryAccessModule.cs` 341-358 sends and carries
+    /// on — and a viewer with no circuit open simply does not receive it, as
+    /// `Scene.send` reaches nobody when the agent has no viewer attached. A
+    /// stopped frame refuses the question.
+    pub fn viewer_alert(&self, agent: Uuid, alert: ViewerAlert) -> Result<(), TerrainError> {
+        self.request(Request::ViewerAlert { agent, alert })
     }
 
     /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
@@ -14119,6 +14175,20 @@ fn answer(
                             let facts = root
                                 .as_ref()
                                 .map(|root| gate_facts_from(&part, root, &stored));
+                            // The session's URL bridge (Q844a), boxed here over
+                            // the seat the pin's `RequestURL` reads off the
+                            // script's host: the item's own id, the part it runs
+                            // in, and the root's UUID, which is the group the pin
+                            // charges the URL to (`UrlModule.cs` 243-248). A
+                            // rootless part carries the nil group and still gets
+                            // a bridge, because the pin's grant is not conditional
+                            // on a root; the facts above answer `None` there for a
+                            // different reason, being the session's host.
+                            let url = scene.url_bridge(
+                                item_id,
+                                part.uuid,
+                                root.map_or(Uuid::nil(), |root| root.uuid),
+                            );
                             let sent = decide_async(
                                 thread,
                                 item,
@@ -14130,6 +14200,7 @@ fn answer(
                                 layout,
                                 facts,
                                 local,
+                                url,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -14432,6 +14503,16 @@ fn answer(
             scene.lure_request(agent, lure_id, flags);
         }
 
+        Request::UrlSource { source, reply } => {
+            // Q844a: the region installs the source before its script walk
+            // starts an item, the window Q445's `ServiceSource` arm above
+            // documents. Unlike that arm this one reaches no thread — the
+            // bridge is a start's argument and the frame loop boxes it at each
+            // start (`Scene::url_bridge`) — so there is nothing for a script
+            // thread to refuse and nothing to warn about.
+            scene.url_source = Some(source);
+            let _ = reply.send(());
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -14493,6 +14574,12 @@ fn answer(
                     .and_then(|avatar| avatar.viewer_address),
             );
         }
+        Request::ViewerAlert { agent, alert } => match alert {
+            ViewerAlert::Chat(text) => scene.send(&agent, AvatarPacket::Alert(text)),
+            ViewerAlert::Dialog(text, modal) => {
+                scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
+            }
+        },
         Request::ViewerChat {
             chat,
             places,
@@ -40692,6 +40779,7 @@ mod tests {
     mod texture_animation_replay;
     mod texture_replay;
     mod time_replay;
+    mod url_door_replay;
     mod vehicle_replay;
     mod velocity_mass_replay;
     mod velocity_mass_worker;
@@ -40835,6 +40923,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -65958,6 +66047,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),

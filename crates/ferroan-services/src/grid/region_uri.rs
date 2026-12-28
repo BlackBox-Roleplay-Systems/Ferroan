@@ -1105,6 +1105,17 @@ pub trait DnsResolver: Send + Sync {
     /// `Util.GetHostFromDNS` (`Util.cs` 1774–1818): the address, or `None`
     /// where the pin returns null. `Err(())` is the pin's `catch` at 1796–1799
     /// and the deadline behind it, both of which the callers read as `false`.
+    ///
+    /// An implementation owns that deadline: it bounds the lookup at
+    /// [`DNS_TIMEOUT`] itself and reports the expiry under
+    /// `hypergrid.dns-seconds`, and a caller that wrapped it in a timeout of its
+    /// own would enforce the same bound twice from the same instant and publish
+    /// neither — the outer one is registered first and wins, so the readout
+    /// inside is the one dropped. [`SystemDns`] does, through
+    /// [`within_dns_deadline`], which is the only place the bound is enforced and
+    /// the only place the id is reported; the region's URL host gate
+    /// (`ferroan-region`'s `settle_url_host`) reads its `Err(())` and adds no
+    /// bound of its own.
     fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>>;
 }
 
@@ -1124,6 +1135,43 @@ pub const DNS_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemDns;
 
+/// The bound [`SystemDns::lookup`] runs a lookup under, and the one place
+/// `hypergrid.dns-seconds` is reported.
+///
+/// The deadline and its readout live together because the readout belongs to
+/// whoever enforces the bound. A caller that wrapped a lookup in a timeout of
+/// its own enforced the same bound twice from the same instant and published
+/// neither: the outer one is registered first and wins, so the expiry it sees is
+/// the inner one's, and the counter behind the inner one is the one dropped. That
+/// is what happened at the region's URL host gate until Q844a's review found it —
+/// with a resolver that never answered the module went silently disabled and the
+/// limit counters stayed unchanged (`docs/limits/hypergrid.dns-seconds.md`).
+///
+/// `Err(())` is the pin's own answer, the `catch` at `Util.cs` 1796–1799, which
+/// takes a deadline and a socket exception alike.
+async fn within_dns_deadline<F>(lookup: F) -> Result<F::Output, ()>
+where
+    F: Future,
+{
+    let started = Instant::now();
+    match tokio::time::timeout(DNS_TIMEOUT, lookup).await {
+        Ok(looked) => Ok(looked),
+        // The pin gives `Dns.GetHostEntry` no deadline of its own (`Util.cs`
+        // 1794), so this is the one refusal on this path with no counterpart at
+        // the pin, and the readout's observed value is the elapsed milliseconds.
+        Err(_) => {
+            ferroan_diag::refuse(
+                HYPERGRID_DNS_SECONDS,
+                Kind::Hard,
+                u64::try_from(DNS_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "grid",
+            );
+            Err(())
+        }
+    }
+}
+
 impl DnsResolver for SystemDns {
     fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>> {
         Box::pin(async move {
@@ -1131,26 +1179,10 @@ impl DnsResolver for SystemDns {
             if let Some(answer) = literal_host(host) {
                 return Ok(answer);
             }
-            let started = Instant::now();
-            let looked =
-                match tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, 0))).await {
-                    Ok(looked) => looked.map_err(|_| ())?,
-                    // `hypergrid.dns-seconds` (docs/LIMITS.md). The pin gives
-                    // `Dns.GetHostEntry` no deadline of its own (`Util.cs`
-                    // 1794), so this is the one refusal here with no
-                    // counterpart at the pin, and the readout's observed value
-                    // is the elapsed milliseconds.
-                    Err(_) => {
-                        ferroan_diag::refuse(
-                            HYPERGRID_DNS_SECONDS,
-                            Kind::Hard,
-                            u64::try_from(DNS_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                            "grid",
-                        );
-                        return Err(());
-                    }
-                };
+            let looked = match within_dns_deadline(tokio::net::lookup_host((host, 0))).await {
+                Ok(looked) => looked.map_err(|_| ())?,
+                Err(()) => return Err(()),
+            };
             // `foreach (IPAddress Adr in IPH.AddressList) { ia ??= Adr; if
             // (Adr.AddressFamily == InterNetwork) { ia = Adr; break; } }`
             // (1804–1812): the first IPv4 wins, and the first address of any
@@ -1615,5 +1647,55 @@ mod tests {
         );
         assert_eq!(literal_host("grid.example.org"), None);
         assert_eq!(literal_host(" localhost "), None);
+    }
+
+    /// One refusal counter's value from a metrics snapshot, the shape
+    /// `ferroan-region`'s bound tests read it in.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Q844a: the deadline the region's URL host gate depends on is reported, and
+    /// reported once.
+    ///
+    /// `settle_url_host` wrapped this lookup in a timeout of its own, and the two
+    /// ran from the same instant: the outer was registered first, so it won, and
+    /// its expiry was folded into an ordinary `Ok(None)`. A name the operating
+    /// system's resolver never answered then disabled the URL module and left
+    /// every limit counter unchanged — the readout's whole reason for existing,
+    /// lost to the bound beside it. The deadline now has one owner,
+    /// [`within_dns_deadline`], and this is its expiry: exactly one
+    /// `hypergrid.dns-seconds` refusal, and the `Err(())` the pin's `catch`
+    /// answers (`Util.cs` 1796–1799), which is what every caller reads as a host
+    /// that did not resolve.
+    ///
+    /// The lookup here is a future that never answers rather than `SystemDns`
+    /// itself: the expiry can only be witnessed where the bound is enforced, and
+    /// no host name makes the operating system's resolver hang on demand. Paused
+    /// time makes the ten seconds the deadline's own and not a wait this suite
+    /// pays, and nothing else is runnable, so the clock advances to it.
+    /// `SystemDns::lookup` reaches the same bound through the same call, and
+    /// `ferroan-region`'s `the_url_gate_leaves_its_deadline_to_the_resolver`
+    /// witnesses the caller side — that the gate adds no second one.
+    #[tokio::test(start_paused = true)]
+    async fn the_dns_deadline_reports_one_hit_when_it_expires() {
+        let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_DNS_SECONDS);
+        let looked = within_dns_deadline(std::future::pending::<()>()).await;
+        let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_DNS_SECONDS);
+        assert!(
+            looked.is_err(),
+            "the pin's `catch` answers the expiry as well as the socket exception, \
+             got {looked:?}"
+        );
+        assert_eq!(
+            after.saturating_sub(before),
+            1,
+            "one refusal per expiry, not none and not two: a caller that wrapped \
+             this bound in a deadline of its own publishes neither"
+        );
     }
 }
