@@ -445,6 +445,67 @@ pub trait ServiceDoorSource: Send + Sync {
     fn door(&self, host: ServiceHost) -> Arc<dyn ServiceDoor>;
 }
 
+/// The three ids the pin's `RequestURL` reads off the script's host, and the
+/// seat a [`UrlHostSource`] answers (Q844a).
+///
+/// The pin takes all three off `host`, the `SceneObjectPart` the script's item
+/// sits in (`UrlModule.cs` 243-248 at Pin10 `7dbaf74dd6`): `hostID = host.UUID`
+/// is the part itself, and `groupID = host.ParentGroup.UUID` is the **root
+/// part's** UUID, because `SceneObjectGroup.UUID` answers
+/// `m_rootPart.UUID` (`SceneObjectGroup.cs` 2033-2036) and `ParentGroup` is the
+/// group the part belongs to (`SceneObjectPart.cs` 1376). So `group` is the
+/// frame's root and not the part the script runs in, and the two differ for
+/// every linkset member but one.
+///
+/// A session the frame started with no root — a linkset member whose root no
+/// layer holds — carries the nil group, and the region's source still answers
+/// it, where [`ServiceHost::nil`]'s door answers the missing-module path. The
+/// two differ because the pin has no rootless path here to answer:
+/// `UrlModule.cs` 243 and 264-267 read `host.ParentGroup.UUID` and charge the
+/// count without testing it, so a refused seat would refuse a grant the pin
+/// runs, and the nil key is only the module's per-group count, which the
+/// release of that same URL clears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UrlSeat {
+    /// `host.ItemID`, the script's own inventory item.
+    pub item: Uuid,
+    /// The part the script runs in, which is the pin's `hostID` and the key
+    /// `UrlModule`'s `ObjectRemoved` walks by.
+    pub part: Uuid,
+    /// `host.ParentGroup.UUID`: the root part's UUID, the object the granted
+    /// URL names and the group `m_countsPerSOG` charges. Nil with no root.
+    pub group: Uuid,
+}
+
+/// The region's source of URL bridges, one box per session (Q844a).
+///
+/// The shape is [`ServiceDoorSource`]'s and it lives here for the reason
+/// `ServiceDoorSource`'s own doc gives: the region holds the module, the frame
+/// holds this, and a session's start boxes the bridge over the three ids above
+/// and hands it to the script thread as that start's URL slot. The module is
+/// region state every script shares, and the per-session part is exactly the
+/// seat.
+///
+/// The region's implementation holds the module **strongly**, and not weakly the
+/// way `crates/ferroan-region/src/service_door.rs` holds its services. The
+/// difference is what a holder keeps alive past its own need: a service door
+/// closes over an inventory client, a grid client and the database pool, and
+/// D240's rule keeps an abandoned lane worker from holding them, while a bridge
+/// holds one `Arc<Mutex<UrlModule>>` — a map of granted URLs and the requests
+/// each carries — bounded by the session that holds it.
+///
+/// `None` is the pin's no-module case and not an error: `LSLSystemAPI.cs` 15396
+/// and 15420 answer `UUID.Zero.ToString()` and `0` when
+/// `RequestModuleInterface<IUrlModule>()` is null, and a Ferroan region reaches
+/// that by installing no source. A module the `[Network]` gate left off is not
+/// that case — `UrlModule.cs` 227-231 posts the denial with the module's own
+/// error text, so it needs a bridge to answer through — and neither is a seat
+/// with no root, which [`UrlSeat`] covers.
+pub trait UrlHostSource: Send + Sync {
+    /// The bridge for one seat, or `None` for the pin's no-module path.
+    fn host(&self, seat: UrlSeat) -> Option<Arc<dyn crate::executor::UrlHost>>;
+}
+
 /// The door of a region with no services behind it.
 ///
 /// The thread boxes one for a session when the region handed it no
