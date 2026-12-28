@@ -1,0 +1,26 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "<ServerResponse><item type=\"List\"><ID>1</ID></item></ServerResponse>",
+  "string_parsed": {
+    "item": {
+      "t": "map",
+      "v": {
+        "ID": {
+          "t": "str",
+          "v": "1"
+        }
+      }
+    }
+  },
+  "stream_parsed": {
+    "item": {
+      "t": "map",
+      "v": {
+        "ID": {
+          "t": "str",
+          "v": "1"
+        }
+      }
+    }
+  }
+}
