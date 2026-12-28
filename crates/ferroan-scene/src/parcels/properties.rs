@@ -491,6 +491,11 @@ pub(crate) struct SelectRoot {
 /// on the parcel, in walk order. The pin's `primsOverMe` is an insertion-ordered
 /// list whose order a rebuild reshuffles, so the caller sorts by local id for a
 /// deterministic replay the way `send_land_update` walks the viewers.
+///
+/// The argument count is [`prim_counts`](self::prim_counts)'s shape and carries
+/// the same allow for the same reason: the rebuild's membership filters are one
+/// `if` in the pin and a bundle of them here would hide that.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn select_over(
     map: &ParcelMap,
     groups: &[ObjectGroup],

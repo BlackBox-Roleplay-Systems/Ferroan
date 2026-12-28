@@ -1368,8 +1368,10 @@ fn parcel_bound_frame(
 ) -> (TerrainFrame, Uuid, Arc<ViewerFeed>) {
     let owner = bound_owner();
     let frame = link_test_frame(estate(owner), standing);
-    let mut region = crate::parcels::ParcelRegion::default();
-    region.object_capacity = capacity;
+    let region = crate::parcels::ParcelRegion {
+        object_capacity: capacity,
+        ..Default::default()
+    };
     frame
         .set_parcel_region(region)
         .unwrap()
