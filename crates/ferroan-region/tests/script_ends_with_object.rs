@@ -42,7 +42,14 @@
 //! - take copy: the object goes on saying its line across the window and the
 //!   thread still holds its session, as the pin's `TakeCopy` leaves the prim
 //!   and its scripts in the scene (`Scene.cs` 35939's `action != TakeCopy`
-//!   guard on Ferroan's side, `DeleteGroupFromScene` on the pin's).
+//!   guard on Ferroan's side, `DeleteGroupFromScene` on the pin's). The
+//!   departure is read a second way as well, off the frame's take channel: the
+//!   job it admitted carries `TakeCopy` and the subject's root uuid, where a
+//!   departure the frame never admitted leaves the channel empty. Without that
+//!   second reading the leg passes on a derez that did nothing, because a prim
+//!   that was never touched stays, a session that was never released is held and
+//!   a script that was never told to stop keeps saying its line — and the
+//!   viewer's alert list is silent in all three cases.
 //! - with the record call dropped from `remove_group`, the first two legs'
 //!   sessions never drop and the run fails on the bound; the window behind
 //!   that bound would carry the object's line still, which is the say witness
@@ -89,11 +96,12 @@ use std::time::{Duration, Instant};
 use ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
-    AvatarLook, AvatarPacket, DeleteRights, EngineLayout, GodController, INV_TYPE_LSL,
+    AvatarLook, AvatarPacket, DeleteRights, DerezAction, EngineLayout, GodController, INV_TYPE_LSL,
     InventoryItem, ObjectGroup, ObjectPart, Presence, RegionNote, RegionScriptItem,
-    RegionScriptOutcome, RegionSink, TerrainFrame, ViewerLink, blank_part,
+    RegionScriptOutcome, RegionSink, TakeJob, TerrainFrame, ViewerLink, blank_part,
 };
 use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_ALL_EFFECTIVE};
+use tokio::sync::mpsc::error::TryRecvError;
 use uuid::Uuid;
 
 /// The script's own timer period in seconds: 250 ms, so the windows below —
@@ -687,6 +695,76 @@ fn viewer_sent(feed: &ViewerFeed) -> (Vec<String>, Vec<u32>) {
     (alerts, kills)
 }
 
+/// The derez jobs the frame admitted and queued, drained off the take inbox —
+/// the channel the region's copy worker takes, which
+/// [`TerrainFrame::take_inbox`] hands over once and the frame holds its receiver
+/// until then (`crates/ferroan-scene/src/frame/scene_open.rs`).
+///
+/// A test frame has no copy worker, and that is not a closed channel: the
+/// receiver is the frame's own, so an admitted job lands in the buffer and stays
+/// there. `enqueue_derez_copies`' `Closed` arm is the missing worker, and it
+/// answers with a log line and not with a refusal the viewer sees. Taking the
+/// inbox once and draining it after the departure is therefore this run's
+/// reading of what the frame did admit. Every job the drain takes back frees its
+/// `region.take-jobs` slot, which is the frame's reservation and not a figure
+/// this run reports.
+fn take_jobs(frame: &TerrainFrame) -> Vec<TakeJob> {
+    let mut inbox = frame.take_inbox().expect("the frame has a take inbox");
+    let mut jobs = Vec::new();
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => jobs.push(job),
+            Err(TryRecvError::Empty) => break,
+            // Not reachable on a frame whose receiver this run holds, and not
+            // read as an empty channel if it ever is: an empty channel here
+            // would say the departure was never admitted, which is the opposite
+            // of what a closed one would mean.
+            Err(TryRecvError::Disconnected) => {
+                panic!(
+                    "the frame's take channel closed with {} job(s) taken",
+                    jobs.len()
+                )
+            }
+        }
+    }
+    jobs
+}
+
+/// Every group's root uuid, in admitted order. An admitted group always carries
+/// its root part, which [`TakeJob::groups`]' own doc states, and a group that
+/// did not answers nil here and fails the comparison below rather than panicking
+/// inside the read.
+fn root_uuids(groups: &[ObjectGroup]) -> Vec<Uuid> {
+    groups
+        .iter()
+        .map(|group| match group.parts.first() {
+            Some(part) => part.uuid,
+            None => Uuid::nil(),
+        })
+        .collect()
+}
+
+/// What the leg's departure was admitted as: the action the take channel carries
+/// and the root uuid of every group its job holds.
+///
+/// The plain delete with the trash setting off removes the group without a copy
+/// and so rides no job at all — the pin's `DeleteSceneObject(g, false)` at
+/// `Scene.Inventory.cs` 3027-3030 (Pin10 `7dbaf74dd6`), which Ferroan's
+/// `derez_objects` reaches through its `plain` list and not through
+/// `enqueue_derez_copies`. A take and a take copy each ride one job for the
+/// subject and differ in nothing but the action, which is also the whole of the
+/// difference on the pin's side: the copy is written by the worker, and
+/// `DeleteGroupFromScene` runs for one and not the other
+/// (`AsyncSceneObjectGroupDeleter.cs` 84-88 and 131-135).
+fn admitted_as(leg: Leg) -> Vec<(DerezAction, Vec<Uuid>)> {
+    let subject = Uuid::from_u128(SUBJECT_UUID);
+    match leg {
+        Leg::Delete => Vec::new(),
+        Leg::Take => vec![(DerezAction::Take, vec![subject])],
+        Leg::TakeCopy => vec![(DerezAction::TakeCopy, vec![subject])],
+    }
+}
+
 /// What one leg's run observed, read back by the recording comparison and ignored
 /// by the three legs' own tests, which assert as they go.
 ///
@@ -714,6 +792,15 @@ struct Observations {
     /// `permissions-module false`, whose Ferroan counterpart is a copy that was
     /// admitted and not denied.
     alerts: Vec<String>,
+    /// What the departure was admitted as, read off the frame's take inbox by
+    /// [`take_jobs`]: each job's action and the root uuid of every group it
+    /// holds. This is the positive half of `alerts`' counterpart, and the two
+    /// are not the same reading. An empty alert list is what a refusal not having
+    /// happened looks like, and it is also what a departure the frame never
+    /// admitted looks like, so on its own it cannot say the copy was admitted;
+    /// the job on the channel says which action and for which object. The three
+    /// legs answer three different things here, which is [`admitted_as`].
+    copy_jobs: Vec<(DerezAction, Vec<Uuid>)>,
 }
 
 /// The departure the leg raises, through the frame's inbound queue.
@@ -829,6 +916,25 @@ fn run(leg: Leg) -> Observations {
     let local = local_of(&frame, Uuid::from_u128(SUBJECT_UUID));
     depart(&frame, agent, local, leg);
 
+    // The departure's own admission, read off the channel the region's copy
+    // worker takes, and read here rather than at the far end of the run because
+    // it is the premise the rest of the run rests on. The alert list read at
+    // that far end is silent on a departure the frame never admitted, so without
+    // this the take copy leg would pass on a run whose derez did nothing at all:
+    // the prim stays, the session stays, the line goes on and the feed carries no
+    // refusal, which is every observation the leg and the pin's comparison both
+    // make.
+    let copy_jobs: Vec<(DerezAction, Vec<Uuid>)> = take_jobs(&frame)
+        .iter()
+        .map(|job| (job.action, root_uuids(&job.groups)))
+        .collect();
+    assert_eq!(
+        copy_jobs,
+        admitted_as(leg),
+        "{}: the frame's take channel held something other than the departure this leg raises",
+        leg.name()
+    );
+
     let observed = match leg {
         Leg::TakeCopy => {
             // The prim stays, so the script stays: the object goes on saying
@@ -878,6 +984,7 @@ fn run(leg: Leg) -> Observations {
                 said_after: notes.count(SUBJECT_LINE) - alpha,
                 kills,
                 alerts,
+                copy_jobs,
             }
         }
         Leg::Delete | Leg::Take => {
@@ -952,6 +1059,7 @@ fn run(leg: Leg) -> Observations {
                 said_after: notes.count(SUBJECT_LINE) - alpha,
                 kills,
                 alerts,
+                copy_jobs,
             }
         }
     };
@@ -1321,9 +1429,10 @@ fn a_taken_copy_is_read_against_the_pins_recording() {
     // The pin states the admission as the absence of a permissions module — its rig
     // registers none, so `ScenePermissions.CanTakeCopyObject` takes its
     // null-handler arm (`Scene.Permissions.cs` 403-420) — and the run states it as
-    // the absence of a refusal on the feed. Both are "the copy was admitted"; the
-    // divergence is the pin's own rig and the section records it as
-    // `permissions-module false` rather than leaving it to guess.
+    // the absence of a refusal on the feed beside a job on the take channel. Both
+    // are "the copy was admitted"; the divergence is the pin's own rig and the
+    // section records it as `permissions-module false` rather than leaving it to
+    // guess.
     assert_eq!(
         taken.fact("permissions-module"),
         "false",
@@ -1333,6 +1442,24 @@ fn a_taken_copy_is_read_against_the_pins_recording() {
         observed.alerts.is_empty(),
         "the pin's copy was admitted and this run's was refused: {:?}",
         observed.alerts
+    );
+    // The admission read positively, and not only as the absence of a refusal.
+    // An empty alert list is what a copy that was admitted looks like, and it is
+    // also what a departure the frame never admitted looks like: the prim stays
+    // in the scene either way, the session stays either way, the script says its
+    // line either way, and the feed carries no alert either way. The job on the
+    // take channel is the one reading that separates them, because it is the
+    // frame's own record of having admitted an action for an object — and the
+    // pin's counterpart is the same step taken one stage further, `CopyToInventory`
+    // writing the copy this run's frame has no inventory service to write
+    // (`copies-added` below). A derez call removed from `depart`, or one that
+    // routed the copy as a take, leaves every reading above green and reddens
+    // this one, which is what it is here for.
+    assert_eq!(
+        observed.copy_jobs,
+        vec![(DerezAction::TakeCopy, vec![Uuid::from_u128(SUBJECT_UUID)])],
+        "the pin's take copy was admitted as one copy of the subject, and this run's take \
+         channel held something else"
     );
     // The original goes on after the copy. The pin says two lines and this run
     // counts periods, so the comparison is that the script said more after the
@@ -1359,7 +1486,10 @@ fn a_taken_copy_is_read_against_the_pins_recording() {
     let accounted: Vec<(&str, Account)> = vec![
         (
             "permissions-module",
-            Account::Counterpart("the copy was admitted, read as no refusal on the feed"),
+            Account::Counterpart(
+                "the copy was admitted, read as a take-copy job for the subject on the frame's \
+                 take channel beside the absence of a refusal on the feed",
+            ),
         ),
         (
             "runstate-at-copy",
