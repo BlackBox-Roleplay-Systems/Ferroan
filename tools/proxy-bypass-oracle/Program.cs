@@ -44,18 +44,19 @@
 //
 // # What the sections are for
 //
-// `BYPASS` carries the answers behind the three readings `ProxyRoute` states:
-// the port is never in the text an element is matched against, the match is
-// unanchored at both ends and case-insensitive, a metacharacter is a regex
-// metacharacter, an empty element matches every host, and an untrimmed element
-// matches nothing. `LIST` is the same list with `bypassOnLocal` off, so the
-// list's own answers are not confused with the loopback arm. `LOCAL` is
+// `BYPASS` carries the answers behind the readings `ProxyRoute` states: the
+// text an element is matched against is the request's own scheme, host and
+// non-default port, the match is unanchored at both ends and case-insensitive,
+// a metacharacter is a regex metacharacter, an empty element matches every
+// host, and an untrimmed element matches nothing. `LIST` is the same list with
+// `bypassOnLocal` off, so the list's own answers are not confused with the
+// loopback arm. `LOCAL` is
 // `bypassOnLocal` alone, on and off. `URL` is what `new WebProxy(value, true)`
 // reads out of a value — the address, the host, the port, or the exception the
 // pin's constructor throws — and `PATTERN` is which elements the constructor
 // compiles and which throw `RegexParseException`, with the parser's own text.
 //
-// # One measurement this probe makes and Ferroan does not reproduce
+// # The text an element is matched against
 //
 // The text an element is matched against is not the host. `^http://example\.com$`
 // bypasses `http://example.com/x` and `^example\.com$` does not, `h` bypasses
@@ -63,12 +64,12 @@
 // bypasses a non-default port while `^http://example\.com:80$` does not bypass
 // the default one. The pin's text is therefore the scheme, `://`, the host —
 // bracketed for an IPv6 literal — and a port only when it is not the scheme's
-// default, with no userinfo. `ProxyRoute::bypassed` matches the host alone.
+// default, with no userinfo. `ProxyRoute::bypassed` matches that text, and the
+// `BYPASS` section carries the rows that tell the two matches apart. What this
+// probe still measures and Ferroan does not reproduce is the machine's own
+// addresses under `bypassOnLocal` and the absence of any match deadline;
 // [D-Q843](../../docs/decisions/D-Q843-the-installed-proxy-route.md) records
-// that as a divergence. The readings above were measured with this probe and are
-// the evidence that decision records; they are stated here and not written as
-// rows, because a row this crate answers differently is not an oracle for it, and
-// the recording carries only rows both readings answer the same.
+// both.
 
 using System.Net;
 using System.Text;
@@ -95,7 +96,13 @@ int cases = 0;
 // HttpRequestModule.cs 110 splits it — on ';', with no trim of the whole string
 // and no trim of any element. The first three rows are the port question, the
 // next eight the unanchored and case-insensitive match, the next ten the
-// metacharacters, and the last nine the empty and untrimmed elements.
+// metacharacters, the next eight the empty and untrimmed elements, and the last
+// eleven the text an element is matched against: the scheme, the host and a
+// port only when it is not the scheme's default, with no userinfo, and the
+// bracketed host of an IPv6 literal. The last group's readings were measured
+// with this probe and stated in the header until Q843's review asked for them
+// as rows; they are rows now because `ProxyRoute::bypassed` matches the pin's
+// text.
 foreach ((string key, string url) in new (string, string)[]
 {
     ("80", "http://example.com:80/x"),
@@ -127,6 +134,21 @@ foreach ((string key, string url) in new (string, string)[]
     ("example.com", "http://other.test/y"),
     ("example.com", "http://example.com/y"),
     (" example.com ", "http://example.com/y"),
+    // The scheme-and-port text, each reading paired with its control: an
+    // anchored scheme matches where a host-only anchor does not, a non-default
+    // port is in the text and a default one is not, the userinfo is not, and an
+    // IPv6 literal carries its brackets.
+    ("^http://example\\.com$", "http://example.com/x"),
+    ("^example\\.com$", "http://example.com/x"),
+    ("^http://example\\.com:8080$", "http://example.com:8080/x"),
+    ("^http://example\\.com:8080$", "http://example.com/x"),
+    ("^http://example\\.com:80$", "http://example.com:80/x"),
+    ("^https://example\\.com$", "https://example.com/x"),
+    ("^https://example\\.com:443$", "https://example.com/x"),
+    ("^https://example\\.com:8443$", "https://example.com:8443/x"),
+    ("^http://example\\.com$", "http://user@example.com/x"),
+    ("p://", "http://example.com/x"),
+    ("^http://\\[2001:db8::1\\]:8080$", "http://[2001:db8::1]:8080/x"),
 })
 {
     rows.Add($"BYPASS\t{Bypassed(key, true, url)}\t{Esc(key)}\t{Esc(url)}");

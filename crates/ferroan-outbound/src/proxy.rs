@@ -63,9 +63,7 @@
 //!
 //! [D-Q843](../../../docs/decisions/D-Q843-the-installed-proxy-route.md) records
 //! what this module does *not* reproduce: the machine's own addresses under
-//! `bypassOnLocal`, the absence of any match deadline, and the text an exception
-//! entry is matched against — the pin's is the scheme, the host and a
-//! non-default port, and this module's is the host alone.
+//! `bypassOnLocal`, and the absence of any match deadline.
 
 use ferroan_diag::Kind;
 use ferroan_diag::SCRIPT_HTTP_PROXY_BYTES;
@@ -294,65 +292,80 @@ impl ProxyRoute {
         self.port
     }
 
-    /// Whether a request to `host` is carried by the route at all.
+    /// Whether a request to `url` is carried by the route at all.
     ///
     /// `false` is the pin's `IsBypassed`: the request goes to its own target and
     /// the connect-time address walk runs over it as it would with no route.
     #[must_use]
-    pub fn carried(&self, host: &str) -> bool {
-        !self.bypassed(host)
+    pub fn carried(&self, url: &UrlParts) -> bool {
+        !self.bypassed(url)
     }
 
-    /// Whether the pin's `WebProxy.IsBypassed` answers true for `host`.
+    /// Whether the pin's `WebProxy.IsBypassed` answers true for `url`.
     ///
     /// Two arms, in the order the BCL reads them. `bypassOnLocal` is true for
     /// every route this region builds, and it bypasses the loopback addresses and
     /// the name `localhost`. Then each exception entry is matched as a regex,
-    /// unanchored and case-insensitive, against the request's **host and nothing
-    /// else**: the port is never in the text an entry is matched against, an entry
-    /// is not anchored at either end, and a metacharacter in an entry is a regex
-    /// metacharacter rather than a literal.
+    /// unanchored and case-insensitive, against the request's own text — the
+    /// scheme, `://`, the host, bracketed for an IPv6 literal, and a port only
+    /// when it is not the scheme's default, with no userinfo (see
+    /// [`bypass_text`]). An entry is not anchored at either end, and a
+    /// metacharacter in an entry is a regex metacharacter rather than a literal.
     ///
-    /// The host alone is this crate's reading and not the pin's. The pin's text is
-    /// the scheme, `://`, the host — bracketed for an IPv6 literal — and a port
-    /// only when it is not the scheme's default, with no userinfo, so
-    /// `^http://example\.com$` bypasses at the pin and does not here. The probe's
-    /// header states the readings that tell the two apart and [D-Q843] records the
-    /// divergence; the recording itself carries only rows both readings answer the
-    /// same, because a row one of them answers wrongly is not an oracle for this
-    /// module.
+    /// The text is the pin's: the recording's `BYPASS` rows carry the readings
+    /// that tell it apart from a host-only match — `^http://example\.com$`
+    /// bypasses `http://example.com/x` where `^example\.com$` does not, and
+    /// `^http://example\.com:8080$` bypasses a non-default port where
+    /// `^http://example\.com:80$` does not bypass the default one.
     ///
     /// One deadline covers the whole list rather than one per entry, which is what
     /// [`MatchClock`] is for and what a single `IsBypassed` call is.
     #[must_use]
-    pub fn bypassed(&self, host: &str) -> bool {
-        if bypasses_on_local(host) {
+    pub fn bypassed(&self, url: &UrlParts) -> bool {
+        if bypasses_on_local(&url.host) {
             return true;
         }
+        let text = bypass_text(url);
         let mut clock = MatchClock::new(MatchBound::DEFAULT);
         self.entries
             .iter()
-            .any(|entry| match clock.is_match(&entry.prepared, host) {
+            .any(|entry| match clock.is_match(&entry.prepared, &text) {
                 Ok(matched) => matched,
                 // A pattern this module compiled at the region's start cannot be
-                // invalid now, and a host past the bound cannot be a host: the
-                // authority is bounded by `script-http.host-bytes` before a request
-                // reaches here. What is left is a deadline, and a deadline is a
-                // Ferroan bound the pin does not have. The answer is the one the pin
-                // gives a host no entry matches, which sends the request to the route
-                // the operator configured rather than dropping it and rather than
-                // connecting past it. [D-Q843] records the bound.
+                // invalid now, and text past the bound cannot be a request's text:
+                // the authority is bounded by `script-http.host-bytes` and the URL
+                // key by `script-http.url-bytes` before a request reaches here.
+                // What is left is a deadline, and a deadline is a Ferroan bound the
+                // pin does not have. The answer is the one the pin gives a host no
+                // entry matches, which sends the request to the route the operator
+                // configured rather than dropping it and rather than connecting past
+                // it. [D-Q843] records the bound.
                 Err(error) => {
                     log_boundary(
                         crate::ROUTE,
                         &format!(
-                            "the proxy exception {:?} was not matched against {host}: {error}",
+                            "the proxy exception {:?} was not matched against {text}: {error}",
                             entry.text
                         ),
                     );
                     false
                 }
             })
+    }
+}
+
+/// The text the pin matches an exception entry against: the scheme, `://`, the
+/// host — bracketed for an IPv6 literal, which is the form [`UrlParts::host`]
+/// keeps — and a port only when it is not the scheme's default, with no
+/// userinfo. The recording's `BYPASS` rows measure it at the pin, including the
+/// default-port omission (`^http://example\.com:80$` does not bypass
+/// `http://example.com/x`) and the userinfo exclusion.
+fn bypass_text(url: &UrlParts) -> String {
+    let default = if url.scheme == "https" { 443 } else { 80 };
+    if url.port == default {
+        format!("{}://{}", url.scheme, url.host)
+    } else {
+        format!("{}://{}:{}", url.scheme, url.host, url.port)
     }
 }
 
@@ -547,7 +560,7 @@ mod tests {
         );
         assert!(!proxy_url(&recording).is_empty());
         for (kind, floor) in [
-            ("BYPASS", 29usize),
+            ("BYPASS", 40usize),
             ("LIST", 5),
             ("LOCAL", 18),
             ("URL", 10),
@@ -586,23 +599,27 @@ mod tests {
     /// answer it gave: the `BYPASS` rows, each of which builds the route the
     /// `PROXY` line names and asks about the URL its own row carries. The rows run
     /// in the probe's case-list order, so the groups are the groups its comments
-    /// state — the port is never in the text an entry is matched against, the
-    /// match is unanchored at both ends and case-insensitive, a metacharacter is a
-    /// regex metacharacter, an empty element matches every host, and an untrimmed
-    /// one matches nothing.
+    /// state — the port question, the unanchored and case-insensitive match, the
+    /// metacharacters, the empty and untrimmed elements, and the scheme-and-port
+    /// text an entry is matched against.
     #[test]
     fn the_bypass_entries_answer_what_dotnet_answered() {
         let recording = recording();
         let proxy = proxy_url(&recording);
         let rows = rows_of(&recording, "BYPASS");
-        // The rows this test's three readings rest on. Without them the loop below
-        // would still pass on a recording that had lost the question.
+        // The rows this test's readings rest on. Without them the loop below
+        // would still pass on a recording that had lost the question. The last
+        // three are the scheme-and-port text: an anchored scheme matches, a
+        // host-only anchor does not, and a non-default port is in the text.
         for (key, url) in [
             ("80", "http://example.com:80/x"),
             ("x", "http://example.com/x"),
             ("EXAMPLE.COM", "http://example.com/x"),
             ("exa?mple.com", "http://example.com/x"),
             ("example.com$", "http://example.com/x"),
+            ("^http://example\\.com$", "http://example.com/x"),
+            ("^example\\.com$", "http://example.com/x"),
+            ("^http://example\\.com:8080$", "http://example.com:8080/x"),
         ] {
             assert!(
                 rows.iter().any(|row| row[2] == key && row[3] == url),
@@ -611,12 +628,12 @@ mod tests {
         }
         for row in rows {
             let (answer, key, url) = (&row[1], &row[2], &row[3]);
-            let host = host_of(url);
+            let parts = parts_of(url);
             let built = route(&proxy, Some(key))
                 .unwrap_or_else(|error| panic!("the entry {key:?} builds at the pin: {error}"))
                 .expect("a route with a value");
             assert_eq!(
-                built.bypassed(&host),
+                built.bypassed(&parts),
                 *answer == "bypass",
                 "the entry {key:?} against {url} answers {answer} at the pin"
             );
@@ -638,9 +655,9 @@ mod tests {
             let built = route(&proxy, Some(&row[2]))
                 .unwrap_or_else(|error| panic!("the entry {:?} builds at the pin: {error}", row[2]))
                 .expect("a route with a value");
-            let host = host_of(&row[3]);
+            let parts = parts_of(&row[3]);
             assert_eq!(
-                built.bypassed(&host),
+                built.bypassed(&parts),
                 row[1] == "bypass",
                 "the entry {:?} against {} answers {} at the pin with the flag off",
                 row[2],
@@ -723,15 +740,15 @@ mod tests {
             let built = route(&proxy, Some(&row[2]))
                 .unwrap_or_else(|error| panic!("{:?} builds at the pin: {error}", row[2]))
                 .expect("a route with a value");
-            let host = host_of(&row[3]);
+            let parts = parts_of(&row[3]);
             assert_eq!(
-                built.bypassed(&host),
+                built.bypassed(&parts),
                 row[1] == "bypass",
                 "the list {:?} carries an empty element, an empty .NET regex matches every host, \
                  and the pin answers {} for {}",
                 row[2],
                 row[1],
-                host
+                row[3]
             );
         }
         // A list with no empty element does not, which the same section carries as
@@ -744,7 +761,7 @@ mod tests {
             .expect("the list builds")
             .expect("a route with a value");
         assert!(
-            !built.bypassed(&host_of(&row[3])),
+            !built.bypassed(&parts_of(&row[3])),
             "a list that carries no empty element carries the request"
         );
 
@@ -756,11 +773,11 @@ mod tests {
                 .expect("an empty key builds")
                 .expect("a route with a value");
             assert!(
-                !built.bypassed("example.com"),
+                !built.bypassed(&host_parts("example.com")),
                 "an empty exceptions key builds no list, so a named host goes to the route"
             );
             assert!(
-                built.bypassed("127.0.0.1"),
+                built.bypassed(&host_parts("127.0.0.1")),
                 "an empty exceptions key still bypasses loopback, because both constructor \
                  arms pass bypassOnLocal"
             );
@@ -785,7 +802,7 @@ mod tests {
             .expect("the list builds")
             .expect("a route with a value");
         assert!(
-            !built.bypassed(&host_of(&row[3])),
+            !built.bypassed(&parts_of(&row[3])),
             "an element with spaces around it is a regex that needs those spaces in the host"
         );
     }
@@ -807,14 +824,15 @@ mod tests {
             if row[2] != "true" {
                 continue;
             }
-            let host = host_of(&row[3]);
+            let parts = parts_of(&row[3]);
             assert_eq!(
-                on.bypassed(&host),
+                on.bypassed(&parts),
                 row[1] == "bypass",
-                "{host} answers {} under bypassOnLocal at the pin",
+                "{} answers {} under bypassOnLocal at the pin",
+                row[3],
                 row[1]
             );
-            bypassed += usize::from(on.bypassed(&host));
+            bypassed += usize::from(on.bypassed(&parts));
             assert!(
                 rows.iter()
                     .any(|control| control[2] == "false" && control[3] == row[3]),
@@ -831,11 +849,11 @@ mod tests {
         // parser keeps them, so both forms have to read the same. The recording
         // carries the bracketed one and these are the other.
         assert!(
-            on.bypassed("::1"),
+            on.bypassed(&host_parts("::1")),
             "::1 is loopback without its brackets too"
         );
         assert!(
-            on.bypassed("[::1]"),
+            on.bypassed(&host_parts("[::1]")),
             "[::1] is loopback inside its brackets"
         );
         // Divergence (1) in [D-Q843]: the flag also bypasses the machine's own
@@ -845,7 +863,7 @@ mod tests {
         // machine's own: AGENTS.md §4 keeps a real grid's addressing out of the
         // tree, and the assertion is that a non-loopback address is not bypassed.
         assert!(
-            !on.bypassed("192.0.2.1"),
+            !on.bypassed(&host_parts("192.0.2.1")),
             "a non-loopback address is the divergence [D-Q843] records, and not a row"
         );
     }
@@ -926,11 +944,11 @@ mod tests {
             .expect("the route builds")
             .expect("a route with a value");
         assert!(
-            built.carried("example.com"),
+            built.carried(&host_parts("example.com")),
             "a request the bypass list does not name goes to the route"
         );
         assert!(
-            !built.carried("127.0.0.1"),
+            !built.carried(&host_parts("127.0.0.1")),
             "a request to loopback goes to its own target"
         );
     }
@@ -1001,10 +1019,21 @@ mod tests {
         );
     }
 
-    fn host_of(url: &str) -> String {
-        parse_http_url(url)
-            .unwrap_or_else(|| panic!("{url} parses"))
-            .host
+    fn parts_of(url: &str) -> UrlParts {
+        parse_http_url(url).unwrap_or_else(|| panic!("{url} parses"))
+    }
+
+    /// A bare host with no request around it: the shape [`UrlParts`] takes for an
+    /// authority on the default port, which is all the local arm reads.
+    fn host_parts(host: &str) -> UrlParts {
+        UrlParts {
+            scheme: "http".to_owned(),
+            userinfo: String::new(),
+            host: host.to_owned(),
+            port: 80,
+            path: "/".to_owned(),
+            absolute: String::new(),
+        }
     }
 
     fn refusals(id: &str) -> u64 {

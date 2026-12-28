@@ -209,11 +209,11 @@ const STALE_EXCEPTION_NAME: &str = "stale-exception.example";
 
 /// The name the operator's proxy route is judged on, and the address it answers.
 ///
-/// The two runs below ask for the same URL with the same lookup and differ only
-/// in whether `[Startup] HttpProxyExceptions` names it, so the pair witnesses
+/// The route runs below ask for the same URL with the same lookup and differ only
+/// in what `[Startup] HttpProxyExceptions` carries, so the pair witnesses
 /// `WebProxy.IsBypassed`'s exception arm and not the lookup: a name the table
 /// answers with the loopback a server bound is refused by the default list unless
-/// the run excepts that endpoint, and both runs except it.
+/// the run excepts that endpoint, and every run excepts it.
 const ROUTE_NAME: &str = "routed.example";
 
 /// A second loopback address. The whole `127.0.0.0/8` is the loopback interface,
@@ -1872,7 +1872,7 @@ fn an_exception_hostname_is_resolved_again_when_the_refresh_is_due() {
     );
 }
 
-/// The lookup the three route runs below share: the name the route is judged on,
+/// The lookup the route runs below share: the name the route is judged on,
 /// answered with the loopback a server bound, and nothing else, so no run depends
 /// on what the machine resolves.
 fn route_dns() -> Dns {
@@ -1933,7 +1933,9 @@ fn a_configured_route_carries_the_request_and_the_target_sees_nothing() {
 
 /// An exception entry sends the request to its target and not to the route
 /// (`WebProxy.IsBypassed`, measured: an entry is matched unanchored and
-/// case-insensitively against the request's host and nothing else).
+/// case-insensitively against the request's own text — the scheme, the host and
+/// a port only when it is not the scheme's default; the recording's `BYPASS`
+/// rows carry the readings).
 ///
 /// The same URL, the same lookup and the same route as the run above, with one
 /// key added, so the difference between the two logs is the bypass rule and not
@@ -1974,6 +1976,97 @@ fn an_exception_entry_sends_the_request_to_its_target_and_not_to_the_route() {
         route.hits().is_empty(),
         "the route saw {} request(s) for a name its own exception list names",
         route.hits().len()
+    );
+}
+
+/// An entry anchored to the request's own text sends the request to its target
+/// (`WebProxy.IsBypassed`, measured: the recording's `BYPASS` rows —
+/// `^http://example\.com:8080$` bypasses `http://example.com:8080/x`).
+///
+/// The same URL, the same lookup and the same route as the run above, with the
+/// exception key anchored to the scheme-and-port text instead of naming the host
+/// bare. A matcher that saw the host alone — this module's reading before Q843's
+/// review — did not bypass this request and sent it to the route, where the pin
+/// sends it to its target; that is the wrong server the review measured.
+#[test]
+fn an_exception_entry_anchored_to_the_scheme_and_port_sends_the_request_to_its_target() {
+    let route = Server::new();
+    route.serve();
+    let target = Server::new();
+    target.serve();
+    let entry = format!(r"^http://routed\.example:{}$", target.port);
+    let config = config_with_startup(
+        &format!(
+            "HttpProxy = http://127.0.0.1:{}\nHttpProxyExceptions = {entry}",
+            route.port
+        ),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    match transport.ask(get_wire(&format!(
+        "http://{ROUTE_NAME}:{}/status",
+        target.port
+    ))) {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the target answered the request, so the reply is the target's own"
+        ),
+        other => panic!("the transport answered {other:?} for a request the entry's text matches"),
+    }
+    assert_eq!(
+        target.hits(),
+        vec!["/status".to_owned()],
+        "the anchored entry did not send the request to its own target"
+    );
+    assert!(
+        route.hits().is_empty(),
+        "the route saw {} request(s) for a target its exception text names",
+        route.hits().len()
+    );
+}
+
+/// The inverse error the review named: a host-only anchor no longer matches the
+/// pin's text, so the route carries the request.
+///
+/// `^routed\.example$` is the anchor that matched under a host-only reading, and
+/// the pin does not bypass this request for it: the text is
+/// `http://routed.example:PORT`, and an anchor that does not start at the scheme
+/// matches nothing in it. A matcher that kept seeing the host alone would send
+/// this request to its target, where the pin carries it.
+#[test]
+fn a_host_only_anchor_leaves_the_request_to_the_route() {
+    let route = Server::new();
+    route.serve();
+    let target = Server::new();
+    target.serve();
+    let config = config_with_startup(
+        &format!(
+            "HttpProxy = http://127.0.0.1:{}\nHttpProxyExceptions = ^routed\\.example$",
+            route.port
+        ),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    let wanted = format!("http://{ROUTE_NAME}:{}/status", target.port);
+    match transport.ask(get_wire(&wanted)) {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the route answered the request, so the reply is the route's own"
+        ),
+        other => panic!("the transport answered {other:?} for a request a route carries"),
+    }
+    assert_eq!(
+        route.hits(),
+        vec![wanted],
+        "the route did not receive the request in absolute form"
+    );
+    assert!(
+        target.hits().is_empty(),
+        "the target saw {} request(s) for a host-only anchor the pin's text does \
+         not match",
+        target.hits().len()
     );
 }
 

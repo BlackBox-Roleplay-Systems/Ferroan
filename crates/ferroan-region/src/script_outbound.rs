@@ -691,17 +691,19 @@ impl WireTransport {
             snapshot.get(name).cloned().unwrap_or_default()
         }));
         // The route this request takes, when one carries it. `IsBypassed` decides
-        // it and the bypass list is the operator's own, so a request to loopback
-        // or to a host an exception entry names goes to its target and the connect
-        // step judges that target; every other host goes to the route and the
-        // connect step answers `Connect::Proxy`. `GoesToTarget`
-        // (`OutboundUrlFilter.cs` 499-509) is the pin's own test and
-        // [`ScriptHttp::connect`] runs it, so this names the route and lets the
-        // module say whether the request is the route's own target.
+        // it against the request's own text — the scheme, the host and a port
+        // only when it is not the scheme's default — and the bypass list is the
+        // operator's own, so a request to loopback or to a target an exception
+        // entry matches goes to its target and the connect step judges that
+        // target; every other request goes to the route and the connect step
+        // answers `Connect::Proxy`. `GoesToTarget` (`OutboundUrlFilter.cs`
+        // 499-509) is the pin's own test and [`ScriptHttp::connect`] runs it, so
+        // this names the route and lets the module say whether the request is the
+        // route's own target.
         let route = self
             .proxy
             .as_ref()
-            .filter(|proxy| proxy.carried(&host))
+            .filter(|proxy| proxy.carried(&parts))
             .map(|proxy| (proxy.host(), proxy.port()));
         let (refused, verdict, settings) = {
             let mut module = self

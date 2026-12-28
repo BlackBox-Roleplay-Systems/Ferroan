@@ -29,6 +29,17 @@ BYPASS	bypass	example.com;	http://zz.test/y
 BYPASS	proxy	example.com	http://other.test/y
 BYPASS	bypass	example.com	http://example.com/y
 BYPASS	proxy	 example.com 	http://example.com/y
+BYPASS	bypass	^http://example\\.com$	http://example.com/x
+BYPASS	proxy	^example\\.com$	http://example.com/x
+BYPASS	bypass	^http://example\\.com:8080$	http://example.com:8080/x
+BYPASS	proxy	^http://example\\.com:8080$	http://example.com/x
+BYPASS	proxy	^http://example\\.com:80$	http://example.com:80/x
+BYPASS	bypass	^https://example\\.com$	https://example.com/x
+BYPASS	proxy	^https://example\\.com:443$	https://example.com/x
+BYPASS	bypass	^https://example\\.com:8443$	https://example.com:8443/x
+BYPASS	bypass	^http://example\\.com$	http://user@example.com/x
+BYPASS	bypass	p://	http://example.com/x
+BYPASS	bypass	^http://\\[2001:db8::1\\]:8080$	http://[2001:db8::1]:8080/x
 LIST	bypass	example.com	http://example.com/x
 LIST	proxy	example.com	http://other.test/y
 LIST	bypass	;	http://example.com/x
@@ -70,4 +81,4 @@ PATTERN	constructed		-
 PATTERN	constructed	 example.com 	-
 PATTERN	constructed	exa{ple.com	-
 PATTERN	constructed	example.com	-
-ROWS	70
+ROWS	81

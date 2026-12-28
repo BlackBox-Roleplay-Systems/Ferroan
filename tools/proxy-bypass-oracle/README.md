@@ -1,7 +1,7 @@
 # Proxy bypass oracle
 
 The reader behind the installed proxy route's recording,
-[`fixtures/proxy-bypass/bypass.txt`](../../fixtures/proxy-bypass/bypass.txt): 70
+[`fixtures/proxy-bypass/bypass.txt`](../../fixtures/proxy-bypass/bypass.txt): 81
 `System.Net.WebProxy` answers on .NET 10.0.15 that
 `crates/ferroan-outbound/src/proxy.rs` compares its own route against row by row.
 Run it through the two `xtask` subcommands, which build it and hand it the
@@ -22,9 +22,11 @@ program is the measurement the re-implementation is checked against.
 The case list is ASCII literals in `Program.cs`, each beside the answer it
 measures, in five sections. `BYPASS` is the pin's own route — `bypassOnLocal`
 true, the key split on `;` with no trim of the whole string and of no element —
-and carries the three readings `ProxyRoute` states: the port is never in the text
-an element is matched against, the match is unanchored at both ends and
-case-insensitive, and a metacharacter is a regex metacharacter. `LIST` is the
+and carries the readings `ProxyRoute` states: the text an element is matched
+against is the request's own scheme, host and non-default port, the match is
+unanchored at both ends and case-insensitive, a metacharacter is a regex
+metacharacter, an empty element matches every host, and an untrimmed element
+matches nothing. `LIST` is the
 same list with the flag off, so an answer there is the element's and not the
 loopback arm's; no host in it is one the arm bypasses on its own, because such a
 row would be answered true whichever way the list read. `LOCAL` is the flag on
@@ -58,8 +60,9 @@ a machine with no network. No row names an address the measuring machine holds:
 the flag also bypasses the machine's own addresses, which is divergence (1) in
 [D-Q843](../../docs/decisions/D-Q843-the-installed-proxy-route.md), and a row for
 one would verify on one host and fail on another. The probe's header states the
-readings that tell Ferroan's host-only match apart from the pin's scheme-and-host
-match and why they are not written as rows.
+text an element is matched against, and the `BYPASS` section carries the rows
+that tell the scheme-and-port match apart from a host-only one; they are rows
+because `ProxyRoute::bypassed` matches the pin's text.
 
 Build output goes under `.scratch/proxy-bypass-oracle/artifacts`, never into the
 checkout.
