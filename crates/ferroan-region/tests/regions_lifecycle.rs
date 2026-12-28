@@ -1066,7 +1066,7 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
     let mut stored = 0usize;
     let mut refused = 0usize;
     let mut skipped = 0usize;
-    for (index, case) in modify.iter().enumerate() {
+    for case in modify.iter() {
         let label = case["label"].as_str().expect("a label");
         let state = &case["state"];
         if !state["persistent"].as_bool().expect("a flag") {
@@ -1090,9 +1090,15 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
             .as_ref()
             .map_or("Lifecycle Estate", |(_, name, _, _)| name.as_str());
 
-        let root = std::env::temp_dir().join(format!("ferroan-q690-estate-{index}"));
-        let _stale = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("{label}: {error}"));
+        // Q886: the folder is this run's own. The guard names it with the
+        // process id, a nanosecond stamp and a sequence, so two runs sharing
+        // one `TMPDIR` never reach the same path, and it removes the folder
+        // when it drops — on the panic paths below as well as on this one. A
+        // fixed `ferroan-q690-estate-{index}` let the second run's stale
+        // removal delete the first's folder while its database was open, and
+        // the schema statement then answered `disk I/O error`.
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q690-estate");
+        let root = scratch.path().to_path_buf();
         let db_path = root.join("estate.sqlite");
         std::fs::write(&db_path, []).unwrap_or_else(|error| panic!("{label}: {error}"));
         let connection = format!("Data Source={};Version=3", db_path.display());
@@ -1188,12 +1194,7 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         drop(admin);
         drop(context);
         closer.close().await;
-        std::fs::remove_dir_all(&root).unwrap_or_else(|error| {
-            panic!(
-                "{label}: the temp root {} is removed: {error}",
-                root.display()
-            )
-        });
+        scratch.assert_removed();
     }
     // The census: every modify case is stored, refused or the one non-persistent
     // skip, and the skip and the refusals are the counts this file claims, so a
