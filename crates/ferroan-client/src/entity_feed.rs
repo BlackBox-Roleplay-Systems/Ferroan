@@ -424,6 +424,33 @@ pub enum AvatarPacket {
     /// `Task` (3364); and the packet carries no `AgentData`, so there is no
     /// session to stamp.
     ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
+    /// `SendLoadURL` (Q368, `LLClientView.cs` 3246-3257): one viewer's
+    /// `LoadURL` (194), built whole by the frame's dialog seat from that
+    /// viewer's `llLoadURL`. The pin writes on the `Task` category (3256), the
+    /// template marks 194 `Trusted Unencoded`
+    /// (`message_template.msg` 4353) and the packet class sets no header
+    /// field, so the circuit's reliable and plain defaults are the wire's and
+    /// its arm needs no override. The packet carries no `AgentData`, so there
+    /// is no session to stamp.
+    LoadURL(Box<ferroan_protocol::msgs::LoadURL>),
+    /// `SendDialog` (Q368, 3259-3289) and `SendTextBoxRequest` (13455-13484):
+    /// the one `ScriptDialog` packet (190) both `llDialog` and `llTextBox`
+    /// reach, built whole by the frame's dialog seat. Both write on the `Task`
+    /// category, the template marks 190 `Trusted Zerocoded`
+    /// (`message_template.msg` 4279) and the packet class carries it, so
+    /// `encode_payload` answers the wire's zero coding and reliability. The
+    /// packet carries no `AgentData`, so there is no session to stamp.
+    ScriptDialog(Box<ferroan_protocol::msgs::ScriptDialog>),
+    /// `SendScriptTeleportRequest` (Q368, 3871-3882): one viewer's
+    /// `ScriptTeleportRequest` (195), built whole by the frame's dialog seat
+    /// from that viewer's `llMapDestination`. The sender sets
+    /// `Header.Zerocoded = true` by hand (3874) over a template that marks 195
+    /// `Trusted Unencoded` (`message_template.msg` 4371), so the wire's packet
+    /// is zero-coded where the circuit's default is plain and the arm forces
+    /// it, as the [`AvatarPacket::ViewerTime`] arm does for 150. The category
+    /// is `Task` (3881). The packet carries no `AgentData`, so there is no
+    /// session to stamp.
+    ScriptTeleportRequest(Box<ferroan_protocol::msgs::ScriptTeleportRequest>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

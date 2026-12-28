@@ -936,9 +936,17 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
  * ferroan_executor_region_continue's without the head's: the says are this
  * drive's, including the minimum event delay observations, the ran codes,
  * the timer request and the lane park. sim_fps and time_dilation are what
- * GetRegionFPS and GetRegionTimeDilation return inside the run. A state
- * change inside the handler takes the posted event with it, as the pin's
- * OnStateChange clears the queue. The sleep is not cleared here: the
+ * GetRegionFPS and GetRegionTimeDilation return inside the run.
+ * `start_event` says which of the pin's two handler-start deliveries this is
+ * (Q509b): nonzero when the scheduler popped the event against a script it
+ * holds idle, which is the StartEvent that folds the profiler peak
+ * (PhloxExecutionScheduler.cs 3138-3147 at Pin10), and zero when the event
+ * was queued against a running or sleeping script (1866-1868) and is delivered
+ * by one of the two DoEvent drains (1542-1545, 2203-2204), which fold nothing.
+ * The caller decides it from the queue the event came out of; the drive reads
+ * it at its entry and the other three entries into that drive never write it.
+ * A state change inside the handler takes the posted event with it, as the
+ * pin's OnStateChange clears the queue. The sleep is not cleared here: the
  * scheduler delivers only to a session it holds idle, and a sleep this
  * drive finds parks the script again instead of silently resuming it.
  * The reset and state-change observations (Q245) are here as well:
@@ -950,6 +958,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
  */
 int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t arg,
                                  float sim_fps, float time_dilation,
+                                 int32_t start_event,
                                  uint8_t *says, size_t says_cap, size_t *says_len,
                                  int *truncated, int *trunc_says, int *trunc_bytes,
                                  size_t *trunc_observed, int *queued_state_entry,

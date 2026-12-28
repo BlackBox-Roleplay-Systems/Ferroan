@@ -2691,6 +2691,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ViewerTime(packet) => {
                     out.push(ferroan_client::AvatarPacket::ViewerTime(packet));
                 }
+                // The dialog family's three packets (Q368) reach the one viewer
+                // their handler named, built whole by the frame's dialog seat:
+                // `LoadURL` (194) and `ScriptDialog` (190) take the circuit's
+                // reliable defaults and its coding from the templates, and
+                // `ScriptTeleportRequest` (195) needs the zero coding the pin
+                // sets by hand at 3874. All three carry no `AgentData`, so
+                // there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::LoadURL(packet) => {
+                    out.push(ferroan_client::AvatarPacket::LoadURL(packet));
+                }
+                ferroan_scene::AvatarPacket::ScriptDialog(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptDialog(packet));
+                }
+                ferroan_scene::AvatarPacket::ScriptTeleportRequest(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptTeleportRequest(packet));
+                }
             }
         }
         out
