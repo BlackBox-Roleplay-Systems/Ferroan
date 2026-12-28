@@ -19805,10 +19805,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             .await
             .expect("the frame answered");
         assert!(
-            matches!(
-                outcome,
-                ferroan_scene::RegionScriptOutcome::Started { .. }
-            ),
+            matches!(outcome, ferroan_scene::RegionScriptOutcome::Started { .. }),
             "the deed script did not start: {outcome:?}"
         );
         let mut says = Vec::new();
@@ -19893,7 +19890,11 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         );
 
         let (frame, item) = arrival_deed_frame(agent);
-        let answer = scene_call(&frame, agent, SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT));
+        let answer = scene_call(
+            &frame,
+            agent,
+            SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT),
+        );
         let reply = arrival_active_group(answer, Arc::clone(&frame), groups.clone(), agent)
             .reply()
             .await;
@@ -19928,10 +19929,15 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         // been behind the hook, which is the id the save below must not carry.
         let east = Uuid::from_u128(10);
         let (frame, item) = arrival_deed_frame(agent);
-        let answer = scene_call(&frame, agent, SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT));
-        let reply = arrival_active_group(answer, Arc::clone(&frame), GroupsClient::default(), agent)
-            .reply()
-            .await;
+        let answer = scene_call(
+            &frame,
+            agent,
+            SceneCall::Arrive(login_pose(), ARRIVAL_DEED_AT),
+        );
+        let reply =
+            arrival_active_group(answer, Arc::clone(&frame), GroupsClient::default(), agent)
+                .reply()
+                .await;
         assert!(
             matches!(reply, Ok(SceneReply::Pose(_))),
             "the arrival's own answer did not reach the circuit unchanged behind the refresh"
