@@ -340,11 +340,32 @@ fn the_cases_are_the_ones_the_row_names() {
 
 /// The result, shout and kill cases through the engine: the recording's chat in
 /// order, the same bytes, and the termination the pin recorded.
+///
+/// The drive sets the chat switch **on** and does not leave it to the thread's
+/// default, because this run is one of the runs about the pause: its own
+/// assertion below is the pin's fifteen, and the recording beside it records
+/// `sleep 15` at every shouting case of `stringcodec.txt`. A bare
+/// `ScriptThread::start` carries the harness's switch off, which is where the
+/// runs that are about the answer get theirs (`executor.rs`'s `CHAT_THROTTLE`
+/// doc names the 146 bare threads and why their default is not the pin's), and
+/// a run that asserts a pause cannot take that default. The recording itself
+/// was taken with the switch on: the pin's harness sets only `Enabled`
+/// (`Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs` 62-79 at Pin10
+/// `7dbaf74dd6`, the site's own hook at 79), so `ChatThrottle` read its default
+/// `true` (`PhloxEngine.cs` 185, read at 304). Its sibling further down this
+/// file, `the_chat_pause_is_written_only_under_the_chat_throttle`, drives the
+/// same switch pair through the same helper and reads the off half's zero; this
+/// run takes the on half. The expectation is unchanged and was not retuned to
+/// the switch's default — the switch is what came to match the recording.
 #[test]
 fn the_engine_answers_every_recorded_case() {
     let recording = recording();
     let source = read("codec-binding.lsl");
-    let run = run(&source, "the codec binding script");
+    let run = run_under(
+        &source,
+        EngineThrottles::defaults(),
+        "the codec binding script",
+    );
     // The review's FIX named the host's shout and its 15 ms pause as the two
     // effects only a bound call can show, and the pause has a capture of its
     // own: every shouting case of `stringcodec.txt` records `sleep 15`, case 24
@@ -551,13 +572,13 @@ is not a valid codec for iwStringCodec!";
 /// `[InWorldz.Phlox]` booleans to the script thread, where
 /// `executor::set_engine_throttles` stores them for the calls that follow.
 fn run_under(
-    source: &str,
+    source: &[u8],
     throttles: EngineThrottles,
     name: &str,
 ) -> ferroan_scripting::HostScriptRun {
     let mut worker = ScriptThread::start().unwrap();
     worker.set_engine_throttles(throttles).unwrap();
-    let result = worker.run_script_says(source.as_bytes(), true);
+    let result = worker.run_script_says(source, true);
     worker.stop().unwrap();
     match result {
         Ok(run) => run,
@@ -635,14 +656,22 @@ fn the_chat_pause_is_written_only_under_the_chat_throttle() {
         link_message_throttle: true,
     };
 
-    let long_on = run_under(LONG_SHOUT, on, "the long shout with the switch on");
+    let long_on = run_under(
+        LONG_SHOUT.as_bytes(),
+        on,
+        "the long shout with the switch on",
+    );
     assert_eq!(
         long_on.sleep_ms, 15,
         "the switch on did not carry the pin's 15 ms pause over the length sleep"
     );
     assert_shout(&long_on, "the long shout with the switch on");
 
-    let long_off = run_under(LONG_SHOUT, off, "the long shout with the switch off");
+    let long_off = run_under(
+        LONG_SHOUT.as_bytes(),
+        off,
+        "the long shout with the switch off",
+    );
     assert_eq!(
         long_off.sleep_ms, 50,
         "with the switch off the shout wrote a pause over the length sleep the \
@@ -652,7 +681,11 @@ fn the_chat_pause_is_written_only_under_the_chat_throttle() {
     );
     assert_shout(&long_off, "the long shout with the switch off");
 
-    let short_off = run_under(SHORT_SHOUT, off, "the short shout with the switch off");
+    let short_off = run_under(
+        SHORT_SHOUT.as_bytes(),
+        off,
+        "the short shout with the switch off",
+    );
     assert_eq!(
         short_off.sleep_ms, 0,
         "with the switch off and no length sleep armed the run carried a pause \
@@ -662,7 +695,11 @@ fn the_chat_pause_is_written_only_under_the_chat_throttle() {
 
     // The switch on answers the short input the same pause, so the two off
     // drives above differ from it in the switch alone and not in the input.
-    let short_on = run_under(SHORT_SHOUT, on, "the short shout with the switch on");
+    let short_on = run_under(
+        SHORT_SHOUT.as_bytes(),
+        on,
+        "the short shout with the switch on",
+    );
     assert_eq!(
         short_on.sleep_ms, 15,
         "the short shout with the switch on is not the pin's 15 ms"
