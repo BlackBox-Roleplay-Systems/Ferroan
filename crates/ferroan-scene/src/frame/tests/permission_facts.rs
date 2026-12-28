@@ -844,7 +844,17 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
     let _limits = crate::parcels::limits_lock();
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
-    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+    // The premise rather than this case's subject -- the ask is witnessed in
+    // full by `a_stale_copy_asks_the_region_once_per_cache_life` -- and asserted
+    // here because the door below answers a revalidation that is in flight. It
+    // carries a message for that reason: a frame that stopped asking would leave
+    // nothing in flight to answer, and the bare comparison fails with `left: []`
+    // and no word about it.
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "no revalidation is in flight, so this door has no answer to land"
+    );
 
     // An empty answer, which is the pin's null: `GroupMemberPowers` answers false
     // when `GroupsModule` is null (549–550) and the parcel's group then holds no
@@ -897,7 +907,13 @@ fn a_failed_answer_leaves_the_copy_and_releases_the_mark() {
     let _limits = crate::parcels::limits_lock();
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
-    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+    // The premise, as above: the door below answers a fetch that failed, and a
+    // frame that stopped asking would leave no fetch to fail.
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "no revalidation is in flight, so this door has no failure to land"
+    );
 
     assert!(answer(
         Request::GroupPowersUpdated {
@@ -936,7 +952,13 @@ fn an_answer_that_lands_after_the_departure_is_dropped() {
     let _limits = crate::parcels::limits_lock();
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
-    assert_eq!(queued_jobs(&mut scene), vec![AGENT]);
+    // The premise, as above: the case drops a viewer while its revalidation is
+    // in flight, so the flight is what has to exist before it can be dropped.
+    assert_eq!(
+        queued_jobs(&mut scene),
+        vec![AGENT],
+        "no revalidation is in flight, so the departure has nothing to drop"
+    );
 
     let (reply, _stored) = pending();
     assert!(answer(
