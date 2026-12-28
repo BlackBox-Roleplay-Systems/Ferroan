@@ -258,8 +258,10 @@ fn probe_refusal(address: SocketAddr) {
 /// addresses come back beside the sockets that hold them, so a caller that
 /// hands the addresses to a proxy can still keep the sockets for as long as
 /// its run asks for those addresses to be refused. Every address comes back
-/// with its holder: a draw whose host would not refuse a held port stops the
-/// draw rather than returning a number with nothing keeping it.
+/// with its holder and the holder is never given up: a draw whose host
+/// *answers* a held port with something other than a refusal stops here rather
+/// than handing out a number something else listens on, and a host that has
+/// not answered does not stop it, because the number is held either way.
 #[cfg(test)]
 pub(crate) fn listeners_and_closed(
     count: usize,
