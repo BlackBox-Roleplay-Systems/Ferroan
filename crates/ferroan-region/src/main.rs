@@ -9943,7 +9943,7 @@ mod tests {
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             driver_squashed
-                .contains("environment_module,_services,_email_egress,)=stage_environment("),
+                .contains("environment_module,_services,_email_egress)=stage_environment("),
             "the driver binds the fourth element as the named `_services`, which \
              holds the `Arc` the installed doors upgrade weakly for the run, and \
              the fifth as the named `_email_egress`, whose drop ends the mail \
