@@ -183,7 +183,10 @@ const ASSET_STORE_FIXTURE: &str = "fixtures/db/sqlite/AssetStore.db";
 /// fixture's list back, so the plain binary build has no use for it and an
 /// ungated declaration is a dead-code warning there rather than here.
 #[cfg(test)]
-const STORE_FIXTURES: [&str; 2] = ["fixtures/regionstore/objects.db", "fixtures/prim-updates/scene.db"];
+const STORE_FIXTURES: [&str; 2] = [
+    "fixtures/regionstore/objects.db",
+    "fixtures/prim-updates/scene.db",
+];
 /// The committed prim store row [`TEXTURE_ENTRY`] is read from, and the test
 /// that re-reads it. Test-only for the same reason as [`STORE_FIXTURES`].
 #[cfg(test)]
@@ -290,9 +293,18 @@ pub(crate) fn load(name: &str) -> Result<Set, String> {
 fn load_dir(dir: &Path, name: &str) -> Result<Set, String> {
     let route = format!("the scripted-object set {name}");
     let path = dir.join("set.json");
-    let bytes = read_bounded(&path, SET_BYTES, ferroan_diag::LIVE_SCRIPTED_SET_BYTES, &route)?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|error| format!("{}: {route}'s set.json is not UTF-8: {error}", path.display()))?;
+    let bytes = read_bounded(
+        &path,
+        SET_BYTES,
+        ferroan_diag::LIVE_SCRIPTED_SET_BYTES,
+        &route,
+    )?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        format!(
+            "{}: {route}'s set.json is not UTF-8: {error}",
+            path.display()
+        )
+    })?;
     let raw: RawSet = serde_json::from_str(text)
         .map_err(|error| format!("{}: {route}'s set.json: {error}", path.display()))?;
     if raw.objects.is_empty() {
@@ -327,11 +339,15 @@ fn load_dir(dir: &Path, name: &str) -> Result<Set, String> {
         finite(&here, "position", &raw.position)?;
         finite(&here, "size", &raw.size)?;
         if raw.size.iter().any(|side| *side <= 0.0) {
-            return Err(format!("{here}: size must be greater than zero on every side"));
+            return Err(format!(
+                "{here}: size must be greater than zero on every side"
+            ));
         }
         let owner = owner(&here, &raw.owner)?;
         if raw.scripts.is_empty() {
-            return Err(format!("{here}: an object with no script witnesses nothing"));
+            return Err(format!(
+                "{here}: an object with no script witnesses nothing"
+            ));
         }
         if raw.scripts.len() as u64 > SCRIPTS {
             ferroan_diag::refuse(
@@ -357,7 +373,9 @@ fn load_dir(dir: &Path, name: &str) -> Result<Set, String> {
             }
             let asset = parse_uuid(&there, "asset", &raw.asset)?;
             if !assets.insert(asset) {
-                return Err(format!("{there}: asset id {asset} is named twice in the set"));
+                return Err(format!(
+                    "{there}: asset id {asset} is named twice in the set"
+                ));
             }
             plain(&there, "witness", &raw.witness, NAME_BYTES)?;
             if !witnesses.insert(raw.witness.clone()) {
@@ -436,7 +454,9 @@ fn plain(where_: &str, field: &str, value: &str, cap: u64) -> Result<(), String>
 
 fn finite(where_: &str, field: &str, values: &[f32; 3]) -> Result<(), String> {
     if values.iter().any(|value| !value.is_finite()) {
-        return Err(format!("{where_}: {field} holds a value that is not finite"));
+        return Err(format!(
+            "{where_}: {field} holds a value that is not finite"
+        ));
     }
     Ok(())
 }
@@ -469,10 +489,7 @@ fn source_file(dir: &Path, where_: &str, name: &str) -> Result<Vec<u8>, String> 
 fn read_bounded(path: &Path, cap: u64, id: &'static str, route: &str) -> Result<Vec<u8>, String> {
     let mut file = fs::File::open(path)
         .map_err(|error| format!("could not open {}: {error}", path.display()))?;
-    let declared = file
-        .metadata()
-        .map(|meta| meta.len())
-        .unwrap_or(u64::MAX);
+    let declared = file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX);
     let mut bytes: Vec<u8> = Vec::new();
     let mut take = (&mut file).take(cap + 1);
     take.read_to_end(&mut bytes)
@@ -500,10 +517,7 @@ pub(crate) enum AssetStore {
     Rust(PathBuf),
     /// C# Robust. The file may not exist yet, and is created from the committed
     /// asset store so Robust opens it at the pin's own migration version.
-    Robust {
-        path: PathBuf,
-        create_from: PathBuf,
-    },
+    Robust { path: PathBuf, create_from: PathBuf },
 }
 
 impl AssetStore {
@@ -833,11 +847,7 @@ pub(crate) fn install_region_store(db: &Path, set: &Set, region: &Uuid) -> Resul
         .block_on(install_region_store_at(db, set, region))
 }
 
-async fn install_region_store_at(
-    db: &Path,
-    set: &Set,
-    region: &Uuid,
-) -> Result<(), String> {
+async fn install_region_store_at(db: &Path, set: &Set, region: &Uuid) -> Result<(), String> {
     let mut conn = open(db).await?;
     let route = format!("the region store {}", db.display());
     let prims: Vec<String> = set.objects.iter().map(|o| o.id.to_string()).collect();
@@ -876,8 +886,14 @@ async fn install_region_store_at(
         require_row(&mut conn, "prims", "UUID", &id, &route).await?;
         require_row(&mut conn, "primshapes", "UUID", &id, &route).await?;
         for script in &object.scripts {
-            require_row(&mut conn, "primitems", "itemID", &script.item.to_string(), &route)
-                .await?;
+            require_row(
+                &mut conn,
+                "primitems",
+                "itemID",
+                &script.item.to_string(),
+                &route,
+            )
+            .await?;
         }
     }
     close(conn, db).await
@@ -1054,11 +1070,7 @@ async fn require_asset(
 /// they reach a format string, so each is checked against the identifiers this
 /// harness writes before it is interpolated.
 fn check_name(name: &str) -> Result<&'static str, String> {
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(format!("{name} is not an identifier"));
     }
     match name {
@@ -1228,8 +1240,7 @@ mod tests {
             let suffix = format!("{index:012}");
             object["id"] = serde_json::Value::String(format!("89500004-0000-4000-8000-{suffix}"));
             let mut script = object["scripts"][0].clone();
-            script["item"] =
-                serde_json::Value::String(format!("89500004-0001-4000-8000-{suffix}"));
+            script["item"] = serde_json::Value::String(format!("89500004-0001-4000-8000-{suffix}"));
             script["asset"] =
                 serde_json::Value::String(format!("89500004-0002-4000-8000-{suffix}"));
             script["witness"] =
@@ -1250,8 +1261,7 @@ mod tests {
         for index in 0..(SCRIPTS + 1) {
             let mut script = base.clone();
             let suffix = format!("{index:012}");
-            script["item"] =
-                serde_json::Value::String(format!("89500004-0001-4000-8000-{suffix}"));
+            script["item"] = serde_json::Value::String(format!("89500004-0001-4000-8000-{suffix}"));
             script["asset"] =
                 serde_json::Value::String(format!("89500004-0002-4000-8000-{suffix}"));
             script["witness"] =
@@ -1362,10 +1372,7 @@ mod tests {
             }
         }
         let asset = asset_row(&object.scripts[0], &object.owner);
-        let stored = pragma(
-            &crate::repo_root().join(ASSET_STORE_FIXTURE),
-            "assets",
-        );
+        let stored = pragma(&crate::repo_root().join(ASSET_STORE_FIXTURE), "assets");
         let written: Vec<String> = asset.columns().into_iter().map(str::to_owned).collect();
         assert_eq!(written, stored);
     }
@@ -1376,13 +1383,27 @@ mod tests {
         let dir = scratch("texture");
         let copy = dir.join("scene.db");
         fs::copy(&db, &copy).unwrap();
-        let stored: Vec<String> = with_query(&copy, "SELECT hex(Texture) FROM primshapes WHERE UUID = ?", SHAPE_SOURCE.1);
-        assert_eq!(stored.len(), 1, "{} carries no shape row for its box root", db.display());
+        let stored: Vec<String> = with_query(
+            &copy,
+            "SELECT hex(Texture) FROM primshapes WHERE UUID = ?",
+            SHAPE_SOURCE.1,
+        );
+        assert_eq!(
+            stored.len(),
+            1,
+            "{} carries no shape row for its box root",
+            db.display()
+        );
         let mut expected = String::new();
         for byte in TEXTURE_ENTRY {
             let _ = write!(expected, "{byte:02X}");
         }
-        assert_eq!(stored[0], expected, "TEXTURE_ENTRY has drifted from {}", db.display());
+        assert_eq!(
+            stored[0],
+            expected,
+            "TEXTURE_ENTRY has drifted from {}",
+            db.display()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1484,8 +1505,7 @@ mod tests {
             (
                 "uuid",
                 edit(|value| {
-                    value["objects"][0]["id"] =
-                        serde_json::Value::String("not-a-uuid".to_owned());
+                    value["objects"][0]["id"] = serde_json::Value::String("not-a-uuid".to_owned());
                 }),
                 "is not a uuid",
             ),
@@ -1498,8 +1518,7 @@ mod tests {
                     second["asset"] = serde_json::Value::String(
                         "89500004-0000-4000-8000-000000000202".to_owned(),
                     );
-                    value["objects"][0]["scripts"] =
-                        serde_json::Value::Array(vec![first, second]);
+                    value["objects"][0]["scripts"] = serde_json::Value::Array(vec![first, second]);
                 }),
                 "item id",
             ),
@@ -1512,8 +1531,7 @@ mod tests {
                     second["item"] = serde_json::Value::String(
                         "89500004-0000-4000-8000-000000000102".to_owned(),
                     );
-                    value["objects"][0]["scripts"] =
-                        serde_json::Value::Array(vec![first, second]);
+                    value["objects"][0]["scripts"] = serde_json::Value::Array(vec![first, second]);
                 }),
                 "asset id",
             ),
@@ -1529,8 +1547,7 @@ mod tests {
                     second["asset"] = serde_json::Value::String(
                         "89500004-0000-4000-8000-000000000202".to_owned(),
                     );
-                    value["objects"][0]["scripts"] =
-                        serde_json::Value::Array(vec![first, second]);
+                    value["objects"][0]["scripts"] = serde_json::Value::Array(vec![first, second]);
                 }),
                 "two scripts",
             ),
@@ -1639,9 +1656,16 @@ mod tests {
              PhysicsShapeType, LinkNumber, UUID, RezzerID, Text FROM prims WHERE UUID = ?",
             &id,
         );
-        assert_eq!(rows.len(), 1, "the prim is not in the store after the write");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the prim is not in the store after the write"
+        );
         let row = &rows[0];
-        assert_eq!(row.try_get::<String, _>(1).unwrap(), "sample scripted object");
+        assert_eq!(
+            row.try_get::<String, _>(1).unwrap(),
+            "sample scripted object"
+        );
         assert_eq!(row.try_get::<f64, _>(2).unwrap(), 128.0);
         assert_eq!(row.try_get::<f64, _>(3).unwrap(), 128.0);
         assert_eq!(row.try_get::<f64, _>(4).unwrap(), 26.0);
@@ -1668,7 +1692,11 @@ mod tests {
              FROM primshapes WHERE UUID = ?",
             &id,
         );
-        assert_eq!(rows.len(), 1, "the shape is not in the store after the write");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the shape is not in the store after the write"
+        );
         assert_eq!(rows[0].try_get::<f64, _>(0).unwrap(), 2.0);
         assert_eq!(rows[0].try_get::<f64, _>(1).unwrap(), 3.0);
         assert_eq!(rows[0].try_get::<f64, _>(2).unwrap(), 0.5);
@@ -1724,7 +1752,11 @@ mod tests {
             error.contains("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"),
             "{error}"
         );
-        assert_eq!(count(&db, "prims"), before, "a refused installation writes nothing");
+        assert_eq!(
+            count(&db, "prims"),
+            before,
+            "a refused installation writes nothing"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1750,7 +1782,11 @@ mod tests {
             "SELECT Type, length(Data), name, CreatorID FROM assets WHERE UUID = ?",
             &asset,
         );
-        assert_eq!(rows.len(), 1, "the asset is not in the store after the write");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the asset is not in the store after the write"
+        );
         assert_eq!(rows[0].try_get::<i64, _>(0).unwrap(), ASSET_TYPE_LSL_TEXT);
         assert_eq!(
             rows[0].try_get::<i64, _>(1).unwrap() as usize,

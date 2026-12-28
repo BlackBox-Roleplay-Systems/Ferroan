@@ -80,10 +80,7 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
         drain(&mut listener, &expected, &mut heard);
     }
 
-    let missing: Vec<&str> = expected
-        .difference(&heard)
-        .map(String::as_str)
-        .collect();
+    let missing: Vec<&str> = expected.difference(&heard).map(String::as_str).collect();
     let speaker_out = scenario::leave(harness, &mut speaker, &harness.owner).await;
     let listener_out = scenario::leave(harness, &mut listener, &harness.chat).await;
     speaker_out?;

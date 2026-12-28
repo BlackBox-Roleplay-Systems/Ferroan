@@ -1958,7 +1958,16 @@ mod tests {
                 other => panic!("{good:?} should be accepted, got {other:?}"),
             }
         }
-        for bad in ["", "../outside", "a/b", "-x", "--scripted", "trivial ", "a.b", "a b"] {
+        for bad in [
+            "",
+            "../outside",
+            "a/b",
+            "-x",
+            "--scripted",
+            "trivial ",
+            "a.b",
+            "a b",
+        ] {
             match scripted_set(bad) {
                 Err(ParseFail::Message(text)) => assert!(
                     text.contains("is not a set name"),
