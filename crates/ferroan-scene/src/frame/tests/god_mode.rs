@@ -91,31 +91,86 @@ fn mortal_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
     feed
 }
 
+/// The three recorded steps of one case, as the levels `SendAdminResponse`
+/// carried in the order the pin sent them: the arrival's `SyncViewerState`,
+/// then the viewer's own request on and off.
+///
+/// `grid-god-mode-on` is the case this row's viewer is: `allow_grid_gods`
+/// with an account level of 200, `automatic_gods` on, `implicit_gods` off, no
+/// estate owner and no attachment — which is what `open_viewer_god` builds
+/// with `GodController::new(GOD_LEVEL, false, true)`. The token every recorded
+/// answer carries is the zero UUID both senders pass (`GodController.cs` 210
+/// and 219), so it is checked here rather than assumed.
+fn recorded_toggle(name: &str) -> Vec<Vec<i32>> {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/objects.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["cases"].as_array().unwrap().len(), 97);
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["input"]["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the fixture carries {name}"));
+    let god = &case["expected"]["god"];
+    ["arrival", "on", "off"]
+        .iter()
+        .map(|step| {
+            god[step]["sent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|answer| {
+                    assert_eq!(
+                        answer["token"].as_str().unwrap(),
+                        "00000000-0000-0000-0000-000000000000",
+                        "{name}: {step} token"
+                    );
+                    answer["level"].as_i64().unwrap() as i32
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// 5128's controller answers the level it settled on, and 217's guard makes a
 /// request that lands where the viewer already is silent. The viewer here starts
 /// as a god — `automatic_gods` filled `m_viewergodlevel` at the constructor
 /// (121-125) — and Q858 FIX 1's arrival `SyncViewerState` (`ScenePresence.cs`
 /// 2478) tells it that level first and moves `m_lastLevelToViewer` to 200, so
-/// the first "on" below is already the level it was told. Each level is
-/// answered once and then not again: on, off, on.
+/// the first "on" below is already the level it was told.
+///
+/// The first three steps are compared with the recording rather than with
+/// literals, which is the point of the row: a recording that starts at the
+/// toggle assigns the level to "on", and a port that never syncs at arrival
+/// matches it. What follows the recording is the port's own repeat behaviour,
+/// which no single arrival witnesses: each level is answered once and then not
+/// again, on, off, on.
 #[test]
 fn the_toggle_answers_each_level_once_and_is_silent_after() {
     let mut scene = bare_scene();
     let agent = Uuid::from_u128(0x858_0001);
+    let recorded = recorded_toggle("grid-god-mode-on");
     // Attached and arrived without a drain of the arrival's own packets, so
     // the arrival arm's answer is read rather than thrown away.
     let (feed, _) = open_viewer_god(&mut scene, agent, true);
     arrive_in(&mut scene, agent, [128.0, 128.0, 100.0]);
     let (levels, alerts) = answers(&feed);
     assert_eq!(
+        levels, recorded[0],
+        "FIX 1: SyncViewerState at CompleteMovement tells an automatic-gods viewer the level it arrived at"
+    );
+    assert_eq!(
         levels,
         vec![crate::god_mode::GOD_LEVEL],
-        "FIX 1: SyncViewerState at CompleteMovement tells an automatic-gods viewer the level it arrived at"
+        "and the recorded arrival level is the god level"
     );
     assert!(alerts.is_empty(), "and the arrival is not a denial");
 
     scene.apply_request_godlike_powers(agent, true);
     let (levels, alerts) = answers(&feed);
+    assert_eq!(levels, recorded[1], "the recorded on step");
     assert!(
         levels.is_empty(),
         "217: the arrival already told it 200, so the first on moves nothing"
@@ -135,6 +190,7 @@ fn the_toggle_answers_each_level_once_and_is_silent_after() {
 
     scene.apply_request_godlike_powers(agent, false);
     let (levels, alerts) = answers(&feed);
+    assert_eq!(levels, recorded[2], "the recorded off step");
     assert_eq!(levels, vec![0], "the off step answers zero");
     assert!(alerts.is_empty(), "and is not a denial");
 
