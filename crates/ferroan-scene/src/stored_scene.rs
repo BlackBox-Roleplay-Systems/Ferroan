@@ -18492,28 +18492,27 @@ mod contact_subscription_tests {
 
 #[cfg(test)]
 mod item_running_tests {
+    //! Q878 (P4.G12.12a1), the store half of `SetItemRunningFlag`
+    //! (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`): the three guards at
+    //! 1002-1004, the write at 1005, and the stamp the pin's
+    //! `ForceInventoryPersistence` (1006) leaves where Ferroan keeps a
+    //! persistence mark. The frame's entry to it — and the `None` a session with
+    //! no part carries, which the pin meets as the null part at 1002 and answers
+    //! by writing nothing at 1004 — is
+    //! `crates/ferroan-scene/src/frame/scene_item_running.rs`.
+    //!
+    //! The worn row is why this half is witnessed at the store and not through a
+    //! script session. Ferroan starts no script for a worn attachment, so the
+    //! hold `crates/ferroan-scripting` built has no session to hold on the
+    //! wearer's side; the write is item-shaped whatever wears the item, and the
+    //! store is the level that holds the row.
+    //!
+    //! Every admitted row starts at `running: true`, the bool's default and the
+    //! figure no store keeps — which is what makes the restore of a stopped row
+    //! write it off again (`PhloxExecutionScheduler.cs` 483-491). The pair the
+    //! first test below moves is the capture's own: `crashed-then-reset` records
+    //! `killed-item-flag no` and `restart-item-flag yes`.
     use super::*;
-
-    /// Q878 (P4.G12.12a1), the store half of `SetItemRunningFlag`
-    /// (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`): the three guards at
-    /// 1002-1004, the write at 1005, and the stamp the pin's
-    /// `ForceInventoryPersistence` (1006) leaves where Ferroan keeps a
-    /// persistence mark. The frame's entry to it — and the `None` a session with
-    /// no part carries, which the pin meets as the null part at 1002 and answers
-    /// by writing nothing at 1004 — is
-    /// `crates/ferroan-scene/src/frame/scene_item_running.rs`.
-    ///
-    /// The worn row is why this half is witnessed at the store and not through a
-    /// script session. Ferroan starts no script for a worn attachment, so the
-    /// hold `crates/ferroan-scripting` built has no session to hold on the
-    /// wearer's side; the write is item-shaped whatever wears the item, and the
-    /// store is the level that holds the row.
-    ///
-    /// Every admitted row starts at `running: true`, the bool's default and the
-    /// figure no store keeps — which is what makes the restore of a stopped row
-    /// write it off again (`PhloxExecutionScheduler.cs` 483-491). The pair the
-    /// first test below moves is the capture's own: `crashed-then-reset` records
-    /// `killed-item-flag no` and `restart-item-flag yes`.
 
     /// The script row's id, the same in every case below.
     fn script_row_id() -> Uuid {
