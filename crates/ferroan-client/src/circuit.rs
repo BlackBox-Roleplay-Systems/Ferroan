@@ -3919,19 +3919,24 @@ impl State {
             // HandleTeleportLureRequest (LLClientView.cs 12280-12287) reads the
             // two ids and the LureID off the `Info` block, raises
             // OnTeleportLureRequest with the lure id and the teleport flags,
-            // and returns. The general id check does not cover this packet: its
-            // block is named `Info` and not `AgentData`, so
-            // `ferroan_protocol::id_check` finds no offsets for it and the arm
-            // compares the pair itself, as the ParcelPropertiesUpdate arm below
-            // does for the same reason. `LureModule.OnTeleportLureRequest`
-            // (192-201) then parses the lure id and calls
-            // `Scene.RequestTeleportLocation`; both halves are the frame's, so
-            // the post carries the lure id and the flags and no more. The
-            // packet has no variable-length field, so `udp.datagram` is the
-            // only bound and no limit id of its own is needed.
-            if let Ok(request) = packet.decode::<TeleportLureRequest>()
-                && same_agent(request.info.agent_id, request.info.session_id, expect)
-            {
+            // and returns. It compares neither id, and the pin's one general
+            // comparison is conditional: `LLUDPServer.cs` 1327-1331 validates a
+            // packet only `if (packet.NeedValidateIDs)`, and
+            // `TeleportLureRequestPacket`'s constructor leaves that false
+            // (OpenMetaverse `_Packets_.cs` 10682, confirmed against the 1.2.9
+            // assembly the pin references). So the packet is not one the pin
+            // identity-checks, and this arm must not either: who the client is,
+            // the circuit's own endpoint and session already say, and the post
+            // names `expect.agent_id` whatever the packet's `Info` block holds.
+            // A wrong embedded id therefore still posts, for the circuit's own
+            // agent, which is the pin's outcome and not a gap here.
+            //
+            // `LureModule.OnTeleportLureRequest` (192-201) then parses the lure
+            // id and calls `Scene.RequestTeleportLocation`; both halves are the
+            // frame's, so the post carries the lure id and the flags and no
+            // more. The packet has no variable-length field, so `udp.datagram`
+            // is the only bound and no limit id of its own is needed.
+            if let Ok(request) = packet.decode::<TeleportLureRequest>() {
                 self.post_scene(
                     expect.agent_id,
                     SceneCall::TeleportLureRequest {

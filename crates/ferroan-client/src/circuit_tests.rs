@@ -971,9 +971,10 @@ async fn handle_packet(state: &mut State, io: &FakeIo, expect: &CircuitExpect, r
         .unwrap();
 }
 
-/// A `TeleportLureRequest` (71) on the wire, with the two ids the session check
-/// reads. `lure_id` and `teleport_flags` are the packet's whole payload beside
-/// them, so a caller can name either.
+/// A `TeleportLureRequest` (71) on the wire. The two ids ride because the
+/// packet has them and the pin reads them without checking them; no decision
+/// here turns on either. `lure_id` and `teleport_flags` are the packet's whole
+/// payload beside them, so a caller can name either.
 fn lure_request(agent: Uuid, session: Uuid, lure_id: Uuid, flags: u32, sequence: u32) -> Vec<u8> {
     let mut message = ferroan_protocol::msgs::TeleportLureRequest::default();
     message.info.agent_id = agent;
@@ -990,17 +991,20 @@ fn lure_id() -> Uuid {
     Uuid::parse_str("00000100-0000-0100-0400-020008000000").unwrap()
 }
 
-/// A seated state whose every post is recorded, for the lure's two tests.
-fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<SceneCall>>>) {
+/// A seated state whose every post is recorded with the agent it was posted
+/// for, for the lure's two tests. The agent is recorded because the pin's
+/// handler reads the caller off the client and not off the packet, so the pair
+/// is what the arm decides.
+fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<(Uuid, SceneCall)>>>) {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let store = Arc::clone(&seen);
-    state.login_scene = Some(Arc::new(move |_agent, call| {
+    state.login_scene = Some(Arc::new(move |agent, call| {
         store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .push(call);
+            .push((agent, call));
         Ok(SceneReply::Applied).into()
     }));
     (state, FakeIo::default(), seen)
@@ -1034,11 +1038,15 @@ async fn a_teleport_lure_request_posts_the_lure_id_and_its_flags() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     match seen.as_slice() {
         [
-            SceneCall::TeleportLureRequest {
-                lure_id: posted,
-                flags,
-            },
+            (
+                posted_agent,
+                SceneCall::TeleportLureRequest {
+                    lure_id: posted,
+                    flags,
+                },
+            ),
         ] => {
+            assert_eq!(*posted_agent, expect.agent_id);
             assert_eq!(*posted, lure_id());
             assert_eq!(*flags, 0x0000_020a);
         }
@@ -1046,14 +1054,24 @@ async fn a_teleport_lure_request_posts_the_lure_id_and_its_flags() {
     }
 }
 
-/// The session check the general id rule does not make for this packet: its
-/// block is named `Info` and not `AgentData`, so `ferroan_protocol::id_check`
-/// has no offsets for it and the arm compares the pair itself, as
-/// `HandleTeleportLureRequest` does at `LLClientView.cs` 12280-12287 before it
-/// raises the event. A right agent with a wrong session posts nothing, and so
-/// does a wrong agent.
+/// The packet is **not** identity-checked, and the test says so in the pin's
+/// direction. `LLUDPServer.cs` 1327-1331 validates a packet only
+/// `if (packet.NeedValidateIDs)`, `TeleportLureRequestPacket`'s constructor
+/// leaves that false (OpenMetaverse `_Packets_.cs` 10682, confirmed against the
+/// 1.2.9 assembly), and `HandleTeleportLureRequest` (12280-12287) compares
+/// neither id before it raises the event — so a request whose embedded `Info`
+/// ids belong to somebody else still posts, for the agent the circuit's own
+/// endpoint holds. The manager ruled this on 28 December 2026: Ferroan drops a
+/// packet for a wrong agent or session id only where the pinned packet sets
+/// `NeedValidateIDs` or the pin's handler compares the ids itself, and this
+/// packet does neither.
+///
+/// The three cases are the three mismatches, and each asserts the post happens
+/// with the circuit's agent and not the packet's: an arm that compares the pair
+/// again posts nothing here and reddens, and one that posted the embedded agent
+/// would move a presence the packet never named.
 #[tokio::test]
-async fn a_teleport_lure_request_from_another_session_or_agent_posts_nothing() {
+async fn a_teleport_lure_request_posts_for_the_circuits_agent_whatever_the_embedded_ids_say() {
     let expect = identity(Uuid::from_u128(1));
     let wrong_agent = Uuid::from_u128(2);
     let wrong_session = Uuid::from_u128(3);
@@ -1066,10 +1084,25 @@ async fn a_teleport_lure_request_from_another_session_or_agent_posts_nothing() {
         let request = lure_request(agent, session, lure_id(), 0, 7);
         handle_packet(&mut state, &io, &expect, &request).await;
         let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert!(
-            seen.is_empty(),
-            "posted {seen:?} for agent {agent}, session {session}"
-        );
+        match seen.as_slice() {
+            [
+                (
+                    posted_agent,
+                    SceneCall::TeleportLureRequest {
+                        lure_id: posted, ..
+                    },
+                ),
+            ] => {
+                assert_eq!(
+                    *posted_agent, expect.agent_id,
+                    "posted for agent {posted_agent}, not the circuit's, for packet agent {agent}, session {session}"
+                );
+                assert_eq!(*posted, lure_id());
+            }
+            other => panic!(
+                "expected the lure request for agent {agent}, session {session}, got {other:?}"
+            ),
+        }
     }
 }
 
