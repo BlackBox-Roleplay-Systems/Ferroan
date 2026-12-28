@@ -7668,12 +7668,15 @@ const DISTINCT_GROUP: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_444
 const DISTINCT_REQUEST: Uuid = Uuid::from_u128(0x5555_5555_5555_5555_5555_5555_5555_5555);
 
 /// The four UUID cells of a group finance or vote body, read by hand at the
-/// offsets the template's block order gives: `AgentData`'s AgentID, SessionID
-/// and GroupID at 0, 16 and 32, then the (353)/(355)/(357) `MoneyData`
-/// RequestID or the (359)/(361) `TransactionData` TransactionID at 48
-/// (`message_template.msg` 7744-7756, 7881-7899 and 7931-7945). `body_len` is
-/// the template's own: 72 for the three `MoneyData` requests, 64 for the two
-/// `TransactionData` ones.
+/// offsets the template's block order gives. `AgentData`'s AgentID and
+/// SessionID sit at 0 and 16 for all five. The third cell is the
+/// (353)/(355)/(357) `AgentData` GroupID or the (359)/(361) `GroupData`
+/// GroupID at 32: the two vote packets' `AgentData` stops at SessionID and
+/// carries the group in its own `GroupData` block. The fourth is the
+/// (353)/(355)/(357) `MoneyData` RequestID or the (359)/(361)
+/// `TransactionData` TransactionID at 48 (`message_template.msg` 7744-7756,
+/// 7881-7895 and 7931-7945). `body_len` is the template's own: 72 for the
+/// three `MoneyData` requests, 64 for the two `TransactionData` ones.
 fn finance_body_uuids(body: &[u8], body_len: usize) -> [Uuid; 4] {
     assert_eq!(body.len(), body_len, "the body is the template's own");
     let mut ids = [DISTINCT_AGENT; 4];
