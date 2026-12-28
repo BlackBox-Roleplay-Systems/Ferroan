@@ -557,6 +557,7 @@ mod region_split;
 mod regionstore;
 mod remote_admin;
 mod schema;
+mod scripted_objects;
 mod sculpt_j2k;
 mod session_zone;
 mod signal;
@@ -833,6 +834,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
+       cargo xtask live run <scenario> grid --scripted <set>   (installs a scripted-object set into the home region before the servers start, Q895)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check [--rust login]

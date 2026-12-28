@@ -1,0 +1,5 @@
+# `live.scripted-source-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.scripted-source-bytes` | 256 KiB | `xtask/src/scripted_objects.rs` | hard | no | No C# counterpart. One bound on each `.lsl` file a set names, charged on a read that takes at most the bound plus one byte, so an oversized source costs that byte and a refusal and not an allocation of the file. The bytes then go into the `assets` row the region fetches the script from, and the install reads every one back and compares the stored `length(Data)` against the count it wrote, so a source that arrived short, long or of the wrong asset type is refused before a server starts rather than compiled into a script that never says its line. The refusal reports through `ferroan_diag` naming the id, the bound and the observed length. The three committed sources are 1,799, 2,658 and 4,626 bytes (`fixtures/scripted-objects/`), measured with `wc -c`. |

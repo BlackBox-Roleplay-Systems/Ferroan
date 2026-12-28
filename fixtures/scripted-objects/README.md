@@ -1,0 +1,127 @@
+# Scripted objects a live run installs
+
+One folder per set. A set is the data a live grid run installs before the
+servers start: the objects, where they stand, who owns them, and the scripts
+they carry. `cargo xtask live run <scenario> grid --scripted <set>` names the
+set, and the harness installs it for the home region and writes each script
+into the asset service that region really uses.
+
+Nothing here is a capture. Every file is hand-written from the reference at
+**Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`**, which is read-only, and
+every number that came from the pin is cited to the file and line that carries
+it.
+
+## What a set carries
+
+`set.json` is the whole of a set's data:
+
+| field | meaning |
+| --- | --- |
+| `objects[].id` | the prim's `prims.UUID`, fixed so a run is reproducible |
+| `objects[].name` | `prims.Name` |
+| `objects[].position` | `[x, y, z]` metres, the part's **local** position in the home region |
+| `objects[].size` | `[x, y, z]` metres, `primshapes.ScaleX/Y/Z` |
+| `objects[].owner` | `estate`, `chat`, or a UUID; `prims.OwnerID`, `CreatorID`, `RezzerID` |
+| `objects[].physics` | `ObjectFlags` bit `0x1` (`PrimFlags.Physics`) |
+| `objects[].temporary` | `ObjectFlags` bit `0x40000000` (`PrimFlags.Temporary`) |
+| `objects[].scripts[].name` | the `primitems.name` of the script entry |
+| `objects[].scripts[].source` | the LSL file beside `set.json`, read as UTF-8 |
+| `objects[].scripts[].item` | the `primitems.itemID`, fixed |
+| `objects[].scripts[].asset` | the `primitems.assetID` and the asset store's `assets.UUID`, fixed |
+| `objects[].scripts[].witness` | the fixed line the script says from `state_entry` |
+
+`estate` is `live::ESTATE_OWNER` and `chat` is `live::CHAT_USER`, both from
+`xtask/src/live.rs` 25-27. The committed sets name the estate owner, because
+that is the owner a fresh region's own parcel carries and therefore the one
+`SceneObjectPartInventory.CreateScriptInstance` admits without a parcel flag:
+`PermissionsModule.cs` 1836-1873 at Pin10 returns true when `part.OwnerID ==
+ldata.OwnerID`, and again through `GenericEstatePermission(part.OwnerID)`. The
+test account is the other named owner; a set that gives an object to it depends
+on the parcel's `AllowOtherScripts` flag instead, which a region that created
+its own land has not been shown to set.
+
+## How the harness installs it
+
+`xtask/src/scripted_objects.rs` copies the store the run installed (or
+`fixtures/regionstore/objects.db` when the run installed none, which is the C#
+home region's case) to the region's disposable `OpenSim.db`, and writes each
+object into it under `live::REGION_UUID`, `6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01`
+— the live home region, not the `11111111-1111-1111-1111-111111111111` the
+committed fixture's own prims belong to, which is why those prims never appear
+in a live run (`docs/found/Q830.md` 31). No committed fixture is written.
+
+The prim and shape rows take every other column from one realistic root part,
+`65000000-0000-4000-8000-000000000007` in `fixtures/prim-updates/scene.db`,
+the same template `fixtures/prim-probes/physical.sql` and
+`fixtures/seeded-sit/sit.sql` copy from. The two stores carry the same schema —
+105 `prims` columns, 30 `primshapes`, 20 `primitems`, `RegionStore` migration
+48 in both — which `scripted_objects.rs`'s own test asserts rather than assumes.
+`PositionX/Y/Z` is `SceneObjectPart.OffsetPosition`, zero for a root part, and
+`GroupPositionX/Y/Z` is its local position
+(`SQLiteSimulationData.cs` 1769-1777 and 2240-2245 at Pin10).
+
+A script is a `primitems` row with `invType` 10 and `assetType` 10, both
+`InventoryType.LSL` and `AssetType.LSLText`
+(`fixtures/region-start/start.txt` records 10 from the pin, and the enum member
+is `AssetType.LSLText`, not `LSLScript`), whose `assetID` names a row the asset
+service can serve.
+
+## How the asset is served
+
+The script's bytes go into the asset store the run's region really reads from:
+`<root>/assets.db` when the run serves assets from `ferroan-robust`
+(`--rust assets`), and `<root>/robust.db.assets` otherwise, where C# Robust
+hosts the service from its own SQLite store (`xtask/src/grid.rs` 486 and
+519-526). The row is the pin's own SQLite shape,
+`OpenSim.Data.SQLite/Resources/AssetStore.migrations` squashed at `:VERSION 6`:
+`UUID`, `Name`, `Description`, `Type`, `Local`, `Temporary`, `asset_flags`,
+`CreatorID`, `Data`, written `Type` 10 as an integer, `Local` and `Temporary`
+as 0, `asset_flags` 0 and `Data` as the LSL text's bytes — the same nine columns
+and the same binding order as `SQLiteAssetData.cs` 49 and 178-186 at Pin10, and
+the same shape `Scene.Inventory.cs` 2695-2701 writes when a viewer rez a script.
+No checksum is stored (`SQLiteAssetData.cs` 285-286 leaves `SHA1` empty), so the
+bytes are the payload verbatim.
+
+The run refuses, naming the store path and the asset id, when a row it wrote
+does not read back as the row it meant to write. That is the check that catches
+a set whose asset the region cannot be served.
+
+Every asset id here is one no asset set claims, so the pin's `AssetService`
+constructor (`AssetService.cs` 74-81), which re-stores an asset set's own entry
+when its bytes differ, never touches these rows.
+
+## The witness
+
+Every script says the fixed line its set names from `state_entry`. A bot that
+logs in after the region started would otherwise miss it, because the region
+runs its stored scripts at start (`Scene.Inventory.cs` 64-84, called from
+`OpenSimBase.cs` 533) and no agent is in the region yet, so each script also
+lists on channel 0 and says the same line again when it hears
+`ferroan scripted ask`. The plate says its line from `changed` as well, which
+Q873's split point (a) asks for so a reset is witnessed too.
+
+`ferroan_bot::scripted_objects::witness` is the bot's one function: it logs both
+harness accounts in, sends the ask, waits until every script of the set has said
+its line and names the ones that did not. An object that is visible but whose
+script never started is a failure of the set-up, and the run reports it as such
+rather than as a result.
+
+## The sets
+
+- `trivial/` — one object, one script, one line. The smallest set that proves
+  the mechanism: a prim installed, its script started, the line heard.
+- `collision-plate/` — the plate and the falling object of Q873's split, points
+  (a) and (e). The plate says `ferroan collision SCRIPT_START 1` and every
+  collision event with its detect data; the falling object says
+  `ferroan collision SCRIPT_START 2` and the three land events. The line format
+  is the one `tools/bot/src/collision_live.rs` 14-19 and 121-134 of Q873's
+  branch reads, and the field set is the one the pin's own recording carries,
+  `fixtures/script-oracle/touchcollision.txt` at Pin10.
+
+The later way to put a script into an object is the viewer's own messages: the
+bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have
+yet — the pin's door is `Scene.Inventory.cs` 2575 at Pin10, with the
+agent-inventory half at 2594, and no door in this tree decodes it. That is not
+built here; the store install above is what the three later items the manager's
+brief of 28 December 2026 names — temporary objects, a scripted local teleport
+and the viewer's script control — all wait for.

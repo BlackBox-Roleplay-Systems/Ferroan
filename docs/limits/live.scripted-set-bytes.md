@@ -1,0 +1,5 @@
+# `live.scripted-set-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.scripted-set-bytes` | 64 KiB | `xtask/src/scripted_objects.rs` | hard | no | No C# counterpart. A set is data the operator named on the command line (`--scripted <set>`), so its `set.json` is outside input like a packet is: the whole file is read through a reader that takes at most the bound plus one byte, so an oversized or hand-edited set costs that one byte and a refusal and not an allocation of the file, and the refusal reports through `ferroan_diag` naming the id, the bound and the observed length — the file's own declared length where the metadata carries one — before any field of it is parsed or any row is written. Both committed sets are far inside it — 565 bytes for `fixtures/scripted-objects/trivial/set.json` and 1,086 for `collision-plate/set.json`, measured with `wc -c` — so the bound exists to refuse a set that was not meant for a live run. |

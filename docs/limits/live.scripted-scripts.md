@@ -1,0 +1,5 @@
+# `live.scripted-scripts`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.scripted-scripts` | 8 scripts | `xtask/src/scripted_objects.rs` | hard | no | No C# counterpart. Charged per object on the parsed `scripts` array, before any of its items is given an id, before its asset is named and before its source is read, so the count bounds three things at once: the `primitems` rows the region store gains, the assets the asset service must serve, and the number of fixed witness lines the bot waits for before the scenario runs. An object with no script at all is refused beside it, because such an object witnesses nothing and would let a set pass without any script starting. The refusal names the object's index, the bound and the observed count through `ferroan_diag`. The two committed sets name one script each. |
