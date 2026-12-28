@@ -340,6 +340,20 @@ impl Server {
                     .expect("a write timeout");
                 let path = read_path(&mut stream);
                 hits.lock().unwrap().push(path.clone());
+                if path == "/truncated" {
+                    // The reply the reference read loop measured at runtime
+                    // 10.0.12: a 201 declaring 100 bytes and closing after `abc`.
+                    // The status line and the length are written whole and the
+                    // stream closes before the body they declare, so the client's
+                    // read is interrupted mid-body.
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\n\
+                          Content-Length: 100\r\nConnection: close\r\n\r\nabc",
+                    );
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
                 let reply = if path == "/redirect" {
                     match redirect_to.lock().unwrap().clone() {
                         Some(location) => (302, "Found", location, String::new()),
@@ -1574,6 +1588,60 @@ fn a_reply_past_the_script_s_prefix_keeps_its_status() {
     assert_eq!(
         server.hits(),
         vec!["/status".to_owned()],
+        "the server did not see the one request"
+    );
+}
+
+/// An interrupted response keeps the status 651 set and gives no body
+/// (`HttpRequestModule.cs` 676).
+///
+/// The pin assigns `ResponseBody` only **after** its read loop completes, so a
+/// stream error that escapes the loop lands in the bare catch and `Status` keeps
+/// what 651 set: the script reads the status and an empty body. The reference read
+/// loop measured exactly this at runtime 10.0.12 — a 201 declaring 100 bytes and
+/// closing after `abc` came back with status 201 and no body — and the changed
+/// path delivered `abc`. A transport that broke on the stream error and returned
+/// the bytes it had accumulated would answer this run the partial body.
+#[test]
+fn an_interrupted_response_keeps_its_status_and_gives_no_body() {
+    let server = Server::new();
+    server.serve();
+    let mut transport = transport(&config_for(&server, 0), test_dns(), None, now_seconds());
+    match transport.ask(get_wire(&format!(
+        "http://127.0.0.1:{}/truncated",
+        server.port
+    ))) {
+        HttpWireResult::Response {
+            status,
+            body,
+            content_length,
+            ..
+        } => {
+            assert_eq!(
+                status, 201,
+                "the status the pin sets at 651 before it reads a byte did not survive \
+                 the interrupted body"
+            );
+            assert!(
+                body.is_empty(),
+                "the interrupted read delivered {body:?} as the body: the pin assigns \
+                 `ResponseBody` only after its loop completes (676), so an interrupted \
+                 response has the status and no body"
+            );
+            assert_eq!(
+                content_length,
+                Some(100),
+                "the length the response declared is what the transport reports"
+            );
+        }
+        other => panic!(
+            "the transport answered {other:?} for a response that declared 100 bytes \
+             and closed after 3"
+        ),
+    }
+    assert_eq!(
+        server.hits(),
+        vec!["/truncated".to_owned()],
         "the server did not see the one request"
     );
 }

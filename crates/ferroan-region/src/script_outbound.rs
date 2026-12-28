@@ -1010,13 +1010,23 @@ impl WireTransport {
         // be crossed by a prefix the walk clamped past it, which 386-393 does not.
         let cap = read_cap(content_length, wire.max_len);
         let mut body = Vec::new();
+        // The pin assigns `ResponseBody` only after the read loop completes
+        // (`HttpRequestModule.cs` 676), and a stream error escapes that loop into
+        // the bare catch, so an interrupted body arrives as no body at all: the
+        // status stays what 651 set and the script reads an empty one. A reference
+        // run at runtime 10.0.12 measured it — a 201 declaring 100 bytes and
+        // closing after `abc` came back with status 201 and no body — so the
+        // partial bytes below are dropped on an interrupt rather than delivered as
+        // a success. A clean end of stream leaves them in: that is the pin's
+        // partial body, delivered.
+        let mut interrupted = false;
         while body.len() < cap {
             match self.runtime.block_on(response.chunk()) {
                 Ok(None) => break,
-                // The status is the pin's by now (651) and the bare catch leaves
-                // `ResponseBody` null, so a read that fails mid-body keeps the
-                // status and the bytes already read and answers no more.
-                Err(_) => break,
+                Err(_) => {
+                    interrupted = true;
+                    break;
+                }
                 Ok(Some(chunk)) => {
                     let room = cap - body.len();
                     body.extend_from_slice(&chunk[..chunk.len().min(room)]);
@@ -1026,7 +1036,11 @@ impl WireTransport {
         HttpWireResult::Response {
             status,
             location,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body: if interrupted {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&body).into_owned()
+            },
             content_length,
         }
     }
