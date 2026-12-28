@@ -366,10 +366,10 @@ impl Sleeps {
                 .thread
                 .session_state(self.item)
                 .expect("the state reads");
-            if let Some(state) = &state {
-                if state.runstate == wanted {
-                    return state.clone();
-                }
+            if let Some(state) = &state
+                && state.runstate == wanted
+            {
+                return state.clone();
             }
             assert!(
                 Instant::now() < deadline,
