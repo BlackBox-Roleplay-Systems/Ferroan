@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-outbound"
-description = "The outbound URL filter: the host lists, the address test and the URL authority"
+description = "The outbound URL filter: the host lists, the address test, the URL authority and the operator's proxy route"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
+ferroan-regex = { path = "../ferroan-regex" }
 
 [lints]
 workspace = true
