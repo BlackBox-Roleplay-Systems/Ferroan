@@ -347,6 +347,54 @@ fn a_strangers_drag_moves_nothing_and_still_offers_the_terse_update() {
     );
 }
 
+/// The region's permission mode, which `CanMoveObject` reads and not a literal.
+/// With no permission handler installed the pin's `OnMoveObject` delegate
+/// (`Scene.Permissions.cs` 139) is null, so 532's branch is skipped whole and
+/// 545's `return true` admits the move — a stranger included, and the null
+/// group-and-client guards at 534–535 sitting inside that branch, never even
+/// inspected. `Bypass` is the installed module's own branch
+/// (`PermissionsModule.cs` 1569–1574), driven by `serverside_object_permissions`
+/// at 158 and inverted there so the shipped default is not bypassed: the forced
+/// value admits the move too, its one refusal being a non-owner moving another's
+/// attachment, which this unattached part is not.
+///
+/// The stranger refused above under the default `Enforce` is the other half of
+/// the witness: the same frame, the same part and the same packet answer
+/// differently under each mode, so a gate that read a literal `Enforce` — the
+/// defect this replaces — fails both arms here and passes the stranger case.
+#[test]
+fn the_regions_permission_mode_admits_the_strangers_drag() {
+    for mode in [PermissionMode::NoModule, PermissionMode::Bypass] {
+        let owner = move_agent(MOVE_OWNER);
+        let frame = move_frame(
+            owner,
+            vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+        );
+        let (_owner, stranger, _owner_feed, stranger_feed) = move_seats(&frame);
+        frame
+            .set_edit_permissions(mode)
+            .expect("the mode door took the request")
+            .blocking_wait()
+            .expect("the mode lands");
+        let root = move_local(&frame, MOVE_ROOT_UUID);
+        let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+        frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+        move_grab_update(&frame, stranger, uuid, MOVE_TO);
+
+        let (position, _rotation) = move_pose(&frame, root);
+        assert_eq!(
+            position, MOVE_TO,
+            "the {mode:?} region refused a drag its own CanMoveObject admits"
+        );
+        assert_eq!(
+            move_terse_ids(&stranger_feed, 1),
+            vec![root],
+            "the admitted drag still offered the group's update"
+        );
+    }
+}
+
 /// `BlockGrab`, refused at `SceneObjectGroup.cs` 4896–4900 before the physics
 /// branch, so the group neither moves nor schedules from the movement. The
 /// handler's own terse update still follows, outside the gate — which is what

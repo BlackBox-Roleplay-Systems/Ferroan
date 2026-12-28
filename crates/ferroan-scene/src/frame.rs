@@ -23046,10 +23046,30 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    /// `CanMoveObject` (`Scene.Permissions.cs` 529–546 at Pin10
+    /// `7dbaf74dd6`) over the region's installed mode, [`Self::permission_mode`]
+    /// and not a literal. The pin reads its `OnMoveObject` delegate (139) and
+    /// skips the whole handler loop when no module is installed, so 545's
+    /// `return true` admits every move — and the null guards at 534–535 sit
+    /// inside that branch, so with no handler a null group or client is never
+    /// even inspected. `DefaultPermissionsModule` subscribes at
+    /// `PermissionsModule.cs` 290 and its own `CanMoveObject` (1562–1580)
+    /// takes the bypass branch at 1569–1574, driven by
+    /// `serverside_object_permissions` (158, inverted, default true and so not
+    /// bypassed), with the null-and-deleted guard at 1566–1567 ahead of it.
+    /// [`ActionPermissions::allows`] already carries all three arms — `NoModule`
+    /// answers true, `Bypass` the forced value under the pin's one refusal of a
+    /// non-owner moving another's attachment, `Enforce` the masks — so the mode
+    /// was the only thing this gate had wrong. Q859's three drag and spin
+    /// callers reach it through here: [`Scene::apply_object_grab_update`]'s
+    /// admitted-move test and the two spin handlers' gates in
+    /// `frame/scene_grab.rs`. The ordinary object edit's `can_move` shares the
+    /// call and so gains the same three arms the pin gives it.
     fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);
+        let mode = self.permission_mode;
         self.with_target(local_id, |target| {
             let membership = groups
                 .get(&target.root.group_id)
@@ -23057,7 +23077,7 @@ impl Scene {
             let actor = ActionPermissions {
                 agent,
                 is_god: false,
-                mode: PermissionMode::Enforce,
+                mode,
                 membership,
                 presence,
                 administrator,
