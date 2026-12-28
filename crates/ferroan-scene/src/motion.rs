@@ -510,6 +510,17 @@ impl Body {
         self.animator.set_owner(agent);
     }
 
+    /// `ScenePresence.ControllingClient`'s kind, which the presence's own kind
+    /// decides (Q637): an `IsNPC` presence's client is the `NPCAvatar`, whose
+    /// animation sequence number is the constant 1 and whose setter does
+    /// nothing, and every other presence's is an `LLClientView` whose counter
+    /// climbs from a clock-masked start. The animator's sequence sites read it
+    /// through `Animator::next_sequence`, and the frame's presence state is the
+    /// only writer, so the kind and the sequence source cannot drift.
+    pub(crate) fn set_bot_client(&mut self, bot: bool) {
+        self.animator.set_bot_client(bot);
+    }
+
     pub(crate) fn animator(&self) -> &Animator {
         &self.animator
     }
@@ -541,17 +552,21 @@ impl Body {
     }
 
     /// `ScenePresenceAnimator.AddAnimation` for a **bot's** door (Q637, behind
-    /// `BotManager.StartBotAnimation`, `BotManager.cs` 1515–1524): the same add
-    /// and the same child guard as [`Self::add_scripted_animation`], with the
-    /// sequence number a bot's client answers — `Animator::add_bot_animation`
-    /// names it. The stop is [`Self::remove_scripted_animation`] and needs no
-    /// second wrapper: `BotManager.StopBotAnimation` (1526–1535) passes the
-    /// pin's default `false`, which is the flag that wrapper already passes.
+    /// `BotManager.StartBotAnimation`, `BotManager.cs` 1515–1524). The add is
+    /// [`Self::add_scripted_animation`]'s and not a second path beside it: the
+    /// pin has the one `AddAnimation` (81–97), and the sequence number it takes
+    /// belongs to the presence's controlling client and not to the door that
+    /// reached it — an `IsNPC` presence's client is the `NPCAvatar`, which
+    /// answers 1 and spends nothing (`NPCAvatar.cs` 654–658), so the sit's
+    /// default and an animation started behind this door carry the same number
+    /// in the pack the viewers are sent (Q637). The wrapper stays because it
+    /// names the pin's call site and the child guard the fixture's
+    /// `anim-start-child-presence` scenario measures it against. The stop is
+    /// [`Self::remove_scripted_animation`] and needs no second wrapper:
+    /// `BotManager.StopBotAnimation` (1526–1535) passes the pin's default
+    /// `false`, which is the flag that wrapper already passes.
     pub(crate) fn add_bot_animation(&mut self, animation: Uuid, object_id: Uuid) -> bool {
-        if self.is_child() {
-            return false;
-        }
-        self.animator.add_bot_animation(animation, object_id)
+        self.add_scripted_animation(animation, object_id)
     }
 
     /// `ScenePresenceAnimator.RemoveAnimation(animID, false)` for a script's

@@ -11403,7 +11403,7 @@ fn answer(
                 // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
                 // no owner, group, appearance or attachments until then.
                 let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
-                avatar.presence = crate::npc::PresenceType::Npc;
+                avatar.set_presence(crate::npc::PresenceType::Npc);
                 // `AddNewAgent` creates the presence through
                 // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
                 // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
@@ -16899,7 +16899,7 @@ impl Scene {
             fresh(position, self.interest.enabled),
             self.fly_slow,
         );
-        avatar.presence = crate::npc::PresenceType::Npc;
+        avatar.set_presence(crate::npc::PresenceType::Npc);
         avatar.body.set_actor(false);
         let local_id = self.local_ids.allocate();
         avatar.npc = Some(NpcSeat {

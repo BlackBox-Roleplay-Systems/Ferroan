@@ -55,6 +55,7 @@ const Q637_ANIM: u128 = 0x637_0005;
 const Q637_ANIM_TWO: u128 = 0x637_0006;
 const Q637_HOST: u128 = 0x637_0007;
 const Q637_THIRD: u128 = 0x637_0008;
+const Q637_SEAT: u128 = 0x637_0009;
 
 // ── the five doors, over `answer`, as [`npc_sit`] and [`npc_chat`] read theirs ──
 
@@ -117,6 +118,30 @@ fn stop_door(scene: &mut Scene, bot: Uuid, animation: Uuid, owner: Uuid) -> bool
         Request::StopBotAnimation {
             bot,
             animation,
+            owner,
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+/// `BotManager.SitBotOnObject` (`BotManager.cs` 1470–1477) through the dispatch
+/// arm — Q636's door, and the seat the observer-pack test below sits the bot on.
+/// The answer is whether the door ran and not whether the module found the
+/// presence, so a test that needs the seat actually taken reads `sitting_on`
+/// back as well.
+fn sit_bot_door(scene: &mut Scene, bot: Uuid, part: Uuid, owner: Uuid) -> bool {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::SitBotOnObject {
+            bot,
+            part,
             owner,
             reply,
         },
@@ -1510,17 +1535,21 @@ fn the_bot_give_raises_the_transfer_the_avatar_would_raise() {
     );
 }
 
-/// Q637: a bot's animation carries the sequence number its own client answers,
-/// which is 1 whatever the set already holds, and nothing is spent from the
-/// counter a real avatar's climbs from.
+/// Q637: which sequence number a pack carries is a property of the presence and
+/// not of the door that reached the animator. A bot's is 1 whatever the set
+/// already holds and however the add was asked for, and nothing is spent from
+/// the counter a real avatar's climbs from.
 ///
 /// `NPCAvatar.NextAnimationSequenceNumber` (`NPCAvatar.cs` 654–658) is a getter
-/// returning the literal 1 and a setter doing nothing, and
-/// `ScenePresenceAnimator.AddAnimation` takes the number from it at 92 — so
-/// every animation a bot adds carries 1 in the pack the viewers are sent, while
-/// the same add through the script path spends a clock-masked counter
-/// (`Animator::add_scripted`, Q476). The fixture records the two ids and not
-/// this one, because the number is the avatar's and the avatar is not compiled.
+/// returning the literal 1 and a setter doing nothing, and the pin reads that
+/// one expression at both of its sequence sites — `AddAnimation` (92) and
+/// `TrySetMovementAnimation` (231) at Pin10 — over the presence's own
+/// controlling client. `BotManager.StartBotAnimation` (1515–1524) and an LSL
+/// `llStartAnimation` both reach that one `AddAnimation`, so both of Ferroan's
+/// doors and the script path alike carry 1 on a bot's presence and spend nothing
+/// (`Animator::next_sequence`; Q476 owns the counter). The fixture records the
+/// two ids and not this one, because the number is the avatar's and the avatar
+/// is not compiled.
 #[test]
 fn a_bot_s_animation_carries_the_sequence_number_a_bot_client_answers() {
     let (mut scene, owner, bot) = profile_scene();
@@ -1541,22 +1570,147 @@ fn a_bot_s_animation_carries_the_sequence_number_a_bot_client_answers() {
     assert_eq!(held[0].object_id, host, "the host rides the add");
     assert_eq!(held[1].object_id, host, "the host rides the add");
 
-    // The script path's add spends the counter, so the two paths are told apart
-    // and neither is the other's: a third animation added through the script
-    // wrapper carries a number above 1 while the bot's two stay at it.
+    // The number is the presence's and not the door's, so the same add asked
+    // for through the script wrapper on this bot's presence carries 1 too:
+    // `BotManager.StartBotAnimation` and an LSL `llStartAnimation` both reach
+    // the pin's one `AddAnimation` (92), which reads the same expression, and
+    // the sequence number a door spends is not the door's to spend.
     scene
         .presences
         .get_mut(&bot)
-        .unwrap()
+        .expect("the bot's presence")
         .body
         .add_scripted_animation(third, Uuid::nil());
     let held = bot_animations(&scene, bot);
     assert_eq!(held.len(), 3, "the script add landed too");
-    assert_eq!(held[0].sequence, 1, "the bot's first is untouched");
-    assert_eq!(held[1].sequence, 1, "the bot's second is untouched");
+    for (index, anim) in held.iter().enumerate() {
+        assert_eq!(
+            anim.sequence, 1,
+            "add {index} carries the number a bot's client answers, however it was asked for"
+        );
+    }
+
+    // The other half, without which the three assertions above would also pass
+    // on an animator that answered 1 to everybody: the same wrapper on the
+    // owner, whose presence's controlling client is an `LLClientView`, spends
+    // the clock-masked counter and carries a number above it.
+    scene
+        .presences
+        .get_mut(&owner)
+        .expect("the owner's presence")
+        .body
+        .add_scripted_animation(third, Uuid::nil());
+    let owner_held = scene
+        .presences
+        .get(&owner)
+        .expect("the owner's presence")
+        .body
+        .animator()
+        .animations()
+        .others()
+        .to_vec();
+    let viewer_add = owner_held.last().expect("the owner's add landed");
     assert_ne!(
-        held[2].sequence, 1,
-        "and the script's add spent its counter"
+        viewer_add.sequence, 1,
+        "a viewer's presence spends the clock-masked counter the bot's does not"
+    );
+}
+
+/// Q637: the whole packet an observer is sent for a seated bot, which is where
+/// the two sequence numbers meet and the only place both can be read at once.
+///
+/// The pack is `Animator.GetArrays` — the default first unless it is nil, then
+/// the others — and it is the wire and not the set: a port that reads the
+/// presence's client at the add and not at the movement default leaves
+/// [`check_animation_held`] green and the viewer wrong: the pack then carries a
+/// clock-masked number beside the add's 1 where Pin10 requires 1 twice, because
+/// `TrySetMovementAnimation` (231) and `AddAnimation` (92) read the one
+/// expression `m_scenePresence.ControllingClient.NextAnimationSequenceNumber`
+/// and an `IsNPC` presence's controlling client is the `NPCAvatar` (654–658),
+/// which answers 1 and spends nothing.
+///
+/// The sit is `BotManager.SitBotOnObject` (1470–1477) over Q629's sit body, the
+/// add is `BotManager.StartBotAnimation` (1515–1524), and the observer is the
+/// owner [`profile_scene`] seated: an NPC has no circuit of its own, so the
+/// packet is read off the viewer the pin's `SendAnimPack` sends it to. The
+/// default read back is the sit's and not the `STAND` a new set holds, which is
+/// what makes the movement site the one under test — a port that never moved
+/// the set would carry `STAND` at its own literal 1 and pass a packet check
+/// that did not name it.
+#[test]
+fn a_seated_bot_s_observer_packet_carries_the_bot_s_one_sequence_number() {
+    let (mut scene, owner, bot) = profile_scene();
+    let seat = sit_part(
+        &mut scene,
+        Q637_SEAT,
+        2,
+        [128.0, 128.0, 25.0],
+        &Seat::new([0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 4.0),
+    );
+    assert!(sit_bot_door(&mut scene, bot, seat, owner), "the sit ran");
+    assert!(
+        scene
+            .presences
+            .get(&bot)
+            .expect("the bot's presence")
+            .body
+            .sitting_on()
+            .is_some(),
+        "the seat was taken, so the sit's movement animation is the default"
+    );
+    let added = Uuid::from_u128(Q637_ANIM);
+    let host = Uuid::from_u128(Q637_HOST);
+    assert!(start_door(&mut scene, bot, added, host, owner));
+
+    // The pack is owed by both doors and sent by the frame's own tick, which
+    // `answer` does not run, so the test sends it here and reads what the
+    // observer was sent rather than what the set holds.
+    let feed = scene
+        .viewers
+        .get(&owner)
+        .expect("the owner's viewer")
+        .link
+        .feed
+        .clone();
+    feed.take_avatar_packets(usize::MAX);
+    scene.send_animation_packs();
+    let packs: Vec<Vec<crate::animation::Anim>> = feed
+        .take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::Animations { agent, animations } if agent == bot => Some(animations),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        packs.len(),
+        1,
+        "one animation pack for the bot, the sit's and the add's together"
+    );
+    let animations = &packs[0];
+    assert_eq!(
+        animations.len(),
+        2,
+        "the default and the add, `GetArrays` default first"
+    );
+    assert_eq!(
+        animations[0].animation,
+        crate::animation::default_animation("SIT").expect("the table holds SIT"),
+        "the sit set the default, so the movement site is the one under test"
+    );
+    assert_eq!(
+        animations[0].sequence, 1,
+        "the movement default takes its number from the presence's client (231)"
+    );
+    assert_eq!(animations[1].animation, added, "the add (1523)");
+    assert_eq!(animations[1].object_id, host, "the add's host (1523)");
+    assert_eq!(
+        animations[1].sequence, 1,
+        "the add takes its number from the same client (92)"
+    );
+    assert_eq!(
+        animations[0].sequence, animations[1].sequence,
+        "both sites read one expression off one presence"
     );
 }
 

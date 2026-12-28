@@ -192,11 +192,14 @@ impl Scene {
     /// [docs/found/Q637.md](../../../../docs/found/Q637.md) names that.
     ///
     /// The add is the animator's and not a second path beside it:
-    /// [`crate::motion::Body::add_bot_animation`] is the pin's `AddAnimation` with the
-    /// sequence number a bot's client answers (`NPCAvatar.cs` 654–658), and the
-    /// pack the viewers are sent is the frame's own
-    /// [`Self::send_animation_packs`]. The answer is whether the door ran and not
-    /// whether the set took the animation, for the reason
+    /// [`crate::motion::Body::add_bot_animation`] is the pin's one
+    /// `AddAnimation` (`ScenePresenceAnimator.cs` 81–97) behind this door, and
+    /// the sequence number it takes belongs to the presence's controlling client
+    /// and not to the door — the `NPCAvatar`, which answers 1 and spends nothing
+    /// (`NPCAvatar.cs` 654–658) — so the sit's default and an animation started
+    /// here carry the same number in the pack the viewers are sent, which is the
+    /// frame's own [`Self::send_animation_packs`] (Q637). The answer is whether
+    /// the door ran and not whether the set took the animation, for the reason
     /// [`Self::sit_bot_on_object`] names: the pin answers void, and a bot with
     /// no presence — or a child presence, over the pin's guard at
     /// `ScenePresenceAnimator.cs` 83–84 — answers `true` here exactly as it does
