@@ -22,7 +22,10 @@
 //!   a few milliseconds' difference, and two runs of this scenario at the same
 //!   pin put the same two packets 15 ms apart in opposite orders. Where two
 //!   types interleave is therefore not a fact about either server; the order
-//!   inside one type is.
+//!   inside one type is. An entry of the `12` group is **one object block**, not
+//!   one datagram, and carries the object it belongs to; every other group holds
+//!   one entry per datagram and names no object. See **The division over the
+//!   messages is not compared** below.
 //!
 //! The window opens at the first inbound attachment packet, so the arrival's
 //! initial object data is not in it, and closes at the first `DeRezObject`
@@ -33,7 +36,10 @@
 //!
 //! Every entry carries `type` (the template number), `flags` (the reliable
 //! bit), `len` (the masked body's length, after zero-decoding) and either
-//! `body` as hex or `sha256`.
+//! `body` as hex or `sha256`. An `ObjectUpdate` (12) entry also carries
+//! `object`, the local id of the block's object, and its `len` is the length of
+//! the single-block message that block is re-encoded into rather than of the
+//! datagram it arrived in.
 //!
 //! What is left out, and why:
 //!
@@ -79,14 +85,37 @@
 //! without a block goes before it reaches that.
 //!
 //! Everything else is compared byte for byte. Every datagram is re-encoded from
-//! its decoded message before it is published, so one that does not re-encode is
-//! refused rather than compared, and retransmissions are skipped as each
-//! circuit's own. A body of at most [`LITERAL`] masked bytes is published as its
-//! hex and a larger one as its SHA-256, which keeps the fixture a digest plus
-//! representative literal cases rather than a dump.
+//! its decoded message before it is published — a `12` once per object block it
+//! carries, each block alone under the same masked region data — so one that does
+//! not re-encode is refused rather than compared, and retransmissions are
+//! skipped as each circuit's own. A body of at most [`LITERAL`] masked bytes is
+//! published as its hex and a larger one as its SHA-256, which keeps the fixture
+//! a digest plus representative literal cases rather than a dump.
+//!
+//! **The division over the messages is not compared.** A full `ObjectUpdate`
+//! datagram holds as many object blocks as its batcher let it carry, and how
+//! many that is follows from the sender's frame and from how many objects
+//! happened to change together. The pin rezzes both attachments inside one
+//! handler call and its batcher puts both blocks in one 691-byte datagram; this
+//! side rezzes one attachment per job ([D6](docs/DECISIONS.md)) and the same two
+//! blocks arrive as two 351-byte datagrams. Neither division is a fact about the
+//! object and no viewer depends on either, because the client applies each block
+//! as it arrives; the pin's own division is not the same in every run, and both
+//! sides' batchers split at the same 900 zero-coded bytes
+//! (`LLClientView.cs` 5342–5431). So a `12` is published one entry per object
+//! block, each named by the object it belongs to, and the comparison reads
+//! objects rather than messages: the number of messages and their lengths are
+//! not compared, and an object that is missing, doubled beyond the repeats below,
+//! or different stays red. The division is a known difference between the two
+//! servers, named here rather than fixed on either side.
+//!
+//! `ObjectUpdateCompressed` (13) would be taken apart the same way, but its
+//! blocks carry no local id of their own — `message_template.msg` gives them as
+//! `{UpdateFlags U32}{Data Variable 2}` — so there is nothing to name an entry
+//! by, and it stays refused below. No window measured produced one.
 //!
 //! **The comparison leaves exact repeats out, and only of two types.** The
-//! published document carries every datagram the window held, and the fixture is
+//! published document carries every entry the window held, and the fixture is
 //! what one C# run at the pin wrote from it. Eight runs of this scenario at that
 //! pin were measured against it (`docs/found/Q571g.md`): four wrote these bytes
 //! and four did not, and all four differed in nothing but the `12`
@@ -94,17 +123,17 @@
 //! the pin does not hold still about. `SceneObjectGroup.cs` 3043–3046 sends a
 //! kill at once *and* enqueues a delayed one, so the fixture's own `16` group
 //! carries two kills of each object and one run carried three of one; and three
-//! runs brought a `12` back byte-identical 91 ms later under a different sequence
-//! number, which is not a circuit retransmission but the batcher's drain running
-//! a second time over blocks it had already sent. [`compared`] therefore drops an
-//! entry of those two types that is identical to an earlier entry of the same
-//! group of the same run, on both sides, and compares what is left. The other
-//! five received types are one per action, never differed across the eight runs,
-//! and are read with their multiplicity: a repeat of a `267` or a `270` is a
-//! difference and is reported as one. Two of the eight still differ after this
-//! rule and are not made to agree: `20480-2827589` drops a block the fixture
-//! carries, and `20480-2839829` carries two whose masked content no other run
-//! carried. Neither is a repeat.
+//! runs brought a `12` block back byte-identical 91 ms later under a different
+//! sequence number, which is not a circuit retransmission but the batcher's
+//! drain running a second time over blocks it had already sent. [`compared`]
+//! therefore drops an entry of those two types that is identical to an earlier
+//! entry of the same group of the same run, on both sides, and compares what is
+//! left. The other five received types are one per action, never differed across
+//! the eight runs, and are read with their multiplicity: a repeat of a `267` or
+//! a `270` is a difference and is reported as one. Two of the eight still differ
+//! after this rule and are not made to agree: `20480-2827589` drops a block the
+//! fixture carries, and `20480-2839829` carries two whose masked content no
+//! other run carried. Neither is a repeat.
 //!
 //! **The rule's own limit is the kill count.** Lowering the fixture's two
 //! identical kills of one object to one means the comparison does not witness how
@@ -420,10 +449,22 @@ impl Tokens {
     }
 }
 
-/// One published datagram.
+/// One published entry.
+///
+/// An `ObjectUpdate` (12) datagram publishes **one entry per object block it
+/// carries**, each naming the object its block belongs to, and every other
+/// packet publishes one entry for the whole datagram and names no object. That
+/// is what lets the comparison read objects rather than datagrams: the pin and
+/// this side divide the same objects over their messages differently and no
+/// viewer depends on the division, so a message boundary is not a fact about
+/// either server and is not published as one. See the module doc.
 struct Published {
     r#type: u32,
     flags: u8,
+    /// The object this entry is that object's block: the block's local id after
+    /// [`Tokens::local`], so both sides name the same object by the same number.
+    /// `None` for the packets that are not object updates.
+    object: Option<u32>,
     body: Vec<u8>,
 }
 
@@ -434,6 +475,9 @@ impl Published {
             "flags": self.flags,
             "len": self.body.len(),
         });
+        if let Some(object) = self.object {
+            entry["object"] = json!(object);
+        }
         if self.body.len() <= LITERAL {
             entry["body"] = json!(hex(&self.body));
         } else {
@@ -487,8 +531,89 @@ impl Walk {
         Published {
             r#type: number(packet.id),
             flags: packet.flags & PUBLISHED,
+            object: None,
             body,
         }
+    }
+
+    /// One `ObjectUpdate` datagram, apart into the object blocks it carries.
+    ///
+    /// The pin rezzes two attachments inside one handler call and the batcher
+    /// sends both blocks in one datagram, while this side sends one rez job per
+    /// attachment and each awaits its item and its asset before the frame rezzes
+    /// it, so the two land in different drains and arrive as two datagrams of
+    /// one block each. Neither division is a fact about either server: no viewer
+    /// depends on how the object blocks are divided over the messages, the pin's
+    /// own division is not the same in every run, and the batchers of the two
+    /// sides split at the same 900 zero-coded bytes (`LLClientView.cs`
+    /// 5342–5431). So each block is published on its own, re-encoded as the only
+    /// block of a message under the same masked region data, which is the whole
+    /// of that block's bytes plus a constant header. The comparison then reads
+    /// the objects and not the messages, and the number of messages and their
+    /// lengths drop out of it.
+    fn object_update_blocks(
+        &mut self,
+        packet: &IncomingPacket,
+        record: &Record,
+    ) -> Result<Vec<Published>, String> {
+        let mut update = decode_original::<ObjectUpdate>(&packet, &record.bytes)?;
+        update.region_data.region_handle = 0;
+        update.region_data.time_dilation = u16::MAX;
+        // One rule, not two. `Walk::avatar_locals` has already registered
+        // every local id that carried `PCode.Avatar` anywhere in the
+        // capture, and it reads a strict superset of what this path reads, so
+        // a block reaching here with that p_code is in the set already and a
+        // second test of the p_code could drop nothing the first did not.
+        update
+            .object_data
+            .retain(|block| !self.tokens.is_avatar(block.id));
+        if update.object_data.is_empty() {
+            return Ok(Vec::new());
+        }
+        let region_data = update.region_data.clone();
+        let mut blocks = Vec::with_capacity(update.object_data.len());
+        for mut block in update.object_data {
+            block.id = self.tokens.local(block.id);
+            // The pin's block CRC is `SceneObjectPart.PseudoCRC`, seeded from
+            // `DateTime.UtcNow.Ticks` and incremented on every mutation
+            // (SceneObjectPart.cs:463, 3248; written into the block at
+            // LLClientView.cs:7717). It is a time, so it leaves with the ids.
+            block.crc = 0;
+            block.full_id = self.tokens.uuid(block.full_id);
+            block.parent_id = self.tokens.local(block.parent_id);
+            block.owner_id = self.alias(block.owner_id);
+            block.sound = self.tokens.uuid(block.sound);
+            for blob in [
+                &mut block.object_data,
+                &mut block.texture_entry,
+                &mut block.texture_anim,
+                &mut block.name_value,
+                &mut block.text,
+                &mut block.text_color,
+                &mut block.media_url,
+                &mut block.ps_block,
+                &mut block.extra_params,
+                &mut block.data,
+            ] {
+                scan(blob, &self.tokens);
+            }
+            // The object this block belongs to, read after the masking so both
+            // sides name it by the same token. A packet whose blocks were all
+            // dropped went above, and `omitted_trailing_blocks` is neither
+            // published nor masked, so a split message carries 0 as the whole
+            // list it holds is complete.
+            blocks.push(Published {
+                r#type: number(packet.id),
+                flags: packet.flags & PUBLISHED,
+                object: Some(block.id),
+                body: body(&ObjectUpdate {
+                    region_data: region_data.clone(),
+                    object_data: vec![block],
+                    omitted_trailing_blocks: 0,
+                }),
+            });
+        }
+        Ok(blocks)
     }
 
     fn sent(&mut self, packet: &IncomingPacket, record: &Record) -> Result<Published, String> {
@@ -553,50 +678,11 @@ impl Walk {
         &mut self,
         packet: &IncomingPacket,
         record: &Record,
-    ) -> Result<Option<Published>, String> {
-        let body = if packet.id == ObjectUpdate::ID {
-            let mut update = decode_original::<ObjectUpdate>(packet, &record.bytes)?;
-            update.region_data.region_handle = 0;
-            update.region_data.time_dilation = u16::MAX;
-            // One rule, not two. `Walk::avatar_locals` has already registered
-            // every local id that carried `PCode.Avatar` anywhere in the
-            // capture, and it reads a strict superset of what this arm reads, so
-            // a block reaching here with that p_code is in the set already and a
-            // second test of the p_code could drop nothing the first did not.
-            update
-                .object_data
-                .retain(|block| !self.tokens.is_avatar(block.id));
-            if update.object_data.is_empty() {
-                return Ok(None);
-            }
-            for block in &mut update.object_data {
-                block.id = self.tokens.local(block.id);
-                // The pin's block CRC is `SceneObjectPart.PseudoCRC`, seeded from
-                // `DateTime.UtcNow.Ticks` and incremented on every mutation
-                // (SceneObjectPart.cs:463, 3248; written into the block at
-                // LLClientView.cs:7717). It is a time, so it leaves with the ids.
-                block.crc = 0;
-                block.full_id = self.tokens.uuid(block.full_id);
-                block.parent_id = self.tokens.local(block.parent_id);
-                block.owner_id = self.alias(block.owner_id);
-                block.sound = self.tokens.uuid(block.sound);
-                for blob in [
-                    &mut block.object_data,
-                    &mut block.texture_entry,
-                    &mut block.texture_anim,
-                    &mut block.name_value,
-                    &mut block.text,
-                    &mut block.text_color,
-                    &mut block.media_url,
-                    &mut block.ps_block,
-                    &mut block.extra_params,
-                    &mut block.data,
-                ] {
-                    scan(blob, &self.tokens);
-                }
-            }
-            body(&update)
-        } else if packet.id == ImprovedTerseObjectUpdate::ID {
+    ) -> Result<Vec<Published>, String> {
+        if packet.id == ObjectUpdate::ID {
+            return self.object_update_blocks(packet, record);
+        }
+        let body = if packet.id == ImprovedTerseObjectUpdate::ID {
             let mut update = decode_original::<ImprovedTerseObjectUpdate>(packet, &record.bytes)?;
             for block in &update.object_data {
                 if block.data.len() < LOCAL_AT {
@@ -613,7 +699,7 @@ impl Walk {
                 .object_data
                 .retain(|block| !self.tokens.is_avatar(local_at(&block.data)));
             if update.object_data.is_empty() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             for block in &mut update.object_data {
                 let local = local_at(&block.data);
@@ -672,7 +758,7 @@ impl Walk {
                 number(packet.id)
             ));
         };
-        Ok(Some(self.publish(packet, body)))
+        Ok(vec![self.publish(packet, body)])
     }
 }
 
@@ -772,7 +858,7 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
             // where the two runs above differed, out of the comparison.
             Kind::UdpIn if started && packet.id == CLEANUP => break,
             Kind::UdpOut if started && RECEIVED.contains(&packet.id) => {
-                if let Some(published) = walk.received(&packet, record)? {
+                for published in walk.received(&packet, record)? {
                     received
                         .entry(published.r#type)
                         .or_default()
@@ -816,9 +902,11 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
     Ok((
         document,
         format!(
-            "{} inbound packet(s) of the module's six and {} object-update packet(s) behind them",
+            "{} inbound packet(s) of the module's six and {} inbound entr{} behind them, an \
+             object update publishing one per object block it carries",
             sent.len(),
-            behind
+            behind,
+            if behind == 1 { "y" } else { "ies" },
         ),
     ))
 }
@@ -904,9 +992,10 @@ mod tests {
         }
     }
 
-    /// What a test changes about a run. Each of the first four is a difference
-    /// the comparison has to see; the last two are things a run may do that it
-    /// is blind to by design.
+    /// What a test changes about a run. `point`, `lose`, `permission` and
+    /// `mutate` are differences the comparison has to see; `resent`, `avatar`
+    /// and `short` are things a run may do that it is blind to by design; and
+    /// `divided` is the one it is blind to by ruling.
     #[derive(Clone, Copy)]
     struct Knobs {
         /// The attachment point of the 112, which the module decides.
@@ -915,6 +1004,8 @@ mod tests {
         lose: bool,
         /// Clear one bit of the permission mask a 267 grants.
         permission: bool,
+        /// Flip one bit of one state byte inside the 396 step's first block.
+        mutate: bool,
         /// Retransmit a datagram the region already sent.
         resent: bool,
         /// Carry the avatar's own blocks inside the window.
@@ -922,6 +1013,11 @@ mod tests {
         /// Send only five of the module's six packets, as a run that died before
         /// the last step does.
         short: bool,
+        /// Divide the 396 step's two blocks over two datagrams instead of the
+        /// pin's one. This side rezzes one attachment per job ([D6]), the pin
+        /// rezzes both inside one handler call, and the comparison reads objects
+        /// rather than messages, so the two must produce one document.
+        divided: bool,
     }
 
     impl Default for Knobs {
@@ -932,9 +1028,11 @@ mod tests {
                 point: 5,
                 lose: false,
                 permission: false,
+                mutate: false,
                 resent: false,
                 avatar: false,
                 short: false,
+                divided: false,
             }
         }
     }
@@ -1184,7 +1282,22 @@ mod tests {
         if knobs.lose {
             blocks.pop();
         }
-        tape.recv(&update(ids, blocks));
+        if knobs.mutate {
+            if let Some(block) = blocks.first_mut() {
+                block.state ^= 0x01;
+            }
+        }
+        if knobs.divided {
+            // The pin's batcher put both blocks in one datagram; this side's rez
+            // jobs are one attachment each, so the same two blocks arrive in two.
+            // The blocks themselves are the same blocks in the same order, which
+            // is what makes the two runs one document.
+            for block in blocks {
+                tape.recv(&update(ids, vec![block]));
+            }
+        } else {
+            tape.recv(&update(ids, blocks));
+        }
 
         // 397: detach to the inventory.
         tape.send(&DetachAttachmentIntoInv {
@@ -1714,6 +1827,131 @@ mod tests {
         assert_ne!(plain, read(&other), "the comparison saw the extra block");
     }
 
+    /// The manager's ruling on the division: no viewer depends on how the object
+    /// blocks are divided over the messages, and the pin's own division is not
+    /// the same in every run. The pin rezzes both attachments inside one handler
+    /// call and its batcher carries both blocks in one datagram; this side rezzes
+    /// one attachment per job ([D6]) and the same two blocks arrive in two. The
+    /// document holds blocks and not messages, so the two runs are one document —
+    /// and the two runs really did carry a different number of messages, which is
+    /// the witness that the division is what changed and not the absence of one.
+    #[test]
+    fn the_two_divisions_of_one_set_of_blocks_are_one_document() {
+        let together = tape(Knobs::default(), 1);
+        let divided = tape(
+            Knobs {
+                divided: true,
+                ..Knobs::default()
+            },
+            1,
+        );
+        assert_ne!(
+            together, divided,
+            "the two runs are not the same datagrams: one carries the 396's two \
+             blocks in one message and the other in two"
+        );
+        let together = held(&together);
+        let divided = held(&divided);
+        let group = number(ObjectUpdate::ID).to_string();
+        assert_eq!(
+            together["received"][group.as_str()],
+            divided["received"][group.as_str()],
+            "the same blocks in the same order, whatever message divided them"
+        );
+        assert_eq!(
+            together["counts"][group.as_str()],
+            divided["counts"][group.as_str()],
+            "and the count reads blocks, not messages, so the division leaves no \
+             trace in it either"
+        );
+        assert_eq!(
+            read(&together),
+            read(&divided),
+            "so the comparison reads one document"
+        );
+    }
+
+    /// A mutation of one byte in one block shows it, and taking the messages
+    /// apart does not hide it: the byte is inside the first of the two blocks a
+    /// datagram carries, in the run that divides them.
+    #[test]
+    fn one_byte_of_one_block_of_a_divided_run_is_a_difference() {
+        let divided = Knobs {
+            divided: true,
+            ..Knobs::default()
+        };
+        let plain = read(&document(divided, 1));
+        let mutated = read(&document(
+            Knobs {
+                mutate: true,
+                ..divided
+            },
+            1,
+        ));
+        assert_ne!(plain, mutated, "the comparison saw the changed byte");
+    }
+
+    /// The split is not a way for a missing object to pass: `lose` leaves out the
+    /// second prim's block, and the run that divides the two is still red.
+    #[test]
+    fn a_missing_object_in_a_divided_run_is_a_difference() {
+        let divided = Knobs {
+            divided: true,
+            ..Knobs::default()
+        };
+        let both = read(&document(divided, 1));
+        let one = read(&document(
+            Knobs {
+                lose: true,
+                ..divided
+            },
+            1,
+        ));
+        assert_ne!(both, one, "the comparison saw the missing object");
+    }
+
+    /// The `object` key is what lets the comparison read objects rather than
+    /// messages, so it has to name the object and name it the same way wherever
+    /// the object appears. The window rezzes `ids.local` after the 395 and after
+    /// the 397 and again inside the 396, so three of its four blocks are one
+    /// prim, and the 396's second block is the other.
+    #[test]
+    fn an_object_block_names_the_object_it_belongs_to() {
+        let document = document(Knobs::default(), 7);
+        let group = number(ObjectUpdate::ID).to_string();
+        let entries = document["received"][group.as_str()]
+            .as_array()
+            .expect("a list");
+        let objects: Vec<u64> = entries
+            .iter()
+            .map(|entry| entry["object"].as_u64().expect("an object block names its object"))
+            .collect();
+        assert_eq!(objects.len(), entries.len(), "one number per block");
+        let one = objects[0];
+        let two = objects[2];
+        assert_eq!(
+            objects,
+            vec![one, one, two, one, two, one],
+            "the prim the window rezzes at the 395, the 396, the 397 and the 112 \
+             carries one number through all four, and the second prim's two \
+             blocks carry another"
+        );
+        assert_ne!(one, two, "the two prims are one object each");
+        for (name, list) in document["received"].as_object().expect("a map") {
+            if name == &group {
+                continue;
+            }
+            assert!(
+                list.as_array()
+                    .expect("a list")
+                    .iter()
+                    .all(|entry| entry.get("object").is_none()),
+                "the {name} group names an object, and only an object update \
+                 block does"
+            );
+        }
+    }
+
     /// `270` is one per action, never differed across the eight runs measured and
     /// is not exempt: a repeat of one is a difference the comparison reports.
     #[test]
@@ -1756,6 +1994,7 @@ mod tests {
             SENT.iter().map(|id| number(*id)).collect::<Vec<u32>>()
         );
         let received = stored["received"].as_object().expect("received is a map");
+        let updates = number(ObjectUpdate::ID).to_string();
 
         let mut entries: Vec<&Value> = sent.iter().collect();
         for list in received.values() {
@@ -1786,6 +2025,32 @@ mod tests {
             }
         }
 
+        // Only an object update block names its object, and every one of them
+        // does: the comparison reads objects rather than messages, so an entry
+        // with no `object` is a block the split lost.
+        for (name, list) in received {
+            for entry in list.as_array().expect("a type holds a list") {
+                match (name == &updates, entry.get("object")) {
+                    (true, Some(object)) => {
+                        assert!(
+                            object.as_u64().is_some(),
+                            "{entry} names an object that is not a number"
+                        );
+                    }
+                    (true, None) => panic!("{entry} is an object block and names no object"),
+                    (false, Some(object)) => panic!("{entry} of type {name} names {object}"),
+                    (false, None) => {}
+                }
+            }
+        }
+        assert!(
+            received
+                .get(&updates)
+                .and_then(Value::as_array)
+                .is_some_and(|list| !list.is_empty()),
+            "the fixture holds no object update block, so it does not witness the split"
+        );
+
         // The counts are the two lists, counted.
         let counts = stored["counts"].as_object().expect("counts is a map");
         let mut tallied: BTreeMap<String, usize> = BTreeMap::new();
@@ -1815,9 +2080,11 @@ mod tests {
 
     /// The rule bites on the recording and not only on a synthetic tape. The pin
     /// designs two kills of each object (`SceneObjectGroup.cs` 3043–3046), so the
-    /// committed fixture's own `16` group carries identical entries and the
-    /// comparison reads one of each; its `12` group holds no repeat and reads
-    /// unchanged.
+    /// committed fixture's own `16` group carries identical entries, and it
+    /// re-sends blocks it has already sent, so its `12` group does too: one of
+    /// each object's blocks comes back byte-identical under a different sequence
+    /// number. The comparison reads one of each and neither group holds a repeat
+    /// after it.
     #[test]
     fn the_committed_fixture_reads_through_the_repeat_rule() {
         let stored: Value = serde_json::from_str(include_str!("../../fixtures/attach/attach.json"))
@@ -1826,25 +2093,22 @@ mod tests {
         let kills = number(KillObject::ID).to_string();
         let updates = number(ObjectUpdate::ID).to_string();
 
-        let held = stored["received"][kills.as_str()]
-            .as_array()
-            .expect("a list");
-        assert!(
-            (0..held.len()).any(|i| (0..i).any(|j| held[i] == held[j])),
-            "the fixture's kill group holds no repeat, so the recording does not witness the rule"
-        );
-        let kept = view["received"][kills.as_str()].as_array().expect("a list");
-        assert!(
-            (0..kept.len()).all(|i| (0..i).all(|j| kept[i] != kept[j])),
-            "the comparison still holds a repeat of a kill"
-        );
-        assert!(kept.len() < held.len(), "the rule left nothing out");
+        for name in [&kills, &updates] {
+            let held = stored["received"][name.as_str()]
+                .as_array()
+                .expect("a list");
+            assert!(
+                (0..held.len()).any(|i| (0..i).any(|j| held[i] == held[j])),
+                "the fixture's {name} group holds no repeat, so the recording does not witness the rule"
+            );
+            let kept = view["received"][name.as_str()].as_array().expect("a list");
+            assert!(
+                (0..kept.len()).all(|i| (0..i).all(|j| kept[i] != kept[j])),
+                "the comparison still holds a repeat of {name}"
+            );
+            assert!(kept.len() < held.len(), "the rule left nothing out of {name}");
+        }
 
-        assert_eq!(
-            view["received"][updates.as_str()],
-            stored["received"][updates.as_str()],
-            "the fixture's object updates hold no repeat, so the group reads unchanged"
-        );
         assert_eq!(view["sent"], stored["sent"], "the sent list is untouched");
         assert!(
             view.get("counts").is_none(),
