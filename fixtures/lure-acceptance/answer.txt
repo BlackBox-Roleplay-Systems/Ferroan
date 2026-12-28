@@ -1,0 +1,36 @@
+# One normal within-grid lure acceptance, recorded at Pin10 in one run:
+# `request.bin` is the 62 bytes packet 71 carries, written by the pinned
+# OpenMetaverse encoder, and every figure below is what the pin's region
+# answered *those* bytes with - the program decodes them again and drives
+# `LureModule.OnTeleportLureRequest` from what it read.
+# Regenerate with `cargo xtask lure-acceptance generate`; verify with
+# `cargo xtask lure-acceptance verify`. See tools/lure-acceptance-oracle/README.md
+# for the rig and what it stands in for.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# Every line is `key value...` and `#` starts a comment.
+agent 00000000-0000-0000-0000-000008630001
+session 00000000-0000-0000-0000-000008630002
+region-tile-x 1000
+region-tile-y 1001
+region-world-x 256000
+region-world-y 256256
+region-size-x 256
+region-size-y 256
+region-handle 1099511628032256
+handle 1099511628032256
+lure 00e90300-00e8-0300-2800-1e00c8000000
+request-bytes 62
+request-flags 4
+request-flag-name ViaLure
+decoded-agent 00000000-0000-0000-0000-000008630001
+decoded-session 00000000-0000-0000-0000-000008630002
+decoded-lure 00e90300-00e8-0300-2800-1e00c8000000
+decoded-flags 4
+decoded-flag-name ViaLure
+event 1 TeleportStart flags 4
+event 2 TeleportLocal flags 4 position 40 200 30 look 1 0 0
+sent-other -
+flying 0
+grid-god 0
+allow-movement 1
+presence-position 40 200 30
