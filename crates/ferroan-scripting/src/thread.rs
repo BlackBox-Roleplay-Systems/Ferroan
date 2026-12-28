@@ -1428,7 +1428,13 @@ enum Command {
     /// of every pass, so a wake the command queue refuses is picked up on the
     /// next pass anyway.
     LaneWake,
-    #[cfg(test)]
+    /// Stop the worker inside one command: it announces itself on `entered`
+    /// and then blocks on `release`, draining nothing, so a test can fill the
+    /// command queue and watch a post meet the queue as it is and not as the
+    /// loop will leave it. It takes the mailbox slot and not one of the
+    /// `COMMAND_QUEUE` command slots, so making the queue full is what the
+    /// hold makes certain and not what it gets in the way of.
+    #[cfg(any(test, feature = "test-support"))]
     Hold {
         entered: Sender<()>,
         release: Receiver<()>,
@@ -4932,7 +4938,7 @@ impl ScriptThread {
 
     fn submit(&self, command: Command) -> Result<(), ScheduleError> {
         let slot = match command {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Command::Hold { .. } => Slot::Mailbox,
             _ => Slot::Command,
         };
@@ -4944,9 +4950,25 @@ impl ScriptThread {
     }
 
     /// Hold the worker inside one command so another caller can fill the mailbox.
-    #[cfg(test)]
+    /// The loop blocks on `release` and receives nothing while it is held, so a
+    /// post made now meets the queue as it is and not as the loop will leave it.
+    #[cfg(any(test, feature = "test-support"))]
     fn park_until(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), ScheduleError> {
         self.submit(Command::Hold { entered, release })
+    }
+
+    /// [`park_until`], opened to a crate whose own tests drive a real script
+    /// thread. The feature is off by default like the crate's other test-only
+    /// features and is enabled through a dev-dependency edge, so no ordinary
+    /// consumer - the region binary included - has a way to stop the worker
+    /// inside a command.
+    #[cfg(feature = "test-support")]
+    pub fn hold_worker(
+        &self,
+        entered: Sender<()>,
+        release: Receiver<()>,
+    ) -> Result<(), ScheduleError> {
+        self.park_until(entered, release)
     }
 
     fn send_reserved(&self, command: Command, slot: Slot) -> Result<(), ExecError> {
@@ -7297,7 +7319,7 @@ fn is_mailbox(command: &Command) -> bool {
         | Command::Fault { .. } => true,
         #[cfg(feature = "conformance")]
         Command::Conformance { .. } => true,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Command::Hold { .. } => true,
         _ => false,
     }
@@ -9564,7 +9586,7 @@ fn script_main(
                 let existed = perms_sessions.remove(&id).is_some();
                 let _ = reply.send(existed);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Command::Hold { entered, release } => {
                 let _ = entered.send(());
                 let _ = release.recv();

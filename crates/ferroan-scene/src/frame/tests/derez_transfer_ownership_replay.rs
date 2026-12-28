@@ -2916,9 +2916,14 @@ fn dto_backlog_queue(script: &ScriptThread) {
 ///
 /// This is the queue retry's own half, and it runs a real thread with a real
 /// held session: the frame's drain posts the end while the queue still has
-/// room, the queue is then backed up, and the retry's post is refused for sure
-/// rather than by a timing. The witness below the store's own refusal, which
-/// holds no thread and so answers with no teardown behind it at all.
+/// room, the thread's own loop is then held inside one command so nothing
+/// drains while the queue is backed up, and the retry's post is refused for
+/// sure rather than by a timing. Without the hold the refusal was a race — the
+/// loop freed a slot between the filler's refusal and the retry's post, the
+/// post was accepted and the register lost its entry while the answer still sat
+/// behind the queue, and the test failed on its second standalone run (Q451's
+/// review). The witness below the store's own refusal, which holds no thread
+/// and so answers with no teardown behind it at all.
 #[test]
 fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
     let mut scene = bare_scene();
@@ -2962,6 +2967,23 @@ fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
         "the start held no session for the deleting script"
     );
 
+    // Hold the thread's own loop inside one command before either post runs, so
+    // the queue the retry's post meets is full for sure. The loop receives
+    // nothing while it is held, so the fill below cannot be undone by a
+    // consumer still running - which is what made this test pass and then fail
+    // between runs when nothing held it (Q451's review): the consumer freed a
+    // slot between the filler's refusal and the retry's post, the retry's post
+    // was then accepted and the register lost its entry, while the answer sat
+    // behind the queue and `rx.try_recv()` still read empty.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    script
+        .hold_worker(entered_tx, release_rx)
+        .expect("the worker was held inside one command");
+    entered_rx
+        .recv()
+        .expect("the worker announced the hold before the test filled the queue");
+
     // The frame's drain posts the end while the queue still has room, so the
     // store holds nothing and the retry reads the call as ready. This is the
     // post `drain_script_ends` makes; the scene holds no stored group to record
@@ -2995,9 +3017,11 @@ fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
         "the transfer whose answer the queue refused left the frame's register of parked transfers"
     );
 
-    // The queue drains on the thread's own loop and a later frame's retry then
-    // answers, behind the end already posted and ahead of nothing the session
-    // still needs.
+    // Release the loop. The queue drains on the thread's own loop from here and
+    // a later frame's retry then answers, behind the end already posted and
+    // ahead of nothing the session still needs: the retirement below and the
+    // delivery above are the two halves the hold was there to make certain.
+    let _ = release_tx.send(());
     let until = Instant::now() + DTO_WAIT;
     let answered = loop {
         scene.publish_deferred_transfers();

@@ -56,6 +56,13 @@ ferroan-capture = { path = "../ferroan-capture" }
 # crate's tests and clippy and off for every ordinary consumer - the region
 # binary included. `ferroan-physics`'s own `[features]` note carries the reason.
 ferroan-physics = { path = "../ferroan-physics", features = ["test-support"] }
+# Q451's review: the teardown retry test has to meet a script thread's command
+# queue that is full for sure, which means the thread's own loop must be
+# draining nothing while the test fills it. `hold_worker` holds it inside one
+# command. A dev-dependency and not a plain one, on the same edge
+# `ferroan-physics` rides above, so the feature is on for this crate's tests
+# and clippy and off for every ordinary consumer - the region binary included.
+ferroan-scripting = { path = "../ferroan-scripting", features = ["test-support"] }
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["macros", "rt"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
