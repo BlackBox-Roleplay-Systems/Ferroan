@@ -18,6 +18,9 @@
 //! decodes back to the whole message. Dropping either clause in `build.rs`
 //! reddens one of them.
 
+// Integration tests are a test crate; the production lints stay on the library.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use ferroan_protocol::msgs::{SimStats, TransferInventory, sim_stats, transfer_inventory};
 use ferroan_protocol::{Msg, MsgId, split};
 
@@ -81,10 +84,9 @@ fn a_block_after_the_first_variable_is_not_split() {
 #[test]
 fn a_message_the_pin_never_splits_keeps_the_default() {
     let blocks: Vec<transfer_inventory::InventoryBlock> = (0..255_u32)
-        .map(|i| {
-            let mut block = transfer_inventory::InventoryBlock::default();
-            block.type_ = (i % 200) as i8;
-            block
+        .map(|i| transfer_inventory::InventoryBlock {
+            type_: (i % 200) as i8,
+            ..Default::default()
         })
         .collect();
     let message = TransferInventory {

@@ -155,7 +155,7 @@ fn split_message(name: &str, blocks: usize) -> (Vec<Vec<u8>>, bool) {
         }
         "BulkUpdateInventory" => {
             // The folders take the odd block, as the oracle splits them.
-            let folders = (blocks + 1) / 2;
+            let folders = blocks.div_ceil(2);
             let items = blocks / 2;
             let msg = BulkUpdateInventory {
                 agent_data: BulkAgentData {
