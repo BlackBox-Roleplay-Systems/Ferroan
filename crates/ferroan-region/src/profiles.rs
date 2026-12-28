@@ -864,6 +864,24 @@ mod tests {
         body: String,
     }
 
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// stub below that spawns a listener and throws the handle away leaves it
+    /// serving until its runtime ends. Holding the handle in a guard whose `Drop`
+    /// aborts the task makes the test's own scope the bound on the work it
+    /// started. `currency.rs` 618-635 states the rule at length and `estate.rs`
+    /// 1555-1563 carries the guard under the same name; the three are not
+    /// shared, because a private item of one module's `#[cfg(test)]` block is
+    /// not in another's.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     /// The envelope [`stub`] answers: one classified, the shape the service's own
     /// `avatarclassifiedsrequest` answers (`crates/ferroan-services/src/profiles/
     /// service.rs` 113), whose id the read below reaches as text and not as an
@@ -874,7 +892,7 @@ mod tests {
     /// and hands the request it was sent back to the test. It is routed on the
     /// path the real service routes, so a client whose endpoint drifts is answered
     /// 404 rather than the canned body on a path nothing serves.
-    async fn stub() -> (std::net::SocketAddr, UnboundedReceiver<Captured>) {
+    async fn stub() -> (std::net::SocketAddr, UnboundedReceiver<Captured>, Server) {
         stub_with(CANNED.to_owned()).await
     }
 
@@ -882,11 +900,13 @@ mod tests {
     /// [`MAX_PROFILE_REPLY`]. The handler clones the body into the future rather
     /// than moving it out of the closure, so the closure stays `Fn` and axum's
     /// `Handler` bound holds; the request body it extracts is `sent`.
-    async fn stub_with(body: String) -> (std::net::SocketAddr, UnboundedReceiver<Captured>) {
+    async fn stub_with(
+        body: String,
+    ) -> (std::net::SocketAddr, UnboundedReceiver<Captured>, Server) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Captured>();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/",
                 axum::routing::post(move |headers: axum::http::HeaderMap, sent: String| {
@@ -915,7 +935,7 @@ mod tests {
             );
             axum::serve(listener, app).await.unwrap()
         });
-        (addr, rx)
+        (addr, rx, Server(handle))
     }
 
     /// How many times a limit id has refused in this process, read out of
@@ -956,7 +976,7 @@ mod tests {
     /// caller's `result`.
     #[tokio::test]
     async fn a_call_carries_the_pins_headers_and_envelope() {
-        let (addr, mut rx) = stub().await;
+        let (addr, mut rx, _server) = stub().await;
         let config = Config::parse(&format!(
             "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
         ))
@@ -1006,10 +1026,10 @@ mod tests {
     async fn redirecting_stub(
         status: axum::http::StatusCode,
         location: String,
-    ) -> std::net::SocketAddr {
+    ) -> (std::net::SocketAddr, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/",
                 axum::routing::post(move || {
@@ -1019,7 +1039,7 @@ mod tests {
             );
             axum::serve(listener, app).await.unwrap()
         });
-        addr
+        (addr, Server(handle))
     }
 
     /// `WebUtil`'s shared handler follows redirects (`WebUtil.cs` 213-214) and
@@ -1032,8 +1052,8 @@ mod tests {
     /// exists for.
     #[tokio::test]
     async fn a_redirected_profile_call_reaches_the_destination_with_its_post() {
-        let (dest, mut captured) = stub().await;
-        let turnstile = redirecting_stub(
+        let (dest, mut captured, _dest_server) = stub().await;
+        let (turnstile, _turnstile_server) = redirecting_stub(
             axum::http::StatusCode::TEMPORARY_REDIRECT,
             format!("http://{dest}/"),
         )
@@ -1084,7 +1104,7 @@ mod tests {
     async fn an_endless_redirect_chain_stops_at_the_ceiling_and_reports_it() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let here = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        let _server = Server(tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/",
                 axum::routing::post(move || {
@@ -1099,7 +1119,7 @@ mod tests {
                 }),
             );
             axum::serve(listener, app).await.unwrap()
-        });
+        }));
         let config = Config::parse(&format!(
             "[UserProfiles]\nProfileServiceURL=http://{here}/\n"
         ))
@@ -1306,7 +1326,7 @@ mod tests {
     /// different ids, and a third carries the one after them.
     #[tokio::test]
     async fn every_call_carries_the_next_request_number() {
-        let (addr, mut rx) = stub().await;
+        let (addr, mut rx, _server) = stub().await;
         let config = Config::parse(&format!(
             "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
         ))
@@ -1496,7 +1516,7 @@ mod tests {
     async fn a_reply_past_the_bound_is_refused_and_answers_body() {
         let payload = format!(r#"{{"result":"{}"}}"#, "x".repeat(MAX_PROFILE_REPLY + 4096));
         let total = payload.len();
-        let (addr, _captured) = stub_with(payload).await;
+        let (addr, _captured, _server) = stub_with(payload).await;
         let config = Config::parse(&format!(
             "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
         ))

@@ -717,17 +717,35 @@ mod tests {
         }
     }
 
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// stub below that spawns a listener and throws the handle away leaves it
+    /// serving until its runtime ends. Holding the handle in a guard whose `Drop`
+    /// aborts the task makes the test's own scope the bound on the work it
+    /// started. `currency.rs` 618-635 states the rule at length and `estate.rs`
+    /// 1555-1563 carries the guard under the same name; the three are not
+    /// shared, because a private item of one module's `#[cfg(test)]` block is
+    /// not in another's.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     /// The profiles service's one route, answering the status and body a test names.
     /// `crates/ferroan-region/src/profiles.rs` has the same shape for its
     /// request-envelope probes and the two share nothing but the route. The handler
     /// clones the body into the future rather than moving it out of the closure, so
     /// the closure stays `Fn` and axum's `Handler` bound holds.
-    async fn stub(status: axum::http::StatusCode, body: String) -> std::net::SocketAddr {
+    async fn stub(status: axum::http::StatusCode, body: String) -> (std::net::SocketAddr, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the bind");
         let addr = listener.local_addr().expect("the address");
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/",
                 axum::routing::post(move || {
@@ -743,7 +761,7 @@ mod tests {
             );
             axum::serve(listener, app).await.expect("the serve");
         });
-        addr
+        (addr, Server(handle))
     }
 
     /// A connector with the section `Initialise` (275-315) needs, pointing at a stub:
@@ -787,7 +805,7 @@ mod tests {
             (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new()),
         ];
         for (status, body) in cases {
-            let addr = stub(status, body.clone()).await;
+            let (addr, _server) = stub(status, body.clone()).await;
             let profiles = registered(addr);
             let answer = generic_message(
                 profiles.clone(),
@@ -831,7 +849,7 @@ mod tests {
     /// service's own writer does not use and `row_uuid` accepts either way.
     #[tokio::test]
     async fn the_same_route_answering_rows_fills_the_reply() {
-        let addr = stub(
+        let (addr, _server) = stub(
             axum::http::StatusCode::OK,
             r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#
                 .to_owned(),
@@ -878,7 +896,7 @@ mod tests {
             ("avatarpicksrequest", "pickuuid", false),
         ];
         for (method, key, classifieds) in cases {
-            let addr = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
+            let (addr, _server) = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
             let profiles = registered(addr);
             generic_message(profiles.clone(), Uuid::from_u128(9), method, &args)
                 .reply()
@@ -900,7 +918,7 @@ mod tests {
             let body = format!(
                 r#"{{"result":[{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}}]}}"#
             );
-            let addr = stub(axum::http::StatusCode::OK, body).await;
+            let (addr, _server) = stub(axum::http::StatusCode::OK, body).await;
             let profiles = registered(addr);
             generic_message(profiles.clone(), Uuid::from_u128(9), method, &args)
                 .reply()
@@ -943,7 +961,7 @@ mod tests {
             let readable =
                 format!(r#"{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}}"#);
             let body = format!(r#"{{"result":[{readable},"not a map"]}}"#);
-            let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
+            let (addr, _server) = stub(axum::http::StatusCode::OK, body.clone()).await;
             let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
                 .reply()
                 .await
@@ -983,7 +1001,7 @@ mod tests {
                      {{"{key}":"not a uuid","name":"bad text"}}
                    ]}}"#
             );
-            let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
+            let (addr, _server) = stub(axum::http::StatusCode::OK, body.clone()).await;
             let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
                 .reply()
                 .await
@@ -1026,7 +1044,7 @@ mod tests {
         let body = format!(
             r#"{{"result":{{"UserId":"00000000-0000-0000-0000-000000000009","TargetId":"{answered}","Notes":"a note"}}}}"#
         );
-        let addr = stub(axum::http::StatusCode::OK, body).await;
+        let (addr, _server) = stub(axum::http::StatusCode::OK, body).await;
         let answer = generic_message(
             registered(addr),
             Uuid::from_u128(9),
@@ -1045,7 +1063,7 @@ mod tests {
         };
         assert_eq!(target, answered);
         assert_eq!(notes.as_deref(), Some("a note"));
-        let addr = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
+        let (addr, _server) = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
         let answer = generic_message(
             registered(addr),
             Uuid::from_u128(9),
@@ -1077,7 +1095,7 @@ mod tests {
         let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
         let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
         let args = [target.to_string(), pick.to_string()];
-        let addr = stub(
+        let (addr, _server) = stub(
             axum::http::StatusCode::OK,
             format!(
                 r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","ParcelName":"The parcel","GlobalPos":"<4,5,6>"}}}}"#
@@ -1126,7 +1144,7 @@ mod tests {
         let body = format!(
             r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","GlobalPos":"not a position"}}}}"#
         );
-        let addr = stub(axum::http::StatusCode::OK, body).await;
+        let (addr, _server) = stub(axum::http::StatusCode::OK, body).await;
         let profiles = registered(addr);
         let answer = generic_message(
             profiles.clone(),
@@ -1161,7 +1179,7 @@ mod tests {
         let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
         let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
         let args = [target.to_string(), pick.to_string()];
-        let addr = stub(
+        let (addr, _server) = stub(
             axum::http::StatusCode::OK,
             format!(
                 r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","ParcelName":"The parcel","GlobalPos":"<4,5,6>"}}}}"#
