@@ -430,14 +430,12 @@ pub struct RegionConfig {
     /// nothing.
     ///
     /// The class comparison is exact, so `Disabled` and `no` unload the module
-    /// here as they do at the pin. The crate's other three `Setup_` gates still
-    /// read only the one word — `Setup_SceneCommandsModule` above,
-    /// `Setup_DefaultPermissionsModule` and `Setup_PrimLimitsModule`
-    /// (`StaffPermissions::read`) and `Setup_GroupsModule`
-    /// (`GroupsClient::from_config`, `groups.rs` 243): a value that is neither
-    /// absent, empty nor exactly `disabled` leaves those modules loaded here and
-    /// unloads them at the pin, which compares the value's class part against
-    /// `node.Type.ToString()` too.
+    /// here as they do at the pin. Every other `Setup_` read in this crate still
+    /// compares only that one word, the scene-commands, default-permissions,
+    /// prim-limits and groups gates and the groups service connector's among
+    /// them: a value that is neither absent, empty nor exactly `disabled` leaves
+    /// those modules loaded here and unloads them at the pin, which compares the
+    /// value's class part against `node.Type.ToString()` too.
     /// [Q862](../../../docs/found/Q862.md) records that.
     pub presence_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
@@ -1267,11 +1265,8 @@ const PRESENCE_MODULE_CLASS: &str =
 ///
 /// Q862's review of 27 December 2026 found the presence gate reading only the
 /// one word, which loaded a handler the pin leaves unregistered for `Disabled`
-/// and for a class that is not the module's. This crate's other three `Setup_`
-/// gates still read only the word: `Setup_SceneCommandsModule`
-/// (`RegionConfig::scene_commands_module`), `Setup_DefaultPermissionsModule`
-/// and `Setup_PrimLimitsModule` (`StaffPermissions::read`) and
-/// `Setup_GroupsModule` (`GroupsClient::from_config`, `groups.rs` 243).
+/// and for a class that is not the module's. Every other `Setup_` read in this
+/// crate still reads only the word, the review naming this one setting alone;
 /// [Q862](../../../docs/found/Q862.md) records that.
 fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
     match value {

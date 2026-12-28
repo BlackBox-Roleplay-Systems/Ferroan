@@ -7653,7 +7653,7 @@ mod tests {
     /// OpenSim carried before the reorganisation the pin's tree records, which is
     /// the mistake an operator's older ini makes; the config pass's own table is
     /// `the_presence_module_gate_carries_the_pins_class_branch`, and the control
-    /// for a region that does load the module is the first of the four
+    /// for a region that does load the module is the first of the
     /// production-route tests.
     #[tokio::test]
     async fn a_presence_module_selector_naming_another_class_asks_the_service_nothing() {
