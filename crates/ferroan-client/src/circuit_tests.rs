@@ -8029,9 +8029,10 @@ async fn a_foreign_session_or_a_mid_cell_cut_posts_nothing_for_the_five() {
         .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
         .await
         .unwrap();
-    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert!(calls.is_empty(), "the mismatch posted nothing");
-    drop(calls);
+    {
+        let mismatch = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(mismatch.is_empty(), "the mismatch posted nothing");
+    }
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/oracle/packet/GroupAccountSummaryRequest.bin");
@@ -8043,14 +8044,14 @@ async fn a_foreign_session_or_a_mid_cell_cut_posts_nothing_for_the_five() {
         40,
         "the body ends 8 bytes into the GroupID cell"
     );
-    let (mut state, seen) = recording_state();
+    let (mut cut_state, cut_seen) = recording_state();
     let io = FakeIo::default();
-    state
+    cut_state
         .handle(&io, peer(), &fill_expect(), &packet, cut.len())
         .await
         .unwrap();
-    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert!(calls.is_empty(), "the mid-cell cut posted nothing");
+    let cut_calls = cut_seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(cut_calls.is_empty(), "the mid-cell cut posted nothing");
 }
 
 /// The same datagram cut at a cell boundary decodes, and the arm posts the
