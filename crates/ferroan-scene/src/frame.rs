@@ -14905,7 +14905,14 @@ fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
         return;
     }
     for delivery in &deliveries {
-        scene.collision_sound(delivery);
+        if delivery.avatar {
+            // Q842b2 (P4.20d2b): avatar deliveries go to PhysicsCollisionUpdate,
+            // which raises collision script events for the avatar's attachments.
+            scene.avatar_collision_update(delivery);
+        } else {
+            // Prim deliveries go to PhysicsCollision (the sound gate).
+            scene.collision_sound(delivery);
+        }
     }
 }
 
@@ -16068,6 +16075,97 @@ impl Scene {
         final_state.last_land_collide = this_hit_land;
         self.objects
             .set_part_sound_state(delivery.prim, final_state);
+    }
+
+    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5797 at
+    /// Pin10 `7dbaf74dd6`): the avatar's collision door. It receives the collision
+    /// set the physics worker dispatched for this avatar, updates the avatar's
+    /// collision state, and raises collision script events for the avatar's
+    /// attachments.
+    ///
+    /// Q842b2 (P4.20d2b). The pin's method is subscribed to the physics actor's
+    /// `OnCollisionUpdate` event and runs synchronously on the heartbeat thread.
+    /// Ferroan's frame and physics worker are two threads (D6), so the collision
+    /// data crosses a bounded post and the frame drains it on its own tick.
+    ///
+    /// The collision plane is already applied by `character::apply` from the
+    /// `CharacterAnswer.planes` field; this method will handle the script events and
+    /// damage. The pin's empty `catch` at 7367 is not copied — when the script
+    /// events are wired, a fault that can happen will go to the diagnostics helper,
+    /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
+    ///
+    /// The pin gates this door twice and Ferroan defers both gates: the
+    /// `IsChildAgent || IsInTransit` return at 5707-5711 and the
+    /// `!ParcelAllowThisAvatarSounds && m_attachments.Count == 0` return at
+    /// 7222-7224. [D-Q842b2](../../../docs/decisions/D-Q842b2-the-avatar-door-s-two-deferred-gates.md)
+    /// is the register of the deferral.
+    fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
+        // Find the avatar by local id. The characters map is keyed by agent UUID
+        // and carries the local id the worker knows the avatar by.
+        let agent = self
+            .characters
+            .iter()
+            .find(|(_, seat)| seat.local_id == delivery.prim)
+            .map(|(agent, _)| *agent);
+
+        let Some(agent) = agent else {
+            // An avatar the frame does not hold. The worker answered only what it
+            // was given, so this is a bug on this side; the delivery is dropped.
+            return;
+        };
+
+        let Some(avatar) = self.presences.get_mut(&agent) else {
+            // The avatar left between the worker's dispatch and this drain.
+            return;
+        };
+
+        // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
+        // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
+        // already computed the plane and applied it via character::apply, so this
+        // method does not recompute it. The pin's damage block (5747-5796) is
+        // not built yet; that is a later row.
+
+        if delivery.colliders.is_empty() {
+            // 7231-7251 at Pin10: the empty-update path. If the last state was
+            // also empty, nothing to do. Otherwise, send collision_end and
+            // land_collision_end events to the attachments, then clear the state.
+            if avatar.last_colliders.is_empty() && !avatar.last_land_collide {
+                return;
+            }
+
+            // The pin sends the end events to the attachments here. Q842b2 will
+            // wire the script events; for now, just clear the state.
+            avatar.last_colliders.clear();
+            avatar.last_land_collide = false;
+            return;
+        }
+
+        // 7254-7365 at Pin10: the non-empty path. The pin computes which colliders
+        // started, ended, or continued, then raises collision events for each group.
+        // This method tracks the state for now; the script event wiring is a later
+        // part of this row.
+
+        let mut this_hit_land = false;
+        let mut this_hit_colliders: Vec<u32> = Vec::new();
+
+        // The delivery's order is the order the worker's contact reports first
+        // named these colliders, and this loop copies it rather than sorting it.
+        // `RaiseCollisionScriptEvents` appends to `thisHitColliders` while it
+        // walks `coldata.Keys` in the dictionary's enumeration order (7267 and
+        // 7291 at Pin10, 7257 and 7281 at Pin9) and stores the list at 7365, and
+        // `CreateColliderArgs` (7163 at Pin10, 7153 at Pin9) fills an
+        // attachment's detect entries in the stored order, so index zero is the
+        // first collider the frame reported and not the lowest id. Q842b2.
+        for (id, _contact) in &delivery.colliders {
+            if *id == 0 {
+                this_hit_land = true;
+            } else {
+                this_hit_colliders.push(*id);
+            }
+        }
+
+        avatar.last_colliders = this_hit_colliders;
+        avatar.last_land_collide = this_hit_land;
     }
 
     /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
@@ -39402,6 +39500,7 @@ mod tests {
     mod attach_replay;
     mod attachment_save;
     mod attachments;
+    mod avatar_collision;
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
