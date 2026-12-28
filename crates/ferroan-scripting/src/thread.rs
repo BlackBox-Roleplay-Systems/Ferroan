@@ -1955,7 +1955,12 @@ struct RegionHeld {
     /// it (P4.6) and its head is delivered by the next drive, so the
     /// exemption has to cross that gap as a mark on the session rather than
     /// as an argument. A drive that resumes a handler in flight takes nothing
-    /// and leaves the mark for the drive that delivers.
+    /// and leaves the mark for the drive that delivers. A drive that starts no
+    /// handler spends nothing either — a head the state has no handler for is
+    /// a head the pin's delivery loop skips (2196-2204 at Pin10
+    /// `7dbaf74dd6`) — and puts the mark back for the drive that does; with
+    /// the queue empty behind it the mark goes with the queues, as
+    /// [`clear_session_queues`] retires it, so it never stands over no head.
     wake_delivery: bool,
     /// The session's touch sequence state (Q272): whether a `touch_start`
     /// opened the repeat, the detect variables the repeats carry and whether
@@ -2536,11 +2541,14 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
     // one, its one queue delivering the wake's event inside the sleep-heap
     // switch, so this is Ferroan's own carry of the rule across the posted
     // queue's split from it (P4.6). Nothing reaches the orphan today: the
-    // wake's nudge and the drive that delivers are consecutive in one pass,
-    // and a reset's clear runs either before the mark is set — the queue is
-    // then empty, the nudge finds nothing to mark — or after the delivery has
-    // taken it. The clear keeps the mark's life inside the session's queues
-    // rather than an invariant of the pass order.
+    // mark's life ends with the head it was set for — the drive that delivers
+    // takes it, and the drive that skips a handlerless head puts it back only
+    // while the queue still holds a head, an empty queue retiring it
+    // (`drive_held`'s skip branch) — so a reset's clear finds it standing only
+    // over a queue this clear empties, and runs either before the mark is set,
+    // the queue then empty and the nudge finding nothing to mark, or after the
+    // delivery has taken it. The clear keeps the mark's life inside the
+    // session's queues rather than an invariant of the pass order.
     held.wake_delivery = false;
     while let Some((kind, _)) = held.delay.held.pop() {
         // The window carries the two posted stimulus codes, `RAN_TOUCH_START`
@@ -3370,6 +3378,32 @@ fn drive_held(
                     held.posted.remove_timer();
                 }
                 HeadOutcome::Stays => {}
+            }
+            // The wake's release survives a head this drive skipped (Q844a).
+            // The mark was taken before the drive ran, when the queue's front
+            // was all the drive could see, and a head the state has no handler
+            // for is not the wake's delivery: the pin's
+            // `DeliverNextQueuedEvent` loops past a head `FindEventHandler`
+            // finds no handler for and arms nothing until it starts one, so the
+            // exemption belongs to the first handler that wake's delivery
+            // starts and not to the head the drive was handed
+            // (`PhloxExecutionScheduler.cs` 2196-2204 at Pin10
+            // `7dbaf74dd6`; the admission's own discard of a handlerless event
+            // is 1811-1813, and the pin never queues one). A drive that started
+            // no handler spent nothing, so the mark goes back for the drive
+            // that does — without it the request behind the drop armed the
+            // floor with its own start and a request posted at the wake's
+            // reading waited out a window the pin's `MinDelayHolds` does not
+            // hold, which reads `Clock.Now < NextEventAllowedOn` and so is false
+            // at the deadline (3157-3159).
+            //
+            // With the queue empty there is no head left for the mark and it
+            // goes with the queues, as [`clear_session_queues`] retires it: the
+            // pin's delivery loop returns on an empty queue and arms nothing
+            // (2196-2198), so the next event's own start arms as `StartEvent`
+            // does (3138-3147), and an orphan would exempt that start instead.
+            if wake_delivery && drive.starts.is_empty() {
+                held.wake_delivery = !held.posted.is_empty();
             }
             // The says went out while the handlers ran and the ran list
             // fills as events complete, so the says hand over first.
