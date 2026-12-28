@@ -291,15 +291,18 @@ pub(super) fn picks_request(
     })
 }
 
-/// `UserProfileModule.NotesRequest` (1399-1426): one (176) carrying the
-/// asking avatar's notes about the avatar the request named.
+/// `UserProfileModule.NotesRequest` (1399-1426): one (176) carrying the notes
+/// the service answers for the target the request named.
 ///
-/// The only one of the four with no cache, no MrOpenSim test and no NPC test:
-/// the notes are the *asker's* own, so there is nothing to share and no third
-/// party to exclude. It is also the only one whose reply always goes out past an
-/// unparseable argument gate — a blank endpoint (1412-1416) and a call that
-/// answered `false` (1419-1423) both send the (176) with the notes the fresh
-/// model was built with, which is C#'s null and an empty field on the wire.
+/// The only one of the four with no cache, no MrOpenSim test and no NPC test.
+/// The request carries the asker's own id (1409) beside the target it names
+/// (1406) and the handler compares neither, so which notes come back is the
+/// service's answer and not a decision this bridge makes; the bridge holds no
+/// presence handle either, so the NPC case is out of reach as well. It is also
+/// the only one whose reply always goes out past an unparseable argument gate —
+/// a blank endpoint (1412-1416) and a call that answered `false` (1419-1423)
+/// both send the (176) with the notes the fresh model was built with, which is
+/// C#'s null and an empty field on the wire.
 pub(super) fn notes_request(profiles: ProfilesClient, agent: Uuid, args: &[String]) -> SceneAnswer {
     // 1406: an argument that is not a UUID returns before any packet.
     let Some(target) = uuid_arg(args, 0) else {
