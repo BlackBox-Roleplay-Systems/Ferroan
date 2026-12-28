@@ -13502,6 +13502,69 @@ mod flag_tests {
         );
     }
 
+    /// The two wear doors retire the deadline with the bit they take off (Q849).
+    /// `AttachmentsModule.cs` 880's `RemFlag(PrimFlags.TemporaryOnRez)` is the
+    /// ground detach's and 1180's is the wear's; the pin leaves `m_expires` where
+    /// it is in both (`SceneObjectPart.cs` 3207-3210) and only the flag gate at
+    /// `Scene.cs` 6022 — the bit read before the clock — makes that harmless,
+    /// while Ferroan's candidate list *is* the table, so an entry outliving its bit
+    /// would be re-tested for the life of the region and would re-arm through a
+    /// later link. Both doors are named among the entry file's seven production
+    /// retirement sites, and before this case no test drove either one and read the
+    /// table, so deleting either `retire_temp_expiry` call left the suite green.
+    #[test]
+    fn a_wear_door_retires_the_deadline_with_the_bit_it_takes_off() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        let temporary = PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        };
+        assert!(scene.apply_flag_edit(&temporary).stored);
+        assert!(
+            scene.temp_expiry_roots().contains(&root_id),
+            "a marked root of the admitted group is a candidate"
+        );
+
+        // The ground detach: 880's clear, and the four root writes beside it.
+        assert!(scene.detach_to_ground(root_id, 2, [64.0, 64.0, 25.0]));
+        assert_eq!(
+            scene.view(root_id).expect("the root").part.flags & super::TEMPORARY_ON_REZ,
+            0,
+            "the detach took the bit off"
+        );
+        assert_eq!(
+            scene.temp_expiry_ticks(root_id),
+            None,
+            "and the deadline went with it rather than standing for a later link \
+             under a temporary root to inherit"
+        );
+        assert!(
+            !scene.temp_expiry_roots().contains(&root_id),
+            "and the part is off the candidate list"
+        );
+
+        // The mirror, the wear's own clear at 1180.
+        assert!(scene.apply_flag_edit(&temporary).stored);
+        assert!(
+            scene.temp_expiry_ticks(root_id).is_some(),
+            "the bit back on stamps a fresh minute"
+        );
+        assert!(scene.attach_to_agent(root_id, [64.0, 64.0, 25.0], 7));
+        assert_eq!(
+            scene.temp_expiry_ticks(root_id),
+            None,
+            "the wear's clear retires the entry for the reason `detach_to_ground` \
+             gives"
+        );
+        assert!(
+            !scene.temp_expiry_roots().contains(&root_id),
+            "and takes it off the candidate list too"
+        );
+    }
+
     /// A bit that comes **off** and on again starts a fresh minute, even with no
     /// sweep between the two. `RemFlag` writes nothing but the mask
     /// (`SceneObjectPart.cs` 3207-3210), so the pin still holds the stale deadline

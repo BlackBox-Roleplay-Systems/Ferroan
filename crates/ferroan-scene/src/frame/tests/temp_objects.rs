@@ -93,10 +93,12 @@ fn to_group(parts: Vec<ObjectPart>) -> crate::ObjectGroup {
 /// A scene holding `groups`, with the sweep's period set to `period` frames.
 /// The field is the pin's `m_update_temp_cleaning` (`Scene.cs` 391), which a
 /// region reads from `[Startup] UpdateTempCleaningEveryNSeconds` at open
-/// (`temp_cleaning_interval`, installed at `scene_open.rs` 526) and which
-/// `frame::the_temp_cleaning_interval_reads_the_key_and_refuses_what_it_cannot_divide_by`
-/// and `frame::a_configured_sweep_period_reaches_the_scene_through_region_startup`
-/// witness on the read and install sides. A hand-made scene does not pass through
+/// (`temp_cleaning_interval`, read at `scene_open.rs` 227 and installed at 557)
+/// and which `frame::the_temp_cleaning_interval_reads_the_key_and_refuses_what_it_cannot_divide_by`
+/// witnesses on the read, `frame::a_configured_sweep_period_reaches_the_scene_through_region_startup`
+/// on the handle's `#[cfg(test)]` copy of the install, and
+/// `frame::scene_open_installs_the_period_it_read_on_the_scene_and_not_on_the_constant`
+/// on the install the `Scene` itself takes. A hand-made scene does not pass through
 /// the open, so a case here sets the field by hand — and the period is what the
 /// gate reads, so a case whose sweep never fires under 3 would redden on a gate
 /// that went back to the constant.
@@ -564,9 +566,10 @@ fn a_due_box_is_deleted_while_its_crossing_is_in_flight() {
 /// kill arrived and the delayed one never did.
 ///
 /// `a_due_box_is_deleted_while_its_crossing_is_in_flight` above cannot see this,
-/// and the review names why: it drains the feed at its own line 491 before it
-/// exercises the storage completion methods, so the kill is already gone by the
-/// time the reply runs. This case starts the crossing through `start_crossing` —
+/// and the review names why: it drains the feed through `assert_deleted`'s
+/// `take_kills` before it exercises the storage completion methods, so the kill
+/// is already gone by the time the reply runs. This case starts the crossing
+/// through `start_crossing` —
 /// the door the frame's own border check reaches, and the one that populates
 /// `crossings`, where the store-level `begin_crossing` above does not — and
 /// answers the reply before any drain.
@@ -619,7 +622,7 @@ fn a_crossing_reply_after_the_sweep_keeps_the_delayed_kill() {
 /// box is what a run stopping at the second group's end would skip.
 ///
 /// Q849's FIX replaced a walk of every admitted part with the contiguous run
-/// `group_spans` (`stored_scene.rs` 2490-2529) leaves for the group. The two
+/// `group_spans` (`stored_scene.rs` 2553-2592) leaves for the group. The two
 /// agree on the member set; what this witnesses is that the run read is the
 /// group's and not its neighbour's.
 #[test]
@@ -846,9 +849,9 @@ fn a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due() {
     let root_uuid = Uuid::from_u128(TO_LINK_ROOT);
     let child_uuid = Uuid::from_u128(TO_LINK_CHILD);
     // A stored linkset's own link numbers: the root 1 and its first child 2, the
-    // shape `link_parts` leaves (`link.rs` 495-498 over `SceneObjectGroup.cs`
+    // shape `link_parts` leaves (`link.rs` 513-516 over `SceneObjectGroup.cs`
     // 4404-4413 at Pin10) and the one `plan_delink` classifies on, its `< 2` test
-    // at 704 telling a root from a child. A part the region admitted carries what
+    // at 722 telling a root from a child. A part the region admitted carries what
     // the store wrote and nothing has numbered it, so both halves are set here.
     let mut root_part = to_temp_part(root_uuid, owner);
     root_part.link_num = 1;
@@ -884,7 +887,7 @@ fn a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due() {
     );
 
     // `ObjectDelink` on the child, through the inbound post the viewer's packet
-    // reaches (`inbound.rs` 1481) and so through the same door the pin's
+    // reaches (`inbound.rs` 1497) and so through the same door the pin's
     // `HandleObjectDelink` (9642) reaches.
     apply(
         Inbound::ObjectDelink {

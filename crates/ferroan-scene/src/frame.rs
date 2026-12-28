@@ -77718,6 +77718,44 @@ mod tests {
         );
     }
 
+    /// The install side the case above cannot reach (Q849). `with_region_ini`
+    /// hands back the handle's `#[cfg(test)]` copy of the period and not the
+    /// `Scene`'s field, because the scene lives on the frame thread and a test
+    /// thread cannot borrow it — the reason `scene_open.rs` gives beside the copy
+    /// and the reason `pose_owner`'s doc gives for its own. So a mutation
+    /// installing `DEFAULT_UPDATE_TEMP_CLEANING_FRAMES` into the scene literal at
+    /// `scene_open.rs` 557 would leave that assertion green while the sweep ran on
+    /// the pin's 180 and not the operator's 20. The source carries the install, and
+    /// the shape `startup.rs`'s registration witnesses use for a site no test
+    /// reaches is the shape that catches it.
+    #[test]
+    fn scene_open_installs_the_period_it_read_on_the_scene_and_not_on_the_constant() {
+        let source = include_str!("frame/scene_open.rs");
+        let squashed: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let install = "update_temp_cleaning_every_n_frames:update_temp_cleaning,";
+        assert_eq!(
+            squashed.matches(install).count(),
+            2,
+            "the scene's field and the handle's `#[cfg(test)]` copy both take the \
+             local the door read, so a mutation giving either the constant reddens \
+             here and not only in a case that reads the handle's copy"
+        );
+        assert!(
+            !squashed.contains(
+                "update_temp_cleaning_every_n_frames:DEFAULT_UPDATE_TEMP_CLEANING_FRAMES"
+            ),
+            "and neither install takes the constant"
+        );
+        let read_at = squashed
+            .find("update_temp_cleaning=temp_cleaning_interval(")
+            .expect("the door's read of the key");
+        assert!(
+            squashed[read_at..].contains(install),
+            "the read comes before the installs it feeds, so the figure the open \
+             validates is the figure both take"
+        );
+    }
+
     /// A running region writes its terrain row after a change, as Pin8 does:
     /// the frame's own loop runs the check and the tick, the tick hands the
     /// tainted map to the region's store worker, and the real
