@@ -1146,6 +1146,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
+            | SceneCall::InventoryMove(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
@@ -15779,6 +15780,184 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
             );
         }
     }
+}
+
+/// Q854: the viewer's own inventory move posts [`SceneCall::InventoryMove`]
+/// with the circuit's agent and every block the packet carried, in packet
+/// order. `LLClientView.HandleMoveInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10525-10545
+/// at Pin10 `7dbaf74dd6`) builds one `InventoryItemBase` per `InventoryData`
+/// block with `datablock.ItemID`, `c.m_agentId` as the owner, `datablock.FolderID`
+/// and `Util.FieldToString(datablock.NewName)`, and raises `OnMoveInventoryItem`
+/// once for the whole list; `Scene.SubscribeToClientInventoryEvents`
+/// (`Scene.cs` 3670-3690) subscribed it and `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) moves with `remoteClient.AgentId`. So no id
+/// in the packet can address another agent's inventory: the packet's
+/// `AgentData.AgentID` is never read here, and `NeedValidateIDs` dropped a
+/// mismatched packet before this switch ran.
+///
+/// The two counts are the wire format's and are not bounded twice: the block
+/// list's count is one byte (`Reader::block_count`) and each `NewName` is a
+/// `Variable 1` field whose length is one byte (`Reader::var1`). The name below
+/// is read through `ferroan_protocol::field_to_string`, the port of
+/// `Util.FieldToString` (`Util.cs` 1680-1740), and the unterminated block pins
+/// that this is the read and not the simpler NUL-cut `field_str`: the pin drops
+/// the last byte whatever terminated the field, and the move still carries the
+/// name it dropped to — the handler's own comment at 10540 records that it
+/// often comes out empty.
+#[tokio::test]
+async fn an_inventory_move_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let moves: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::MoveItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let moves = Arc::clone(&moves);
+        Arc::new(move |agent, call| {
+            let mut moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryMove(items) = call {
+                moves.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let first = Uuid::from_u128(0x854_0001);
+    let second = Uuid::from_u128(0x854_0002);
+    let folder = Uuid::from_u128(0x854_00f0);
+    let other = Uuid::from_u128(0x854_00f1);
+
+    let mut packet = ferroan_protocol::msgs::MoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::move_inventory_item::InventoryData {
+            item_id: first,
+            folder_id: folder,
+            new_name: b"Renamed\0".to_vec(),
+        },
+        ferroan_protocol::msgs::move_inventory_item::InventoryData {
+            item_id: second,
+            folder_id: other,
+            // No terminator: `FieldToString` still drops the last byte, so this
+            // reads "Lea" and not "Leaf" as `field_str` would.
+            new_name: b"Leaf".to_vec(),
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(moves.len(), 1, "one packet posts one move");
+    let (agent, posted) = &moves[0];
+    assert_eq!(
+        *agent, expect.agent_id,
+        "the move is addressed to the circuit's agent"
+    );
+    assert_eq!(
+        posted.items.len(),
+        2,
+        "both blocks survive, in packet order"
+    );
+    assert_eq!(posted.items[0].id, first, "the block's own item id");
+    assert_eq!(posted.items[0].folder, folder, "the block's own folder id");
+    assert_eq!(posted.items[0].name, "Renamed", "FieldToString's read");
+    assert_eq!(posted.items[1].id, second);
+    assert_eq!(posted.items[1].folder, other);
+    assert_eq!(
+        posted.items[1].name, "Lea",
+        "an unterminated name loses its last byte, as FieldToString does and field_str would not"
+    );
+}
+
+/// A packet with no `InventoryData` blocks still posts, with an empty list:
+/// the pin's handler builds `items` outside its `foreach` (10532-10543) and
+/// raises `OnMoveInventoryItem` whatever the packet carried, and
+/// `Scene.MoveInventoryItem` then runs `MoveItems` and the read-back loop over
+/// the empty list. Ferroan's worker skips the service call for an empty list —
+/// the one divergence `docs/found/Q854.md` records — but the door still posts,
+/// so the region sees the packet and answers nothing rather than dropping it
+/// where the viewer cannot tell the difference.
+#[tokio::test]
+async fn an_inventory_move_packet_with_no_blocks_still_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let moves: Arc<Mutex<Vec<ferroan_scene::inventory_ops::MoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let moves = Arc::clone(&moves);
+        Arc::new(move |_agent, call| {
+            let mut moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryMove(items) = call {
+                moves.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::MoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(moves.len(), 1, "an empty packet still posts one move");
+    assert!(moves[0].items.is_empty(), "with no blocks in it");
+}
+
+/// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the
+/// recording is why that is parity rather than a gap.
+/// `Scene.SubscribeToClientInventoryEvents`
+/// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3670-3690) binds eighteen
+/// `IClientAPI` events and not `OnChangeInventoryItemFlags`, so the pin's own
+/// handler (`LLClientView.cs` 11647-11655) finds no subscriber, returns, and no
+/// viewer is told of a flag change. The eighteen are recorded in
+/// `fixtures/give/cases.json`'s `inventorySubscriptions` and read by
+/// `the_recorded_subscriptions_leave_the_flags_packet_unbound` in
+/// `crates/ferroan-scene/src/inventory_transfer.rs`, so a pin move that
+/// subscribes the event reddens that test and this one becomes the gap to close.
+///
+/// The packet still clears `valid_packet_ids` (7138-7151): its `AgentData`
+/// carries both ids, so a mismatched agent is dropped before this and a matching
+/// one reaches the dispatch, which has no arm for it.
+#[tokio::test]
+async fn a_flags_packet_posts_no_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::ChangeInventoryItemFlags::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::change_inventory_item_flags::InventoryData {
+            item_id: Uuid::from_u128(0x854_0011),
+            flags: 0x0001_e000,
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        calls.is_empty(),
+        "the flags packet reaches no scene call: {calls:?}"
+    );
 }
 
 /// The name read the way `Util.FieldToString` reads it, through the real path:

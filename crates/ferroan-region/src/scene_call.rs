@@ -359,6 +359,7 @@ pub(super) fn scene_call_with_address(
         )),
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
+        SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -983,6 +984,51 @@ mod tests {
             })
         );
         assert_eq!(super::grab_surface_of(None), None);
+    }
+
+    /// Q854 (P5.101): the dispatch arm carries the circuit's agent and every
+    /// block the packet had. Neither suite that reaches a move can: the
+    /// circuit's tests stop at the `SceneCall` they post, and the scene's frame
+    /// test starts from the `MoveItems` an arm would have handed over, so a
+    /// deleted arm — or an agent taken from anywhere but this function's own
+    /// parameter — stays green in both. The pin's handler builds each block
+    /// with `c.m_agentId` as its owner (`LLClientView.cs` 10535) and
+    /// `Scene.MoveInventoryItem` gives that same agent to `MoveItems` and to
+    /// every read-back (`Scene.Inventory.cs` 1687), so the arm's `agent` is
+    /// the whole of the identity a move carries and no block supplies another.
+    #[test]
+    fn the_inventory_move_arm_carries_the_circuits_agent_and_every_block() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let mover = uuid::Uuid::from_u128(0x854_0001);
+        let blocks = vec![
+            ferroan_scene::inventory_ops::MoveItem {
+                id: uuid::Uuid::from_u128(0x854_0040),
+                folder: uuid::Uuid::from_u128(0x854_0010),
+                name: "First".to_owned(),
+            },
+            ferroan_scene::inventory_ops::MoveItem {
+                id: uuid::Uuid::from_u128(0x854_0041),
+                folder: uuid::Uuid::from_u128(0x854_0011),
+                name: String::new(),
+            },
+        ];
+        let _answer = super::scene_call(
+            &frame,
+            mover,
+            ferroan_client::SceneCall::InventoryMove(ferroan_scene::inventory_ops::MoveItems {
+                items: blocks.clone(),
+            }),
+        );
+        let job = inbox.try_recv().expect("the arm queued the move");
+        assert_eq!(job.actor, mover, "the circuit's agent and not another");
+        assert_eq!(job.items, blocks, "every block, in packet order");
+        assert!(
+            inbox.try_recv().is_err(),
+            "one call is one job and not one per block"
+        );
     }
 
     /// Q863's lure arrival through the region's own arm and into the frame's
