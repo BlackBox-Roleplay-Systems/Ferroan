@@ -154,6 +154,16 @@ const SIP_PART_AT_A: [f32; 3] = [12.5, 12.5, 23.0];
 /// 262-byte case names what sits inside it.
 const SIP_URL_BYTES: usize = crate::parcels::TEXT_BYTES as usize;
 
+/// The number `docs/limits/` gives for that bound: `parcel.script-url-bytes.md`
+/// reads "8192 bytes of UTF-8 text, measured before the text is parsed or
+/// written", and `parcel.text.md` gives the same 8192 to the element a stored url
+/// rides in. This is a literal and not a second read of [`SIP_URL_BYTES`]: the
+/// edge test below builds every probe from the constant it checks, so a move of
+/// `TEXT_BYTES` — up, or down off the two rows' number — moves the probes with it
+/// and leaves the suite green while both rows name a bound the code no longer
+/// enforces. The edge test asserts the two agree, so a move fails there by name.
+const SIP_URL_ROW_BYTES: usize = 8192;
+
 /// The url prefix the recording's long case is built on, which the edge test
 /// measures into and past.
 const SIP_URL_PREFIX: &str = "http://oracle.invalid/";
@@ -2534,8 +2544,18 @@ fn sip_probe_url(length: usize) -> String {
 /// leaves one, and a report no test reads is a report a port can drop without
 /// anything moving, so both counters are read across the crate's lock at every
 /// row: `parcel.script-url-bytes` for the bound and `parcel.text` for the carrier.
+/// The test opens by pinning the budget's number to the two rows, since every
+/// probe below is built from the constant and a move of it would otherwise leave
+/// the rows naming a bound the code no longer enforces.
 #[test]
 fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
+    assert_eq!(
+        SIP_URL_BYTES, SIP_URL_ROW_BYTES,
+        "the url bound moved off the 8192 bytes docs/limits/parcel.script-url-bytes.md \
+         documents, and docs/limits/parcel.text.md gives the element it rides in the \
+         same budget"
+    );
+
     let recording = sip_recording();
     let section = recording.section("owner");
     let band = section.part_band();
