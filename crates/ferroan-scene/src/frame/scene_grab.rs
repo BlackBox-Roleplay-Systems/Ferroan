@@ -578,12 +578,13 @@ impl Scene {
     ///
     /// 5859: `TriggerGroupMove` answers true. 5861–5863 is the attachment
     /// branch, refused upstream at 4918–4919. 5865–5879 is `StatusSandbox`'s
-    /// 100.5 m cap with its `ScriptSetPhysicsStatus(false)` and debug chat,
-    /// which no row ports; `docs/found/Q859.md` names the gap, and the flag the
-    /// script field edit stores (`objects.rs` 270) is read by nothing here. A
-    /// move the cap leaves past the region edge is refused by the crossing,
-    /// which this `&self` path does not start — the group stays and the viewers
-    /// get the snap-back, the gap `scene_position.rs` records for `llSetPos`.
+    /// cap — squared distance to 100.5, scaled back to 10 m — with its
+    /// `ScriptSetPhysicsStatus(false)` and debug chat, which no row ports;
+    /// `docs/found/Q859.md` names the gap, and the flag the script field edit
+    /// stores (`objects.rs` 270) is read by nothing here. A move the cap leaves
+    /// past the region edge is refused by the crossing, which this `&self` path
+    /// does not start — the group stays and the viewers get the snap-back, the
+    /// gap `scene_position.rs` records for `llSetPos`.
     fn update_group_position(&self, root: u32, pos: [f32; 3]) {
         let applied = self.objects.apply_change(
             root,
