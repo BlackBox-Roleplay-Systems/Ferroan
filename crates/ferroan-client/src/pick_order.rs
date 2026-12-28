@@ -10,7 +10,7 @@
 // which collation options reproduce `string.Compare` under the culture the region
 // installs, over the whole-name pairs `tools/profiles-oracle/ReadsCases.cs`'s
 // `Pairs` records in `fixtures/profiles/reads.json`; the implementation is
-// `icu_collator` 2.4 (Unicode-3.0) given those options, and
+// `icu_collator` 2.4.1 (Unicode-3.0) given those options, and
 // `notice/q860-pick-order-collation.md` records the crate, the measurement and
 // what still differs. [docs/PORTING.md] gives the reference-only reading this
 // header follows.
