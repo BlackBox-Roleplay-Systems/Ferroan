@@ -82,9 +82,9 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
     SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
@@ -121,6 +121,7 @@ use ferroan_scripting::{
     RemoteDataPost,
     RezError,
     RezRouting,
+    SavedLifecycle,
     SavedScript,
     SceneAnswer,
     SceneBridge,
@@ -830,6 +831,14 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
+// this file, so the one insert a planned rez group of several parts needs —
+// the clamp, the local ids in link order, the arrival schedule, the commit, the
+// `Rezzed` and selection writes, the seeds of every part and the seat an
+// attachment takes — lives in its own `impl Scene` from the start. This file
+// carries the declaration and the one call site in `rez_inventory` that sends
+// such a group there in place of the refusal the row takes away.
+mod scene_rez_group;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -855,6 +864,7 @@ use scene_dynamic_texture_blend::AssetDecision;
 use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
+use scene_state::ControlTake;
 #[cfg(test)]
 use scene_state::FrameBridge;
 use scene_state::FrameScriptClock;
@@ -2352,6 +2362,13 @@ const CANT_SIT_CHILD_AGENT: &str =
 /// `ScenePresence.HandleAgentRequestSit` 3581: PRIM_SCRIPTED_SIT_ONLY refuses a
 /// manual sit with this non-modal alert (`SendAgentAlertMessage`).
 const NO_SUITABLE_SURFACE: &str = "There is no suitable surface to sit on, try another spot.";
+/// `PrimLimitsModule.DoCommonChecks` 200: the parcel's sim-wide capacity is
+/// spent, and `CanRezObject` 112 hands the text to
+/// `DialogModule.SendAlertToUser`, which is `SendAgentAlertMessage(message,
+/// false)` (`DialogModule.cs` 94-98) — the non-modal `AgentAlert` channel, not
+/// the `Alert` one `InventoryAccessModule.cs` 1197 uses for its own "Can't rez
+/// object" text (Q851).
+const PARCEL_FULL_ALERT: &str = "Unable to rez object because the parcel is full";
 /// `Quaternion.Identity` (X, Y, Z, W), the orientation `HandleAgentRequestSit`
 /// passes to `SendSitResponse` (3604). The explicit branch replaces it with the
 /// part's sit target; the engine branch keeps it.
@@ -3146,12 +3163,60 @@ pub(crate) enum Request {
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
     },
+    /// One script item's `Control` record, for the cases that read the record
+    /// itself rather than what it lets happen (Q799's review FIX). Test-only,
+    /// on [`Request::ControlState`]'s pattern: the record's three words are
+    /// scene state no LSL function reads back, so a recording cannot carry one
+    /// and a case has to ask the frame that owns the map.
+    #[cfg(test)]
+    ControlRecord {
+        item: Uuid,
+        reply: oneshot::Sender<Option<ControlTake>>,
+    },
     /// One presence's taken-controls state, for the controls scene-call
     /// replay test (Q475). Test-only.
     #[cfg(test)]
     ControlState {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
+    },
+    /// One script item's taken controls released because its script stopped
+    /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
+    /// (`LSLSystemAPI.cs` 761-773 at Pin10 `7dbaf74dd6`) from `OnScriptStopped`
+    /// (720-725), which `ApplyEnableDisable`'s disable arm reaches at 2071. The
+    /// script thread's drive asks for it through
+    /// [`ferroan_scripting::SceneBridge::release_controls`], and the frame applies
+    /// it on the thread that owns the holder's registration and the ignore union
+    /// (D39). Like [`Request::ListenRelease`] it is a request of its own and not
+    /// a `ScriptScene`, because no LSL function reaches it.
+    ///
+    /// The reply is for ordering, not for a result: the pin's `UnregisterFromScript`
+    /// has landed by the time the stop's own bookkeeping ends, and a stop
+    /// followed by a start in the same tick would otherwise put the retake's
+    /// registration and the release's unregistration in either order on the
+    /// frame's queue. The grant is untouched, so this never drops the take
+    /// permission [`Request::PermsEnd`] does.
+    ///
+    /// No owner rides it, where [`Request::ControlsRetake`] carries one and
+    /// [`Request::ListenRelease`] carries none: the holder scan reads the
+    /// record and the avatars, not the part, so a session the frame cannot
+    /// resolve still releases what it took.
+    ControlsRelease {
+        item: Option<Uuid>,
+        reply: Sender<()>,
+    },
+    /// One script item's taken controls taken again because its script started
+    /// (Q799's review FIX 3): `OnScriptInjected(false)`'s `Control` arm
+    /// (910-936) over `TakeControlsInternal(controls, accept, pass_on,
+    /// UUID.Zero)` (1323-1340), which `StartAfterStop` reaches at 2135. The
+    /// words come back from the record the stop's release kept, and the same
+    /// ordering argument as [`Request::ControlsRelease`] gives the reply. The
+    /// grant's own gates run first, so a revoked record takes nothing and the
+    /// reply still lands.
+    ControlsRetake {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+        reply: Sender<()>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -4165,6 +4230,15 @@ pub(crate) enum Request {
     PresenceRows {
         reply: oneshot::Sender<Vec<PresenceRow>>,
     },
+    /// The resolved `permissionmodules` key, installed before logins (Q851):
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68) reads it and
+    /// `AddRegion` (74-86) subscribes `CanRezObject` (80) only when the module
+    /// is listed and `[Modules]` has not disabled it, so the flag decides
+    /// whether the parcel's sim-wide prim bound is read at all.
+    PrimLimitsModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// The restart's walk prunes the saved-script store (Q802, P4.27c): every
     /// entry whose item is not in `keep` is dropped, and the answer is how
     /// many went. The region calls this after the walk — and on the
@@ -4308,6 +4382,19 @@ pub(crate) enum Request {
         item: RegionScriptItem,
         source: Vec<u8>,
         state: Vec<u8>,
+        /// The saved row's lifecycle figure (Q799): the enable the owner left
+        /// the script with and the reason the engine gave it. The engine's
+        /// payload holds neither, and the pin saves both into its row, so a
+        /// restart reads them back instead of running `state_entry` again for
+        /// a script the owner stopped or the engine killed.
+        lifecycle: SavedLifecycle,
+        /// The saved row's wake figure (Q799's review FIX): the time the
+        /// session's plain sleep had left when the save wrote it, clamped at
+        /// zero. The engine's payload holds the sleep's whole duration and
+        /// never counts it down, so the row's remainder is what a restore
+        /// re-adds to the new clock reading and the payload's own figure is
+        /// the fallback for a row that saved none.
+        sleep_rest_ms: Option<u64>,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -6711,6 +6798,22 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
+    /// region's `permissionmodules` key names `PrimLimitsModule` and `[Modules]`
+    /// does not set `Setup_PrimLimitsModule` to `disabled`, as the region's
+    /// config resolved it. The stock list is `DefaultPermissionsModule` alone,
+    /// so a region that did not add the module answers false here and the
+    /// module's `m_enabled` keeps its field default (49); `AddRegion`
+    /// (74-76) then returns before it subscribes `CanRezObject` (80) and the
+    /// pin's rez check finds no subscriber. The region calls this once at
+    /// startup, before logins, as the pin's `Initialise` runs before the first
+    /// client; false until then (Q851).
+    pub fn set_prim_limits_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PrimLimitsModule { enabled, reply })?;
         Ok(answer)
     }
 
@@ -10969,6 +11072,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One script item's `Control` record — the three words it holds, or `None`
+    /// when the region holds none (Q799's review FIX). Tests only, on
+    /// [`Self::control_state`]'s pattern: the record's lifetime is the item's,
+    /// the pin keeping it on the script instance's own runtime state, and a case
+    /// that holds that lifetime has to read the map the frame owns rather than
+    /// infer it from what a later request does.
+    #[cfg(test)]
+    pub(crate) fn control_record(
+        &self,
+        item: Uuid,
+    ) -> Result<Pending<Option<ControlTake>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ControlRecord { item, reply })?;
+        Ok(answer)
+    }
+
     /// One presence's kept camera words — the center and the rotation the
     /// two camera getters answer — read the way the recording's direct
     /// camera reads carry them (Q480b). Tests only: the camera getters'
@@ -11825,6 +11944,18 @@ fn answer(
         }
         Request::BuyRemoveItems { root, item_ids } => {
             let removed = scene.objects.remove_task_items(root, &item_ids);
+            // The record's end with the item (Q799's review FIX, the second
+            // round): the contents move reaches the pin's
+            // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
+            // whose `RemoveInventoryItem` (2044) drops the moved item's script
+            // instance, so a script the move took out of a prim that stays ends
+            // its record here as the other item doors do. The whole request is
+            // retired rather than only what left: the ids are the snapshot
+            // prim's own task items (`buy_drive.rs` collects them from
+            // `snapshot.items`), so an id the store skips — the pin's null-item
+            // return at 2030-2031 — is one that already left, and no record a
+            // surviving prim still waits on is keyed by one.
+            scene.retire_control_records(&item_ids);
             if removed > 0 {
                 // Each removal's `ScheduleFullUpdate` (1494) lands on the
                 // root; one offer carries them, as the pin's entity updates
@@ -11941,6 +12072,10 @@ fn answer(
             }
         }
         #[cfg(test)]
+        Request::ControlRecord { item, reply } => {
+            let _ = reply.send(scene.control_records.get(&item).copied());
+        }
+        #[cfg(test)]
         Request::ControlState { agent, reply } => {
             let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
                 registrations: avatar
@@ -11954,6 +12089,25 @@ fn answer(
                 pose_control_flags: avatar.pose.control_flags,
             });
             let _ = reply.send(state);
+        }
+        Request::ControlsRelease { item, reply } => {
+            // The control release a script stop asks for (Q799's review FIX
+            // 3): `ReleaseControlsOnUnload` (761-773) from `OnScriptStopped`
+            // (720-725), applied here where the holder's registration and the
+            // ignore union live, and answered once the unregistration has gone so
+            // a start in the same tick cannot retake before the release lands.
+            // Nothing is posted: the pin's `TriggerScriptControlsReleased`
+            // handler asks the parcel recheck and has no counterpart.
+            scene.scene_controls_release(item);
+            let _ = reply.send(());
+        }
+        Request::ControlsRetake { owner, item, reply } => {
+            // The control retake a script start asks for (Q799's review FIX 3):
+            // `OnScriptInjected(false)`'s `Control` arm (910-936) over
+            // `TakeControlsInternal` (1323-1340), reading the record the release
+            // kept and re-running the grant's own gates first.
+            scene.scene_controls_retake(&owner, item);
+            let _ = reply.send(());
         }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
@@ -13053,6 +13207,10 @@ fn answer(
         Request::PresenceRows { reply } => {
             let _ = reply.send(scene.presence_rows());
         }
+        Request::PrimLimitsModule { enabled, reply } => {
+            scene.prim_limits_module = enabled;
+            let _ = reply.send(());
+        }
         Request::PruneSavedScripts { keep, reply } => {
             // Q802: the restart's walk prunes the store with the item ids the
             // stored groups hold; a frame that installed no store answers the
@@ -13062,6 +13220,12 @@ fn answer(
                 .store
                 .as_ref()
                 .map_or(0, |store| store.prune(&keep));
+            // The `Control` record's own stale entry goes with it (Q799's review
+            // FIX 3): a record for an item the region no longer holds has no
+            // registration to release and no grant to retake, and the pin's
+            // removal deletes the row that carried it. It is not counted in the
+            // answer, which is the store's count and Q802's definition of it.
+            scene.control_records.retain(|item, _| keep.contains(item));
             let _ = reply.send(dropped);
         }
         Request::QueueBody { placed, reply } => {
@@ -13222,6 +13386,8 @@ fn answer(
             item,
             source,
             state,
+            lifecycle,
+            sleep_rest_ms,
             parcel_allows,
             sink,
             layout,
@@ -13235,6 +13401,8 @@ fn answer(
                 item,
                 &source,
                 &state,
+                lifecycle,
+                sleep_rest_ms,
                 parcel_allows,
                 sink,
                 layout,
@@ -15418,7 +15586,39 @@ impl inventory_rez::RezScene for FrameRez<'_> {
     }
 
     fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
-        self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
+        // The parcel bound sits between the permission answer and the region's
+        // own object count, which is the pin's order: `PrimLimitsModule`
+        // subscribes `Permissions.OnRezObject` (80), so its check runs inside
+        // `CanRezObject`, and `InventoryAccessModule.cs` 1020 asks that before
+        // the group is placed. `room_for_parts` is the region-wide bound the
+        // pin reaches through `Scene.AddNewSceneObject`, later.
+        if !self.scene.can_rez_at(self.agent, position) {
+            return false;
+        }
+        if !self.scene.parcel_capacity_allows(count, position) {
+            // The module answers its own refusal rather than leaving one to the
+            // caller, as `CanRezObject` 104-116 does: `DoCommonChecks` sets the
+            // response at 200 and 112 hands it to `SendAlertToUser`. So a
+            // refusal at `InventoryAccessModule.cs` 1020 carries this alert and
+            // nothing else, while a refusal at the per-group check 1183-1185
+            // carries this alert *and* the `SendAlertMessage` text the plan
+            // adds at 1197 — the module fires inside `CanRezObject` there too.
+            self.scene.send(
+                &self.agent,
+                AvatarPacket::AgentAlert(PARCEL_FULL_ALERT.to_owned()),
+            );
+            return false;
+        }
+        self.scene.objects.room_for_parts(count)
+    }
+
+    /// The region's object bound on its own, which [`inventory_rez::plan_rez`]
+    /// spends for a group being worn: the pin's `1020` guard ends `&&
+    /// !attachment`, so a worn group reaches the scene with no prim check at all
+    /// and `can_rez` above never runs for it. A refusal reports through
+    /// `region.objects`.
+    fn room_for_parts(&mut self, count: usize) -> bool {
+        self.scene.objects.room_for_parts(count)
     }
 
     fn parcel_name(&self, position: [f32; 3]) -> Option<String> {
@@ -20166,6 +20366,18 @@ impl Scene {
             .collect()
     }
 
+    /// The prim tally, whose `simulator` figure is the parcel's
+    /// `SimWideTotalPrims` and which [`Self::parcel_capacity_allows`] reads as
+    /// the occupied capacity (Q851).
+    ///
+    /// The deleted test is the store's own mark, keyed on the root's local id,
+    /// and [`crate::parcels::prim_counts`] skips a root it answers for: the
+    /// pin's recount walks the scene's groups and meets no deleted group, while
+    /// the admitted snapshot here keeps one after
+    /// [`StoredScene::remove_group`] marked it and dropped its runtime parts.
+    /// [`Self::owner_tally`] passes the same predicate for the same reason
+    /// (Q655); without it a deleted group holds its parcel's capacity for ever
+    /// and the bound refuses every later rez.
     fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
@@ -20182,6 +20394,7 @@ impl Scene {
             &shadowed,
             &sitting,
             &attached,
+            &|local_id| self.objects.is_removed(local_id),
         )
     }
 
@@ -21346,10 +21559,12 @@ impl Scene {
             return;
         }
         // The roots over the parcel, with the rebuild's membership filters —
-        // a temporary root stays, an attached root is out
+        // a temporary root stays, an attached root and a deleted one are out
         // (`select_over`) — and sorted by local id so a replay is
         // deterministic (the pin's `primsOverMe` is an insertion-ordered list
-        // a rebuild reshuffles).
+        // a rebuild reshuffles). The deleted test reads the store's own mark
+        // for the reason [`Self::owner_tally`] gives: the rebuild walks the
+        // scene's entities and the admitted snapshot keeps a group it dropped.
         let (_, live, shadowed, _) = self.tally_inputs();
         let posed = self.posed_positions();
         let mut roots = crate::parcels::select_over(
@@ -21359,6 +21574,7 @@ impl Scene {
             &posed,
             &shadowed,
             &|local_id| self.objects.is_attachment(local_id),
+            &|local_id| self.objects.is_removed(local_id),
             local_id,
         );
         roots.sort_by_key(|root| root.local_id);
@@ -22971,15 +23187,15 @@ impl Scene {
     /// [`RezInventoryAnswer`]: whether `DoPostRezWhenFromItem` deletes the
     /// item, and the seeds the rezzed object carries.
     ///
-    /// The scene holds a post-startup object as one part, so a planned group
-    /// of more than one part — a linked object — is not added: nothing is
-    /// rezzed, the item stays, and the log says so. The answer carries the
-    /// `on_rez` seeds of the rezzed object's task inventory (Q450b) — every
-    /// LSL item, each with the part `uuid` just inserted — and the refused
-    /// no-copy item's `SendBulkUpdateInventory` is still logged: Q625's give
-    /// path built the element and the queue sink for a *copy* it just stored
-    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal
-    /// to that same element is a later row.
+    /// A planned group of more than one part — a linked object — installs as a
+    /// runtime linkset through [`Scene::rez_linked_group`], the route a crossing
+    /// object and an archive already take (Q851). The answer carries the `on_rez`
+    /// seeds of the rezzed objects' task inventories (Q450b) — every LSL item of
+    /// every part, each with the part `uuid` just inserted — and the refused
+    /// no-copy item's `SendBulkUpdateInventory` is still logged: Q625's give path
+    /// built the element and the queue sink for a *copy* it just stored
+    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal to
+    /// that same element is a later row.
     fn rez_inventory(
         &mut self,
         agent: Uuid,
@@ -23009,26 +23225,25 @@ impl Scene {
                 rez.item.id
             );
         }
-        if let Some(linked) = plan
-            .groups
-            .iter()
-            .find(|rezzed| rezzed.group.parts.len() != 1)
-        {
-            log::warn!(
-                "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
-                rez.item.id,
-                linked.group.parts.len()
-            );
-            return RezInventoryAnswer {
-                consumed: false,
-                seeds: Vec::new(),
-            };
-        }
         let mut seeds = Vec::new();
         for rezzed in plan.groups {
             let inventory_rez::RezzedGroup {
                 group, selected, ..
             } = rezzed;
+            // Q851: a group of several parts is one linkset, and the runtime
+            // layer holds one. The pin adds the whole group in a single
+            // `AddNewSceneObject` (`InventoryAccessModule.cs` 1111) however many
+            // parts it carries, so the parts go in together through the route a
+            // crossing object and an archive already take.
+            if group.parts.len() > 1 {
+                if !self.rez_linked_group(agent, group, selected, rez.attachment, &mut seeds) {
+                    return RezInventoryAnswer {
+                        consumed: false,
+                        seeds: Vec::new(),
+                    };
+                }
+                continue;
+            }
             let from_item = group.from_item_id;
             let Some(mut part) = group.parts.into_iter().next() else {
                 continue;
@@ -23427,6 +23642,85 @@ impl Scene {
             return false;
         };
         actor.can_rez(parcels.at_metres(position[0], position[1]))
+    }
+
+    /// `PrimLimitsModule.CanRezObject`'s parcel bound (Q851), read only while
+    /// the region's config named the module.
+    ///
+    /// The pin subscribes the check to the permissions module's rez event
+    /// (`PrimLimitsModule.cs` 80) and `InventoryAccessModule.RezObject` asks it
+    /// at 1020 — `if (!m_Scene.Permissions.CanRezObject(primcount, remoteClient
+    /// .AgentId, pos) && !attachment)` — before the group is placed, so one
+    /// answer covers the whole rez's part count. The exemption for a worn group
+    /// is that line's `&& !attachment`, and Ferroan keeps it by construction
+    /// rather than by a test here: `inventory_rez::plan_rez` sends a group being
+    /// worn to [`inventory_rez::RezScene::room_for_parts`] and never to `can_rez`
+    /// (14938-14945's doc records the same split).
+    ///
+    /// `DoCommonChecks` (193-229) then compares the part count plus
+    /// `lo.PrimCounts.Simulator` against `lo.GetSimulatorMaxPrimCount()`
+    /// (197-198) and answers "Unable to rez object because the parcel is full",
+    /// which `CanRezObject` (112) sends to the owner through
+    /// `DialogModule.SendAlertToUser` (`DialogModule.cs` 94-98). Both sides of
+    /// the comparison are reproduced here: the tally is the number
+    /// `prim_counts` writes into `PrimCounts::simulator` and the element sends
+    /// as `SimWideTotalPrims` (`LLClientView.cs` 6833), and the capacity is
+    /// `ParcelMap::simulator_capacity`, the number 6830 sends as
+    /// `SimWideMaxPrims`.
+    ///
+    /// The held count is the parcel's occupied capacity, so it excludes a group
+    /// the region has deleted: `remove_group` marks the root and drops its
+    /// runtime parts, and [`Self::prim_tally`] passes that mark to
+    /// `prim_counts`, which skips the admitted group it names — the pin's
+    /// recount walks the scene's groups and so meets no deleted one
+    /// (`PrimCountModule.cs` 395, 467; `Scene.cs` 2971-2974). Without it a
+    /// deleted group holds its parcel's capacity for ever (Q851).
+    ///
+    /// This function answers the caller and reports through
+    /// `region.simwide-prims`; it does not send the alert, because it does not
+    /// know who asked. [`FrameRez::can_rez`] is the door the pin's
+    /// `CanRezObject` sits behind and knows the requester, so it sends
+    /// [`PARCEL_FULL_ALERT`] on the `AgentAlert` channel when this answers
+    /// false (Q851). A refusal therefore still leaves the operator readout
+    /// here, as `room_for_parts` does for the region's own bound.
+    ///
+    /// The module's second branch, `MaxPrimsPerUser` (204-226), reads
+    /// `RegionInfo.MaxPrimsPerUser`, `EstateSettings.EstateOwner` and
+    /// `lo.PrimCounts.Users`, none of which Ferroan carries; it is not ported,
+    /// and `docs/limits/region.simwide-prims.md` records the omission.
+    ///
+    /// A point outside the region resolves to no parcel here, and the bound is
+    /// not answered for it: the pin's `GetLandObject` has no null land object
+    /// to hand `DoCommonChecks`, so there is no refusal the pin makes at a
+    /// border point that this could contradict.
+    fn parcel_capacity_allows(&self, count: usize, position: [f32; 3]) -> bool {
+        if !self.prim_limits_module {
+            return true;
+        }
+        let Some(map) = self.parcels.as_ref() else {
+            return true;
+        };
+        let Some(parcel) = map.at_metres(position[0], position[1]) else {
+            return true;
+        };
+        let capacity = map.simulator_capacity(parcel, &self.parcel_region);
+        let held = self
+            .prim_tally()
+            .get(&parcel.id)
+            .map(|counts| counts.simulator)
+            .unwrap_or(0);
+        let wanted = i64::from(held.max(0)) + i64::try_from(count).unwrap_or(i64::MAX);
+        if wanted > i64::from(capacity) {
+            refuse(
+                REGION_SIMWIDE_PRIMS,
+                Kind::Hard,
+                u64::try_from(capacity.max(0)).unwrap_or(0),
+                u64::try_from(wanted.max(0)).unwrap_or(u64::MAX),
+                "rez",
+            );
+            return false;
+        }
+        true
     }
 
     fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
@@ -25477,6 +25771,33 @@ impl Scene {
                 )),
             };
         }
+        let controls = controls as u32;
+        self.register_taken_controls(local_id, granter, item_id, controls, accept, pass_on);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The registration leg both take routes share (Q475's `llTakeControls` and
+    /// Q799's review FIX 3's start retake): the granter's presence, the
+    /// registration's group id, the pin's three packets in their order
+    /// (6461-6462 before the truth table and 6510 after it), the state itself
+    /// and the `Control` record beside it.
+    ///
+    /// Every guard here is one the pin's `TakeControlsInternal` (1323-1340) and
+    /// `RegisterControlEventsToScript` (6455-6512) both answer silently — an
+    /// absent granter, a child granter, a gone part — so the route that got
+    /// here through `llTakeControls` has already answered its own refusal by
+    /// then and the route that got here through the record simply takes
+    /// nothing. `RequestParcelCheck` (1339) has no counterpart, the reason
+    /// Q475 records (docs/found/Q475.md).
+    fn register_taken_controls(
+        &mut self,
+        local_id: u32,
+        granter: Uuid,
+        item_id: Uuid,
+        controls: u32,
+        accept: i32,
+        pass_on: i32,
+    ) {
         // The granter's presence answers the call (3433-3434): an absent
         // granter and a child both return silently, before any packet and
         // before any state.
@@ -25485,16 +25806,15 @@ impl Scene {
             .get(&granter)
             .is_some_and(|avatar| avatar.body.is_child());
         if granter_child || !self.presences.contains_key(&granter) {
-            return gone();
+            return;
         }
         // The registration's group id: the pin's `part.ParentGroup.UUID`
         // (6468), which is the root part's UUID (`SceneObjectGroup.cs`
         // 2033-2035), and its `part == null` return (6457-6458) sits before
         // the packets, so a gone part sends none.
         let Some(object_id) = self.objects.parts_of(local_id).map(|(_, root)| root.uuid) else {
-            return gone();
+            return;
         };
-        let controls = controls as u32;
         // The two packets before the truth table (6461-6462), then the state
         // (6464-6503), then the third packet (6510) with the pass-on flag.
         self.send_take_controls(&granter, controls, false, false);
@@ -25508,8 +25828,224 @@ impl Scene {
                 .controls
                 .register(controls, accept, pass_on, object_id, item_id);
         }
+        // The record beside the registration (3443): the pin writes
+        // `MiscAttributes[(int)MiscAttr.Control]` with the three words the call
+        // arrived with, and the stop's release and the start's retake read them
+        // back (761-773, 910-936). A re-registration replaces it, as the
+        // dictionary's indexer does, and so does a retake of the words it
+        // already holds.
+        self.control_records.insert(
+            item_id,
+            ControlTake {
+                controls,
+                accept,
+                pass_on,
+            },
+        );
         self.send_take_controls(&granter, controls, pass_on == 1, true);
-        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The stop's release of one script item's taken controls (Q799's review
+    /// FIX 3): `ReleaseControlsOnUnload` (`LSLSystemAPI.cs` 761-773 at Pin10
+    /// `7dbaf74dd6`), reached from a stop through `ApplyEnableDisable`'s disable
+    /// arm (2071) and `OnScriptStopped` (720-725), and from the script thread
+    /// through [`ferroan_scripting::SceneBridge::release_controls`] and
+    /// [`Request::ControlsRelease`].
+    ///
+    /// This is the harm the row's review names: with passing disabled the
+    /// registration puts the script's bits into the holder avatar's
+    /// `IgnoredControls`, the word the movement filter subtracts, and a stop
+    /// that took the session off the scheduler's lists and left the
+    /// registration standing suppressed the avatar's movement for as long as
+    /// the script stayed stopped. The unregister here recomputes that union
+    /// (`ControlState::unregister`, 6651-6677), which is what un-suppresses it.
+    ///
+    /// The record **stays**: the pin's release drops the registration and keeps
+    /// `MiscAttributes[Control]` for `OnScriptInjected` to take up again, and
+    /// [`Self::scene_controls_retake`] is that take-up. The grant is not
+    /// touched, which is what separates this from
+    /// [`Self::scene_release_controls`] and `EndPermissions` — a stop leaves
+    /// `PermsGranter` and `PermsMask` alone so the retake's own gate still
+    /// passes. `ControlsHolder(UUID.Zero, hadRecord: true)` (3509-3522) skips
+    /// the granter leg for a zero required avatar, so the scan is any root
+    /// avatar that still holds the registration; a child is never asked, its
+    /// controls having gone with the crossing.
+    ///
+    /// No owner rides this ask, where the retake takes one, and
+    /// [`Request::ListenRelease`] is the same shape: the pin's holder scan reads
+    /// no owner either, so the record's presence is the only gate and a session
+    /// the frame cannot resolve to a part still releases what it took. Resolving
+    /// a local id here would refuse that release for a reason the pin does not
+    /// have.
+    pub(super) fn scene_controls_release(&mut self, item: Option<Uuid>) {
+        // 762-763: the record says whether there is anything to release, and
+        // `None` names no script, so neither finds an entry. The gate is the
+        // only thing that can separate a registration from its record, and one
+        // state does: a pruned item, whose record `Request::PruneSavedScripts`
+        // drops and whose registration survives. The prune case in
+        // `frame/tests/controls_state.rs` holds it; every other case there
+        // writes and removes the two together, so the holder scan finds nothing
+        // to release with or without the record.
+        let Some(item) = item else {
+            return;
+        };
+        if !self.control_records.contains_key(&item) {
+            return;
+        }
+        let Some(holder) = self
+            .presences
+            .iter()
+            .find(|(_, avatar)| {
+                !avatar.body.is_child() && avatar.controls.has_script_controls(item)
+            })
+            .map(|(agent, _)| *agent)
+        else {
+            // No avatar still here holding them: the pin's `holder != null`
+            // guard (766) skips the unregistration and keeps the record.
+            return;
+        };
+        // `UnRegisterControlEventsToScript` (6657-6674): the two packets carry
+        // the removed registration's event word, then the removal and the
+        // ignore-union recomputation ride.
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(id, _)| *id == item)
+                .map(|(_, held)| held.event_controls)
+        });
+        if let Some(event_controls) = event_controls {
+            self.send_take_controls(&holder, event_controls, false, false);
+            self.send_take_controls(&holder, event_controls, true, false);
+        }
+        if let Some(avatar) = self.presences.get_mut(&holder) {
+            avatar.controls.unregister(item);
+        }
+        // `RequestParcelCheck` (772) has no counterpart, the reason Q475
+        // records. The sensor pause and the dataserver clear of the same hook
+        // have none either (docs/found/Q799.md).
+    }
+
+    /// The start's retake of one script item's taken controls (Q799's review
+    /// FIX 3): `OnScriptInjected(false)`'s `Control` arm
+    /// (`LSLSystemAPI.cs` 910-936 at Pin10 `7dbaf74dd6`) over
+    /// `TakeControlsInternal(controls, accept, pass_on, UUID.Zero)`
+    /// (1323-1340), reached from the owner's start through `StartAfterStop`
+    /// (2135) and from the script thread through
+    /// [`ferroan_scripting::SceneBridge::retake_controls`] and
+    /// [`Request::ControlsRetake`].
+    ///
+    /// Without it the release above would be a one-way door: a script the owner
+    /// stopped and started again would have lost the movement capture its
+    /// `llTakeControls` wrote until the script called it once more. The grant's
+    /// own gates run here exactly as they run on the call — the item's granter,
+    /// the take-controls bit, the granter's presence and not a child — so a
+    /// record whose grant has since been revoked takes nothing, as the pin's
+    /// silent returns do.
+    ///
+    /// The record is not consumed: the pin's `OnScriptInjected` iterates
+    /// `MiscAttributes` and removes nothing, so a second start retakes the same
+    /// words.
+    pub(super) fn scene_controls_retake(&mut self, owner: &SceneOwner, item: Option<Uuid>) {
+        // 912-913 and 762-763 read the record; `None` names no script.
+        let Some(item) = item else {
+            return;
+        };
+        let Some(take) = self.control_records.get(&item).copied() else {
+            return;
+        };
+        // 3327's `IsOurs()`: a part the store no longer holds resolves to no
+        // local id, and the grant is keyed by one.
+        let Some(local_id) = self.scene_owner_local(owner) else {
+            return;
+        };
+        // 1324-1327: `GetInventorySelf()` null, the zero granter and the mask
+        // without the take-controls bit all answer silently — no shout here,
+        // which is the one thing that separates this route from the call's.
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item) else {
+            return;
+        };
+        if granter == Uuid::nil() || mask & PERM_TAKE_CONTROLS == 0 {
+            return;
+        }
+        // The required avatar is `UUID.Zero`, so the granter leg of the pin's
+        // second gate (1326) is skipped and the item's own granter answers.
+        self.register_taken_controls(
+            local_id,
+            granter,
+            item,
+            take.controls,
+            take.accept,
+            take.pass_on,
+        );
+    }
+
+    /// The script item ids of one group, read while its parts are still live
+    /// (Q799's review FIX): the ids [`Self::control_records`] is keyed by, which
+    /// [`Self::retire_control_records`] drops when the group leaves. The read has
+    /// to run *before* [`StoredScene::remove_group`], which marks every part id
+    /// the group held and so makes [`StoredScene::script_item_ids`] answer `None`
+    /// for all of them. The bound is the two the fan-out walk names —
+    /// `region.linkset-prims` parts and `object.task-items` items per part — and
+    /// the walk clones neither a part nor an inventory row, taking only each row's
+    /// id.
+    fn leaving_group_items(&self, root: u32) -> Vec<Uuid> {
+        let Some(ids) = self.objects.group_local_ids(root) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for id in ids {
+            if let Some(part) = self.objects.script_item_ids(id) {
+                items.extend(part);
+            }
+        }
+        items
+    }
+
+    /// Drop the `Control` records of items that have left the region (Q799's
+    /// review FIX). The pin's record is a word of the script instance's own
+    /// runtime state — `m_thisScript.ScriptState.MiscAttributes[(int)
+    /// MiscAttr.Control]` (`LSLSystemAPI.cs` 3439 at Pin10 `7dbaf74dd6`, over the
+    /// dictionary the instance's constructor opens at `RuntimeState.cs` 401) — so
+    /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
+    /// 2934-2940) ends it through `RemoveScriptInstances` →
+    /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
+    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
+    /// its state. It unregisters no presence on the way, so the stale
+    /// registration's deferral [`crate::controls`] states is the pin's own and
+    /// not a Ferroan one.
+    ///
+    /// Ferroan keeps the record per item on the scene instead, so the same end
+    /// needs an end of its own here. Without it a region that deletes, takes or
+    /// derezzes accumulates one record per departed item for as long as it runs,
+    /// and only the restart's [`Request::PruneSavedScripts`] drops them — the
+    /// entry outliving the item it named, which is the harm this review names.
+    ///
+    /// The same end comes to an item that leaves a group which **stays**
+    /// (Q799's review FIX, the second round). The pin's
+    /// [`StoredScene::remove_inventory_item`] and
+    /// [`StoredScene::remove_task_items`] both port `RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
+    /// drops the item's own script instance at 1482 and raises
+    /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
+    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
+    /// the item and not with the group. Ferroan's five doors that take one item
+    /// out of a surviving prim each retire what they removed:
+    /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
+    /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
+    /// move (`Scene.Inventory.cs` 2044 under 2271) and the exclusive removal
+    /// inside `llRemoteLoadScriptPin` (Q452, `SceneObjectPartInventory.cs`
+    /// 1053), whose id the store reports through
+    /// [`crate::stored_scene::TaskItemAdd`]. Leaving the entry standing let the
+    /// map grow one entry per removed script while the live item count stayed
+    /// bounded, and [`Self::leaving_group_items`] cannot find it afterwards —
+    /// it enumerates the scripts the group still holds, and this item is no
+    /// longer one of them.
+    fn retire_control_records(&mut self, items: &[Uuid]) {
+        for item in items {
+            self.control_records.remove(item);
+        }
     }
 
     /// `llReleaseControls` (Q475): the pin's one line (3449) over
@@ -28102,7 +28638,15 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1487), `InvalidateDeepEffectivePerms`
     /// (1489) and `TriggerRemoveScript` for an LSL item, which would stop the
     /// calling script when it removes its own.
-    fn scene_remove_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The `Control` record is not in that no-counterpart set (Q799's review
+    /// FIX, the second round). The removal at 6061 is the same
+    /// `RemoveInventoryItem` that ends the instance the record is a word of,
+    /// and every part the selection names stays in the region, so this door
+    /// retires what it removed as the other four do. `&mut self` is what lets
+    /// the handler reach `Scene::retire_control_records`; nothing else in the
+    /// body writes.
+    fn scene_remove_link_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(&link) = call.args.ints.first() else {
             return SceneAnswer::Failed(
                 "iwRemoveLinkInventory arrived without its link number".into(),
@@ -28134,6 +28678,15 @@ impl Scene {
                     "ferroan-scene: iwRemoveLinkInventory: item {id} named '{name}' was not in part {}'s inventory; nothing was removed",
                     part.local_id
                 );
+            } else {
+                // The record ends with the item, not with the group (Q799's
+                // review FIX, the second round): the pin's `RemoveInventoryItem`
+                // at 6061 drops the item's own script instance
+                // (`SceneObjectPartInventory.cs` 1482) and raises
+                // `TriggerRemoveScript` for an LSL row at 1497, and the part
+                // that gave it up stays in the region, so no group door will
+                // ever enumerate this item again.
+                self.retire_control_records(std::slice::from_ref(&id));
             }
         }
         SceneAnswer::Value(SceneValue::Void)
@@ -35872,9 +36425,15 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The edge delete is the pin's `DeleteSceneObject(sog, false)`
+            // (`SceneObjectGroup.cs` 1199), whose two-argument form is
+            // `removeScripts: true` (`Scene.cs` 2923-2926), so the group's
+            // `Control` records end with it; the items are read before the
+            // removal hides the parts.
+            let leaving = self.leaving_group_items(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
-                // The edge delete is `DeleteSceneObject`, and the wind volumes
-                // of the group end with it.
+                self.retire_control_records(&leaving);
+                // The wind volumes of the group end with it.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
@@ -35924,12 +36483,21 @@ impl Scene {
             self.keep_after_crossing(root, &ids);
             return;
         }
-        // `DeleteSceneObject(grp, silent: true, removeScripts: true)`: no
-        // kill. The group stays in transit until every queued update for it
-        // is gone, as C#'s `inTransit` stays set on the deleted group. The
-        // delete fired the removal event, so the wind volumes of the group
-        // that crossed end with it.
+        // `DeleteSceneObject(grp, silent, removeScripts)`: no kill. The group
+        // stays in transit until every queued update for it is gone, as C#'s
+        // `inTransit` stays set on the deleted group. The delete fired the
+        // removal event, so the wind volumes of the group that crossed end with
+        // it, and so do the group's `Control` records, whose items are read
+        // before the removal hides the parts. The pin's own argument is
+        // `removeScripts: true` on the road with no sitters
+        // (`SceneObjectGroup.cs` 1322) and `false` on the one carrying avatars
+        // (1480), where the instances are only stopped; either way the item has
+        // left this region and no start in it can read a record back, which is
+        // the lifetime the review's FIX names. Carrying a record across with the
+        // saved grant is Q287's, the review's DISCUSS follow-on.
+        let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
+            self.retire_control_records(&leaving);
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
         }
@@ -36534,7 +37102,7 @@ impl Scene {
     /// A part whose block could not be built keeps the error shape every other
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
-        self.commit_new_group(&plan.parts, &plan.schedules, meta);
+        self.commit_new_group(&plan.parts, &plan.schedules, meta, false);
         // `SceneGraph.DuplicateObject` 2202: the copy's root carries
         // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
         // creation and not from the region's start (Q707). The commit
@@ -36554,11 +37122,19 @@ impl Scene {
     /// scheduled steps, and the group installs as a solo or a linkset through
     /// the runtime layer (Q71). The duplicate copy (Q71) and the arriving
     /// crossing object (Q78) both commit this way.
+    ///
+    /// `create_selected` is `InventoryAccessModule.cs` 1087's
+    /// `group.RootPart.CreateSelected = true`, which `RezObject` sets inside
+    /// `if (!attachment)` when the packet asked for `RezSelected`, and which
+    /// `CreatePrimUpdateBlock` (`LLClientView.cs` 7571–7588) then puts on the
+    /// owner's block once and clears. Only the root carries it, and only the
+    /// inventory rez asks, so every other path here passes `false`.
     fn commit_new_group(
         &self,
         parts: &[ObjectPart],
         schedules: &[link::PartPlan],
         meta: (Uuid, Option<String>),
+        create_selected: bool,
     ) {
         if parts.is_empty() {
             return;
@@ -36569,17 +37145,22 @@ impl Scene {
             .iter()
             .zip(schedules)
             .map(|(part, scheduled)| {
-                let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
-                    .and_then(|built| {
-                        built.revise_steps(
-                            part,
-                            &linkset,
-                            root,
-                            scheduled.steps,
-                            self.objects.attachment(root),
-                        )
-                    })
-                    .map_err(|err| crate::stored_scene::copy_update_error(&err));
+                let update = StoredPrimUpdate::from_rez(
+                    part,
+                    &linkset,
+                    part.local_id,
+                    create_selected && part.local_id == root,
+                )
+                .and_then(|built| {
+                    built.revise_steps(
+                        part,
+                        &linkset,
+                        root,
+                        scheduled.steps,
+                        self.objects.attachment(root),
+                    )
+                })
+                .map_err(|err| crate::stored_scene::copy_update_error(&err));
                 LinkMember {
                     part: part.clone(),
                     update: Arc::new(update),
@@ -36744,13 +37325,13 @@ impl Scene {
         }
 
         // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 474–487)
-        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
-        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042)
-        // clamps the parts that receive an actor; `clamp_new_part` is that
+        // clamps every part's scale with the non-physical bounds, and
+        // `AttachToScene`'s `ApplyPhysicsToParts` → `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 3163–3188,
+        // SceneObjectPart.cs 5039–5042) then clamps the parts that receive an
+        // actor from the root's effective flags; `clamp_new_group` is that
         // pair.
-        for part in parts.iter_mut() {
-            self.objects.clamp_new_part(part);
-        }
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
         // `AttachToScene` (SceneObjectGroup.cs 2378–2413) allocates fresh
@@ -36779,7 +37360,9 @@ impl Scene {
         // `HasGroupChanged` leave (SceneGraph.cs 355–359), so the next backup
         // persists the group where it stands.
         let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
-        self.commit_new_group(&parts, &schedules, meta);
+        // No `CreateSelected`: `HandleIncomingSceneObject` builds no such flag,
+        // and only the inventory rez's `RezSelected` asks for one.
+        self.commit_new_group(&parts, &schedules, meta, false);
 
         // `HandleIncomingSceneObject` 3102–3113: the pin deletes an object
         // that fails `CanObjectEntry` at its placed position — a
@@ -36837,11 +37420,25 @@ impl Scene {
     }
 
     /// The full updates the plans scheduled: every part whose update word is
-    /// not `None`, offered to every open viewer.
+    /// not `None`, offered to every open viewer, root first and then the
+    /// children in link-number order — [`link::parts_in_order`], which is
+    /// `SceneObjectGroup.PartsInLinkOrder` (`SceneObjectGroup.cs` 710–731, the
+    /// root keyed `int.MinValue` and `OrderBy`'s stable sort keeping equal link
+    /// numbers in storage order). The offer packets carry no link number, so a
+    /// viewer numbers a linkset's parts in the order they arrive, and every
+    /// path that sends a group uses this order to match: `AttachToScene`
+    /// allocates the children's local ids through it (2390), and `Update`
+    /// walks it (4030). `parts` and `schedules` are parallel — `plan_arrival`
+    /// answers one plan per part in the order it was given — so one index
+    /// permutation serves both, and `parts[0]` is the root on every path that
+    /// offers, as `commit_new_group`'s own `parts[0].local_id` reads it.
     fn offer_scheduled(&self, parts: &[ObjectPart], schedules: &[link::PartPlan]) {
-        for (part, scheduled) in parts.iter().zip(schedules) {
+        for &index in &link::parts_in_order(parts) {
+            let Some(scheduled) = schedules.get(index) else {
+                continue;
+            };
             if scheduled.sent {
-                self.offer_appearance(part.local_id, scheduled.anim);
+                self.offer_appearance(parts[index].local_id, scheduled.anim);
             }
         }
     }
@@ -38794,7 +39391,10 @@ impl Scene {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
-                // volumes end with it.
+                // volumes end with it. The group's script items are read first:
+                // `remove_group` hides the parts, and with them the `Control`
+                // records the pin's `DeleteSceneObject` ends with the group.
+                let leaving = self.leaving_group_items(root);
                 let root_uuid = self
                     .objects
                     .parts_of(root)
@@ -38822,6 +39422,10 @@ impl Scene {
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
+                    // And the group's `Control` records leave with it, as the
+                    // pin's `removeScripts: true` ends the instances that
+                    // carried them (`Scene.cs` 2938-2939).
+                    self.retire_control_records(&leaving);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -39286,9 +39890,15 @@ impl Scene {
         for agent in &npc_sitters {
             self.stand_up_presence(*agent);
         }
+        // The group's script items are read before the removal, whose `remove_group`
+        // hides the parts and with them the `Control` records the pin's
+        // `DeleteSceneObject(grp, silent, removeScripts: true)` ends with the group
+        // (`Scene.cs` 2934-2940).
+        let leaving = self.leaving_group_items(root);
         if !self.objects.remove_group(root) {
             return false;
         }
+        self.retire_control_records(&leaving);
         // The viewer sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
         // (`SceneObjectGroup.cs` 3014-3032) — every one of them,
@@ -39807,6 +40417,7 @@ mod tests {
     mod region_identity_replay;
     mod remote_load_replay;
     mod return_objects_replay;
+    mod rez_linked;
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
@@ -39960,6 +40571,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -40069,6 +40681,7 @@ mod tests {
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -65066,6 +65679,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -65182,6 +65796,7 @@ mod tests {
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -70074,6 +70689,74 @@ mod tests {
             "the local ids ascend across both packets"
         );
         assert_eq!((all.first(), all.last()), (Some(&100), Some(&359)));
+    }
+
+    /// A deleted root leaves the forced selection, as the rebuild that refills
+    /// `primsOverMe` drops it: 1205's `!sog.IsDeleted` is the third clause of
+    /// the one `if`, and the rebuild walks the scene's entities while a delete
+    /// takes the group out of them (`Scene.cs` 2971-2974, marking it at 3009).
+    /// Ferroan's admitted snapshot keeps the group after
+    /// [`StoredScene::remove_group`] marked it, so the walk reads that mark and
+    /// a viewer asking for the objects it owns is not sent a local id the region
+    /// no longer holds (Q851). The same mark is what
+    /// [`Scene::parcel_capacity_allows`] and [`Scene::owner_tally`] read, and
+    /// this is the third walk over the snapshot that needs it.
+    #[tokio::test]
+    async fn a_deleted_root_leaves_the_forced_selection() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        scene.objects = seed_objects(&[([128.0, 128.0, 25.0], owner, Uuid::nil())]);
+        scene.groups = Arc::clone(&scene.objects.groups);
+        let root = scene.groups[0].parts[0].local_id;
+        let (feed, _open) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+
+        // An OWNER selection over the parcel the root sits on (LandChannel 2).
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            force_selects(&feed),
+            vec![root],
+            "the admitted root is over the parcel and the requester's own"
+        );
+
+        assert!(
+            scene.objects.remove_group(root),
+            "the delete took the admitted root out of the scene"
+        );
+        assert!(
+            scene.objects.is_removed(root),
+            "and left its mark behind, which is what the walk reads"
+        );
+        assert_eq!(
+            scene.groups.len(),
+            1,
+            "the snapshot still holds the group, so the mark is the only test \
+             that can drop it"
+        );
+
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(
+            force_selects(&feed).is_empty(),
+            "the deleted root is out of `primsOverMe`, so nothing is forced and \
+             `SendForceClientSelectObjects` sends nothing at all (6930-6962)"
+        );
     }
 
     /// An unknown local id stores and sends nothing, as
@@ -84171,8 +84854,10 @@ mod tests {
     /// as `assetID.IsZero()` (950) answers before the fetch; the object cap
     /// refuses through `region.objects` with no alert, the module-level
     /// refusal being the silent one whose no-copy bulk update has no Ferroan
-    /// path yet and is logged; and a linked group the runtime scene cannot
-    /// hold yet is refused before anything lands.
+    /// path yet and is logged. The fourth case this test used to hold — a
+    /// linked group the runtime scene could not hold — landed under Q851 and
+    /// is witnessed in `src/frame/tests/rez_linked.rs` against the recording,
+    /// with the bound a multi-part group spends.
     #[test]
     fn an_inventory_rez_refusal_rezzes_nothing_and_answers_false() {
         use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
@@ -84209,27 +84894,6 @@ mod tests {
             parts: vec![simple],
         })
         .into_bytes();
-        let mut root = blank_part();
-        root.uuid = Uuid::from_u128(0x61);
-        root.name = "Root".into();
-        root.owner_id = owner;
-        root.shape.pcode = 9;
-        root.shape.scale = [0.5; 3];
-        root.link_num = 1;
-        let mut child = blank_part();
-        child.uuid = Uuid::from_u128(0x63);
-        child.name = "Child".into();
-        child.owner_id = owner;
-        child.shape.pcode = 9;
-        child.shape.scale = [0.25; 3];
-        child.link_num = 2;
-        child.offset = [0.0, 0.0, 1.0];
-        let linked = ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![root, child],
-        };
-        let linked_asset = to_original_xml(&linked).into_bytes();
         let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
             attachment: None,
             item,
@@ -84324,25 +84988,170 @@ mod tests {
         assert!(!consumed);
         assert!(after > before, "the cap refusal is reported");
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
 
-        // A linked group: the runtime scene holds no linkset after startup
-        // yet, so nothing is rezzed and the item stays.
-        let consumed = frame
-            .rez_from_inventory(
-                owner,
-                rez(
-                    item(asset_id, PERM_ALL_AND_EXPORT),
-                    RezAsset::Data(linked_asset),
-                ),
-            )
-            .unwrap()
-            .blocking_wait()
-            .unwrap()
-            .consumed;
-        assert!(!consumed, "the scene cannot add a linkset yet");
-        wait_frames(&frame, 2);
-        assert!(frame.objects.runtime_ids().is_empty());
-        assert!(agent_alerts().is_empty(), "a refusal sends no alert");
+    /// Q851's first review fix: the parcel's sim-wide prim bound, and the config
+    /// flag that decides whether the bound is read at all.
+    ///
+    /// `PrimLimitsModule` is an optional module (`PrimLimitsModule.cs` at Pin10):
+    /// `Initialise` (56-68) reads the region's `permissionmodules` key and sets
+    /// `m_enabled` (49) only when the list names it, `AddRegion` (74-86) returns
+    /// before it subscribes `CanRezObject` (80) while the flag is false, and
+    /// `InventoryAccessModule.RezObject` asks the permissions module at 1020. So
+    /// a stock region — whose list is `DefaultPermissionsModule` alone — has no
+    /// parcel bound, and the bound only exists where an operator added the
+    /// module. Both halves are asserted here: the unlisted region answers true
+    /// for a rez sixty-four parts deep, and the listed one refuses at the
+    /// parcel's own capacity and reports it.
+    ///
+    /// The two sides of the comparison are the numbers the wire already carries.
+    /// One part owned by the land owner stands on the parcel, so the tally's
+    /// sim-wide number is 1: `prim_counts` adds every counted part to
+    /// `simwide[land.owner]` (`parcels/properties.rs` 405-406) and writes that
+    /// into `PrimCounts::simulator` (383), which `LLClientView.cs` 6833 sends as
+    /// `SimWideTotalPrims`. The capacity is `ParcelMap::simulator_capacity`, the
+    /// same call 6830 sends as `SimWideMaxPrims` and which
+    /// [`crate::parcels::ParcelMap::parcel_properties`] already computes at
+    /// 683-693: the estate covers a 256 m region and the parcel's sim-wide area
+    /// is the whole region's, so area / region area is 1 and capacity 4 gives 4.
+    #[test]
+    fn a_parcel_bound_refuses_a_rez_that_does_not_fit_and_only_when_the_module_is_listed() {
+        let owner = Uuid::from_u128(0x851_0001);
+        let at = [128.0, 128.0, 25.0];
+        let map = Arc::new(estate(owner));
+        let parcel_id = map
+            .at_metres(at[0], at[1])
+            .expect("the estate covers the region")
+            .id;
+
+        let mut root = crate::xml::blank_part();
+        root.owner_id = owner;
+        root.group_position = at;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        scene.parcels = Some(Arc::clone(&map));
+        scene.parcel_region.object_capacity = 4;
+        scene.prim_limits_module = false;
+
+        assert_eq!(
+            scene
+                .prim_tally()
+                .get(&parcel_id)
+                .map(|counts| counts.simulator),
+            Some(1),
+            "the standing part is the parcel's sim-wide tally"
+        );
+
+        // Unlisted: `AddRegion` returned at 74-76, so nothing subscribes the
+        // check and `CanRezObject` at 1020 finds no subscriber to refuse.
+        assert!(
+            scene.parcel_capacity_allows(64, at),
+            "an unlisted module reads no bound"
+        );
+
+        scene.prim_limits_module = true;
+        assert!(
+            scene.parcel_capacity_allows(3, at),
+            "1 held of 4 leaves room for 3"
+        );
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.simwide-prims", "refuse");
+        assert!(
+            !scene.parcel_capacity_allows(4, at),
+            "1 held plus 4 wanted is 5 against a capacity of 4"
+        );
+        let after = crate::parcels::limit_hits("region.simwide-prims", "refuse");
+        drop(_limits);
+        assert!(after > before, "the refusal is reported");
+
+        // The boundary is the comparison itself, not a margin: 4 wanted over
+        // nothing standing is the last count that fits.
+        let mut empty = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        empty.parcels = Some(Arc::clone(&map));
+        empty.parcel_region.object_capacity = 4;
+        empty.prim_limits_module = true;
+        assert!(empty.parcel_capacity_allows(4, at), "4 of 4 fits");
+        assert!(!empty.parcel_capacity_allows(5, at), "5 of 4 does not");
+
+        // A point outside the region resolves to no parcel, and the bound is not
+        // answered for it: the pin's `GetLandObject` has no null land object for
+        // `DoCommonChecks`, so there is no refusal this could contradict.
+        assert!(scene.parcel_capacity_allows(64, [-8.0, 128.0, 25.0]));
+    }
+
+    /// Q851's third review fix: the attachment argument to
+    /// [`crate::stored_scene::StoredScene::clamp_new_group`].
+    ///
+    /// The pin clamps a part's scale in two places, and only the second one
+    /// knows about attachments. `SceneGraph.AddSceneObject`'s `m_clampPrimSize`
+    /// loop (`SceneGraph.cs` 474-487 at Pin10) clamps every part with the
+    /// non-physical bounds and tests no attachment state, so a worn group is
+    /// still bounded at 256 m; `ApplyPhysicsToParts`
+    /// (`SceneObjectGroup.cs` 3163-3188) then reaches `ClampScale`
+    /// (`SceneObjectPart.cs` 3252-3294, at 5042) for each part that would
+    /// receive an actor, from the **root's** flags and the group's attachment
+    /// state. An attached part is denied `AddToPhysics` at
+    /// `SceneObjectPart.cs` 2356-2360, so the clamp is skipped transitively.
+    ///
+    /// `IsAttachmentCheckFull` (`SceneObjectGroup.cs` 816-819) is
+    /// `IsAttachment || (the root is a prim && its shape state is not 0)`. The
+    /// shape half is what a group read off the store can answer and the flag half
+    /// is what the wear path knows before insertion
+    /// (`InventoryAccessModule.cs` 1094 sets the flag ahead of `AddNewSceneObject`
+    /// at 1120), so a first wear of a root whose stored shape carries no
+    /// attachment point answers false from the shape and true from the flag.
+    /// Before this fix the wear path passed no argument and the shape half won,
+    /// shrinking a worn child to the physical bound of 10 m.
+    #[test]
+    fn a_worn_group_clamps_no_member_and_a_rez_group_clamps_the_physical_ones() {
+        let scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let linked = |state: u8| {
+            let mut root = crate::xml::blank_part();
+            // `prim_flags::PHYSICS` (prim_flags.rs 62): the module is private to
+            // the crate root, so a frame test spells the bit. A physical root is
+            // what puts the physical bounds, 0.01 m to 10 m, on every member.
+            root.flags = 1;
+            root.shape.scale = [0.5; 3];
+            // `IsAttachmentCheckFull`'s shape half reads the **root's** state, so
+            // the parameter lands there and not on the child.
+            root.shape.state = state;
+            let mut child = crate::xml::blank_part();
+            child.shape.scale = [20.0; 3];
+            vec![root, child]
+        };
+        let clamped = |attachment: Option<bool>| {
+            let mut parts = linked(0);
+            scene.objects.clamp_new_group(&mut parts, attachment);
+            (parts[0].shape.scale, parts[1].shape.scale)
+        };
+
+        // The unfixed behaviour: no argument, so the shape half of
+        // `IsAttachmentCheckFull` answers for a state-0 root and the actor clamp
+        // runs with the physical bounds. The root is inside them and stays; the
+        // child is over and comes down to 10.
+        assert_eq!(clamped(None), ([0.5; 3], [10.0; 3]));
+        assert_eq!(clamped(Some(false)), ([0.5; 3], [10.0; 3]));
+
+        // The fix: the wear path answers true, the actor clamp is skipped, and
+        // the child keeps the 20 m it was built with. The general size clamp is
+        // the other half of 474-487 and is not reached here — this store was
+        // built with no `PrimScaleLimits` — but 20 is inside its 256 m bound
+        // either way.
+        assert_eq!(clamped(Some(true)), ([0.5; 3], [20.0; 3]));
+
+        // The shape half still answers on its own: a root whose shape state is
+        // not 0 is an attachment point, so `None` skips the clamp without being
+        // told to.
+        let mut shaped = linked(1);
+        scene.objects.clamp_new_group(&mut shaped, None);
+        assert_eq!(shaped[1].shape.scale, [20.0; 3]);
     }
 
     /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):
