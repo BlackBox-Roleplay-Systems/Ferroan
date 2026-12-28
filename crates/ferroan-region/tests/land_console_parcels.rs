@@ -380,12 +380,23 @@ fn served_value(capture: &Capture, text: &str, key: &str) -> String {
     panic!("the served report has no {key:?} row: {text}");
 }
 
+/// The fixture reader, and the one place this file checks the recording's own
+/// revision — the same check the copy in `src/land_console.rs`'s `mod capture`
+/// makes, for the same reason: every expectation below is a string the pin's
+/// console wrote, so a fixture regenerated at another pin would leave the
+/// comparisons against a different console's output while still passing.
 fn fixture() -> Fixture {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/god-land/observations.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
-    serde_json::from_str(&text).expect("the fixture parses")
+    let fixture: Fixture = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture.revision,
+        ferroan_diag::TRANQUILLITY_PIN,
+        "the recording is of another revision than the pin this crate ports against"
+    );
+    fixture
 }
 
 fn uuid(text: &str) -> Uuid {
@@ -394,6 +405,8 @@ fn uuid(text: &str) -> Uuid {
 
 #[derive(Deserialize)]
 struct Fixture {
+    /// The revision `tools/god-land-oracle` recorded at, asserted above.
+    revision: String,
     #[serde(rename = "landConsole")]
     land_console: Capture,
 }

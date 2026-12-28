@@ -79,11 +79,11 @@ impl ParcelMap {
     /// `Clear(setupDefaultParcel: true)`'s map half (874-897): the whole region
     /// reset to the one default parcel `CreateDefaultParcel` (312-325) makes.
     ///
-    /// `now` is the claim time, `Util.UnixTimeSinceEpoch` (323) read the way
+    /// `now` is the claim time, `Util.UnixTimeSinceEpoch` (322) read the way
     /// [`super::open_stored_parcels`] reads the one a startup's generated
     /// default gets, so a parcel a clear creates and a parcel a start creates
     /// carry the same field from the same clock. The estate owner is the map's
-    /// own live one, as `RegionInfo.EstateSettings.EstateOwner` (322) is, and
+    /// own live one, as `RegionInfo.EstateSettings.EstateOwner` (321) is, and
     /// not the one a load resolved against.
     ///
     /// The reset cannot refuse. `ResetSimLandObjects` empties three
@@ -117,7 +117,7 @@ impl ParcelMap {
         // that bitmap — local id 1 from the floor `ResetSimLandObjects` put
         // `m_lastLandLocalID` back at, `area` the whole region, the estate
         // owner, this claim time, `simwide_area` the owner's total which for
-        // one owner over every cell is the same area (321). The parcel has no
+        // one owner over every cell is the same area (320). The parcel has no
         // land row and so no stored bitmap, and its store write answers
         // [`ParcelMap::cells_bitmap`] as a generated remainder's does (Q224).
         map.fill_unclaimed(map.estate_owner(), now);
@@ -163,10 +163,10 @@ mod tests {
         assert_eq!(cleared.parcels().len(), 1);
         let parcel = &cleared.parcels()[0];
         assert_eq!(parcel.local_id, 1, "`m_lastLandLocalID` back at its floor");
-        assert_eq!(parcel.owner, ESTATE, "`EstateSettings.EstateOwner` (322)");
-        assert_eq!(parcel.claim_date, NOW, "`Util.UnixTimeSinceEpoch` (323)");
-        assert_eq!(parcel.area, 256 * 256, "the square bitmap (319)");
-        assert_eq!(parcel.simwide_area, 256 * 256, "`SimwideArea = Area` (321)");
+        assert_eq!(parcel.owner, ESTATE, "`EstateSettings.EstateOwner` (321)");
+        assert_eq!(parcel.claim_date, NOW, "`Util.UnixTimeSinceEpoch` (322)");
+        assert_eq!(parcel.area, 256 * 256, "the square bitmap (318)");
+        assert_eq!(parcel.simwide_area, 256 * 256, "`SimwideArea = Area` (320)");
         assert!(!parcel.group_owned);
         // Every cell is the new parcel's, which is what a viewer's overlay and
         // `ContainsPoint` both read.

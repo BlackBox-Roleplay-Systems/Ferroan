@@ -157,8 +157,8 @@ on — the door the port waits through.
 The fake ID is the one cell of the two reports Ferroan derives rather than reads,
 and the one place the port answers a leg the pin does not have. The pin prints
 `lo.FakeID`, a field `LandData`'s constructor assigns `UUID.Random()`
-(`LandData.cs` 748) and `UpdateGeometryValues` (1203-1292) rewrites from the
-parcel's own cells; Ferroan walks the region's parcel map with
+(`LandData.cs` 748) and `UpdateGeometryValues` (1203-1331) rewrites at 1292
+from the parcel's own cells; Ferroan walks the region's parcel map with
 `ParcelMap::parcel_fake_id`, which reproduces that walk, so a derivation can be
 refused where a field read cannot. Four legs can refuse it — the region holds no
 parcel map, the frame refuses the region handle, the region does not answer the

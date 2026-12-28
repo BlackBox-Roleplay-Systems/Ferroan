@@ -626,9 +626,9 @@ fn owner_name_for_parcel(
 ///
 /// The pin reads `lo.FakeID` off the land object and has no leg where that read
 /// fails. `LandData`'s constructor assigns the field `UUID.Random()`
-/// (`LandData.cs` 748) and `LandObject.UpdateGeometryValues` (1203-1292)
-/// rewrites it from the parcel's own cells, so by the time 2813 prints it the
-/// number is simply there. Ferroan derives the same number from the region's
+/// (`LandData.cs` 748) and `LandObject.UpdateGeometryValues` (1203-1331),
+/// whose fake-ID assignment is at 1292, rewrites it from the parcel's own
+/// cells, so by the time 2813 prints it the number is simply there. Ferroan derives the same number from the region's
 /// parcel map — `ParcelMap::parcel_fake_id`, which walks the map's cells the way
 /// the pin's own walk does — and a derivation can be refused where a field read
 /// cannot, so this function has four failure legs the pin does not have.
@@ -987,12 +987,28 @@ mod capture {
         "SimWide Prims (owner)",
     ];
 
+    /// The fixture reader every test below goes through, and the one place the
+    /// recording's own revision is checked.
+    ///
+    /// Every expectation these tests hold is a string the pin's console wrote, so
+    /// "the recording is at the pin" has to be a fact a test checks rather than a
+    /// fact a comment asserts: the file records the revision it was recorded at,
+    /// and a fixture regenerated at another pin would leave all nine tests
+    /// comparing against a different console's output while still passing. The
+    /// reset's fixture is checked the same way, in
+    /// `crates/ferroan-scene/src/frame/tests/land_console.rs`'s `pin_reset`.
     fn fixture() -> Fixture {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/god-land/observations.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
-        serde_json::from_str(&text).expect("the fixture parses")
+        let fixture: Fixture = serde_json::from_str(&text).expect("the fixture parses");
+        assert_eq!(
+            fixture.revision,
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording is of another revision than the pin this crate ports against"
+        );
+        fixture
     }
 
     fn uuid(text: &str) -> Uuid {
@@ -1001,6 +1017,8 @@ mod capture {
 
     #[derive(Deserialize)]
     struct Fixture {
+        /// The revision `tools/god-land-oracle` recorded at, asserted above.
+        revision: String,
         #[serde(rename = "landConsole")]
         land_console: Capture,
     }

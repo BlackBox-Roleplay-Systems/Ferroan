@@ -21,8 +21,8 @@ use uuid::Uuid;
 /// `estate console` answers a read that cannot reach the scene.
 #[derive(Debug, Default, PartialEq)]
 pub struct LandCleared {
-    /// The region's name, `m_scene.Name` (`LandManagementModule.cs` 2723,
-    /// 2731), read off the live scene the two messages name.
+    /// The region's name, `m_scene.Name` (`LandManagementModule.cs` 2729,
+    /// 2733), read off the live scene the handler's two answers name.
     pub region: String,
     /// Whether the reset ran. False when the scene holds no parcel map.
     pub reset: bool,

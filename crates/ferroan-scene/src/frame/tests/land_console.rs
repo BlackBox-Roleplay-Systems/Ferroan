@@ -34,7 +34,7 @@ use crate::parcels::{Parcel, ParcelMap};
 /// The pin's recording of a land channel's `Clear(true)`.
 const FIXTURE: &str = include_str!("../../../../../fixtures/oar-parcels/parcels.json");
 
-/// The region's name, the text `m_scene.Name` (2723, 2728, 2732) puts in the
+/// The region's name, the text `m_scene.Name` (2724, 2729, 2733) puts in the
 /// pin's question and its two answers and the text the frame's answer carries.
 const REGION: &str = "Q703 Land Console";
 
@@ -43,7 +43,7 @@ const REGION: &str = "Q703 Land Console";
 const RESTARTED: Uuid = Uuid::from_u128(0x703);
 
 /// The claim time the reset stamps, which is not the recording's: the pin's
-/// record spells a generated parcel's `ClaimDate` as `"generated"` (323), and
+/// record spells a generated parcel's `ClaimDate` as `"generated"` (322), and
 /// the comparison goes around that one field the way `every_install_matches_pin8`
 /// does.
 const CLAIM: i32 = 1_800_000_000;
@@ -129,8 +129,27 @@ fn run_land_clear(scene: &mut Scene) -> crate::land_console::LandCleared {
     done.try_recv().expect("the frame answered the clear")
 }
 
-/// `land show <local-land-id>`'s lookup: the frame's `ParcelKnown` arm, which is
-/// the same `m_landList.TryGetValue` (2751-2757) the handler makes.
+/// The frame's own door over the scene's live parcel map: `Request::ParcelKnown`,
+/// whose arm in the frame's `answer` dispatch answers whether `scene.parcels`
+/// holds a parcel with this local id, through `ParcelMap::by_local_id`.
+///
+/// It is **not** the call `land show`'s detail leg makes. `HandleShowCommand`
+/// (2737-2768) looks the id up in the module's own list at 2755-2761 —
+/// `TryGetValue` at 2757, and the `No parcel found with local ID` answer at 2759
+/// — and Ferroan's handler never posts `ParcelKnown`: `read_parcel_by_id` in
+/// `crates/ferroan-region/src/land_console.rs` reads the map through
+/// `TerrainFrame::parcels` and calls `ParcelMap::by_local_id` itself, answering
+/// 2759's line when the map holds no such id and when the region holds no map at
+/// all. That leg is witnessed end to end in
+/// `crates/ferroan-region/tests/land_console_parcels.rs`, which serves
+/// `land show 1` and `land show 99` through the real console dispatch.
+///
+/// What this helper witnesses is the map's id set, which is the fact the test
+/// below is about: both doors read one `ParcelMap` through one method, so what
+/// `ParcelKnown` answers before and after a reset is what `land show`'s lookup
+/// finds. The pin's module holds its land list beside itself and has no leg where
+/// that read fails; Ferroan's has one, and the handler answers it with the pin's
+/// own not-found line rather than with a refusal.
 fn run_parcel_known(scene: &mut Scene, local_id: i32) -> bool {
     let (reply, mut done) = oneshot::channel();
     assert!(answer(
@@ -188,7 +207,7 @@ async fn a_clear_leaves_the_parcel_the_recording_names_and_offers_its_events() {
     let cleared = run_land_clear(&mut scene);
 
     // The five fields the console handler prints its line from.
-    assert_eq!(cleared.region, REGION, "`m_scene.Name` (2728)");
+    assert_eq!(cleared.region, REGION, "`m_scene.Name` (2729)");
     assert!(cleared.reset, "a scene holding a map resets it");
     assert_eq!(cleared.parcels, 1, "one parcel after the reset");
     assert_eq!(
@@ -211,7 +230,7 @@ async fn a_clear_leaves_the_parcel_the_recording_names_and_offers_its_events() {
     assert_eq!(land.description.as_str(), text(want, "description"));
     assert_eq!(
         land.owner, estate,
-        "`ldata.OwnerID = EstateSettings.EstateOwner` (322), and not the owner the two seeded parcels carried"
+        "`ldata.OwnerID = EstateSettings.EstateOwner` (321), and not the owner the two seeded parcels carried"
     );
     assert_eq!(land.owner.to_string(), text(want, "ownerId"));
     assert_eq!(land.group, Uuid::nil());
@@ -356,7 +375,7 @@ async fn a_clear_leaves_the_parcel_the_recording_names_and_offers_its_events() {
     assert_eq!(
         store.bitmap.as_deref(),
         Some(bitmap.as_slice()),
-        "the row carries the whole-region bytes `SetLandBitmap(GetSquareLandBitmap(...))` set (317)"
+        "the row carries the whole-region bytes `SetLandBitmap(GetSquareLandBitmap(...))` set (318)"
     );
 
     // The avatar standing on the region hears the new parcel once and gets the
@@ -501,11 +520,13 @@ async fn land_rows(sqlite: &sqlx::sqlite::SqlitePool, region: Uuid) -> i64 {
         .expect("the count runs")
 }
 
-/// Q703, `land show <local-land-id>`'s leg this item ports: the lookup the
-/// handler makes at 2751-2757 against the live map. Before the clear the region
+/// Q703, the live map's id set across the reset. Before the clear the region
 /// holds two local ids and answers both; after it, local id 1 is the parcel the
-/// clear left and local id 2 is the one its `No parcel found with local ID` leg
-/// (2755) names.
+/// clear left and local id 2 is the one the pin's `No parcel found with local ID`
+/// answers at 2759, inside the lookup at 2755-2761. The name keeps `land show`
+/// because the map this watches is the one that leg reads — through
+/// `ParcelKnown` here and through `TerrainFrame::parcels` in the handler, one
+/// `ParcelMap` and one `by_local_id`, as `run_parcel_known`'s doc says.
 #[tokio::test]
 async fn land_show_reads_the_live_map_before_and_after_a_clear() {
     let record = pin_reset();
@@ -521,7 +542,7 @@ async fn land_show_reads_the_live_map_before_and_after_a_clear() {
     assert!(run_parcel_known(&mut scene, 1), "the parcel the clear left");
     assert!(
         !run_parcel_known(&mut scene, 2),
-        "the id the clear removed: `m_landList.TryGetValue` answers nothing"
+        "the id the clear removed: `m_landList.TryGetValue` (2757) answers nothing"
     );
     // The id the lookup answers for is the recording's and not one this file
     // typed: `ResetSimLandObjects` (302) puts `m_lastLandLocalID` back at
