@@ -624,6 +624,10 @@ fn wait_held(
 /// what the object said on the way too: an end that never landed leaves the
 /// object still speaking, and those lines are the witness the bound alone is
 /// not. A bound that passes is a failure of the run, not a wait to be resumed.
+///
+/// The last poll's value is returned rather than dropped, so a caller that
+/// records what the run observed carries the read the end landed on instead of
+/// taking a second one.
 fn wait_end(
     frame: &TerrainFrame,
     rx: &mpsc::Receiver<RegionNote>,
@@ -632,12 +636,12 @@ fn wait_end(
     bound: Duration,
     what: &str,
     witness: &[(&str, usize)],
-) {
+) -> Option<(String, usize)> {
     let until = Instant::now() + bound;
     loop {
         let state = held(frame, item, what);
         if state.is_none() {
-            return;
+            return state;
         }
         while let Ok(note) = rx.try_recv() {
             notes.push(note);
@@ -840,26 +844,31 @@ fn run(leg: Leg) -> Observations {
                 "the neighbour stopped speaking across the window: omega {omega}, now {}",
                 notes.count(NEIGHBOUR_LINE)
             );
+            let group_id = frame.local_id_of_uuid(Uuid::from_u128(SUBJECT_UUID));
             assert_eq!(
-                frame.local_id_of_uuid(Uuid::from_u128(SUBJECT_UUID)),
+                group_id,
                 Some(local),
                 "the take copy removed the subject's group; the pin's `TakeCopy` leaves the prim in the scene"
             );
+            let subject_session = held(&frame, subject, "the subject after the take copy");
             assert!(
-                held(&frame, subject, "the subject after the take copy").is_some(),
+                subject_session.is_some(),
                 "the take copy released the subject's session; the pin's `TakeCopy` leaves the prim and its scripts in the scene"
             );
             assert!(
                 held(&frame, neighbour, "the neighbour after the take copy").is_some(),
                 "the take copy released the neighbour's session"
             );
-            // The two booleans are not a second read: the asserts above are the
-            // reads, and each had panicked on its way here if the value it states
-            // were false. `said_after` is the one field taken from the notes.
+            // The two booleans are carried off the reads above and not written as
+            // literals: an assertion panics on its way here when the value it
+            // states is false, but the recording comparison below reads this
+            // struct's fields, and a literal there would check the fixture against
+            // constants the run produced nothing. `said_after` is the delta off the
+            // notes.
             let (alerts, kills) = viewer_sent(&feed);
             Observations {
-                group_in_scene: true,
-                session_held: true,
+                group_in_scene: group_id.is_some(),
+                session_held: subject_session.is_some(),
                 // Read as a count and not as the pin's list: Ferroan's speaker
                 // says one line every tick and the pin's script says two different
                 // lines inside one run, so the count is what both sides can carry.
@@ -872,7 +881,7 @@ fn run(leg: Leg) -> Observations {
             // The thread's own record drops the item first: the end rode the
             // store's queue into the frame's drain and then into the thread's
             // command queue, and the session is gone.
-            wait_end(
+            let subject_session = wait_end(
                 &frame,
                 &rx,
                 &mut notes,
@@ -885,8 +894,9 @@ fn run(leg: Leg) -> Observations {
             // scene, as `DeleteGroupFromScene` removes it, and a removed part
             // is hidden. The end is recorded inside the removal, so by now the
             // part has gone.
+            let group_id = frame.local_id_of_uuid(Uuid::from_u128(SUBJECT_UUID));
             assert_eq!(
-                frame.local_id_of_uuid(Uuid::from_u128(SUBJECT_UUID)),
+                group_id,
                 None,
                 "{} left the subject's part live in the scene",
                 leg.name()
@@ -915,13 +925,20 @@ fn run(leg: Leg) -> Observations {
                 held(&frame, neighbour, "the neighbour while the subject is gone").is_some(),
                 "the departure released the neighbour's session too"
             );
-            // Both booleans state what the two asserts above just proved, and
-            // `said_after` is the delta the equality assert above just pinned to
-            // nothing. Nothing here is read twice.
+            assert!(
+                subject_session.is_none(),
+                "{}'s end landed with the session still held: {subject_session:?}",
+                leg.name()
+            );
+            // Both booleans are carried off the reads above and not written as
+            // literals: `group_id` is the lookup the equality assert just made and
+            // `subject_session` is the poll `wait_end` returned on the tick the end
+            // landed. `said_after` is the delta the equality assert above just
+            // pinned to nothing.
             let (alerts, kills) = viewer_sent(&feed);
             Observations {
-                group_in_scene: false,
-                session_held: false,
+                group_in_scene: group_id.is_some(),
+                session_held: subject_session.is_some(),
                 said_after: notes.count(SUBJECT_LINE) - alpha,
                 kills,
                 alerts,
