@@ -134,6 +134,39 @@ doors hand it, in call order, and the doubled `NPCAvatar` is the instance the
 pinned `NPCModule.GetNPC` hands back, so the module's record and the NPC's two
 fields are the pin's own objects and not a Ferroan reading of them.
 
+Q638 adds the tenth fixture, `bot-outfits-tags.txt`: fifty scenarios that run
+the pinned `BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
+`RemoveOutfitFromDatabase` (1652–1664), `ChangeBotOutfit` (1666–1691) and
+`GetBotOutfitsByOwner` (1693–1702) — and its six tagging doors (`AddTagToBot`
+1708–1713, `RemoveTagFromBot` 1715–1720, `BotHasTag` 1722–1727, `GetBotTags`
+1729–1734, `GetBotsWithTag` 1736–1754, `RemoveBotsWithTag` 1756–1776), over
+the Q636 doubles with no double added, and record what each stage decided:
+the four gate flags, the reason verbatim with `<null>` where the pin cleared
+it and no branch set it, the returned key against the one `OutfitKey`
+(323–327) derives, both private outfit maps' entry counts and memberships
+read by reflection because no door shows both — the list door reads the names
+map alone (1698–1699) and the change door the saved map alone (1676–1680) —
+the stored look's tag and copy flag against the seat's, the module chain a
+change hands `SetNPCAppearance` in call order, and the sorted name and tag
+answers. `all-outfits-tags-over-one-bot` puts every door on one bot in one
+world, as Q636's and Q637's do for five and four, and ends with the remove:
+the tags die with the record and the store outlives it. Three of the pin's own
+asymmetries are recorded rather than smoothed over. The store key is the
+caller argument (1636–1637, 1672–1673), not the record's owner, so the zero
+caller saves and changes under the zero key and finds nothing of the owner's.
+`SaveBotOutfit` has no child test where `SaveOutfitToDatabase` refuses a child
+owner (1634–1635 against 1601–1606), and one scenario carries both halves.
+`ChangeBotOutfit` drops what the module answers (1688–1690), so a child seat
+and a removed presence both answer a null reason with no call run, and
+`RemoveOutfitFromDatabase` takes no caller and runs no gate (1652–1657): the
+owner id is an argument, and every remove scenario runs it with no permission
+context at all. The name and tag answers are ordinal-sorted for the recording —
+the pin answers `names.Values.ToList()` (1699) and `Tags.ToList()` (1733),
+orders .NET neither defines nor fixes between runs — and Ferroan's doors sort
+the same way. The LSL doors are not here: `LSLSystemAPI.cs`'s `NpcSaveOutfit`
+and the two `osNpc*Appearance` forms, the five `bot*Outfit` functions and the
+six `bot*Tag` functions are script-engine code this oracle does not compile.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -149,9 +182,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `session-digest.txt`, `fixtures/npc/say.txt` and its `say-digest.txt`,
 `fixtures/npc/navigation.txt` and its `navigation-digest.txt`,
 `fixtures/npc/movement.txt` and its `movement-digest.txt`,
-`fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`, and
-`fixtures/npc/bot-anim-profile.txt` and its `bot-anim-profile-digest.txt`;
-`verify` regenerates all nine into memory, compares each byte for byte, names the
+`fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`,
+`fixtures/npc/bot-anim-profile.txt` and its `bot-anim-profile-digest.txt`, and
+`fixtures/npc/bot-outfits-tags.txt` and its `bot-outfits-tags-digest.txt`;
+`verify` regenerates all ten into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini

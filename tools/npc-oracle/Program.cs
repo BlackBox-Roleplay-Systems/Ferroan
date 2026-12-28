@@ -83,6 +83,8 @@ static class NpcOracle
     const string BotActionsDigestFile = "bot-actions-digest.txt";
     const string BotAnimProfileFile = "bot-anim-profile.txt";
     const string BotAnimProfileDigestFile = "bot-anim-profile-digest.txt";
+    const string BotOutfitsTagsFile = "bot-outfits-tags.txt";
+    const string BotOutfitsTagsDigestFile = "bot-outfits-tags-digest.txt";
 
     static int Main(string[] args)
     {
@@ -125,6 +127,7 @@ static class NpcOracle
         string movement = RenderMovement(revision);
         string botActions = RenderBotActions(revision);
         string botAnimProfile = RenderBotAnimProfile(revision);
+        string botOutfitsTags = RenderBotOutfitsTags(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -139,7 +142,8 @@ static class NpcOracle
             navigation,
             movement,
             botActions,
-            botAnimProfile);
+            botAnimProfile,
+            botOutfitsTags);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -150,8 +154,9 @@ static class NpcOracle
             + SayScenarios().Count + " say, shout and whisper scenarios, "
             + NavigationScenarios().Count + " navigation and follow scenarios, "
             + MovementScenarios().Count + " wander, pause, speed and teleport scenarios, "
-            + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios and "
-            + BotAnimProfileScenarios().Count + " bot animation and profile scenarios");
+            + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios, "
+            + BotAnimProfileScenarios().Count + " bot animation and profile scenarios and "
+            + BotOutfitsTagsScenarios().Count + " bot outfit save, remove, change, list and tag scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -190,6 +195,12 @@ static class NpcOracle
             BotAnimProfileDigestFile,
             ReadBotAnimProfile(directory),
             RenderBotAnimProfile(revision));
+        Compare(
+            directory,
+            BotOutfitsTagsFile,
+            BotOutfitsTagsDigestFile,
+            ReadBotOutfitsTags(directory),
+            RenderBotOutfitsTags(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
@@ -200,9 +211,11 @@ static class NpcOracle
             + MovementScenarios().Count
             + " wander, pause, speed and teleport scenarios, "
             + BotActionsScenarios().Count
-            + " chat, instant message, sit, stand and touch scenarios and "
+            + " chat, instant message, sit, stand and touch scenarios, "
             + BotAnimProfileScenarios().Count
-            + " bot animation and profile scenarios match the pin");
+            + " bot animation and profile scenarios and "
+            + BotOutfitsTagsScenarios().Count
+            + " bot outfit save, remove, change, list and tag scenarios match the pin");
     }
 
     /// <summary>
@@ -240,7 +253,8 @@ static class NpcOracle
         string navigation,
         string movement,
         string botActions,
-        string botAnimProfile)
+        string botAnimProfile,
+        string botOutfitsTags)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -261,6 +275,9 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, BotAnimProfileFile), botAnimProfile);
         File.WriteAllText(
             Path.Combine(directory, BotAnimProfileDigestFile), Sha256Line(botAnimProfile));
+        File.WriteAllText(Path.Combine(directory, BotOutfitsTagsFile), botOutfitsTags);
+        File.WriteAllText(
+            Path.Combine(directory, BotOutfitsTagsDigestFile), Sha256Line(botOutfitsTags));
     }
 
     static string Sha256Line(string text)
@@ -314,6 +331,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, BotAnimProfileFile));
     }
 
+    static string ReadBotOutfitsTags(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, BotOutfitsTagsFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -338,6 +360,8 @@ static class NpcOracle
                 BotActionsDigestFile,
                 BotAnimProfileFile,
                 BotAnimProfileDigestFile,
+                BotOutfitsTagsFile,
+                BotOutfitsTagsDigestFile,
             }
         )
         {
@@ -7197,6 +7221,1388 @@ static class NpcOracle
         text.Append("sender BotManager.StartBotAnimation BotManager.StopBotAnimation BotManager.SetBotProfile BotManager.GetBotProfile NPCModule.GetNPC\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in BotAnimProfileScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The pin's private outfit maps by name: `m_savedOutfits` (145-146), the
+    /// copied looks under the derived key, and `m_outfitNames` (150-151), the
+    /// names beside them, both keyed by the owner's id as a string. Read
+    /// through reflection the way `m_bots` is (1906-1913), because no door
+    /// shows both: the list door reads the names map alone (1698-1699) and
+    /// the change door the saved map alone (1676-1680), so a remove that
+    /// emptied one map and not the other — 1657-1663 removes from both —
+    /// would pass a single read door's scenario.
+    /// </summary>
+    static System.Collections.IDictionary OutfitMap(BotManager bots, string fieldName)
+    {
+        if (PrivateField(bots, fieldName) is not System.Collections.IDictionary map)
+            throw new InvalidOperationException($"the pin's {fieldName} field moved or was renamed");
+        return map;
+    }
+
+    static bool OutfitMapHasOwner(BotManager bots, string fieldName, UUID owner)
+        => OutfitMap(bots, fieldName).Contains(owner.ToString());
+
+    /// <summary>The entries under one owner — 0 when the owner holds no inner
+    /// map, which is what every refusal leaves, because 1641-1646 creates the
+    /// inner maps only on the success path.</summary>
+    static int OutfitMapEntries(BotManager bots, string fieldName, UUID owner)
+    {
+        System.Collections.IDictionary map = OutfitMap(bots, fieldName);
+        string ownerKey = owner.ToString();
+        return map.Contains(ownerKey) ? ((System.Collections.IDictionary)map[ownerKey]).Count : 0;
+    }
+
+    static bool OutfitMapHas(BotManager bots, string fieldName, UUID owner, UUID key)
+    {
+        System.Collections.IDictionary map = OutfitMap(bots, fieldName);
+        string ownerKey = owner.ToString();
+        return map.Contains(ownerKey) && ((System.Collections.IDictionary)map[ownerKey]).Contains(key);
+    }
+
+    /// <summary>The look one saved entry holds — the copy 1638 made (1610's
+    /// sibling makes it for the owner door): its `Source` is the appearance
+    /// the seat wore at the save and its `Tag` the marker the copy
+    /// constructor carried (Stubs.cs 242-252).</summary>
+    static AvatarAppearance StoredAppearance(BotManager bots, UUID owner, UUID key)
+    {
+        System.Collections.IDictionary map = OutfitMap(bots, "m_savedOutfits");
+        string ownerKey = owner.ToString();
+        if (!map.Contains(ownerKey))
+            return null;
+        System.Collections.IDictionary inner = (System.Collections.IDictionary)map[ownerKey];
+        return inner.Contains(key) ? inner[key] as AvatarAppearance : null;
+    }
+
+    /// <summary>
+    /// What one `SaveBotOutfit` (1628-1651) call decided and what the pin's
+    /// two maps hold after it: the reason verbatim (`<null>` when 1630
+    /// cleared it and no branch set it), the returned key against the one
+    /// 323-327 derives from the caller and the name, and under the caller —
+    /// the store key 1636-1637 takes from the caller argument and not from
+    /// the record — the entry counts of both maps, their membership of the
+    /// returned key, and the stored look's tag and copy flag.
+    /// `stored_look_is_the_seat` ties the stored copy's source to the seat
+    /// the door read (1634-1638), so a port that stored the owner's look —
+    /// what `SaveOutfitToDatabase` 1610 does for the owner — fails it.
+    /// </summary>
+    static void AppendBotSaveOutfitVerdicts(
+        CreateRun run, BotWorld world, UUID botId, UUID owner,
+        UUID returned, string reason, string name)
+    {
+        run.Set("reason", reason ?? "<null>");
+        run.Flag("returned_zero", returned == UUID.Zero);
+        run.Flag(
+            "key_matches_outfit_key",
+            returned != UUID.Zero && returned == BotManager.OutfitKey(owner, name));
+        run.Flag("owner_has_store", OutfitMapHasOwner(world.Bots, "m_savedOutfits", owner));
+        run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+        run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+        if (returned == UUID.Zero)
+            return;
+        bool savedHas = OutfitMapHas(world.Bots, "m_savedOutfits", owner, returned);
+        run.Flag("saved_has_the_key", savedHas);
+        run.Flag("names_has_the_key", OutfitMapHas(world.Bots, "m_outfitNames", owner, returned));
+        AvatarAppearance stored = savedHas ? StoredAppearance(world.Bots, owner, returned) : null;
+        run.Set("stored_look_tag", stored?.Source?.Tag ?? "<none>");
+        run.Flag("stored_copied_with_true", stored is { CopiedVisualParams: true });
+        run.Flag("stored_look_is_the_seat", stored?.Source?.Tag == SeatAppearanceTag(world.Scene, botId));
+    }
+
+    /// <summary>
+    /// What `GetBotOutfitsByOwner` (1693-1702) answered: the count and the
+    /// names, ordinal-sorted for the recording. The pin answers
+    /// `names.Values.ToList()` (1699), a dictionary order .NET neither
+    /// defines nor fixes between runs, so the recording sorts and Ferroan's
+    /// door sorts the same way; the sorted values are the membership
+    /// witness and the fixture README says so.
+    /// </summary>
+    static void AppendOutfitListVerdicts(CreateRun run, List<string> names)
+    {
+        names.Sort(StringComparer.Ordinal);
+        run.Num("outfit_count", names.Count);
+        for (int index = 0; index < names.Count; index++)
+            run.Set($"outfit{index}", Escape(names[index]));
+    }
+
+    /// <summary>
+    /// What one tag door left on the record's tag set (67), read through
+    /// `GetBotTags` (1729-1734) and ordinal-sorted for the same reason the
+    /// outfit list is: the pin answers `Tags.ToList()`, a hash-set order
+    /// .NET neither defines nor fixes between runs. The count and the
+    /// sorted `tag{i}` values are the whole of the state; the gate's four
+    /// state lines come from `AppendBotGateVerdicts` where the scenario
+    /// records them.
+    /// </summary>
+    static void AppendBotTagVerdicts(CreateRun run, BotWorld world, UUID botId)
+    {
+        List<string> tags = world.Bots.GetBotTags(botId);
+        tags.Sort(StringComparer.Ordinal);
+        run.Num("tag_count", tags.Count);
+        for (int index = 0; index < tags.Count; index++)
+            run.Set($"tag{index}", Escape(tags[index]));
+    }
+
+    /// <summary>
+    /// What `GetBotsWithTag` (1736-1754) answered, per held id: the count
+    /// and a membership flag each. The pin appends matches walking `m_bots`
+    /// (1742-1752) and the empty tag returns `GetAllBots()` (601-605), so
+    /// the answer's order is the dictionary's and undefined; membership is
+    /// the witness, and `count_equals_all_bots` separates the empty-tag
+    /// branch from the filtered walk.
+    /// </summary>
+    static void AppendBotsWithTagVerdicts(
+        CreateRun run, BotWorld world, UUID[] ids, List<UUID> answer)
+    {
+        run.Num("answer_count", answer.Count);
+        for (int index = 0; index < ids.Length; index++)
+            run.Flag($"answer_has_id{index}", answer.Contains(ids[index]));
+        run.Flag("count_equals_all_bots", answer.Count == BotDataCount(world.Bots));
+    }
+
+    /// <summary>
+    /// What one id of a `RemoveBotsWithTag` (1756-1776) answer looks like:
+    /// the three state lines `AppendBotGateVerdicts` reads, under the held
+    /// id's position. The removal itself runs `RemoveBot` (1775 → 558-574),
+    /// so the gone lines are the record, the module's dictionary and the
+    /// presence, and the persistence notice the scenario counts beside
+    /// them (572).
+    /// </summary>
+    static void AppendIdGoneVerdicts(CreateRun run, BotWorld world, int index, UUID botId)
+    {
+        run.Flag($"id{index}_record_gone", BotDataOf(world.Bots, botId) is null);
+        run.Flag($"id{index}_npc_gone", world.Npc.GetNPC(botId, world.Scene) is null);
+        run.Flag($"id{index}_presence_gone", world.Scene.GetScenePresence(botId) is null);
+    }
+
+    /// <summary>
+    /// Re-tags the bot's seat the way `ChangeBotOutfit`'s module call
+    /// (`NPCModule.cs` 137-139) does, so a scenario can put a look on the
+    /// seat distinguishable from the owner's, which `CreateBotIn` (507-514)
+    /// cloned into it. The call lands in the world's log; scenarios that
+    /// record the module chain reset it first.
+    /// </summary>
+    static void RetagBot(BotWorld world, UUID bot, string tag)
+        => Probe(() => world.Npc.SetNPCAppearance(bot, new AvatarAppearance { Tag = tag }, world.Scene));
+
+    /// <summary>
+    /// The Q638 scenarios: the pinned `BotManager`'s outfit doors —
+    /// `SaveBotOutfit` (1628-1651), `RemoveOutfitFromDatabase` (1652-1664),
+    /// `ChangeBotOutfit` (1666-1691) and `GetBotOutfitsByOwner`
+    /// (1693-1702) — and its six tagging doors (`AddTagToBot` 1708-1713,
+    /// `RemoveTagFromBot` 1715-1720, `BotHasTag` 1722-1727, `GetBotTags`
+    /// 1729-1734, `GetBotsWithTag` 1736-1754, `RemoveBotsWithTag`
+    /// 1756-1776) over the doubled region, each recording what the door
+    /// decided and what the pin's state holds after it.
+    ///
+    /// Three of the pin's own asymmetries are recorded rather than smoothed
+    /// over. The store key is the caller (1636-1637, 1672-1673), not the
+    /// record's owner, so the nil caller saves and changes under the nil
+    /// key and finds nothing of the owner's (`save-outfit-nil-caller`,
+    /// `change-outfit-nil-caller`). `SaveBotOutfit` has no child test where
+    /// `SaveOutfitToDatabase` refuses a child owner (1634-1635 against
+    /// 1601-1606), and `ChangeBotOutfit` drops what the module answers
+    /// (1688-1690), so a child seat or a missing presence still answers a
+    /// null reason (`save-outfit-child-presence`,
+    /// `change-outfit-without-presence`, `change-outfit-child-presence`).
+    /// `RemoveOutfitFromDatabase` takes no caller and runs no gate
+    /// (1652-1657): the owner id is an argument, and any caller naming an
+    /// owner empties that owner's store — every remove scenario below runs
+    /// it with no permission context at all.
+    ///
+    /// The LSL doors are not here: `LSLSystemAPI.cs`'s `NpcSaveOutfit` and
+    /// the two `osNpc*Appearance` forms (14347-14353, 14390-14411), the
+    /// five `bot*Outfit` functions (18747-18860) and the six `bot*Tag`
+    /// functions (19416-19485) are script-engine code this oracle does not
+    /// compile; `docs/found/Q638.md` names which is which.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> BotOutfitsTagsScenarios() => new()
+    {
+        // --- SaveBotOutfit: BotManager.cs 1628-1651 ---------------------------
+
+        // The owner's save over a bot whose seat was re-tagged: 1631 admits
+        // the name, 1632 the gate, 1634-1635 the presence, 1638-1639 the
+        // copy of the seat's look, and 1641-1646 the two maps under the
+        // caller's key. The stored look is the bot's and not the owner's —
+        // 1610's sibling door stores the owner's — which `stored_look_tag`
+        // and `owner_seat_tag` say as a pair.
+        ("save-outfit-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "bot-look");
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out reason));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotSaveOutfitVerdicts(run, world, bot, owner, key, reason, "summer");
+                run.Set(
+                    "owner_seat_tag",
+                    world.Scene.GetScenePresence(owner)?.Appearance?.Tag ?? "<none>");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The key the door returns is the one 323-327 derives for the caller
+        // and the name. With a fixed owner — the one `session.txt`'s
+        // outfit-key scenario hashes — the recording carries the literal,
+        // read through this door rather than called directly.
+        ("save-outfit-fixed-owner-key", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Parse("11111111-2222-3333-4444-555555555555");
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                RetagBot(world, bot, "bot-look");
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out reason));
+                run.Set("key", key.ToString());
+                run.Set("reason", reason ?? "<null>");
+                run.Flag("key_matches_outfit_key", key == BotManager.OutfitKey(owner, "summer"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fold (326) again: "Red" and "RED" hash to one key, so the
+        // second save replaces the first (1643) and the name map keeps the
+        // last name written, raw (1646) — the list carries "RED", not the
+        // folded "red" and not two entries.
+        ("save-outfit-case-fold", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID first = UUID.Zero;
+                UUID second = UUID.Zero;
+                Probe(() => first = world.Bots.SaveBotOutfit(bot, "Red", owner, out _));
+                Probe(() => second = world.Bots.SaveBotOutfit(bot, "RED", owner, out _));
+                run.Flag("fold_same_key", first == second && first != UUID.Zero);
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two names, two keys: the entries count both (1641-1646 adds under
+        // the derived key) and the keys differ, the name being in the hash
+        // (326).
+        ("save-outfit-two-names", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID summer = UUID.Zero;
+                UUID winter = UUID.Zero;
+                Probe(() => summer = world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => winter = world.Bots.SaveBotOutfit(bot, "winter", owner, out _));
+                run.Flag("keys_differ", summer != winter && summer != UUID.Zero && winter != UUID.Zero);
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+                run.Num("listed_count", world.Bots.GetBotOutfitsByOwner(owner).Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The name gate (1631) is `IsNullOrWhiteSpace`, not `IsNullOrEmpty`:
+        // the empty name is refused before the gate (1632) and before any
+        // map write, with 1631's literal reason and no inner map created
+        // (1641-1646 never ran).
+        ("save-outfit-empty-name", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "", owner, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, bot, owner, key, reason, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Whitespace is whitespace to `IsNullOrWhiteSpace` (1631): a
+        // tab-padded name is refused the same way, and a port that tested
+        // `IsNullOrEmpty` alone would store it.
+        ("save-outfit-whitespace-name", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, " \t ", owner, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, bot, owner, key, reason, " \t ");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate (1632) over `GetBotWithPermission` (276-282): a stranger
+        // caller is refused with 1633's literal, and nothing is stored —
+        // under the stranger's key or the owner's, whose store stays empty.
+        ("save-outfit-stranger", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID stranger = UUID.Random();
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", stranger, out reason));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotSaveOutfitVerdicts(run, world, bot, stranger, key, reason, "summer");
+                run.Num("owner_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The nil caller passes the gate's permission half (`NPCModule.cs`
+        // 482-490: `callerID.IsZero()`), so the save runs — under the nil
+        // caller's key, because 1636-1637 takes the store key from the
+        // caller argument and not from the record's owner. The owner's own
+        // store is untouched and the nil owner's list door answers the
+        // save.
+        ("save-outfit-nil-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", UUID.Zero, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, bot, UUID.Zero, key, reason, "summer");
+                run.Num("owner_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("nil_owner_listed", world.Bots.GetBotOutfitsByOwner(UUID.Zero).Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An unknown bot fails the gate's record half (267-274 via 278):
+        // 1633's literal, the key zero, and no store created — not even
+        // under the caller, whose key 1636 would have used.
+        ("save-outfit-unknown-bot", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID unknown = UUID.Random();
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(unknown, "summer", owner, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, unknown, owner, key, reason, "summer");
+                run.Num("owner_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // After `RemoveBot` (558-574) the record is gone — the module's
+        // dictionary with it — and the gate refuses again with 1633's
+        // literal. The store survives the remove, because 558-574 removes no
+        // outfit, so the earlier save's entry is still there under the
+        // owner.
+        ("save-outfit-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, bot, owner, key, reason, "summer");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The presence the seat holds (317-321 via 1634): with the presence
+        // removed the door refuses with 1635's literal — while the session
+        // record and the module's dictionary stay, because `RemoveClient`
+        // (4009-4129) removes neither.
+        ("save-outfit-without-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                world.Scene.RemoveClient(bot, false);
+                AppendBotGateVerdicts(run, world, bot);
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out reason));
+                AppendBotSaveOutfitVerdicts(run, world, bot, owner, key, reason, "summer");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The two doors' child asymmetry: `SaveOutfitToDatabase` refuses a
+        // child owner (1601-1606) and `SaveBotOutfit` has no child test —
+        // 1634 asks only that the presence exists — so a child-seated bot
+        // saves, and the child owner beside it does not. The owner's refusal
+        // is recorded in the same scenario so one fixture carries the pair.
+        ("save-outfit-child-presence", run =>
+        {
+            var (world, bot, owner, _, presence) = BotActionsScene();
+            try
+            {
+                presence.IsChildAgent = true;
+                UUID key = UUID.Zero;
+                string reason = "not run";
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out reason));
+                run.Flag("bot_child_saved", reason is null && key != UUID.Zero);
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                ScenePresence ownerSp = world.Scene.GetScenePresence(owner);
+                ownerSp.IsChildAgent = true;
+                string ownerReason = "not run";
+                Probe(() => world.Bots.SaveOutfitToDatabase(owner, "winter", out ownerReason));
+                run.Set("owner_child_reason", ownerReason ?? "<null>");
+                run.Flag("owner_winter_not_stored",
+                    !OutfitMapHas(world.Bots, "m_savedOutfits", owner, BotManager.OutfitKey(owner, "winter")));
+                run.Num("saved_entries_after", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- RemoveOutfitFromDatabase: BotManager.cs 1652-1664 ----------------
+
+        // The remove empties both maps' entry (1657-1663 removes the key
+        // from the saved map and from the names map), and the two read doors
+        // then answer as if it had never been saved: the change door
+        // (1676-1684) does not find it and the list door (1698-1699) answers
+        // empty. Both counts and both memberships are recorded, because the
+        // two read doors each show only one map.
+        ("remove-outfit-both-maps", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID key = UUID.Zero;
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "summer"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+                run.Flag("saved_lost_the_key", !OutfitMapHas(world.Bots, "m_savedOutfits", owner, key));
+                run.Flag("names_lost_the_key", !OutfitMapHas(world.Bots, "m_outfitNames", owner, key));
+                run.Num("listed_count", world.Bots.GetBotOutfitsByOwner(owner).Count);
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Set("change_reason", reason ?? "<null>");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The name is the key (1654-1655): removing a name the owner never
+        // saved takes nothing, and the entry beside it survives.
+        ("remove-outfit-unknown-name", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID key = UUID.Zero;
+                Probe(() => key = world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "winter"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+                run.Flag("summer_survives", OutfitMapHas(world.Bots, "m_savedOutfits", owner, key));
+                run.Num("listed_count", world.Bots.GetBotOutfitsByOwner(owner).Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fold again (326 via 1654-1655): "red" removes the entry "Red"
+        // saved, because both names hash to one key.
+        ("remove-outfit-case-fold", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "Red", owner, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "red"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+                run.Num("listed_count", world.Bots.GetBotOutfitsByOwner(owner).Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The second remove finds nothing to take (1658-1662: `TryGetValue`
+        // on a key that is not there) and changes nothing a second time.
+        ("remove-outfit-twice", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "summer"));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "summer"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The owner key is the argument's (1654): one owner's remove leaves
+        // the other's store whole, and the two saves under the same name
+        // took two keys because the owner is in the hash (326).
+        ("remove-outfit-other-owner", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID first = UUID.Random();
+                UUID second = UUID.Random();
+                SeatOwner(world.Scene, first, "first-look");
+                SeatOwner(world.Scene, second, "second-look");
+                UUID bot1 = CreateOne(world, first);
+                UUID bot2 = CreateOne(world, second);
+                Probe(() => world.Bots.SaveBotOutfit(bot1, "summer", first, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot2, "summer", second, out _));
+                run.Num("first_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", first));
+                run.Num("second_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", second));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(first, "summer"));
+                run.Num("first_entries_after", OutfitMapEntries(world.Bots, "m_savedOutfits", first));
+                run.Num("second_entries_after", OutfitMapEntries(world.Bots, "m_savedOutfits", second));
+                run.Flag("keys_differ",
+                    BotManager.OutfitKey(first, "summer") != BotManager.OutfitKey(second, "summer"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- ChangeBotOutfit: BotManager.cs 1666-1691 -------------------------
+
+        // The owner's change over a saved look: 1669's gate admits,
+        // 1676-1680 finds the copy, 1688-1690 hands it to the module, which
+        // deletes the attachments (132-133), replaces the seat's look with a
+        // copy (137-139), rezzes (142-143) and sends (145-146) — the
+        // four-line order the doubled scene's log carries — and the seat
+        // then wears the saved look.
+        ("change-outfit-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "bot-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                RetagBot(world, bot, "other-look");
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                AppendBotGateVerdicts(run, world, bot);
+                run.Set("reason", reason ?? "<null>");
+                run.Set("seat_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("seat_wears_the_saved_look", SeatAppearanceTag(world.Scene, bot) == "bot-look");
+                run.Set("call_order", world.Log.Order);
+                run.Num("send_appearance_calls", world.Log.CountOf("send-appearance"));
+                run.Num("delete_calls", world.Log.CountOf("delete-silent-false"));
+                run.Num("rez_calls", world.Log.CountOf("rez"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // 1682-1686's refusal: the name the store does not hold answers
+        // with the door's literal — the name verbatim, as 1684
+        // concatenates it — and runs no module call: the log stays empty
+        // and the seat keeps the look it wore.
+        ("change-outfit-not-found", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "winter", owner, out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Num("call_count", world.Log.Calls.Count);
+                run.Set("seat_tag", SeatAppearanceTag(world.Scene, bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate (1669) refuses a stranger with 1670's literal and runs
+        // no lookup: the saved look stays in the store and on no seat.
+        ("change-outfit-stranger", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", UUID.Random(), out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Set("seat_tag", SeatAppearanceTag(world.Scene, bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The nil caller passes the gate (`NPCModule.cs` 482-490) — and the
+        // lookup key is the caller's too (1672-1673), so the outfit the
+        // owner saved is not found under the nil caller, while an outfit the
+        // nil caller saves itself is found and applied.
+        ("change-outfit-nil-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", UUID.Zero, out reason));
+                run.Set("nil_caller_reason", reason ?? "<null>");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "nilout", UUID.Zero, out _));
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "nilout", UUID.Zero, out reason));
+                run.Set("nil_save_reason", reason ?? "<null>");
+                run.Set("seat_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Num("saved_entries_nil_owner", OutfitMapEntries(world.Bots, "m_savedOutfits", UUID.Zero));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The unknown bot (1669 → 276-282 → 267-274): 1670's literal, and
+        // no store touched — the owner's is still empty.
+        ("change-outfit-unknown-bot", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID unknown = UUID.Random();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(unknown, "summer", owner, out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Num("owner_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // After `RemoveBot` the record is gone and 1669 refuses again —
+        // while the store, which the remove does not touch (558-574), still
+        // holds the save.
+        ("change-outfit-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The door does not test the presence (1688 asks the record's scene,
+        // not the scene's presence list) and ignores what the module
+        // answers (1690 discards the `false`): with the presence removed
+        // the door still returns a null reason, the module's own refusal
+        // (`NPCModule.cs` 123-125) never reaches a log line, and the seat
+        // stays gone.
+        ("change-outfit-without-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "bot-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                world.Scene.RemoveClient(bot, false);
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                AppendBotGateVerdicts(run, world, bot);
+                run.Set("reason", reason ?? "<null>");
+                run.Num("call_count", world.Log.Calls.Count);
+                run.Flag("presence_gone", world.Scene.GetScenePresence(bot) is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fold again (1673 via 326): "red" finds the entry "Red" saved,
+        // and the seat wears it.
+        ("change-outfit-case-fold", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "bot-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "Red", owner, out _));
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "red", owner, out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Set("seat_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Num("send_appearance_calls", world.Log.CountOf("send-appearance"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two saves, two looks, two changes: the store holds both copies
+        // (1638 per save) and each change hands its own to the module
+        // (1690), so the seat ends on the first save's look with two module
+        // runs — the witness that the copy stored is the look the seat wore
+        // at the save and not a live reference to it.
+        ("change-outfit-two-looks", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "first-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                RetagBot(world, bot, "second-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "winter", owner, out _));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "winter", owner, out reason));
+                run.Flag("winter_applied", reason is null);
+                run.Set("seat_after_winter", SeatAppearanceTag(world.Scene, bot));
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Flag("summer_applied", reason is null);
+                run.Set("seat_after_summer", SeatAppearanceTag(world.Scene, bot));
+                run.Num("send_appearance_calls", world.Log.CountOf("send-appearance"));
+                run.Num("delete_calls", world.Log.CountOf("delete-silent-false"));
+                run.Num("rez_calls", world.Log.CountOf("rez"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The child seat: the door runs the module (1690) and the module
+        // refuses the child (`NPCModule.cs` 123-125) — the `false` is
+        // dropped, the reason stays null, no call runs and the seat keeps
+        // the appearance it wore, so the fixture records the drop and not
+        // the refusal.
+        ("change-outfit-child-presence", run =>
+        {
+            var (world, bot, owner, _, presence) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "bot-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                presence.IsChildAgent = true;
+                world.Log.Reset();
+                AvatarAppearance before = world.Scene.GetScenePresence(bot).Appearance;
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Set("reason", reason ?? "<null>");
+                run.Num("call_count", world.Log.Calls.Count);
+                run.Flag(
+                    "appearance_untouched",
+                    ReferenceEquals(world.Scene.GetScenePresence(bot).Appearance, before));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- GetBotOutfitsByOwner: BotManager.cs 1693-1702 --------------------
+
+        // The list door reads the names map alone (1698-1699) and answers
+        // the empty list 1701 builds when the owner holds no entry.
+        ("outfits-list-empty", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two names, ordinal-sorted for the recording: the pin answers
+        // `names.Values.ToList()` (1699), a dictionary order .NET neither
+        // defines nor fixes between runs, so the fixture sorts and
+        // Ferroan's door sorts the same way.
+        ("outfits-list-two-ordinal", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "beta", owner, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "alpha", owner, out _));
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fold and the last-written name (1646 overwrites, 326 folds):
+        // "Red", "red" and "Blue" hold two entries, and the list carries
+        // the last name written for the folded key — raw, "red" — beside
+        // "Blue", in ordinal order.
+        ("outfits-list-fold-replace", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "Red", owner, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "red", owner, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "Blue", owner, out _));
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The owner key is the argument (1694-1697): one owner's remove
+        // leaves the other's list whole.
+        ("outfits-list-other-owner", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID first = UUID.Random();
+                UUID second = UUID.Random();
+                SeatOwner(world.Scene, first, "first-look");
+                SeatOwner(world.Scene, second, "second-look");
+                UUID bot1 = CreateOne(world, first);
+                UUID bot2 = CreateOne(world, second);
+                Probe(() => world.Bots.SaveBotOutfit(bot1, "summer", first, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot2, "winter", second, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(first, "summer"));
+                run.Num("first_count", world.Bots.GetBotOutfitsByOwner(first).Count);
+                run.Num("second_count", world.Bots.GetBotOutfitsByOwner(second).Count);
+                run.Flag("second_keeps_winter",
+                    world.Bots.GetBotOutfitsByOwner(second).Contains("winter"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- AddTagToBot / RemoveTagFromBot / BotHasTag / GetBotTags ----------
+
+        // The owner's add (1708-1713): the gate admits, the tag rides the
+        // record's set (67) under the lock, and the three read doors answer
+        // it.
+        ("tag-add-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The set is a set (67): the second add finds the tag held and adds
+        // nothing, and the count stays one.
+        ("tag-add-duplicate", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                AppendBotTagVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate (1710) refuses a stranger silently — the door is void
+        // with no reason out — and the tag set stays empty.
+        ("tag-add-stranger", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", UUID.Random()));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The nil caller passes (`NPCModule.cs` 482-490) and the tag rides.
+        ("tag-add-nil-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", UUID.Zero));
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The unknown bot fails the record half (267-274 via 278), and the
+        // read doors answer for it as they do for any bot they do not hold:
+        // false and empty (1724-1725, 1730-1731).
+        ("tag-add-unknown-bot", run =>
+        {
+            var (world, _, _, _, _) = BotActionsScene();
+            try
+            {
+                UUID unknown = UUID.Random();
+                Probe(() => world.Bots.AddTagToBot(unknown, "fast", UUID.Random()));
+                run.Flag("has_fast", world.Bots.BotHasTag(unknown, "fast"));
+                AppendBotTagVerdicts(run, world, unknown);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // After `RemoveBot` the record and its set are gone (558-574
+        // removes the record; nothing carries the tags over) and the add
+        // refuses again.
+        ("tag-add-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The remove (1715-1720) takes the tag out under the same gate: the
+        // owner's remove empties the set.
+        ("tag-remove-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "fast", owner));
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A tag the record does not hold removes nothing (1719: `Remove` on
+        // a miss) and the tag beside it stays.
+        ("tag-remove-missing", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "quick", owner));
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_quick", world.Bots.BotHasTag(bot, "quick"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate guards the remove too (1717): a stranger's remove leaves
+        // the owner's tag — and the reads, which take no caller at all
+        // (1722-1727, 1729-1734), still answer it. The asymmetry is the
+        // signature's: the writes gate, the reads do not.
+        ("tag-read-takes-no-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "fast", UUID.Random()));
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+                AppendBotTagVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The nil caller's remove passes and takes the tag.
+        ("tag-remove-nil-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "fast", UUID.Zero));
+                AppendBotTagVerdicts(run, world, bot);
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // After `RemoveBot` the reads answer as for an unknown bot: false
+        // and empty (1724-1725, 1730-1731).
+        ("tag-read-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "fast", owner));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                run.Flag("has_fast", world.Bots.BotHasTag(bot, "fast"));
+                AppendBotTagVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Three tags, ordinal-sorted for the recording: the pin answers
+        // `Tags.ToList()` (1733), a hash-set order .NET neither defines nor
+        // fixes between runs, and the insertion order is not it.
+        ("tag-get-sorted", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "quick", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "alpha", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "mid", owner));
+                AppendBotTagVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- GetBotsWithTag: BotManager.cs 1736-1754 ---------------------------
+
+        // Two of three bots carry the tag: the walk (1742-1752) answers both
+        // and not the third, and the count is not every bot's — the answer
+        // a tag no bot carries gets the way the empty tag gets all of them.
+        ("tag-bots-with-two-of-three", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                UUID bot3 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "fast", owner));
+                Probe(() => world.Bots.AddTagToBot(bot2, "fast", owner));
+                Probe(() => world.Bots.AddTagToBot(bot3, "slow", owner));
+                List<UUID> answer = world.Bots.GetBotsWithTag("fast");
+                AppendBotsWithTagVerdicts(run, world, new[] { bot1, bot2, bot3 }, answer);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The empty tag is every bot (1740 → `GetAllBots` 601-605): the
+        // comment at 1738-1739 says no bot carries "" as a tag, and the
+        // door can put one there — this scenario puts it there and records
+        // that the empty query still answers every record, tagged or not.
+        ("tag-bots-with-empty-tag", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "", owner));
+                Probe(() => world.Bots.AddTagToBot(bot2, "fast", owner));
+                List<UUID> answer = world.Bots.GetBotsWithTag("");
+                AppendBotsWithTagVerdicts(run, world, new[] { bot1, bot2 }, answer);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A tag no bot carries answers the empty list (1742-1752 finds no
+        // match), and zero is not every bot's answer while the session
+        // holds bots.
+        ("tag-bots-with-unknown-tag", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "fast", owner));
+                List<UUID> answer = world.Bots.GetBotsWithTag("quick");
+                AppendBotsWithTagVerdicts(run, world, new[] { bot1, bot2 }, answer);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- RemoveBotsWithTag: BotManager.cs 1756-1776 ------------------------
+
+        // The owner filter (1763) and the tag match (1767-1768) together
+        // take the two bots the caller owns with the tag, through `RemoveBot`
+        // (1774-1775 → 558-574): record, module entry, presence and the
+        // persistence notice (572) all go, and the other owner's same-tagged
+        // bot and this owner's untagged bot stay.
+        ("tag-remove-bots-with-owner", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                UUID stranger = UUID.Random();
+                SeatOwner(world.Scene, stranger, "stranger-look");
+                UUID bot3 = CreateOne(world, stranger);
+                UUID bot4 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "fast", owner));
+                Probe(() => world.Bots.AddTagToBot(bot2, "fast", owner));
+                Probe(() => world.Bots.AddTagToBot(bot3, "fast", stranger));
+                Probe(() => world.Bots.RemoveBotsWithTag("fast", owner));
+                AppendIdGoneVerdicts(run, world, 0, bot1);
+                AppendIdGoneVerdicts(run, world, 1, bot2);
+                AppendIdGoneVerdicts(run, world, 2, bot3);
+                AppendIdGoneVerdicts(run, world, 3, bot4);
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Num("records_left", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The literal match (1767-1768) is `Contains`, not the empty query's
+        // every-bot reading: removing the "" tag takes the bot that carries
+        // it and leaves the one that does not, for the same owner. A port
+        // that routed the empty tag to `GetBotsWithTag`'s branch would take
+        // both.
+        ("tag-remove-bots-with-empty-tag", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "", owner));
+                Probe(() => world.Bots.AddTagToBot(bot2, "fast", owner));
+                Probe(() => world.Bots.RemoveBotsWithTag("", owner));
+                AppendIdGoneVerdicts(run, world, 0, bot1);
+                AppendIdGoneVerdicts(run, world, 1, bot2);
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // No match, nothing removed (1759-1771 fills no id and 1774-1775
+        // removes none): both bots stay and no notice runs.
+        ("tag-remove-bots-with-none", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                Probe(() => world.Bots.AddTagToBot(bot1, "fast", owner));
+                Probe(() => world.Bots.RemoveBotsWithTag("slow", owner));
+                AppendIdGoneVerdicts(run, world, 0, bot1);
+                AppendIdGoneVerdicts(run, world, 1, bot2);
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Num("records_left", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- all doors over one bot ---------------------------------------------
+
+        // One bot through every door in one order: two saves under two
+        // looks, the list and the change doors moving between them, the tag
+        // set built and cut, and the remove — with the store's fate at each
+        // step, so a port that conflates two of the doors fails a line here
+        // that passes in every family above.
+        ("all-outfits-tags-over-one-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                RetagBot(world, bot, "first-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "summer", owner, out _));
+                RetagBot(world, bot, "second-look");
+                Probe(() => world.Bots.SaveBotOutfit(bot, "winter", owner, out _));
+                Probe(() => world.Bots.AddTagToBot(bot, "quick", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "alpha", owner));
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+                AppendBotTagVerdicts(run, world, bot);
+                world.Log.Reset();
+                string reason = "not run";
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Flag("summer_applied", reason is null);
+                run.Set("seat_after_summer", SeatAppearanceTag(world.Scene, bot));
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "winter", owner, out reason));
+                run.Flag("winter_applied", reason is null);
+                run.Set("seat_after_winter", SeatAppearanceTag(world.Scene, bot));
+                run.Num("send_appearance_calls", world.Log.CountOf("send-appearance"));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "alpha", owner));
+                run.Flag("has_alpha", world.Bots.BotHasTag(bot, "alpha"));
+                run.Flag("has_quick", world.Bots.BotHasTag(bot, "quick"));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "winter"));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "winter", owner, out reason));
+                run.Set("winter_removed_reason", reason ?? "<null>");
+                Probe(() => world.Bots.ChangeBotOutfit(bot, "summer", owner, out reason));
+                run.Flag("summer_still_applied", reason is null);
+                run.Num("persistence_before_remove", world.Persistence.Removed.Count);
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Flag("has_quick_after_remove", world.Bots.BotHasTag(bot, "quick"));
+                run.Num("tag_count_after_remove", world.Bots.GetBotTags(bot).Count);
+                run.Num("outfit_count_after_remove", world.Bots.GetBotOutfitsByOwner(owner).Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    static string RenderBotOutfitsTags(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule CallLog BotPersistenceManager MainConsole ICommandConsole StubConsole\n");
+        text.Append("sender BotManager.SaveOutfitToDatabase BotManager.RemoveBot BotManager.SaveBotOutfit BotManager.RemoveOutfitFromDatabase BotManager.ChangeBotOutfit BotManager.GetBotOutfitsByOwner BotManager.AddTagToBot BotManager.RemoveTagFromBot BotManager.BotHasTag BotManager.GetBotTags BotManager.GetBotsWithTag BotManager.RemoveBotsWithTag NPCModule.SetNPCAppearance NPCModule.GetNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in BotOutfitsTagsScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);

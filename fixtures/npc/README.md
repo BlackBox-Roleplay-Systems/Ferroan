@@ -298,6 +298,40 @@ rather than no default, the cut over ASCII, multibyte and astral text, the
 profile bound at the door with its readout, and the read's missing gate against
 the write's.
 
+`bot-outfits-tags.txt` is Q638's: fifty scenarios that run the pinned
+`BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
+`RemoveOutfitFromDatabase` (1652–1664), `ChangeBotOutfit` (1666–1691) and
+`GetBotOutfitsByOwner` (1693–1702) — and its six tagging doors, `AddTagToBot`
+(1708–1713), `RemoveTagFromBot` (1715–1720), `BotHasTag` (1722–1727),
+`GetBotTags` (1729–1734), `GetBotsWithTag` (1736–1754) and
+`RemoveBotsWithTag` (1756–1776), over the Q636 doubles with no double added.
+Every scenario records what its door decided and what the pin's state holds
+after it: the four gate flags, the reason verbatim — `<null>` where the pin
+cleared it and no branch set it — the returned key against `OutfitKey`'s
+(323–327), both private outfit maps' entry counts and memberships, read by
+reflection because no door shows both (the list door reads the names map alone,
+1698–1699, and the change door the saved map alone, 1676–1680), the stored
+look's tag and copy flag against the seat's, the four-line module order a
+change hands `SetNPCAppearance`, and the sorted name and tag answers — the pin
+answers `names.Values.ToList()` (1699) and `Tags.ToList()` (1733), orders .NET
+neither defines nor fixes between runs, and Ferroan's doors sort the same way.
+Three of the pin's own asymmetries are recorded rather than smoothed over: the
+outfit store is keyed by the caller argument (1636–1637, 1672–1673) and not by
+the record's owner, so the zero caller saves and changes under the zero key and
+finds nothing of the owner's; `SaveBotOutfit` has no child test where
+`SaveOutfitToDatabase` refuses a child owner (1634–1635 against 1601–1606), and
+one scenario carries both halves; and `ChangeBotOutfit` drops what the module
+answers (1688–1690), so a child seat and a removed presence both answer a null
+reason with no call run. `RemoveOutfitFromDatabase` takes no caller and runs no
+gate (1652–1657): the owner id is an argument, and every remove scenario runs
+it with no permission context at all. `all-outfits-tags-over-one-bot` runs
+every door over one bot in one world, as Q636's and Q637's do for five and
+four, and ends with the remove: the tags die with the record and the store
+outlives it. The LSL doors — `NpcSaveOutfit`, the two `osNpc*Appearance` forms,
+the five `bot*Outfit` functions and the six `bot*Tag` functions in
+`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` — are script-engine code and not
+compiled here.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
