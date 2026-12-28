@@ -165,7 +165,7 @@ pub(super) fn group_activate(
 /// stayed seated for a viewer that had left.
 ///
 /// With the module off nothing is named, as the pin's `m_GroupsModule != null`
-/// (13199) leaves the field at the zero id. A failed lookup logs and names
+/// (13203) leaves the field at the zero id. A failed lookup logs and names
 /// nothing, and the arrival still posts: the pin lets the exception reach
 /// `Scene.AddAgent` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3436) and
 /// the viewer never arrives, and this path keeps the softer answer because a
