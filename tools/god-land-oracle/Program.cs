@@ -808,12 +808,14 @@ static class Program
     /// dereferences with no null test (2844). Neither is a module
     /// this repository models, so the fixture carries every answer beside the text
     /// it produced. The port replays all of it: the seven columns and the 44 rows,
-    /// the two bitmap endpoints derived from Ferroan's own parcel map and the two
-    /// capacity rows from the region's own capacity and object bonus, and the six
-    /// counts read off the scene's prim tally, which answers zero for a region
-    /// holding no objects. The stand-ins' answers are recorded so the replay can
-    /// reproduce the Owner cell byte for byte and so those six counted rows are a
-    /// witnessed difference and not a silent one.
+    /// the two bitmap endpoints derived from Ferroan's own parcel map, the two
+    /// capacity rows from the region's own capacity and object bonus, and both
+    /// stand-ins reproduced exactly, so all 44 rows are compared byte for byte
+    /// against the capture and none of them is a substitution. The six counts are
+    /// the ones a replay would otherwise get wrong without saying so: Ferroan's
+    /// tally counts objects and a console test's region holds none, so all six
+    /// would answer zero, and six zeros cannot tell six fields apart. The recorded
+    /// answers are what the replay installs in their place.
     /// </para>
     /// </remarks>
     static object ObserveLandConsole()

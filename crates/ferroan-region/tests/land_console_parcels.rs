@@ -54,15 +54,16 @@
 //! makes, the `spawn_blocking` thread the handler runs on, the frame's parcel map
 //! and the region handle installed on it, from which 2813's fake ID is built —
 //! and that the text which arrives is the text the pin wrote, in full: the
-//! seven-column summary and all 44 detail rows, with the two substitutions a
-//! console test's region has to make. The first is the owner's resident name —
-//! the pin reads it through `IUserManagement` (2794-2797, 2825-2828) and
-//! [`Capture::console`] installs a seam reproducing the oracle's stand-in exactly,
-//! so the cell is compared byte for byte. The second is the six prim counts
-//! 2846-2850 print: they come from an `IPrimCounts` stand-in the oracle installed
-//! over a region holding prims, and a frame started over a parcel map holds no
-//! objects, so the region's own tally answers zero. `EMPTY_REGION_COUNT`'s doc
-//! states that and phase 2 witnesses it rather than lets it pass.
+//! seven-column summary and all 44 detail rows, with no substitution anywhere in
+//! them. The two answers the pin reads off stand-ins it installed rather than off
+//! a region — the owner's resident name through `IUserManagement`
+//! (2794-2797, 2825-2828) and the six prim counts 2846-2850 print through
+//! `IPrimCounts` — are both reproduced exactly by [`Capture::console`], so both
+//! are compared byte for byte against the capture. The second is the one a frame
+//! started over a parcel map would otherwise answer at zero for all six, because
+//! that tally counts objects and a console test's frame holds none; six zeros
+//! cannot tell six fields apart, so phase 2 pairs each served row with the
+//! stand-in field it must print and asserts the six numbers are distinct.
 //!
 //! The fixture reader below is a second copy of the one in that file's
 //! `#[cfg(test)] mod capture`, and the two cannot share one: an integration test
@@ -87,7 +88,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferroan_region::land_console::{LandConsole, NameLookup, register_land_commands};
+use ferroan_region::land_console::{
+    LandConsole, NameLookup, PrimCountsLookup, register_land_commands,
+};
 use ferroan_scene::TerrainFrame;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -114,6 +117,9 @@ const PRIM_ROWS: [&str; 8] = [
 /// those off the land object itself (`LandObject.cs` 437-459 and 463-484) and so
 /// does Ferroan, from the parcel's own area and the region's own capacity and
 /// bonus, and the two agree without anything standing in.
+/// [`Capture::console`] installs the oracle's `IPrimCounts` stand-in over these
+/// six, so they answer the capture's own numbers and not the zeros a frame holding
+/// no objects would; phase 2 pairs each with the stand-in field it must print.
 const COUNTED_ROWS: [&str; 6] = [
     "Owner Prims",
     "Group Prims",
@@ -122,15 +128,6 @@ const COUNTED_ROWS: [&str; 6] = [
     "Total Prims",
     "SimWide Prims (owner)",
 ];
-/// What those six rows answer for the region this file's console builds. The
-/// pin's numbers come from an `IPrimCounts` stand-in the oracle installed over a
-/// region holding prims, and [`Capture::console`] starts a frame over a parcel map
-/// and nothing else, so `Scene::prim_tally` answers
-/// [`ferroan_scene::parcels::PrimCounts::default`]'s zero for a parcel no object
-/// stands on. The substitution is witnessed and not assumed: phase 2 asserts the
-/// capture's six cells are the stand-in's and not zeros, so the expected text
-/// differs from the capture exactly where the region does.
-const EMPTY_REGION_COUNT: &str = "0";
 /// The summary's sixth column, `Owner` (2780), and the one cell of the seven
 /// 2798-2799 adds that a Ferroan seam answers rather than the parcel.
 const OWNER_COLUMN: usize = 5;
@@ -336,64 +333,62 @@ fn the_two_land_show_reports_are_served_as_the_pin_wrote_them() {
         assert_eq!(longest, capture.divider_at());
         assert_eq!(longest, "Simwide Max Prims (owner)".chars().count());
 
-        // 2842-2850: the eight prim rows are served, and the two the region derives
-        // from its own parcel and its own capacity and bonus are the capture's own
-        // bytes rather than a substitution.
+        // 2842-2850: the eight prim rows are served and every one of them is the
+        // capture's own byte — the two the region derives from its own parcel and
+        // its own capacity and bonus, and the six the oracle's `IPrimCounts`
+        // stand-in answers through the seam `Capture::console` installs.
         for prim in PRIM_ROWS {
             assert!(
                 text.lines()
                     .any(|line| capture.split_row(line).0.trim_end() == prim),
                 "{prim} is 2842-2850's and the port did not serve it"
             );
-        }
-        for prim in &PRIM_ROWS[..2] {
             assert_eq!(
                 served_value(&capture, &text, prim),
                 capture.detail_value(prim),
-                "{prim} is derived by the region and stands in for nothing"
+                "{prim} is the pin's own cell and stands in for nothing"
             );
         }
-        // The six counted rows read the empty region's zero, and the capture's own
-        // six cells are the stand-in's and not zeros — which is what makes the
-        // substitution in `expected_detail` a real difference and not a no-op that
-        // would hide a report serving nothing at all.
-        for row in COUNTED_ROWS {
-            assert_eq!(
-                served_value(&capture, &text, row),
-                EMPTY_REGION_COUNT,
-                "{row}"
-            );
-            assert_ne!(
-                capture.detail_value(row),
-                EMPTY_REGION_COUNT,
-                "{row} is the stand-in's and not zero"
-            );
-        }
+        // The six counted rows 2846-2850 and the stand-in field each one prints, in
+        // the pin's order. The served cell has travelled the whole path this file is
+        // about — the frame's answer, the handler, the console's scrollback and the
+        // HTTP body — so a builder reading one count where the pin reads another
+        // fails here and on the byte comparison above.
         let stand_in = &capture.stand_ins.prim_counts;
+        let counted: [(&str, i32); 6] = [
+            ("Owner Prims", stand_in.owner),
+            ("Group Prims", stand_in.group),
+            ("Other Prims", stand_in.others),
+            ("Selected Prims", stand_in.selected),
+            ("Total Prims", stand_in.total),
+            ("SimWide Prims (owner)", stand_in.simulator),
+        ];
+        // The stand-in's six numbers are pairwise distinct — the property six zeros
+        // did not have — and the six row names are `COUNTED_ROWS`' own, so none of
+        // them is missing from the table or written twice.
+        let numbers: Vec<i32> = counted.iter().map(|(_, number)| *number).collect();
+        let mut distinct = numbers.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
         assert_eq!(
-            capture.detail_value("Owner Prims"),
-            stand_in.owner.to_string()
+            distinct.len(),
+            numbers.len(),
+            "the stand-in's six numbers are pairwise distinct: {numbers:?}"
         );
         assert_eq!(
-            capture.detail_value("Group Prims"),
-            stand_in.group.to_string()
+            counted.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+            COUNTED_ROWS.to_vec(),
+            "the six counted rows are the pin's, in the pin's order"
         );
-        assert_eq!(
-            capture.detail_value("Other Prims"),
-            stand_in.others.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("Selected Prims"),
-            stand_in.selected.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("Total Prims"),
-            stand_in.total.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("SimWide Prims (owner)"),
-            stand_in.simulator.to_string()
-        );
+        for (row, number) in counted {
+            let served = number.to_string();
+            assert_eq!(served_value(&capture, &text, row), served, "{row}");
+            assert_eq!(
+                capture.detail_value(row),
+                served,
+                "{row} is the pin's own cell and the stand-in's"
+            );
+        }
 
         // The four rows 2833, 2834, 2836 and 2866 print through an enum's
         // `ToString()`, each against the row the pin wrote for it: the four name
@@ -615,18 +610,23 @@ struct StandIns {
     /// What that same stand-in answers for every other uuid. It is not a miss: the
     /// oracle's stand-in has no leg where a name is absent, so no capture witnesses
     /// `UnknownUMM2` and `crates/ferroan-region/src/land_console.rs`'s
-    /// `the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed` drives
-    /// that leg against the pin's own line instead.
+    /// `the_owner_cell_answers_the_pins_miss_text_with_no_user_management_seam`
+    /// drives that leg against the pin's own line instead.
     absent_resident: String,
     /// The six numbers 2846-2850 print, from the oracle's `IPrimCounts` stand-in.
+    /// [`Capture::prim_stand_in`] answers them for any parcel and
+    /// [`LandConsole::with_prim_counts`] installs them, so the six served rows are
+    /// the capture's own bytes and not the zeros a frame holding no objects would
+    /// answer; phase 2 pairs each with the field below it must print.
     prim_counts: CountedPrims,
 }
 
-/// `IPrimCounts`' six numbers, the ones 2846-2850 print. The region a console test
-/// builds holds no objects, so its tally answers
-/// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros and not these; the
-/// difference is stated at `EMPTY_REGION_COUNT` and witnessed in phase 2.
-#[derive(Deserialize)]
+/// `IPrimCounts`' six numbers, the ones 2846-2850 print. The oracle's stand-in
+/// answers the same six for every parcel — its `IPrimCountModule` proxy returns one
+/// `PrimCounts()` for any single-argument `GetPrimCounts`
+/// (`tools/god-land-oracle/Program.cs` 845-846, 1107-1116) — and phase 2 asserts
+/// the six are pairwise distinct, which is what makes the six rows six fields.
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CountedPrims {
     owner: i32,
@@ -776,13 +776,13 @@ impl Capture {
     /// The console the two report legs read: a frame started over the capture's
     /// parcel and holding its map, the capture's region handle installed on it —
     /// which is what makes 2813's fake ID the capture's and not a zero — under the
-    /// capture's region name, so 2772's header is the capture's too, and the oracle's
-    /// `IUserManagement` stand-in installed as the owner-name seam.
+    /// capture's region name, so 2772's header is the capture's too, and both of the
+    /// oracle's stand-ins installed as seams.
     ///
-    /// The stand-in is reproduced exactly: `ParcelOwnerName` for the parcel's owner,
-    /// `AbsentResident` for every other uuid. That is what lets the Owner cell be
-    /// compared byte for byte against the capture instead of against a name this
-    /// file invented.
+    /// [`Self::owner_stand_in`] and [`Self::prim_stand_in`] reproduce them exactly,
+    /// and that is what lets the Owner cell and the six counted rows 2846-2850 be
+    /// compared byte for byte against the capture instead of against a name or a
+    /// number this file invented.
     fn console(&self) -> LandConsole {
         let map = ferroan_scene::parcels::test_parcel_cover_with(self.parcel());
         let frame = Arc::new(
@@ -794,36 +794,62 @@ impl Capture {
             .expect("the frame admits the handle")
             .blocking_wait()
             .expect("the frame installs it");
+        LandConsole::new(frame, &self.region_name)
+            .with_owner_names(Some(self.owner_stand_in()))
+            .with_prim_counts(Some(self.prim_stand_in()))
+    }
+
+    /// The oracle's `IUserManagement` stand-in
+    /// (`tools/god-land-oracle/Program.cs` 839-846): `ParcelOwnerName` for the
+    /// parcel's owner and `AbsentResident` for every other uuid, so it has no leg
+    /// where a name is absent and no capture witnesses `UnknownUMM2`.
+    fn owner_stand_in(&self) -> NameLookup {
         let owner = uuid(&self.stand_ins.parcel_owner);
         let named = self.stand_ins.parcel_owner_name.clone();
         let unnamed = self.stand_ins.absent_resident.clone();
-        let names: NameLookup = Arc::new(move |id| {
+        Arc::new(move |id| {
             Some(if id == owner {
                 named.clone()
             } else {
                 unnamed.clone()
             })
-        });
-        LandConsole::new(frame, &self.region_name).with_owner_names(Some(names))
+        })
+    }
+
+    /// The oracle's `IPrimCounts` stand-in
+    /// (`tools/god-land-oracle/Program.cs` 845-846 and 1107-1116): the same six
+    /// numbers for any parcel, because its module proxy answers one `PrimCounts()`
+    /// for every single-argument `GetPrimCounts` and that proxy reads its six
+    /// constants whatever it is asked. [`LandConsole::with_prim_counts`] is the door
+    /// it goes in through, and the frame's own tally — which counts objects and so
+    /// answers zero for a map holding none — is what it stands in for.
+    fn prim_stand_in(&self) -> PrimCountsLookup {
+        let counts = self.stand_ins.prim_counts;
+        Arc::new(move |_| ferroan_scene::parcels::PrimCounts {
+            owner: counts.owner,
+            group: counts.group,
+            others: counts.others,
+            selected: counts.selected,
+            total: counts.total,
+            simulator: counts.simulator,
+        })
     }
 
     /// The pin's detail text as this file's region answers it: every one of its 44
-    /// rows, with one substitution and no others.
+    /// rows, with the Owner row replaced and no others.
     ///
     /// The Owner row takes `owner`, which is the stand-in's answer for the capture's
-    /// own parcel. The six count rows 2846-2850 take what the region's tally answers:
-    /// the pin's numbers come from an `IPrimCounts` stand-in the oracle installed
-    /// over a region holding prims, and the frame [`Self::console`] starts holds no
-    /// objects at all, so [`ferroan_scene::parcels::PrimCounts::default`]'s zeros are
-    /// what the snapshot answers for a parcel nothing stands on. Phase 2 witnesses the
-    /// substitution rather than let it pass: it asserts the capture's six cells are
-    /// the stand-in's and not zeros, so the expected text differs from the capture
-    /// exactly where the region does.
+    /// own parcel. Every other row — the six counted rows 2846-2850 included — is the
+    /// capture's own byte for byte: [`Self::console`] installs the oracle's
+    /// `IPrimCounts` stand-in, so the region answers the same six numbers the pin's
+    /// stand-in answered and nothing stands in for them. A console built without that
+    /// seam reads the frame's tally and answers zeros for all six, which is why the
+    /// stand-in is a fixture and not an assumption about what the region happens to
+    /// count.
     ///
-    /// The other 38 rows are the pin's bytes, padding and divider included, and so
-    /// are the two capacity rows 2842-2843 — those the region derives from its own
-    /// parcel and its own `ObjectCapacity` and `ObjectBonus`, so nothing stands in
-    /// for them and they are compared as they stand.
+    /// So are the two capacity rows 2842-2843, which the region derives from its own
+    /// parcel and its own `ObjectCapacity` and `ObjectBonus`, and the other 36 rows,
+    /// which the parcel record carries.
     fn expected_detail(&self, owner: &str) -> String {
         let mut expected = String::new();
         for line in self.detail.text.lines() {
@@ -836,8 +862,6 @@ impl Capture {
             expected.push_str(DIVIDER);
             if trimmed == "Owner" {
                 expected.push_str(owner);
-            } else if COUNTED_ROWS.contains(&trimmed) {
-                expected.push_str(EMPTY_REGION_COUNT);
             } else {
                 expected.push_str(value);
             }

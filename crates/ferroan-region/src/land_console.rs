@@ -175,6 +175,12 @@ pub struct LandConsole {
     /// The pin's `m_groupManager` leg (2791 and 2822), installed the same way and
     /// answered by [`UNKNOWN_GROUP`] when the region ports no groups module.
     group_names: Option<NameLookup>,
+    /// The pin's `m_primCounts` leg (2845), and the one of the three no region
+    /// installs: production reads the frame's live tally through
+    /// [`LandSnapshot::prim_counts`], and only a console test's frame — which
+    /// holds a parcel map and no objects for that tally to count — carries a
+    /// stand-in. See [`Self::with_prim_counts`].
+    prim_counts: Option<PrimCountsLookup>,
 }
 
 /// One name-resolution seam: the pin's synchronous lookup, as a closure over the
@@ -186,6 +192,14 @@ pub struct LandConsole {
 /// empty at the same registration site.
 pub type NameLookup = Arc<dyn Fn(Uuid) -> Option<String> + Send + Sync>;
 
+/// One prim-count seam: the pin's `IPrimCounts.GetPrimCounts` keyed by the
+/// parcel's global id (`LandManagementModule.cs` 751), as a closure over the
+/// region's own count. [`LandConsole::with_prim_counts`] is the only door that
+/// installs one and no region does, so this is exported for a test and not
+/// documented as a region input.
+#[doc(hidden)]
+pub type PrimCountsLookup = Arc<dyn Fn(Uuid) -> ferroan_scene::parcels::PrimCounts + Send + Sync>;
+
 impl Clone for LandConsole {
     fn clone(&self) -> Self {
         Self {
@@ -193,6 +207,7 @@ impl Clone for LandConsole {
             region: Arc::clone(&self.region),
             owner_names: self.owner_names.clone(),
             group_names: self.group_names.clone(),
+            prim_counts: self.prim_counts.clone(),
         }
     }
 }
@@ -206,13 +221,16 @@ impl LandConsole {
     /// from `RequestModuleInterface`, and Ferroan ports none of the three. The
     /// prim counts come off the frame's own tally instead and the two names come
     /// off the seams below, which a region installs when it grows one of those
-    /// modules. `startup.rs` installs neither today.
+    /// modules. `startup.rs` installs neither today. The third seam,
+    /// [`Self::with_prim_counts`], no region installs at all: it is a console
+    /// test's door over the tally, and [`Self::new`] leaves it empty.
     pub fn new(frame: Arc<TerrainFrame>, region: &str) -> Self {
         Self {
             frame,
             region: Arc::from(region),
             owner_names: None,
             group_names: None,
+            prim_counts: None,
         }
     }
 
@@ -235,6 +253,32 @@ impl LandConsole {
     /// pin's own text for that leg (2792 and 2823).
     pub fn with_group_names(mut self, seam: Option<NameLookup>) -> Self {
         self.group_names = seam;
+        self
+    }
+
+    /// Install the pin's `IPrimCounts.GetPrimCounts` leg (2845), keyed by the
+    /// parcel's global id the way [`LandSnapshot::prim_counts`] keys the frame's
+    /// live tally.
+    ///
+    /// A test seam and not a region input, which is why it is `#[doc(hidden)]`
+    /// and not `#[cfg(test)]`: Ferroan ports no `IPrimCountModule`, so no region
+    /// installs one and the six rows 2846-2850 always read the frame's tally.
+    /// That tally counts objects, and a console test's frame holds a parcel map
+    /// and no objects — so every one of the six answers
+    /// [`ferroan_scene::parcels::PrimCounts::default`]'s zero and the six rows
+    /// cannot tell six fields apart. A builder reading `counts.group` where the
+    /// pin reads `counts.owner` would then serve the same zero twice and still
+    /// match a report compared against zeros.
+    ///
+    /// `crates/ferroan-region/tests/land_console_parcels.rs` compiles this crate
+    /// as a dependency, so `cfg(test)` would hide the door from it — the reason
+    /// [`ferroan_scene::parcels::test_parcel_cover_with`] and
+    /// [`TerrainFrame::reprioritize_settings`] are exported the same way, and the
+    /// reason this is hidden from the generated API rather than documented as one
+    /// of the region's inputs.
+    #[doc(hidden)]
+    pub fn with_prim_counts(mut self, seam: Option<PrimCountsLookup>) -> Self {
+        self.prim_counts = seam;
         self
     }
 }
@@ -705,9 +749,16 @@ fn append_parcel_report(
     // capacities first, then the six counts. `lo.PrimCounts` is
     // `PrimCountModule.GetPrimCounts` keyed by the parcel's global id
     // (`LandManagementModule.cs` 751), which Ferroan's live tally is keyed the
-    // same way and [`LandSnapshot::prim_counts`] looks up.
+    // same way and [`LandSnapshot::prim_counts`] looks up. A console test's
+    // frame holds no objects for that tally to count, so a test that needs the
+    // six rows to tell six fields apart installs the oracle's stand-in over
+    // [`LandConsole::with_prim_counts`]. Both legs answer the same key, so which
+    // one ran decides the six numbers and nothing else about the report.
     let (max_prims, simwide_max_prims) = snapshot.prim_caps(parcel);
-    let counts = snapshot.prim_counts(parcel);
+    let counts = match &console.prim_counts {
+        Some(seam) => seam(parcel.id),
+        None => snapshot.prim_counts(parcel),
+    };
 
     // Build the key-value rows. `ConsoleDisplayList.GetFormatString` (86-102)
     // left-aligns every key to the longest key the list's own rows hold and
@@ -1564,13 +1615,16 @@ mod tests {
 /// parcel record and the console is handed the capture's own region name and
 /// region handle, so what is compared is the port's output against the pin's.
 ///
-/// Two of the capture's answers need a stand-in the region a test builds does not
-/// have, and each is stated rather than skipped: the six prim counts 2846-2850
-/// print, which come from an `IPrimCounts` stand-in the oracle installed over a
-/// region holding prims and which an empty region's tally answers at zero
-/// (`EMPTY_REGION_COUNT`), and the Owner cell, which the pin reads from its
-/// `IUserManagement` stand-in (2794-2797, 2825-2828) and which
-/// [`Self::console`] reproduces exactly so the cell is compared byte for byte.
+/// Two of the capture's answers come from stand-ins the region a test builds does
+/// not have, and [`Self::console`] reproduces both exactly so that neither is a
+/// substitution in the expected text: the Owner cell, which the pin reads from
+/// its `IUserManagement` stand-in (2794-2797, 2825-2828), and the six prim counts
+/// 2846-2850 print, which come from an `IPrimCounts` stand-in the oracle
+/// installed over a region holding prims. The second is the one a frame holding a
+/// parcel map and no objects would answer at zero for all six, which is why the
+/// stand-in goes in through [`LandConsole::with_prim_counts`] and not through the
+/// frame: six zeros cannot tell six fields apart, so a builder reading `group`
+/// where the pin reads `owner` would match a report compared against zeros.
 /// The two legs no capture witnesses at all — `UnknownUMM2`, because the oracle's
 /// stand-in has no miss leg, and the whole group leg, because the fixture's parcel
 /// is individually owned and the oracle installs no `IGroupsModule` — are driven
@@ -1603,6 +1657,10 @@ mod capture {
     /// computes those off the land object itself (`LandObject.cs` 437-459 and
     /// 463-484) and so does Ferroan, from the parcel's own area and the region's
     /// own capacity and bonus, and the two agree without anything standing in.
+    /// [`Self::console`] installs the oracle's `IPrimCounts` stand-in over these
+    /// six, so they answer the capture's own numbers and not the zeros a frame
+    /// holding no objects would; `the_detail_report_matches_the_pin` pairs each
+    /// with the stand-in field it must print.
     const COUNTED_ROWS: [&str; 6] = [
         "Owner Prims",
         "Group Prims",
@@ -1611,17 +1669,6 @@ mod capture {
         "Total Prims",
         "SimWide Prims (owner)",
     ];
-
-    /// What those six rows answer for the region a console test builds. The pin's
-    /// numbers come from an `IPrimCounts` stand-in the oracle installed over a
-    /// region holding prims, and the frame [`Self::console`] starts holds a parcel
-    /// map and nothing else, so `Scene::prim_tally` answers
-    /// [`ferroan_scene::parcels::PrimCounts::default`]'s zero for a parcel no
-    /// object stands on. The substitution is witnessed and not assumed:
-    /// `the_detail_report_matches_the_pin` asserts the capture's six cells are the
-    /// stand-in's and not zeros, so the expected text differs from the capture
-    /// exactly where the region does.
-    const EMPTY_REGION_COUNT: &str = "0";
 
     /// The summary's sixth column, `Owner` (2780), and the one cell of the seven
     /// 2798-2799 adds that a Ferroan seam answers rather than the parcel.
@@ -1720,10 +1767,13 @@ mod capture {
     /// `absent_resident` is not a miss: the oracle installs an `IUserManagement`
     /// whose `GetUserName` answers `ParcelOwnerName` for the parcel's owner and
     /// `AbsentResident` for every other uuid, so the stand-in has no leg where a
-    /// name is absent and no capture witnesses `UnknownUMM2`. The seam
-    /// [`Self::console`] installs reproduces that stand-in exactly, and
-    /// `the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed` drives
-    /// the miss leg against `UserManagementModule.cs` 399-404 instead.
+    /// name is absent and no capture witnesses `UnknownUMM2`.
+    /// [`Self::owner_stand_in`] reproduces that stand-in exactly, and
+    /// `the_owner_cell_answers_the_pins_miss_text_with_no_user_management_seam`
+    /// drives the miss leg against `UserManagementModule.cs` 399-404 instead.
+    /// `prim_counts` goes the same way: [`Self::prim_stand_in`] reproduces the
+    /// oracle's `IPrimCounts` stand-in exactly, so the six counted rows are the
+    /// capture's own bytes and not the zeros a frame holding no objects answers.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct StandIns {
@@ -1733,12 +1783,15 @@ mod capture {
         prim_counts: CountedPrims,
     }
 
-    /// `IPrimCounts`' six numbers, the ones 2846-2850 print. Ferroan's own region
-    /// holds no objects in a console test, so its tally answers
-    /// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros and not these; the
-    /// difference is stated at [`Self::expected_detail`] and witnessed by
-    /// `the_detail_report_matches_the_pin`.
-    #[derive(Deserialize)]
+    /// `IPrimCounts`' six numbers, the ones 2846-2850 print.
+    /// [`Self::prim_stand_in`] copies them into a
+    /// [`ferroan_scene::parcels::PrimCounts`] and answers those for any parcel,
+    /// which is what the oracle's stand-in does: its `IPrimCountModule` proxy
+    /// answers `PrimCounts()` for every single-argument `GetPrimCounts`
+    /// (`tools/god-land-oracle/Program.cs` 845-846), and that proxy reads the six
+    /// constants at 1033-1038 whatever it is asked about. `Copy` is what lets the
+    /// closure be an `Fn` over them rather than a clone per call.
+    #[derive(Clone, Copy, Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct CountedPrims {
         owner: i32,
@@ -1909,47 +1962,75 @@ mod capture {
         }
 
         /// The console the two builders read: [`Self::frame`] under the capture's
-        /// region name, with the oracle's `IUserManagement` stand-in installed as
-        /// the owner-name seam.
+        /// region name, with both of the oracle's stand-ins installed as seams.
         ///
-        /// The stand-in is reproduced exactly: `ParcelOwnerName` for the parcel's
-        /// owner, `AbsentResident` for every other uuid. That is what lets the
-        /// Owner cell be compared byte for byte against the capture instead of
-        /// against a name this file invented.
+        /// [`Self::owner_stand_in`] and [`Self::prim_stand_in`] reproduce them
+        /// exactly, and that is what lets the Owner cell and the six counted rows
+        /// 2846-2850 be compared byte for byte against the capture instead of
+        /// against a name or a number this file invented.
         fn console(&self) -> LandConsole {
+            LandConsole::new(self.frame(), &self.region_name)
+                .with_owner_names(Some(self.owner_stand_in()))
+                .with_prim_counts(Some(self.prim_stand_in()))
+        }
+
+        /// The oracle's `IUserManagement` stand-in
+        /// (`tools/god-land-oracle/Program.cs` 839-846): `ParcelOwnerName` for the
+        /// parcel's owner and `AbsentResident` for every other uuid, so it has no
+        /// leg where a name is absent and no capture witnesses `UnknownUMM2`.
+        fn owner_stand_in(&self) -> NameLookup {
             let owner = uuid(&self.stand_ins.parcel_owner);
             let named = self.stand_ins.parcel_owner_name.clone();
             let unnamed = self.stand_ins.absent_resident.clone();
-            let names: NameLookup = Arc::new(move |id| {
+            Arc::new(move |id| {
                 Some(if id == owner {
                     named.clone()
                 } else {
                     unnamed.clone()
                 })
-            });
-            LandConsole::new(self.frame(), &self.region_name).with_owner_names(Some(names))
+            })
+        }
+
+        /// The oracle's `IPrimCounts` stand-in
+        /// (`tools/god-land-oracle/Program.cs` 845-846 and 1107-1116): the same
+        /// six numbers for any parcel, because the module proxy answers one
+        /// `PrimCounts()` for every single-argument `GetPrimCounts` and that proxy
+        /// reads its six constants whatever it is asked.
+        /// [`LandConsole::with_prim_counts`] is the door it goes in through, and
+        /// the frame's own tally — which counts objects and so answers zero for a
+        /// map holding none — is what it stands in for. The six are pairwise
+        /// distinct, which `the_detail_report_matches_the_pin` asserts rather than
+        /// assumes: six zeros would let a builder print the same field six times
+        /// and still match, and six equal stand-ins would do the same here.
+        fn prim_stand_in(&self) -> PrimCountsLookup {
+            let counts = self.stand_ins.prim_counts;
+            Arc::new(move |_| ferroan_scene::parcels::PrimCounts {
+                owner: counts.owner,
+                group: counts.group,
+                others: counts.others,
+                selected: counts.selected,
+                total: counts.total,
+                simulator: counts.simulator,
+            })
         }
 
         /// The pin's detail text as this test's region answers it: every row the
-        /// pin wrote, with two substitutions and no others.
+        /// pin wrote, with the Owner row replaced and no others.
         ///
         /// The Owner row takes `owner`, which is the stand-in's answer for the
-        /// capture's own parcel and the pin's miss text for a region with no seam
-        /// installed. The six count rows 2846-2850 take what the region's tally
-        /// answers: the pin's numbers come from an `IPrimCounts` stand-in the
-        /// oracle installed over a region holding prims, and the frame a console
-        /// test starts holds no objects at all, so
-        /// [`ferroan_scene::parcels::PrimCounts::default`]'s zeros are what
-        /// [`LandSnapshot::prim_counts`] answers for a parcel nothing stands on.
-        /// `the_detail_report_matches_the_pin` witnesses the substitution rather
-        /// than let it pass: it asserts the capture's six cells are the stand-in's
-        /// and not zeros, so the expected text differs from the capture exactly
-        /// where the region does.
+        /// capture's own parcel and the pin's miss text for a region with no
+        /// user-management seam installed. Every other row — the six counted rows
+        /// 2846-2850 included — is the capture's own byte for byte:
+        /// [`Self::console`] installs the oracle's `IPrimCounts` stand-in, so the
+        /// region answers the same six numbers the pin's stand-in answered and
+        /// nothing stands in for them. A console built without that seam reads the
+        /// frame's tally instead and answers zeros for all six, which is why the
+        /// stand-in is a fixture and not an assumption about what the region
+        /// happens to count.
         ///
-        /// The other 38 rows are the pin's bytes, padding and divider included,
-        /// and so are the two capacity rows 2842-2843 — those the region derives
-        /// from its own parcel and its own `ObjectCapacity` and `ObjectBonus`, so
-        /// nothing stands in for them and they are compared as they stand.
+        /// So are the two capacity rows 2842-2843, which the region derives from
+        /// its own parcel and its own `ObjectCapacity` and `ObjectBonus`, and the
+        /// other 36 rows, which the parcel record carries.
         fn expected_detail(&self, owner: &str) -> String {
             let mut expected = String::new();
             for line in self.detail.text.lines() {
@@ -1962,8 +2043,6 @@ mod capture {
                 expected.push_str(DIVIDER);
                 if trimmed == "Owner" {
                     expected.push_str(owner);
-                } else if COUNTED_ROWS.contains(&trimmed) {
-                    expected.push_str(EMPTY_REGION_COUNT);
                 } else {
                     expected.push_str(value);
                 }
@@ -2223,8 +2302,9 @@ mod capture {
 
     /// `AppendParcelReport` (2806-2878), against the text the pin wrote for it:
     /// all 44 rows, every key at the capture's column, and every value the pin's
-    /// except the six counted rows 2846-2850, which read the empty region's zero —
-    /// `EMPTY_REGION_COUNT`'s doc states why and the assertions below witness it.
+    /// own — the Owner cell from the oracle's `IUserManagement` stand-in and the
+    /// six counted rows 2846-2850 from its `IPrimCounts` stand-in, both installed
+    /// by [`Self::console`] and both witnessed below rather than assumed.
     #[test]
     fn the_detail_report_matches_the_pin() {
         let capture = fixture().land_console;
@@ -2259,8 +2339,9 @@ mod capture {
         assert_eq!(longest, capture.divider_at());
         assert_eq!(longest, "Simwide Max Prims (owner)".chars().count());
 
-        // 2842-2850: the eight rows are present, and the two the region derives are
-        // the capture's own bytes rather than a substitution.
+        // 2842-2850: the eight rows are present and every one of them is the
+        // capture's own byte — the two the region derives from its parcel and its
+        // capacity, and the six the oracle's `IPrimCounts` stand-in answers.
         let served: Vec<(&str, &str)> = report
             .lines()
             .map(|line| {
@@ -2277,51 +2358,51 @@ mod capture {
         assert_eq!(PRIM_ROWS.len(), 8);
         for prim in PRIM_ROWS {
             assert!(served.iter().any(|(row, _)| *row == prim), "{prim}");
-        }
-        for prim in &PRIM_ROWS[..2] {
             assert_eq!(
                 served_value(prim),
                 capture.detail_value(prim).as_str(),
-                "{prim} is derived by the region and stands in for nothing"
+                "{prim} is the pin's own cell and stands in for nothing"
             );
         }
-        // The six counted rows read the empty region's zero, and the capture's own
-        // six cells are the stand-in's and not zeros — which is what makes the
-        // substitution in `expected_detail` a real difference and not a no-op that
-        // would hide a report printing nothing at all.
-        for row in COUNTED_ROWS {
-            assert_eq!(served_value(row), EMPTY_REGION_COUNT, "{row}");
-            assert_ne!(
-                capture.detail_value(row),
-                EMPTY_REGION_COUNT,
-                "{row} is the stand-in's and not zero"
-            );
-        }
+        // The six counted rows 2846-2850 and the stand-in field each one prints, in
+        // the pin's order. Each served cell is compared with the capture's and with
+        // the stand-in's, so the six rows witness six fields: a builder reading one
+        // where the pin reads another fails here and on the byte comparison above.
         let stand_in = &capture.stand_ins.prim_counts;
+        let counted: [(&str, i32); 6] = [
+            ("Owner Prims", stand_in.owner),
+            ("Group Prims", stand_in.group),
+            ("Other Prims", stand_in.others),
+            ("Selected Prims", stand_in.selected),
+            ("Total Prims", stand_in.total),
+            ("SimWide Prims (owner)", stand_in.simulator),
+        ];
+        // The stand-in's six numbers are pairwise distinct — the property six zeros
+        // did not have — and the six row names are `COUNTED_ROWS`' own, so none of
+        // them is missing from the table or written twice.
+        let numbers: Vec<i32> = counted.iter().map(|(_, number)| *number).collect();
+        let mut distinct = numbers.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
         assert_eq!(
-            capture.detail_value("Owner Prims"),
-            stand_in.owner.to_string()
+            distinct.len(),
+            numbers.len(),
+            "the stand-in's six numbers are pairwise distinct: {numbers:?}"
         );
         assert_eq!(
-            capture.detail_value("Group Prims"),
-            stand_in.group.to_string()
+            counted.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+            COUNTED_ROWS.to_vec(),
+            "the six counted rows are the pin's, in the pin's order"
         );
-        assert_eq!(
-            capture.detail_value("Other Prims"),
-            stand_in.others.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("Selected Prims"),
-            stand_in.selected.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("Total Prims"),
-            stand_in.total.to_string()
-        );
-        assert_eq!(
-            capture.detail_value("SimWide Prims (owner)"),
-            stand_in.simulator.to_string()
-        );
+        for (row, number) in counted {
+            let served = number.to_string();
+            assert_eq!(served_value(row), served.as_str(), "{row}");
+            assert_eq!(
+                capture.detail_value(row),
+                served,
+                "{row} is the pin's own cell and the stand-in's"
+            );
+        }
     }
 
     /// 2796 and 2827's resident leg with no seam installed, which is what every
@@ -2335,11 +2416,19 @@ mod capture {
     /// the parcel's owner and `AbsentResident` for the rest — so the stand-in has
     /// no miss leg and the fixture holds no `UnknownUMM2` byte. The text is read
     /// off the pin's own line and the leg is driven through both reports.
+    ///
+    /// The `IPrimCounts` stand-in is installed here and the `IUserManagement` one
+    /// is not. The miss leg is what this test is about, and the six counted rows
+    /// 2846-2850 still have to answer the pin's own numbers for
+    /// [`Self::expected_detail`] to compare all 44 rows against the capture: a
+    /// console with neither seam reads the frame's tally and answers zeros, which
+    /// the expected text no longer stands in for.
     #[test]
-    fn the_owner_cell_answers_the_pins_miss_text_with_no_seam_installed() {
+    fn the_owner_cell_answers_the_pins_miss_text_with_no_user_management_seam() {
         let capture = fixture().land_console;
         let parcel = capture.parcel();
-        let console = LandConsole::new(capture.frame(), &capture.region_name);
+        let console = LandConsole::new(capture.frame(), &capture.region_name)
+            .with_prim_counts(Some(capture.prim_stand_in()));
         let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
 
         let mut report = String::new();

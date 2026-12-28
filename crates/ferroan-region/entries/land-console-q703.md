@@ -101,13 +101,21 @@ recording, and Ferroan prints every one. The two capacity rows (2842-2843) are
 own two settings, so nothing stands in for them and the capture compares byte for
 byte. The six count rows (2844-2850) are `Scene::prim_tally`, Q656's (P5.12f) walk
 over the region's objects keyed by parcel global id the way
-`LandManagementModule.cs` 751 keys `GetPrimCounts`, and they answer
-`PrimCounts::default`'s zero for a parcel no object stands on — which is what a
-console test's frame is, the oracle having installed an `IPrimCounts` stand-in over
-a region holding prims. The tests therefore compare the served text against the
-capture's with those six cells substituted, and assert the capture's own six are the
-stand-in's and not zeros, so the substitution is a witnessed difference and not a
-no-op that would hide a report printing nothing. The key column is
+`LandManagementModule.cs` 751 keys `GetPrimCounts`. A console test's frame holds a
+parcel map and no objects, so that tally would answer `PrimCounts::default`'s zero
+for all six and the six rows would print one number six times — a report that cannot
+tell `owner` from `group`, which is what a reviewer's mutation of the `Owner Prims`
+row found: it served the group's count and every test still passed, because the
+expected text substituted zeros for all six as well. The oracle's `IPrimCounts`
+stand-in therefore goes in through `LandConsole::with_prim_counts`, a
+`#[doc(hidden)]` door no region installs and a console test does, reproducing it
+exactly — the same six numbers for any parcel, because the oracle's module proxy
+answers one `PrimCounts()` for every single-argument `GetPrimCounts`
+(`tools/god-land-oracle/Program.cs` 845-846, 1107-1116). All 44 rows are then the
+capture's own bytes with no substitution anywhere, and the tests pair each served
+count row with the stand-in field it must print and assert the six numbers are
+pairwise distinct, so the comparison witnesses six fields and not one. The key
+column is
 `GetFormatString`'s (86-102) longest key over the rows the list holds, left-aligned
 and followed by `DefaultKeyValueDivider` (43), `" : "`; the pin's list holds all 44
 rows, so its width is `Simwide Max Prims (owner)` at 25 and the capture's divider
@@ -180,7 +188,7 @@ and `ProcessTreeLevel` run for both commands beside it, but it records neither t
 tree nor the help text either one builds, which is the reason `estate_console.rs`
 gives for the same two of its own.
 
-The twenty-three tests in `src/land_console.rs` carry the strings, the grammar, the two
+The twenty-four tests in `src/land_console.rs` carry the strings, the grammar, the two
 reports and not the reset. Eleven are the first three: the question, the two output
 lines and the default, each of the three answers `land clear` can serve naming its
 own reason and the two refusals not each other's, that only a typed `y` confirms, the
@@ -190,16 +198,17 @@ the nil fake ID a parcel the grid marks no cell for prints. The refusal leg is h
 and not in the dispatch test below because a console test cannot put a region behind a
 full writer queue — that needs a map, a cleared reset and a queue the writer has not
 drained — while `TerrainFrame::start_without_map` is the one state it can, and so
-witnesses `NoParcelMap` and nothing else. The other twelve are over the
-`landConsole` recording — both report builders against the text the pin wrote, the
-captured table rebuilt from the captured columns, cells, indent and spacing so that
-the offsets every comparison reads are the pin's and not a re-implementation's, the
-four name tables member by member, what each answers for a value the assembly does
-not name, the five boolean rows, the Owner cell's three legs (the resolved name, the
-miss text with no seam installed, and the group record's name or `Unknown Group`),
-and a clear followed by both show forms reading the live map. The reset, the two
-queues, the sends and the restart are witnessed in ferroan-scene, where the frame's
-own door is.
+witnesses `NoParcelMap` and nothing else. The other thirteen are over the
+`landConsole` recording — both report builders against the text the pin wrote with no
+substitution in either, the captured table rebuilt from the captured columns, cells,
+indent and spacing so that the offsets every comparison reads are the pin's and not a
+re-implementation's, the four name tables member by member, what each answers for a
+value the assembly does not name, the five boolean rows, the Owner cell's three legs
+(the resolved name, the miss text with no user-management seam installed, and the
+group record's name or `Unknown Group`), the summary's one row for a region a join
+removed a parcel from, and a clear followed by both show forms reading the live map.
+The reset, the two queues, the sends and the restart are witnessed in ferroan-scene,
+where the frame's own door is.
 
 `tests/land_console_dispatch.rs` is the wiring between the two, in the shape
 `tests/estate_console_dispatch.rs` (Q727) set: the registration, a live
@@ -215,10 +224,12 @@ parcel under them, and that its bad-text, not-found and extra-word legs serve
 `tests/land_console_parcels.rs` is the same wiring over a frame that holds the
 recording's parcel, and it is the one that drives both reports through
 production: `land show` serves the pin's whole seven-column summary byte for byte,
-`land show 1` serves the pin's 44-row detail list with the Owner cell the seam
-resolves to the recording's own `Resident One` and the six counted rows at the empty
-region's zero, `land show 99` serves the recording's not-found, and the words after
-an id the region does hold are ignored the way 2750 leaves them. The file carries the
+`land show 1` serves the pin's 44-row detail list byte for byte with no substitution
+in it — the Owner cell the seam resolves to the recording's own `Resident One` and
+the six counted rows the oracle's `IPrimCounts` stand-in answers, each served cell
+paired with the stand-in field it must print — `land show 99` serves the recording's
+not-found, and the words after an id the region does hold are ignored the way 2750
+leaves them. The file carries the
 OpenSimulator BSD notice, the source path and the pinned revision for the one C#
 method in it — `table_row`, a reproduction of `ConsoleDisplayTable.GetFormatString`
 (105-123) that stays in the test because nothing in production reads it, the port
