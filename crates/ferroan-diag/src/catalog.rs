@@ -2186,6 +2186,11 @@ pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// call, so the walk counts its applications and a rule whose applications
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule-body misses one prim-params setter walk collects into the answer
+/// it carries (Q504): the pin speaks each miss inside its rule and holds none,
+/// and Ferroan's answer carries every line the pin spoke so the shim speaks
+/// them inside the call, so a miss past the cap is counted and not collected.
+pub const SCRIPT_PRIM_PARAMS_SET_SHOUTS: &str = "script.prim-params-set-shouts";
 /// The rule × prim reads one prim-params getter walk performs (Q501): a rule
 /// the frame's reader does not answer contributes no entry for the answer's
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
