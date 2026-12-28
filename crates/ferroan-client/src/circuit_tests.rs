@@ -9509,7 +9509,7 @@ async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successo
     assert!(state.peer.is_some(), "the circuit is still seated");
 }
 
-/// Every queued datagram is accounted for (Q884).
+/// The outbox holds its bound on the reply paths (Q884).
 ///
 /// A message that leaves as one datagram was admitted whatever the room, so
 /// while the task throttle stalled and `drain_task` put the head back, ordinary
@@ -9517,7 +9517,9 @@ async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successo
 /// wearables reply and the forced-zerocode reply append through the same gate.
 /// The outbox now holds at most 1,024 datagrams per circuit — the count
 /// `region.name-replies` already uses, so that limit stays reachable — and
-/// reports `udp.task-outbox` when a message would push it past.
+/// reports `udp.task-outbox` when a message would push it past. The test below
+/// is the reply path; the search's alert, the last writer that could push past
+/// the bound on its own, is the one after it.
 ///
 /// Four times the bound are offered, so the run witnesses growth and not a
 /// boundary, and the window is full first: zero room is the case the review
@@ -9569,6 +9571,90 @@ async fn the_outbox_counts_every_queued_datagram_and_reports_its_own_bound() {
         state.unacked.len(),
         MAX_UNACKED - 1,
         "and the window is untouched"
+    );
+}
+
+/// The bound is the outbox's and not one gate's: the name search's alert is
+/// refused by it too (Q884).
+///
+/// `admits_whole` gates the two reply paths, and the entity and avatar paths
+/// take the reliable window's remaining room so neither can exceed the
+/// window's 256 on its own. `drain_map_blocks` consulted neither: the name
+/// queue behind an alert is bounded by `udp.map-name-queue` and not by the
+/// outbox at all, so a search answered while the outbox sat at its bound added
+/// its alert on top with no readout — the last writer that could. The alert is
+/// refused whole now, with the readout the replies get, and the search behind
+/// it keeps its own id.
+///
+/// The counter is read as a lower bound and not as an exact delta, the
+/// convention the file's sibling tests follow: `ferroan_diag`'s registry is
+/// process-wide and the suite runs in parallel, so another test's refusal can
+/// land in the same counter between the two reads. What is asserted exactly is
+/// the queue's own length, which is the finding.
+#[tokio::test]
+async fn a_map_name_alert_is_refused_when_the_outbox_is_already_at_its_bound() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let world = WorldMap::start(
+        Arc::new(CellsInRectangle::default()) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    // The outbox filled the way the reply path fills it: a message that leaves
+    // as one datagram joins whatever room the window leaves, which is the
+    // admission the bound exists for.
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"setexperience".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: Uuid::from_u128(1).as_bytes().to_vec(),
+        });
+    for _ in 0..super::MAX_TASK_OUTBOX + 6 {
+        state
+            .enqueue_task(&message)
+            .expect("a refusal is reported, not returned as an error");
+    }
+    assert_eq!(
+        state.pending_task.len(),
+        super::MAX_TASK_OUTBOX,
+        "the outbox is at its bound before the search is answered"
+    );
+
+    // A search with flags 2 and no rows answers the closing block and the
+    // `NoMatches` alert (MapSearchModule.cs 130-155), so the reply carries an
+    // alert and the empty name source is the whole setup.
+    let mut request = ferroan_protocol::msgs::MapNameRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 2;
+    request.name_data.name = b"Nobody\0".to_vec();
+    state.request_map_name(&request);
+
+    let before = limit_hits("udp.task-outbox", "refuse");
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        if !state.pending_land.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        !state.pending_land.is_empty(),
+        "the worker never answered, so nothing below witnesses the alert"
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        super::MAX_TASK_OUTBOX,
+        "the alert added nothing to an outbox already at its bound"
+    );
+    assert!(
+        limit_hits("udp.task-outbox", "refuse") > before,
+        "and the refusal reported udp.task-outbox rather than passing in silence"
     );
 }
 

@@ -152,12 +152,17 @@ pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
 /// The datagrams one circuit's task outbox holds waiting to be sent
-/// (`crates/ferroan-client/src/circuit.rs` `MAX_TASK_OUTBOX`). Every queued
-/// datagram is accounted for here: a message that leaves as one datagram joins
-/// the outbox whatever the reliable window leaves, because that is the entry
-/// the window's own sends already count slot by slot and refusing it would drop
-/// the local teleport a backlog is queued behind, so the outbox is what bounds
-/// it while the task throttle stalls and `drain_task` puts the head back. C#'s
+/// (`crates/ferroan-client/src/circuit.rs` `MAX_TASK_OUTBOX`). Every writer of
+/// that queue is inside the bound, and the four are not alike: a message that
+/// leaves as one datagram joins the outbox whatever the reliable window leaves,
+/// because that is the entry the window's own sends already count slot by slot
+/// and refusing it would drop the local teleport a backlog is queued behind, so
+/// the outbox is what bounds it while the task throttle stalls and `drain_task`
+/// puts the head back (`State::admits_whole`, which gates the two reply paths);
+/// the entity and avatar paths take the window's remaining room and so cannot
+/// exceed the window's 256 on their own; and the name search's alert in
+/// `State::drain_map_blocks` is refused whole here too, being the last writer
+/// that could push past the bound on its own. C#'s
 /// `LLUDPClient.EnqueueOutgoing` queues on an unbounded
 /// `DoubleLocklessQueue<OutgoingPacket>` and bounds nothing. The observed value
 /// is the datagrams already waiting (Q884).

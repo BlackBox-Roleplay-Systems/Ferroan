@@ -235,8 +235,8 @@ const MAX_PENDING_TELEPORTS: usize = 256;
 /// A name reply is dropped when this many task packets already wait.
 /// C#'s task outbox has no bound.
 pub const MAX_NAME_REPLIES: usize = 1024;
-/// The datagrams the task outbox holds waiting to be sent, every queued
-/// datagram counted (`udp.task-outbox`). C#'s outgoing queue bounds nothing
+/// The datagrams the task outbox holds waiting to be sent (`udp.task-outbox`).
+/// C#'s outgoing queue bounds nothing
 /// (`LLUDPServer.cs` 763-830 hands each datagram to `EnqueueOutgoing`), and
 /// the reliable window's 256 cannot bound this one: a message that leaves as a
 /// single datagram joins the outbox whatever room the window leaves, because
@@ -251,6 +251,15 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// packets is dropped by `region.name-replies` first, and any other message
 /// that would push the outbox past it is refused here. A smaller cap would
 /// make that documented limit unreachable.
+///
+/// Four writers append to this queue and all four are inside the bound.
+/// [`State::admits_whole`] gates the two reply paths, [`Self::enqueue_task`]
+/// and the forced-zerocode reply. The entity and avatar paths take
+/// `task_room`, the window's remaining room, and so cannot exceed the window's
+/// 256 on their own. [`State::drain_map_blocks`] consults neither: the name
+/// queue behind its alert is bounded by `udp.map-name-queue` and not by the
+/// outbox, so it is the last writer that could push past this bound on its own
+/// and it checks it too.
 const MAX_TASK_OUTBOX: usize = 1024;
 /// Group bridges one circuit may have in flight. C# runs the 386 handler on
 /// the client's async job queue, bounded at 5000 jobs per client and dropped
@@ -7325,6 +7334,19 @@ impl State {
                         encode_payload(&agent_alert(replies.agent, NO_MATCHES_ALERT, true))?
                     }
                 };
+                // The outbox is one bound for every writer of this queue and
+                // not only for the reply paths `admits_whole` gates. This is
+                // the last writer that can push past `MAX_TASK_OUTBOX` on its
+                // own: the entity and avatar paths take the reliable window's
+                // remaining room and so cannot exceed it, while the name queue
+                // behind this alert is bounded by `udp.map-name-queue` and not
+                // by the outbox at all. The alert is refused whole with the
+                // readout the replies get, and the search behind it keeps its
+                // own (`udp.map-name-queue`, Q884).
+                if self.pending_task.len() + payloads.0.len() > MAX_TASK_OUTBOX {
+                    self.refuse_whole_message(OutboxBound::Depth);
+                    continue;
+                }
                 self.pending_task.extend(payloads);
             }
         }
