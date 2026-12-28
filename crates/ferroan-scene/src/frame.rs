@@ -15828,8 +15828,10 @@ impl Scene {
     ///
     /// Q842b3 (P4.20d2c) added the sound this door plays: `RaiseCollisionScriptEvents`'s
     /// sound list (7261-7311), [`crate::collision_sounds::avatar_collision_sound`] and
-    /// the send window every collision sound in the region runs through. The
-    /// script events themselves are still not built.
+    /// the send window every collision sound in the region runs through. It built
+    /// the parcel gate's two tests too, so a wearer on a quiet parcel keeps its
+    /// collision state through the pin's `else` at 7312-7328 and hears nothing
+    /// there. The script events themselves are still not built.
     fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
         // Find the avatar by local id. The characters map is keyed by agent UUID
         // and carries the local id the worker knows the avatar by.
@@ -15851,17 +15853,22 @@ impl Scene {
         // method does not recompute it. The pin's damage block (5747-5796) is
         // not built yet; that is a later row.
 
-        // 7222-7224: the parcel gate, ahead of the pin's `try`. A parcel that
-        // disallows this avatar's sounds — and `m_attachments` has no Ferroan
-        // model, so `nattachments` is always the 0 the pin compares against —
-        // returns from the whole method. That return is ahead of the state
-        // commit at 7364-7365 too, so a collider that started inside a quiet
-        // parcel still reads as started when the parcel allows sounds again.
-        // `ParcelAllowThisAvatarSounds` (250-273) answers true for an avatar
-        // with no land under it and for one whose own lookup throws, which is
-        // what [`Scene::parcel_allows_avatar_sounds`] answers for a region with
-        // no parcel map.
-        if !self.parcel_allows_avatar_sounds(agent) {
+        // 7222-7224: the parcel gate, ahead of the pin's `try`. Its two tests
+        // are the pin's own: `nattachments` is `m_attachments.Count`, answered
+        // here by [`Scene::attachments_count`] from the presence's attachment
+        // list, so the return belongs to a parcel that refuses the avatar's
+        // sounds *and* an avatar wearing nothing. A wearer falls through to
+        // 7226 with the parcel still quiet and its state is kept silently by
+        // the `else` at 7312-7328 below, which is what makes a collider that
+        // struck inside the quiet parcel read as started when the parcel
+        // allows sounds again. A non-wearer's return sits ahead of the state
+        // commit at 7364-7365 too, so that presence keeps its previous state
+        // instead. `ParcelAllowThisAvatarSounds` (250-273) answers true for an
+        // avatar with no land under it and for one whose own lookup throws,
+        // which is what [`Scene::parcel_allows_avatar_sounds`] answers for a
+        // region with no parcel map.
+        let sounds_allowed = self.parcel_allows_avatar_sounds(agent);
+        if !sounds_allowed && self.attachments_count(agent) == 0 {
             return;
         }
 
@@ -15898,50 +15905,71 @@ impl Scene {
                 return;
             }
 
-            // 7261-7311: the sound list. Both fields the pin tracks are built
-            // here whatever the list holds — `thisHitColliders.Add` and
-            // `thisHitLand = true` run ahead of the 0.2 compare (7291, 7271),
-            // so a contact under the gate still commits its state. The compare
-            // is `ferroan_physics::collision_sound`, the pin's
-            // `Math.Abs(curcontact.RelativeSpeed) > 0.2` on the dispatcher's own
-            // `double` (7277 for the ground, 7296 for a part), with the
-            // started flag the pin reads beside it: `!m_lastLandCollide` for
-            // the ground (7272, behind the `if (startLand)` at 7273 that the
-            // ground's own sound needs) and `!m_lastColliders.Contains(id)` for
-            // a part (7292). A part door builds the same list from the same two fields
-            // (`Scene::collision_sound`, 3021-3072); the difference is that this
-            // one has no sound-type gate of its own, an avatar carrying no
-            // `CollisionSoundType`.
-            for (id, contact) in &delivery.colliders {
-                if *id == 0 {
-                    this_hit_land = true;
-                    let start_land = !avatar.last_land_collide;
-                    if ferroan_physics::collision_sound(
-                        contact.relative_speed.to_bits(),
-                        start_land,
-                    ) {
-                        sound_infos.push(crate::collision_sounds::SoundInfo {
-                            collider_id: 0,
-                            position: contact.position,
-                            relative_vel: contact.relative_speed,
-                        });
+            if sounds_allowed {
+                // 7261-7311: the sound list. Both fields the pin tracks are built
+                // here whatever the list holds — `thisHitColliders.Add` and
+                // `thisHitLand = true` run ahead of the 0.2 compare (7291, 7271),
+                // so a contact under the gate still commits its state. The compare
+                // is `ferroan_physics::collision_sound`, the pin's
+                // `Math.Abs(curcontact.RelativeSpeed) > 0.2` on the dispatcher's own
+                // `double` (7277 for the ground, 7296 for a part), with the
+                // started flag the pin reads beside it: `!m_lastLandCollide` for
+                // the ground (7272, behind the `if (startLand)` at 7273 that the
+                // ground's own sound needs) and `!m_lastColliders.Contains(id)` for
+                // a part (7292). A part door builds the same list from the same two fields
+                // (`Scene::collision_sound`, 3021-3072); the difference is that this
+                // one has no sound-type gate of its own, an avatar carrying no
+                // `CollisionSoundType`.
+                for (id, contact) in &delivery.colliders {
+                    if *id == 0 {
+                        this_hit_land = true;
+                        let start_land = !avatar.last_land_collide;
+                        if ferroan_physics::collision_sound(
+                            contact.relative_speed.to_bits(),
+                            start_land,
+                        ) {
+                            sound_infos.push(crate::collision_sounds::SoundInfo {
+                                collider_id: 0,
+                                position: contact.position,
+                                relative_vel: contact.relative_speed,
+                            });
+                        }
+                    } else {
+                        this_hit_colliders.push(*id);
+                        let started = !avatar.last_colliders.contains(id);
+                        if ferroan_physics::collision_sound(
+                            contact.relative_speed.to_bits(),
+                            started,
+                        ) {
+                            sound_infos.push(crate::collision_sounds::SoundInfo {
+                                collider_id: *id,
+                                position: contact.position,
+                                relative_vel: contact.relative_speed,
+                            });
+                        }
                     }
-                } else {
-                    this_hit_colliders.push(*id);
-                    let started = !avatar.last_colliders.contains(id);
-                    if ferroan_physics::collision_sound(contact.relative_speed.to_bits(), started) {
-                        sound_infos.push(crate::collision_sounds::SoundInfo {
-                            collider_id: *id,
-                            position: contact.position,
-                            relative_vel: contact.relative_speed,
-                        });
+                }
+            } else {
+                // 7312-7328: the quiet parcel's own walk over the same contacts.
+                // It builds the two state fields and no sound list, so the
+                // contact is remembered and nothing plays. The pin's `startLand`
+                // and `startedColliders` on this arm feed only the script events
+                // at 7356 and 7346, which are not built, so nothing else is
+                // tracked here yet.
+                for (id, _) in &delivery.colliders {
+                    if *id == 0 {
+                        this_hit_land = true;
+                    } else {
+                        this_hit_colliders.push(*id);
                     }
                 }
             }
         }
 
-        // 7309-7310: the list plays on a non-empty one only, and the door
-        // re-reads its own first test (256) inside
+        // 7309-7310: the list plays on a non-empty one only, and that test sits
+        // inside the pin's allowed arm, so the quiet arm's walk above leaves the
+        // list empty and this is the test that answers it. The door re-reads its
+        // own first test (256) inside
         // [`crate::collision_sounds::avatar_collision_sound`].
         if !sound_infos.is_empty() {
             let resolve_other = |id: u32| -> Option<crate::collision_sounds::AvatarOtherFacts> {

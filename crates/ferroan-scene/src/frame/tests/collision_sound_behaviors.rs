@@ -668,6 +668,33 @@ fn the_group_window_drops_a_second_strike_inside_it_on_the_live_frame() {
 /// partner's send window is stamped a second before it, so a send this rig hears
 /// came from the avatar door and was not held by the 200 ms window.
 fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid) {
+    avatar_parcel_scene_wearing(any, group, false)
+}
+
+/// The same rig with a second part seated on the avatar, so 7222's
+/// `nattachments` is 1 and the gate's second test — not the first — is the one
+/// under test. The worn part is a group of its own rooted at [`WORN_LOCAL_ID`],
+/// which the allocator hands out after the struck part's; a linkset child would
+/// seat the struck part's root instead, and the two colliders would be one.
+fn avatar_parcel_scene_wearing(
+    any: bool,
+    group: bool,
+    wearer: bool,
+) -> (Scene, Arc<ViewerFeed>, Uuid) {
+    avatar_parcel_scene_with_struck_sound(any, group, wearer, None)
+}
+
+/// The same rig with the struck part carrying a restored object's three saved
+/// collision-sound fields — the uuid, the type the pin's setter derived from it
+/// and the volume — as [`saved_collision_sound`] reads them. `None` leaves the
+/// blank part's own nil, 0 and 0.0. The geometry, the material and the aged send
+/// window are the rig's; nothing about the sound is.
+fn avatar_parcel_scene_with_struck_sound(
+    any: bool,
+    group: bool,
+    wearer: bool,
+    sound: Option<(Uuid, i8, f32)>,
+) -> (Scene, Arc<ViewerFeed>, Uuid) {
     let mut other = crate::xml::blank_part();
     other.uuid = Uuid::from_u128(0x6202);
     other.owner_id = Uuid::from_u128(0x6200);
@@ -676,16 +703,43 @@ fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid)
     other.group_position = [130.0, 128.0, 25.0];
     other.shape.pcode = 9;
     other.shape.scale = [1.0, 1.0, 1.0];
-    // The avatar is not a part, so the one group takes the id the delivery names
-    // as its collider and the seat the delivery resolves cannot name a part.
-    let mut scene = object_scene_with(
-        vec![crate::ObjectGroup {
+    if let Some((uuid, sound_type, volume)) = sound {
+        other.collision_sound = uuid;
+        other.collision_sound_type = sound_type;
+        other.collision_sound_volume = volume;
+    }
+    let mut groups = vec![crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![other],
+    }];
+    if wearer {
+        let mut worn = crate::xml::blank_part();
+        worn.uuid = Uuid::from_u128(0x6203);
+        worn.owner_id = Uuid::from_u128(0x6200);
+        worn.material = 0;
+        worn.flags |= crate::prim_flags::PHYSICS;
+        worn.group_position = [130.0, 132.0, 25.0];
+        worn.shape.pcode = 9;
+        worn.shape.scale = [1.0, 1.0, 1.0];
+        groups.push(crate::ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![other],
-        }],
+            parts: vec![worn],
+        });
+    }
+    // The avatar is not a part, so the groups take the ids from 2 up: the first
+    // is the one the delivery names as its collider, the second the one seated
+    // on the avatar, and neither is the seat the delivery resolves.
+    let mut next_local_id = 2;
+    let mut scene = object_scene_with(
+        groups,
         crate::culling::settings(false, false, 5000.0, 32.0),
-        || 2,
+        move || {
+            let id = next_local_id;
+            next_local_id += 1;
+            id
+        },
     );
     scene.region_handle = 4_398_046_513_152;
     set_clock(&scene, T0_MS);
@@ -733,7 +787,43 @@ fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid)
         scene.objects.parts_of(AVATAR_LOCAL_ID).is_none(),
         "the avatar's local id names no part"
     );
+    if wearer {
+        let seated = scene
+            .add_attachment(agent, WORN_LOCAL_ID, 0)
+            .expect("the worn part seats on the presence");
+        assert_eq!(
+            seated,
+            Uuid::from_u128(0x6203),
+            "the seated root is the worn group's own, not the struck part's"
+        );
+        assert_eq!(
+            scene.attachments_count(agent),
+            1,
+            "7222's nattachments, the count the gate reads"
+        );
+    }
     (scene, feed, agent)
+}
+
+/// The local id the worn group takes: the allocator hands the struck part 2 and
+/// this the group after it, and the avatar's own seat is [`AVATAR_LOCAL_ID`].
+const WORN_LOCAL_ID: u32 = 3;
+
+/// Turns the rig's parcel back on between two deliveries: `AnyAVSounds` at the
+/// one parcel [`crate::parcels::test_parcel_cover`] holds, through the store's
+/// own replace path and not by building a `Parcel` by hand.
+fn open_avatar_sounds(scene: &mut Scene) {
+    let map = scene
+        .parcels
+        .as_ref()
+        .expect("the rig installed a parcel map");
+    let mut parcel = map.parcels()[0].clone();
+    parcel.any_av_sounds = true;
+    let local_id = parcel.local_id;
+    let map = map
+        .replaced(local_id, parcel)
+        .expect("the parcel the cover handed out");
+    scene.parcels = Some(Arc::new(map));
 }
 
 /// One loud contact through the avatar door: 8 m/s against the 3.2 m/s the pin
@@ -754,6 +844,10 @@ fn last_state(scene: &Scene, agent: Uuid) -> (Vec<u32>, bool) {
 /// and writes nothing, so the collider that struck inside it still reads as
 /// started when the parcel allows sounds again. The allowing side is the stock
 /// fixture — one send, and the collider in the committed list.
+///
+/// This rig wears nothing, so the gate's first test alone decides it;
+/// [`a_wearer_on_a_quiet_parcel_remembers_the_contact_and_sends_nothing`] is the
+/// second test's half.
 ///
 /// `GroupAVSounds` alone does not open the gate: 264-272 needs
 /// `IsGroupMember` of the parcel's group, `Parcel::estate_land` leaves that nil
@@ -786,6 +880,67 @@ fn a_parcel_that_disallows_avatar_sounds_sends_nothing_and_commits_nothing() {
     assert!(
         sounds_in(&feed).is_empty(),
         "GroupAVSounds with no membership of the parcel's group does not allow"
+    );
+}
+
+/// 7222-7224's second test, and the packet the first half of this row produced.
+/// A quiet parcel returns only for an avatar wearing nothing: a wearer falls
+/// through to 7226, the `else` at 7312-7328 walks the same contacts into the two
+/// state fields with no sound list, and 7364-7365 commits them. So the contact
+/// is remembered and plays nothing — and when the parcel opens the same contact
+/// is no longer started (7292) and still plays nothing. Ferroan returned at the
+/// gate for every quiet parcel, remembered no collider, and played the
+/// continuing contact as a new impact the moment the parcel allowed sounds.
+#[test]
+fn a_wearer_on_a_quiet_parcel_remembers_the_contact_and_sends_nothing() {
+    let (mut scene, feed, agent) = avatar_parcel_scene_wearing(false, false, true);
+
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "a quiet parcel plays nothing, worn or not: 7312-7328 builds no list"
+    );
+    assert_eq!(
+        last_state(&scene, agent),
+        (vec![2], false),
+        "the silent walk commits what the sound walk would have"
+    );
+
+    open_avatar_sounds(&mut scene);
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "the remembered collider is not a new impact (7292)"
+    );
+    assert_eq!(
+        last_state(&scene, agent),
+        (vec![2], false),
+        "the second delivery commits the same state"
+    );
+}
+
+/// 7231-7252 belongs to a wearer on a quiet parcel too: the gate lets the wearer
+/// through, the empty delivery finds state to clear and clears it. The return the
+/// gate makes for a non-wearer stands ahead of both, and that half is the test
+/// above.
+#[test]
+fn a_wearer_on_a_quiet_parcel_still_clears_its_state_on_an_empty_delivery() {
+    let (mut scene, feed, agent) = avatar_parcel_scene_wearing(false, false, true);
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(sounds_in(&feed).is_empty());
+    assert_eq!(
+        last_state(&scene, agent),
+        (vec![2], false),
+        "7364-7365 ran on the quiet delivery"
+    );
+
+    let mut empty = delivery(AVATAR_LOCAL_ID, Vec::new());
+    empty.avatar = true;
+    scene.avatar_collision_update(&empty);
+    assert_eq!(
+        last_state(&scene, agent),
+        (Vec::new(), false),
+        "7249-7250 clears a wearer's state inside a quiet parcel"
     );
 }
 
