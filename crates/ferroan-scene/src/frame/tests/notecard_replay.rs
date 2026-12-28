@@ -738,6 +738,12 @@ fn a_cached_card_answers_with_the_cached_line_pause() {
 /// the switch off the miss shouts the same line and answers the same key and
 /// leaves no sleep at all — `sleeps::chat_sleep`'s control, and not what this
 /// run measures.
+///
+/// It measures the pause twice, because the script's own answer carries a second
+/// one: the miss's shout sleeps fifteen, the handler resumes and says
+/// `"asked-false"`, and that say sleeps fifteen of its own under the same
+/// switch. The handler is parked at each, its completion note follows the second
+/// wake, and the clock has to be stepped past both.
 #[test]
 fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
     let frame = notecard_frame(
@@ -778,14 +784,25 @@ fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
     );
     run.step_to(T0 + 15);
     run.wait_say("asked-false");
-    // The completion note is read after the rest rather than before it, and the
-    // order is the run's and not this test's: the miss's shout is the handler's
-    // last statement before its pause and the completion is posted when the
-    // resumed handler returns, so the two notes leave the session in that order
-    // and `wait_say` returns on the first of them. `assert_quiet` drains for
-    // 300 ms and panics on any note that arrives inside it, so a `Ran` note here
-    // is still witnessed — and an empty `ran` after it is a session that never
-    // posted one, which is the defect this assert is for.
+    // The say is the handler's own and it carries the same pause, so the handler
+    // parks a second time and the completion note waits for the second wake.
+    // Under the switch `llSay` writes the chat sleep at the call, after the line
+    // is packed into the drive's outbox (`executor.cpp`'s `ll_start_say`, beside
+    // `ChatSleep` at `LSLSystemAPI.cs` 257-261 at Pin10), and the resume zeroes
+    // the sleep before its window (`ferroan_executor_region_continue`,
+    // `executor.cpp` 16911), so the second deadline is the say's own fifteen
+    // past the first: `T0 + 30`. Two pauses out of one `ChatSleep` — the miss's
+    // shout and the line that answers it — which is the pin's shape and not a
+    // Ferroan one, and the reason this run measures the pause twice rather than
+    // once. Without the second step the session is still `Sleeping` here and
+    // `assert_quiet` says so.
+    run.step_to(T0 + 30);
+    // The completion note is read after the rest rather than before it: the two
+    // notes leave the session in the order the run made them and `wait_say`
+    // returns on the first of them. `assert_quiet` drains for 300 ms and panics
+    // on any note that arrives inside it, so a `Ran` note here is still
+    // witnessed — and an empty `ran` after it is a session that never posted
+    // one.
     run.assert_quiet();
     assert_eq!(
         run.ran,
