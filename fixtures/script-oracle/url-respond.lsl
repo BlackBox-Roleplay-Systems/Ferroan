@@ -28,10 +28,13 @@ default
             llSetContentType(id, 1);
         else if (body == "ossl")
             osSetContentType(id, "application/x-ferroan-probe");
-        else if (body != "none")
+        else if (body != "none" && body != "first")
             llSetContentType(id, (integer)body);
         llSay(0, "answered " + body);
-        llHTTPResponse(id, 200, "body " + body);
+        if (body == "first")
+            llHTTPResponse(id, 501, "body " + body);
+        else
+            llHTTPResponse(id, 200, "body " + body);
         llHTTPResponse(id, 500, "second");
         llHTTPResponse(id, 503, "third");
     }

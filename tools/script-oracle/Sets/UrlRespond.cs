@@ -4,7 +4,7 @@
 // url-respond.txt: P4.33b's round trip (Q844b), closing P4.F3.10 (Q374): the
 // four calls that answer and read an inbound request - llHTTPResponse,
 // llGetHTTPHeader, llSetContentType and osSetContentType - over one script and
-// fifteen inbound requests, on one harness and one enabled UrlModule.
+// sixteen inbound requests, on one harness and one enabled UrlModule.
 //
 // The inbound requests reach the pin's real UrlModule.HttpRequestHandler
 // (UrlModule.cs 691-822) through an oracle-local IHttpRequest double, because
@@ -15,7 +15,9 @@
 // type - is the pin's code answering. The script reads eight headers - the four
 // the handler writes, content-type under the two spellings a request may use,
 // and one no request sends - answers each request once, and answers it twice
-// more to show the second and third are ignored (UrlModule.cs 403).
+// more to show the second and third are ignored (UrlModule.cs 403). One
+// request answers 501 rather than 200, so the stored code is the status the
+// script chose (UrlModule.cs 420) and not one a replay could hard-code past.
 //
 // The owner's viewer address is the pin's IsFromOwnersViewerInRegion
 // (LSLSystemAPI.cs 15381-15391): the object's owner is a root presence in the
@@ -60,7 +62,7 @@ internal static partial class Program
     // ── The URL answers (P4.33b, P4.F3.10, Q844b) ─────────────────────────────
 
     /// <summary>
-    /// The one script the fifteen inbound requests reach. state_entry asks for a
+    /// The one script the sixteen inbound requests reach. state_entry asks for a
     /// URL and says the key; the handler ignores the grant event, says the id and
     /// the body it was posted with, reads eight headers - the four the module
     /// writes, content-type under the two spellings a request may use, and one
@@ -68,9 +70,11 @@ internal static partial class Program
     /// and twice more to show both are ignored. The body names what the handler does:
     /// `bad` presses the three calls with a key the module never held and with
     /// NULL_KEY, `html` stores CONTENT_TYPE_HTML (whose outcome the owner's
-    /// viewer address decides), `ossl` goes through osSetContentType, `none`
-    /// stores nothing and leaves the module's own default, and any other body is
-    /// read as the integer the handler stores.
+    /// viewer address decides), `ossl` goes through osSetContentType, `none` and
+    /// `first` store nothing and leave the module's own default, any other body is
+    /// read as the integer the handler stores, and `first` answers 501 rather than
+    /// 200 so the stored code is the status the script chose and not one the
+    /// module picked.
     /// </summary>
     private const string UrlRespondScript =
         "default\n"
@@ -103,10 +107,13 @@ internal static partial class Program
         + "            llSetContentType(id, 1);\n"
         + "        else if (body == \"ossl\")\n"
         + "            osSetContentType(id, \"" + UrlRespondProbeMime + "\");\n"
-        + "        else if (body != \"none\")\n"
+        + "        else if (body != \"none\" && body != \"first\")\n"
         + "            llSetContentType(id, (integer)body);\n"
         + "        llSay(0, \"answered \" + body);\n"
-        + "        llHTTPResponse(id, 200, \"body \" + body);\n"
+        + "        if (body == \"first\")\n"
+        + "            llHTTPResponse(id, 501, \"body \" + body);\n"
+        + "        else\n"
+        + "            llHTTPResponse(id, 200, \"body \" + body);\n"
         + "        llHTTPResponse(id, 500, \"second\");\n"
         + "        llHTTPResponse(id, 503, \"third\");\n"
         + "    }\n"
@@ -199,15 +206,18 @@ internal static partial class Program
         string Remote);
 
     /// <summary>
-    /// The fifteen requests, in the order the section sends them. The first
+    /// The sixteen requests, in the order the section sends them. The first
     /// presses the three calls with a key the module never held and with
     /// NULL_KEY; the next two are the HTML case with the owner's viewer address
     /// refused and accepted, and the two send content-type under the two
     /// spellings a request may use; the next one stores nothing and calls the
     /// URL with no path after the code; the ten after it walk the
     /// CONTENT_TYPE_* table - seven named mimes, HTML under a stranger's
-    /// address, and the two values the table names no arm for; and the last goes
-    /// through osSetContentType.
+    /// address, and the two values the table names no arm for; the next goes
+    /// through osSetContentType; and the last stores nothing and answers 501 as
+    /// its first answer, so the code the module stores is the one the script
+    /// chose (UrlModule.cs 403-421) and one a replay that answers 200 always
+    /// fails to reach.
     /// </summary>
     private static UrlRespondCase[] UrlRespondCases() => new[]
     {
@@ -226,6 +236,7 @@ internal static partial class Program
         new UrlRespondCase("99", "/t99", "", MsieViewer, null, UrlRespondStranger),
         new UrlRespondCase("1", "/t1", "", MsieViewer, null, UrlRespondStranger),
         new UrlRespondCase("ossl", "/ossl", "", "SecondLife Viewer", null, UrlRespondViewer),
+        new UrlRespondCase("first", "/first", "", "SecondLife Viewer", null, UrlRespondViewer),
     };
 
     /// <summary>A user agent that is the owner's viewer and an old IE at once,

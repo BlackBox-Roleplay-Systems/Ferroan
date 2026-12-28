@@ -7,17 +7,25 @@
 //! `llGetHTTPHeader`, `llSetContentType` and `osSetContentType`, compared
 //! against what a real `TerrainFrame`, a real Phlox script, the region's own
 //! `UrlModule` and the four host bindings under ids 84400 to 84403 produce for
-//! the fifteen inbound requests `fixtures/script-oracle/url-respond.txt`
+//! the sixteen inbound requests `fixtures/script-oracle/url-respond.txt`
 //! records.
 //!
 //! Every value compared here is the pin's. That recording is
 //! `tools/script-oracle`'s `url-respond` set running Tranquillity's real
 //! `UrlModule.HttpRequestHandler` at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and this run replays its fifteen
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and this run replays its sixteen
 //! requests against Ferroan and compares every line the recording carries: the
 //! ten or eleven says one request's handler makes, and the module's own readout
 //! of what it stored and what it answered. Nothing is compared against another
 //! Ferroan run, and no Ferroan encoder is measured by a Ferroan decoder.
+//!
+//! One request's first answer carries the pin's 501 and not a 200, and the run
+//! compares the code the module ended holding against the recording's own. A
+//! handler that answered every request with a constant status would still say
+//! every recorded line and still pass the other fifteen requests, so that one
+//! case is the witness for the status read: the pin's `HttpResponse` takes the
+//! first answer's code and ignores the two after it (`UrlModule.cs` 403-421),
+//! and the recording's 501 is what tells the two apart.
 //!
 //! **One link is substituted, and it is named.** The recording's script makes
 //! its calls inside `http_request`, and the event that carries the request id is
@@ -28,7 +36,7 @@
 //! scripting tests). So this run hands each recorded request to the module the
 //! way the listener will, through `UrlModule::inbound` under the id the
 //! recording names, and its script makes the same calls from `state_entry` with
-//! the same keys. One `state_entry` would put the recording's 151 says into a
+//! the same keys. One `state_entry` would put the recording's 161 says into a
 //! single drive, past the `START_SAYS` the engine bounds one drive's outbox at
 //! and drops the rest, so the run answers the requests one item and one start
 //! each — the pin's own shape, an event per request. Everything after that one
@@ -52,15 +60,15 @@
 //! the four calls pass, the header read gives the empty string, and the script
 //! runs on.
 //!
-//! The third covers what the recording's fifteen requests have in common and so
+//! The third covers what the recording's sixteen requests have in common and so
 //! cannot separate: every one of them arrives under a user agent carrying the
 //! `SecondLife` mark, to one owner presence the oracle requires to be present,
 //! not a child and not deleted, whose viewer sits at the address its circuit
 //! published. The pin's fifth read the recording does separate, by a pair:
-//! twelve of the fifteen arrive from a stranger's address, and the HTML call
-//! there stores `text/plain`; three arrive from the owner's own viewer address,
+//! twelve of the sixteen arrive from a stranger's address, and the HTML call
+//! there stores `text/plain`; four arrive from the owner's own viewer address,
 //! and the HTML call there stores `text/html`. A port that dropped any one of
-//! the first four guards would still answer all fifteen, so the third test takes
+//! the first four guards would still answer all sixteen, so the third test takes
 //! one guard away at a time, sends the request from the owner's own address so
 //! the fifth still passes, and asks the same `llSetContentType(id, 1)` the
 //! recording's passing case asks.
@@ -136,7 +144,7 @@ const CONFIG: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true
                       Allow_osSetContentType = true\n";
 /// The tick every recorded request is stored under and the clock every poll
 /// reads. Both are the caller's and `elapsed` is a wrapping subtraction, so the
-/// run pins them and no case can time out on the wall clock while fifteen
+/// run pins them and no case can time out on the wall clock while sixteen
 /// requests are in flight.
 const TICK: i32 = 1_700_000_000;
 const NOW: i32 = TICK;
@@ -468,12 +476,12 @@ fn url_config() -> UrlConfig {
 /// body it was handed, so the branch is rebuilt here from the same field: the two
 /// HTML cases, the mime no constant names, and the walk of the `CONTENT_TYPE_*`
 /// table including the two values it names no arm for. `bad` presses the three
-/// calls with a key the module never held inside its own branch above and `none`
-/// stores nothing, so neither reaches here.
+/// calls with a key the module never held inside its own branch above, and
+/// `none` and `first` store nothing, so none of the three reaches here.
 fn content_type_call(text: &mut String, case: &Case) {
     let key = quoted_key(case.id);
     match case.body.as_str() {
-        "bad" | "none" => {}
+        "bad" | "none" | "first" => {}
         "html" => text.push_str(&format!("        llSetContentType({key}, 1);\n")),
         "ossl" => text.push_str(&format!(
             "        osSetContentType({key}, \"{PROBE_MIME}\");\n"
@@ -508,12 +516,12 @@ fn quoted_key(id: Uuid) -> String {
 /// The recording's own script makes them inside `http_request`, one event per
 /// request; these are made from `state_entry`, because the event that would
 /// carry the id is P4.33a's. That substitution is why the run below starts one
-/// item per request rather than all fifteen from one: the pin spreads the
-/// recording's 151 says over its fifteen events and caps no say count at a
+/// item per request rather than all sixteen from one: the pin spreads the
+/// recording's 161 says over its sixteen events and caps no say count at a
 /// start, while Ferroan bounds one region-start drive's outbox at
 /// `ferroan_scripting::START_SAYS` and drops what is past it. One `state_entry` answering every
-/// request would put all 151 into a single drive and lose the last twenty-three,
-/// so the fifteen requests are answered by fifteen drives, each of which says
+/// request would put all 161 into a single drive and lose the last thirty-three,
+/// so the sixteen requests are answered by sixteen drives, each of which says
 /// under the bound with room to spare — the closest shape to the pin's that the
 /// missing event allows, and the one where every recorded say is compared.
 fn script(case: &Case) -> String {
@@ -538,9 +546,14 @@ fn script(case: &Case) -> String {
         );
     }
     content_type_call(&mut text, case);
+    // The recording's script answers 200 first for every request except the one
+    // whose body is `first`, whose first answer is the pin's 501; the two after
+    // it are ignored either way (UrlModule.cs 403). The status is the script's
+    // and the module stores it, so the comparison below reads it back.
+    let status = if case.body == "first" { 501 } else { 200 };
     text.push_str(&format!(
         "        llSay(0, \"answered {}\");\n\
-         llHTTPResponse({key}, 200, \"body {}\");\n\
+         llHTTPResponse({key}, {status}, \"body {}\");\n\
          llHTTPResponse({key}, 500, \"second\");\n\
          llHTTPResponse({key}, 503, \"third\");\n",
         case.body, case.body
@@ -552,8 +565,8 @@ fn script(case: &Case) -> String {
 /// The `index`th request's own running LSL item, the prim holding `items` of
 /// them. The script thread keeps one instance per item id, as the pin keeps the
 /// interpreter in `m_AllScripts`, so a second start of the same id is the same
-/// script and not another one — which is why the fifteen requests below get
-/// fifteen items and not one item started fifteen times.
+/// script and not another one — which is why the sixteen requests below get
+/// sixteen items and not one item started sixteen times.
 fn case_item(index: usize) -> u128 {
     ITEM + index as u128
 }
@@ -792,10 +805,10 @@ async fn run(
     (says, faults, killed)
 }
 
-/// The fifteen recorded requests, answered by a real region: every say the
+/// The sixteen recorded requests, answered by a real region: every say the
 /// recording carries and every field of its stored readout.
 #[tokio::test]
-async fn the_fifteen_recorded_requests_are_answered_exactly_as_the_pin_answered_them() {
+async fn the_sixteen_recorded_requests_are_answered_exactly_as_the_pin_answered_them() {
     let recording = recording();
     assert_eq!(
         sha256_hex(RECORDING.as_bytes()),
@@ -826,12 +839,28 @@ async fn the_fifteen_recorded_requests_are_answered_exactly_as_the_pin_answered_
     );
     assert_eq!(
         recording.cases.len(),
-        15,
+        16,
         "the recording carries another case count"
     );
     assert!(
         recording.granted.is_some(),
         "the recording carries no grant say, so its code was never read back"
+    );
+
+    // The status read's own witness, stated against the recording so a later
+    // edit cannot make it vacuous: one case answers 501 as its **first**
+    // answer, so the code comparison below reddens on a handler that answers
+    // every request with a constant 200, and on one that lets a later answer
+    // overwrite the first (the pin ignores both, UrlModule.cs 403).
+    let answered = recording
+        .cases
+        .iter()
+        .find(|case| case.body == "first")
+        .expect("the recording carries no case whose first answer is not 200");
+    assert_ne!(
+        answered.code, 200,
+        "the recording's `first` case stores 200, so no recorded request witnesses \
+         the status the script answered with"
     );
 
     // The object's owner is the recording's own, seated with the address the
@@ -883,7 +912,7 @@ async fn the_fifteen_recorded_requests_are_answered_exactly_as_the_pin_answered_
         other => panic!("the grant was refused: {other:?}"),
     }
 
-    // The fifteen requests, injected the way the listener will inject them and
+    // The sixteen requests, injected the way the listener will inject them and
     // in the recording's order. Each is refused unless the URL above is the one
     // it was drawn against, so a wrong code reddens here and not in a say.
     let mut stored = Vec::with_capacity(recording.cases.len());
@@ -1173,13 +1202,13 @@ async fn stored_content_type(
 
 /// The owner test's four refusals, which the recording cannot reach.
 ///
-/// Every one of the fifteen recorded requests arrives under a user agent
+/// Every one of the sixteen recorded requests arrives under a user agent
 /// carrying the `SecondLife` mark, to one owner presence the oracle requires to
 /// be present, not a child and not deleted, whose viewer sits at the address its
 /// circuit published — so a port that dropped any one of the pin's first four
-/// reads would still answer all fifteen as the pin answers them. The fifth read
-/// the recording does separate, and by a pair: twelve of the fifteen arrive from
-/// a stranger's address, and the HTML call there stores `text/plain`; three
+/// reads would still answer all sixteen as the pin answers them. The fifth read
+/// the recording does separate, and by a pair: twelve of the sixteen arrive from
+/// a stranger's address, and the HTML call there stores `text/plain`; four
 /// arrive from the owner's own viewer address, and the HTML call there stores
 /// `text/html`. Each row below takes one of the first four guards away, sends
 /// the request from the owner's own address so the fifth still passes, and asks

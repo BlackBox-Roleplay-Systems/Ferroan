@@ -1,6 +1,6 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script 8ab25421c798a24cbf56ba61410339cb7959b39c2a1a687d0ba80b550ad07ecf
+script 039d8312e28024290b35beaaae26b59031254b7509f336c9ffa48fadeb7a563c
 section respond
 module enabled host localhost http <http-port> https <https-port> total 1000
 owner present 00000000-0000-0000-0000-000000008442 viewer 203.0.113.7 root true deleted false
@@ -186,5 +186,17 @@ said path [/ossl]
 said url [http://localhost:<http-port>/lslhttp/<code>]
 said answered ossl
 stored ossl type "application/x-ferroan-probe" code 200 body "body ossl" sent true done true headers 5 ip "203.0.113.7" path "/ossl" query "" url http://localhost:<http-port>/lslhttp/<code>
+request first id 84400000-0000-4000-8000-000000000016 uri /lslhttp/<code>/first query "" ua "SecondLife Viewer" sent "" remote "203.0.113.7" body "first"
+said hit 84400000-0000-4000-8000-000000000016 [first]
+said ua [SecondLife Viewer]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.7]
+said query []
+said path [/first]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered first
+stored first type "text/plain" code 501 body "body first" sent true done true headers 5 ip "203.0.113.7" path "/first" query "" url http://localhost:<http-port>/lslhttp/<code>
 queue 0
 runstate Waiting
