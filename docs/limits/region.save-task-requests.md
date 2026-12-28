@@ -1,0 +1,5 @@
+# `region.save-task-requests`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.save-task-requests` | 0 — no `task_id`-bearing save is served | `crates/ferroan-region/src/fetch_caps.rs` | hard | no | `UpdateItemAsset.cs` 61-70 reads `task_id` into `objectID` and 82-102 saves into the object's task inventory through `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 760-775), after `GetSceneObjectPart`, `CanEditObjectInventory` and the item's own type. Ferroan serves the agent arm only in this row: it has no door that reads a task-inventory item's type on the frame thread and no door that repoints one at a new asset, so a request carrying a `task_id` is answered with an empty 404 from the capability and counted here, rather than saved against the agent's own inventory, where the same item id means another item. The 404 stands in for the pin's own refusal, which the request would have met further along the object arm. |
