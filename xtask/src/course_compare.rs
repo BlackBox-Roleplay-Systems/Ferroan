@@ -1082,10 +1082,13 @@ fn read_row(path: &Path, line: usize, text: &str) -> Result<Sample, String> {
         ));
     }
     let raw = hex_column(path, line, &column)?;
+    // Wrapped like every other refusal this row parser makes: a recording can
+    // hold 4096 samples and a bare "non-finite component at byte 12" names
+    // neither the file nor the sample that carried it.
     Ok(Sample {
         at_ms,
         position,
-        plane: recorded_plane(raw)?,
+        plane: recorded_plane(raw).map_err(|error| malformed(path, line, &error))?,
     })
 }
 
@@ -1698,6 +1701,66 @@ carried, in hex, unnormalised\n\
             error.contains("line 7"),
             "the refusal does not name the line: {error}"
         );
+        dir.assert_removed();
+    }
+
+    /// A plane column of 32 hex digits that decodes to a component which is not
+    /// a number: a quiet NaN in the distance term, and an infinity in the
+    /// normal's first word. Every judgement this comparator makes is a `>`
+    /// against a number, and each of those is false against a NaN, so a
+    /// corrupt plane would sit inside the 1 mm depth envelope and inside a
+    /// degree of tilt and the comparison would print green over a recording no
+    /// region could have written. [`recorded_plane`] is the only thing between
+    /// such a column and that green run, so this is the test that says the
+    /// refusal is load-bearing: delete its finiteness check and this goes red.
+    #[test]
+    fn a_plane_column_decoding_to_a_non_finite_is_refused_and_not_judged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-nonfinite");
+        let honest = recording("csharp", CSHARP_ROWS);
+        let honest_column = "018c1fbc1fb4243c95f97f3f304dc841";
+        let honest_row = format!("405 127.9986 127.9986 26.0498 {honest_column}");
+        assert!(
+            honest.contains(&honest_row),
+            "the fixture's honest row is not the one this test alters"
+        );
+        // The four words of the column, little-endian, as `Vector4` holds them:
+        // the normal's x, y and z, then the distance term. `0000c07f` is
+        // 0x7fc00000, the quiet NaN, in the distance term — the word a depth is
+        // read from — and `0000807f` is 0x7f800000, infinity, in the first.
+        for (column, byte, defect) in [
+            (
+                "018c1fbc1fb4243c95f97f3f0000c07f",
+                12,
+                "a NaN in the distance term",
+            ),
+            (
+                "0000807f1fb4243c95f97f3f304dc841",
+                0,
+                "an infinity in the normal's first word",
+            ),
+        ] {
+            assert_eq!(column.len(), 32, "the fixture is not 32 characters");
+            let altered_row = format!("405 127.9986 127.9986 26.0498 {column}");
+            let text = honest.replacen(&honest_row, &altered_row, 1);
+            assert_ne!(text, honest, "the fixture's column was not altered");
+            let first = write(dir.path(), "a.txt", &text);
+            let second = write(dir.path(), "b.txt", &honest);
+            let error = compare(&first, &second)
+                .err()
+                .unwrap_or_else(|| panic!("{defect} was judged instead of refused"));
+            assert!(
+                error.contains("non-finite"),
+                "the refusal does not name the defect for {defect}: {error}"
+            );
+            assert!(
+                error.contains(&format!("byte {byte}")),
+                "the refusal does not name the word for {defect}: {error}"
+            );
+            assert!(
+                error.contains("line 7"),
+                "the refusal does not name the line for {defect}: {error}"
+            );
+        }
         dir.assert_removed();
     }
 
