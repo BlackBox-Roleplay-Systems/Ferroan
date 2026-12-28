@@ -30,6 +30,11 @@ it.
 | `objects[].scripts[].asset` | the `primitems.assetID` and the asset store's `assets.UUID`, fixed |
 | `objects[].scripts[].witness` | the fixed line the script says from `state_entry` |
 
+The two flag bits are the ones the store column carries: `SQLiteSimulationData.cs`
+1757 at Pin10 casts `ObjectFlags` to `PrimFlags` when it reads a row back, and
+`crates/ferroan-scene/src/xml.rs` 1128 and 1158 carry the same two values in the
+table Ferroan names those bits with.
+
 `estate` is `live::ESTATE_OWNER` and `chat` is `live::CHAT_USER`, both from
 `xtask/src/live.rs` 25-27. The committed sets name the estate owner, because
 that is the owner a fresh region's own parcel carries and therefore the one

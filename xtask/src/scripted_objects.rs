@@ -167,7 +167,8 @@ const INVENTORY_TYPE_LSL: i64 = 10;
 /// `SQLiteSimulationData.cs` 1757 and Ferroan decodes at
 /// `crates/ferroan-scene/src/xml.rs` 1128.
 const FLAG_PHYSICS: i64 = 0x1;
-/// `PrimFlags.Temporary`, the same table at 0x40000000.
+/// `PrimFlags.Temporary`, the same table's 0x40000000 row,
+/// `crates/ferroan-scene/src/xml.rs` 1158.
 const FLAG_TEMPORARY: i64 = 0x4000_0000;
 /// The creation date the committed stores carry for their seeded parts.
 const CREATION_DATE: i64 = 1_700_000_000;
