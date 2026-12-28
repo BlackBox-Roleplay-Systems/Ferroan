@@ -573,10 +573,7 @@ impl Scene {
         // `llSetVelocity` and `llSetAngularVelocity` both redirect to
         // `ParentGroup.RootPart` (`LSLSystemAPI.cs` 2672, 2678), so the part its
         // guard reads **is** the root.
-        let physical = self
-            .objects
-            .root_uses_physics(local)
-            .unwrap_or(false)
+        let physical = self.objects.root_uses_physics(local).unwrap_or(false)
             && self.objects.holds_actor(local);
         if physical
             && let Some(physics) = physics
