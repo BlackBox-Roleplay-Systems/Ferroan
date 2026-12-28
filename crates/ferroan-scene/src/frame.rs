@@ -66,7 +66,7 @@
 //! [`ChildNotice`]. The 16 m significant-movement trigger is not this path.
 //! HTTP stays off this thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
@@ -4421,10 +4421,20 @@ pub(crate) enum Request {
     /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
     /// worker. The frame thread runs the plan and answers the reply the job
     /// carried, which the worker holds alongside it in its queue.
+    ///
+    /// `memberships` is the group-service answer the worker fetched for the job's
+    /// owner in the same round trip (Q876's second review finding). It rides
+    /// with the asset because the frame thread does no I/O (D39) and the pin's
+    /// `CanRezObject` asks the service by UUID at check time
+    /// (`PermissionsModule.cs` 1814), so the fact has to be in hand before the
+    /// plan's parcel gate runs. An empty map is the pin's null for a failed
+    /// fetch, and the map is the owner's alone: it is keyed by group, read for
+    /// one UUID and dropped with this request.
     ScriptRezAsset {
         job: Box<crate::script_rez::RezJob>,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: crate::inventory_rez::RezAsset,
+        memberships: BTreeMap<Uuid, u64>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -8070,16 +8080,26 @@ impl TerrainFrame {
     /// The object asset a [`Self::script_rez`] job asked for, back from the
     /// region's script-rez worker. The frame thread runs the plan and answers
     /// the reply the job carried.
+    ///
+    /// `memberships` is the group-service answer the worker fetched for the job's
+    /// owner beside the asset (Q876's second review finding): the pin's
+    /// `CanRezObject` reads that owner's parcel-group membership from the service
+    /// by UUID (`PermissionsModule.cs` 1814, reached from `Scene.Inventory.cs`
+    /// 3498 with the source part's `OwnerID`), which is not the viewer-keyed copy
+    /// [`Scene::permission_facts`] reads and survives the owner logging out. A
+    /// worker whose fetch failed passes an empty map, the pin's null answer.
     pub fn script_rez_asset(
         &self,
         job: crate::script_rez::RezJob,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: inventory_rez::RezAsset,
+        memberships: BTreeMap<Uuid, u64>,
     ) -> Result<(), TerrainError> {
         self.request(Request::ScriptRezAsset {
             job: Box::new(job),
             reply,
             asset,
+            memberships,
         })
     }
 
@@ -13181,8 +13201,13 @@ fn answer(
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
         }
-        Request::ScriptRezAsset { job, reply, asset } => {
-            let answer = scene.script_rez_place(*job, asset);
+        Request::ScriptRezAsset {
+            job,
+            reply,
+            asset,
+            memberships,
+        } => {
+            let answer = scene.script_rez_place(*job, asset, &memberships);
             let _ = reply.send(answer);
         }
         Request::ScriptScene { call, reply } => {
@@ -15120,13 +15145,23 @@ struct FrameRez<'a> {
 /// The scene input a script rez's plan reads that the job does not carry: the
 /// parcel rule, with the region's own object bound folded in as a refusal the
 /// way the agent path's [`FrameRez`] does (Q450d).
+///
+/// `memberships` is the group-service answer the region's worker fetched for the
+/// job's owner while it read the asset (Q876's second review finding). The plan
+/// asks `ScriptRezScene::can_rez` with the *owner's* UUID, and the
+/// pin's `CanRezObject` reads that owner's parcel-group membership from the
+/// service by UUID with no presence, so the map travels with the asset rather
+/// than being looked up in the viewer-keyed copy an offline owner has none of.
 struct ScriptRezPlace<'a> {
     scene: &'a Scene,
+    memberships: &'a BTreeMap<Uuid, u64>,
 }
 
 impl script_rez::ScriptRezScene for ScriptRezPlace<'_> {
     fn can_rez(&mut self, count: usize, owner: Uuid, position: [f32; 3]) -> bool {
-        self.scene.can_rez_at(owner, position) && self.scene.objects.room_for_parts(count)
+        self.scene
+            .can_rez_at_with(owner, position, self.memberships)
+            && self.scene.objects.room_for_parts(count)
     }
 }
 
@@ -22919,10 +22954,16 @@ impl Scene {
     /// answers the pin's null, [`script_rez::Refusal::RezFailed`], because the
     /// item it would read is gone; the pin has no such window, its rez runs to
     /// completion on the calling thread.
+    ///
+    /// `memberships` is the group-service answer the worker fetched for the job's
+    /// owner beside the asset (Q876's second review finding). It reaches the
+    /// parcel gate through [`ScriptRezPlace`], and an empty map is the pin's own
+    /// null answer for a failed connector fetch.
     fn script_rez_place(
         &self,
         job: script_rez::RezJob,
         asset: inventory_rez::RezAsset,
+        memberships: &BTreeMap<Uuid, u64>,
     ) -> script_rez::ScriptRezAnswer {
         let refused = |refusal: script_rez::Refusal| {
             script_rez::ScriptRezAnswer::refused(
@@ -22949,7 +22990,10 @@ impl Scene {
         {
             return refused(script_rez::Refusal::RezFailed);
         }
-        let mut place = ScriptRezPlace { scene: self };
+        let mut place = ScriptRezPlace {
+            scene: self,
+            memberships,
+        };
         let Some(placed) = script_rez::plan(&job, &asset, &mut place) else {
             return refused(script_rez::Refusal::RezFailed);
         };
@@ -23135,10 +23179,38 @@ impl Scene {
     /// so the two object slots of the facts stay empty and the pin's group
     /// service read (1814, 1816) is the copy behind the service slot.
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
+        self.rez_gate(self.permission_facts(agent), position)
+    }
+
+    /// The same gate for an agent whose group-service answer the caller fetched
+    /// off this thread and carried back ([`Scene::permission_facts_carrying`],
+    /// Q876's second review finding). The pin's `CanRezObject` asks
+    /// `IsGroupMember(landdata.GroupID, userID, 0)` at 1814 — a UUID service
+    /// call with no presence — and `Scene.Inventory.cs` 3498 hands it the
+    /// source part's `OwnerID`, so a script rez reads the owner's powers whether
+    /// or not the owner is in the region. The viewer-keyed copy is not a
+    /// fallback here: it is keyed by an agent with an open viewer, and
+    /// [`Request::Remove`] takes the copy with the viewer.
+    fn can_rez_at_with(
+        &self,
+        agent: Uuid,
+        position: [f32; 3],
+        carried: &BTreeMap<Uuid, u64>,
+    ) -> bool {
+        self.rez_gate(self.permission_facts_carrying(agent, carried), position)
+    }
+
+    /// The parcel half of `CanRezObject` for facts already gathered: no parcel
+    /// map answers false, as the pin's `landdata` null does at 1798.
+    fn rez_gate(
+        &self,
+        facts: scene_permission_facts::PermissionFacts<'_>,
+        position: [f32; 3],
+    ) -> bool {
         let Some(parcels) = &self.parcels else {
             return false;
         };
-        self.permission_facts(agent).actor(None, |actor| {
+        facts.actor(None, |actor| {
             actor.can_rez(parcels.at_metres(position[0], position[1]))
         })
     }

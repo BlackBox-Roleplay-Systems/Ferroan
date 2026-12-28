@@ -104,6 +104,15 @@ fn rezzing() -> HashMap<Uuid, u64> {
     groups
 }
 
+/// The same answer in the shape a script rez carries it: the region's worker
+/// fetches the owner's memberships as an ordered map
+/// (`ferroan-region`'s `GroupsClient::memberships`) and the frame reads it for
+/// one UUID. Key presence is the membership and the mask carries the rights, the
+/// reading `PermissionsModule.IsGroupMember` (530–544) depends on.
+fn granting() -> BTreeMap<Uuid, u64> {
+    [(GROUP, ALLOW_REZ)].into()
+}
+
 /// A hand-built region: one 256 m parcel under [`ESTATE`], optionally owned by
 /// [`GROUP`] and carrying `flags`, and one admitted linkset of `parts` parts —
 /// one is a root alone, two is a root and the child — under `owner` in `group`,
@@ -452,6 +461,81 @@ fn the_group_powers_copy_dies_with_its_viewer() {
         "the departure drops the copy beside the viewer"
     );
     assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// The group-service answer a script rez carries reaches the rez gate for an
+/// owner who is not in the region, and is read alone ([`Scene::can_rez_at_with`],
+/// Q876's second review finding).
+///
+/// The pin's `Scene.RezObject` hands `PermissionsModule.CanRezObject` the source
+/// part's `OwnerID` (`Scene.Inventory.cs` 3498) and 1814 asks
+/// `IsGroupMember(landdata.GroupID, userID, 0)` through
+/// `GroupMemberPowers(groupID, userID, …)` 535 — a UUID service call that reads
+/// no presence and no client cache. So a group-deeded parcel admits a rez by an
+/// owner who logged out, and the viewer-keyed copy the other door reads cannot
+/// answer it: it holds data for viewers alone and departure drops it (the case
+/// above). Red on the code before the finding, which had the script path call
+/// [`Scene::can_rez_at`] and so deny the offline owner.
+///
+/// The last two assertions are the other half of the fix: the carried answer is
+/// the whole answer and not a fallback, in either direction. A viewer the copy
+/// refuses is admitted by a carried grant, and a viewer the copy admits is
+/// refused by an empty carried map — a service that says no is the pin's no
+/// (549–550), whatever an older copy holds.
+#[test]
+fn the_carried_group_answer_reaches_the_rez_gate_for_an_offline_owner() {
+    let (mut scene, _ids) = region(
+        CREATE_GROUP_OBJECTS,
+        true,
+        OWNER,
+        GROUP,
+        1,
+        STRANGER_GETS_NOTHING,
+    );
+    // The parcel is deeded to the group and carries `CreateGroupObjects`, and
+    // the owner is not the parcel's owner and no administrator, so every arm
+    // above 1814 stays closed and the answer turns on the group term alone.
+    member(&mut scene, OWNER, rezzing(), &[]);
+    assert!(
+        scene.can_rez_at(OWNER, SEAT),
+        "the copy answers while he is here"
+    );
+
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: OWNER,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    assert!(
+        !scene.can_rez_at(OWNER, SEAT),
+        "the viewer's copy went with the viewer"
+    );
+    assert!(
+        scene.can_rez_at_with(OWNER, SEAT, &granting()),
+        "the service answers for an owner who is not in the region"
+    );
+    assert!(
+        !scene.can_rez_at_with(OWNER, SEAT, &BTreeMap::new()),
+        "a failed fetch is the pin's null, not the copy beside it"
+    );
+
+    // The same gate for an agent who *is* a viewer: the carried answer replaces
+    // the copy rather than backing it up.
+    member(&mut scene, AGENT, HashMap::new(), &[]);
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+    assert!(scene.can_rez_at_with(AGENT, SEAT, &granting()));
+    scene.note_group_powers(AGENT, &rezzing());
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    assert!(!scene.can_rez_at_with(AGENT, SEAT, &BTreeMap::new()));
 }
 
 /// A deeded group's `ObjectManipulate` in the group service's copy opens the
@@ -911,9 +995,10 @@ struct RecordedExpected {
 /// pin: the file is the oracle's own output at Pin10 and its `revision` row is
 /// what says so.
 fn recorded() -> Recorded {
-    let fixture: Recorded =
-        serde_json::from_str(include_str!("../../../../../fixtures/permissions/objects.json"))
-            .unwrap();
+    let fixture: Recorded = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/objects.json"
+    ))
+    .unwrap();
     assert_eq!(
         fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
         "the fixture is recorded at the pin these cases cite"

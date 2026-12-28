@@ -1689,6 +1689,7 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.groups.clone(),
                         ));
                     }
                     None => tracing::warn!(

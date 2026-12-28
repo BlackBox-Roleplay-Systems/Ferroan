@@ -53,7 +53,7 @@
 //! wired — and Q862's packets carry the owner with the grantee; the door stays
 //! [`super::TerrainFrame::set_delete_rights`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -186,6 +186,45 @@ impl Scene {
             scene: self,
             agent,
             service: self.group_powers_copy(agent),
+            carried: None,
+        }
+    }
+
+    /// The facts for one agent whose group-service answer was fetched for it
+    /// off the frame thread and carried back by the caller (Q876's second
+    /// review finding).
+    ///
+    /// The pin asks the service by UUID at check time and reads no presence
+    /// for it: `Scene.Inventory.cs` 3498 passes the source part's
+    /// `OwnerID` to `PermissionsModule.CanRezObject`, whose group terms at
+    /// 1814 and 1816 go through `GroupMemberPowers(groupID, userID, …)` 535
+    /// and `GroupsModule.GetMembershipData` 552. A script whose owner logged
+    /// out therefore still rez'd on that owner's parcel-group powers at Pin10,
+    /// while [`Self::group_powers_copy`] holds data for viewers alone (135–149's
+    /// guard) and departure drops the copy (`frame.rs` 12921), so the same call
+    /// answered false for an owner who is not in the region.
+    ///
+    /// This constructor takes the answer as a map the caller already holds and
+    /// reads **only** it: the viewer's copy is not a fallback, because a
+    /// departed agent has none and a present one may hold one a role change has
+    /// not reached ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)'s
+    /// first gap). It also answers no `region.group-powers-age` report, the map
+    /// having been read this round trip rather than pushed and aged.
+    ///
+    /// An empty map is the pin's own null answer: `GroupMemberPowers` answers
+    /// false when `GroupsModule` is null (549–550) and when the connector's
+    /// fetch fails, so a worker whose fetch errored hands back an empty map and
+    /// the gate refuses rather than reading a copy keyed by another agent.
+    pub(super) fn permission_facts_carrying<'a>(
+        &'a self,
+        agent: Uuid,
+        carried: &'a BTreeMap<Uuid, u64>,
+    ) -> PermissionFacts<'a> {
+        PermissionFacts {
+            scene: self,
+            agent,
+            service: None,
+            carried: Some(carried),
         }
     }
 }
@@ -203,6 +242,11 @@ pub(super) struct PermissionFacts<'a> {
     /// landed for it. This is the pin's `GroupsModule.GetMembershipData`
     /// answer (552) and the service slot of [`ActionPermissions`].
     service: Option<&'a HashMap<Uuid, u64>>,
+    /// A group-service answer fetched for this very agent off the frame thread
+    /// and carried back by the caller, which wins over `service` and is read
+    /// instead of it rather than after it
+    /// ([`Scene::permission_facts_carrying`]). `None` on every viewer path.
+    carried: Option<&'a BTreeMap<Uuid, u64>>,
 }
 
 impl PermissionFacts<'_> {
@@ -230,8 +274,11 @@ impl PermissionFacts<'_> {
     /// `GroupMemberPowers(groupID, userID, ref powers)` (546–560) for one
     /// group: the group service's answer for this agent, or `None` when no
     /// push has landed for it, which is also the pin's null-`GroupsModule`
-    /// answer (549–550).
+    /// answer (549–550). A carried answer is read first and alone.
     pub(super) fn group_powers(&self, group: Uuid) -> Option<u64> {
+        if let Some(map) = self.carried {
+            return map.get(&group).copied();
+        }
         self.service?.get(&group).copied()
     }
 
@@ -286,9 +333,19 @@ impl PermissionFacts<'_> {
         let is_god = self.scene.is_god_mode(self.agent);
         // The service slot: [`Self::group_powers`] over the copy, so the two
         // readers of the pin's 552 answer the same thing here and at
-        // `allows_permission_change`.
+        // `allows_permission_change`. A carried answer replaces the copy rather
+        // than backing it up: the pin's `CanRezObject` group terms read the
+        // service by UUID (1814, 1816) and never a viewer's cache, so an answer
+        // fetched for this agent is the whole answer (Q876's second review
+        // finding).
         let service = self.service;
-        let service_powers = move |group: Uuid| service.and_then(|map| map.get(&group).copied());
+        let carried = self.carried;
+        let service_powers = move |group: Uuid| {
+            if let Some(map) = carried {
+                return map.get(&group).copied();
+            }
+            service.and_then(|map| map.get(&group).copied())
+        };
         let friend_powers =
             move |grantee: Uuid, _owner: Uuid| friends.is_some_and(|set| set.contains(&grantee));
         let membership = target.and_then(|root| {

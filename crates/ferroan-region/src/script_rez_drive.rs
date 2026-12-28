@@ -34,10 +34,23 @@
 //! own reply ceiling (`http.asset-body`) and the object-document ceiling the
 //! plan's reader applies (`object.xml-bytes`, in docs/limits/).
 //!
+//! The job's owner's group memberships are read in the same round trip (Q876's
+//! second review finding). The pin's `Scene.RezObject` hands
+//! `PermissionsModule.CanRezObject` the source part's `OwnerID`
+//! (`Scene.Inventory.cs` 3498) and that call asks the group service for the
+//! parcel's group by UUID (`PermissionsModule.cs` 1814, 1816) — no presence and
+//! no client cache — so a script whose owner logged out still rez'd on that
+//! owner's group powers at Pin10. The frame thread does no I/O (D39) and the
+//! scene's copy of those powers is keyed by an agent with an open viewer, so the
+//! worker carries the map back beside the asset and the plan's parcel gate reads
+//! it. A failed fetch is the pin's null here as well: `GroupMemberPowers`
+//! answers false when the connector fails (546–560), which is an empty map.
+//!
 //! Shutdown aborts the task, as it aborts the copy and rez workers: a rez in
 //! flight is abandoned the way the pin's handler thread dies with the process,
 //! and the caller's reply channel drops with the task instead of hanging it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ferroan_scene::TerrainFrame;
@@ -45,27 +58,41 @@ use ferroan_scene::inventory_rez::RezAsset;
 use ferroan_scene::script_rez::{RezJob, ScriptRezAnswer};
 use tokio::sync::{mpsc::Receiver, oneshot::Sender};
 
+use crate::groups::GroupsClient;
 use crate::remote_asset::AssetClient;
 
 /// Spawn the one script-rez worker. The inbox comes from
 /// [`TerrainFrame::script_rez_inbox`]; `assets` is the region's asset service
-/// client, the same one the agent's rez worker reads.
+/// client, the same one the agent's rez worker reads, and `groups` is the
+/// region's groups client, which the job's owner's memberships are read from
+/// beside the asset (Q876's second review finding).
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: Receiver<(RezJob, Sender<ScriptRezAnswer>)>,
     assets: AssetClient,
+    groups: GroupsClient,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { run(frame, inbox, assets).await })
+    tokio::spawn(async move { run(frame, inbox, assets, groups).await })
 }
 
 async fn run(
     frame: Arc<TerrainFrame>,
     mut inbox: Receiver<(RezJob, Sender<ScriptRezAnswer>)>,
     assets: AssetClient,
+    groups: GroupsClient,
 ) {
     while let Some((job, reply)) = inbox.recv().await {
         let asset_id = job.item.asset_id;
-        let asset = match assets.get_asset(asset_id).await {
+        // The two reads the pin makes for this one rez, together: `Scene.RezObject`
+        // reads the asset and `PermissionsModule.CanRezObject` the owner's
+        // parcel-group membership, and the frame thread can run neither (D39).
+        // `join!` polls both on this task and starts no second one, so the
+        // serial drain above is unchanged and the rez's wait is the slower of the
+        // two reads rather than their sum.
+        let owner = job.owner;
+        let (asset, memberships) =
+            tokio::join!(assets.get_asset(asset_id), groups.memberships(owner),);
+        let asset = match asset {
             Ok(Some(data)) => RezAsset::Data(data),
             Ok(None) => RezAsset::Missing,
             Err(error) => {
@@ -75,7 +102,20 @@ async fn run(
                 RezAsset::Missing
             }
         };
-        if let Err(error) = frame.script_rez_asset(job, reply, asset) {
+        let memberships = match memberships {
+            Ok(map) => map,
+            Err(error) => {
+                // The pin's null for a failed connector fetch: `GroupMemberPowers`
+                // answers false when `GroupsModule.GetMembershipData` fails
+                // (546–560), so an empty map refuses the group terms and leaves
+                // the parcel's own owner and `CreateObject` arms to answer.
+                tracing::warn!(
+                    "ferroan-region: the groups service failed for owner {owner}: {error}; the pin's GroupMemberPowers answers false and the rez reads no group powers"
+                );
+                BTreeMap::new()
+            }
+        };
+        if let Err(error) = frame.script_rez_asset(job, reply, asset, memberships) {
             // The reply went with the job, so a failed send leaves the caller's
             // channel dropped and its wait ended, not hung.
             tracing::warn!(
@@ -204,7 +244,7 @@ mod tests {
         let inbox = frame
             .script_rez_inbox()
             .expect("the frame has a script-rez queue");
-        let worker = spawn(Arc::clone(&frame), inbox, assets);
+        let worker = spawn(Arc::clone(&frame), inbox, assets, GroupsClient::default());
 
         let call = frame
             .script_rez(request())
