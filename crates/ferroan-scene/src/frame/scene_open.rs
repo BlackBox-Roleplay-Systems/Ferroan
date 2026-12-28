@@ -220,6 +220,11 @@ impl TerrainFrame {
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+        // temporary sweep's period, read in the pin's own `[Startup]` block one
+        // line below the terrain one (1158). A value the frame test cannot
+        // divide by stops the open, as the terrain interval above does (Q849).
+        let update_temp_cleaning = temp_cleaning_interval(&frame_physics.config)?;
         // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
         // `NotecardCache` beside the gate's, and the line cap the pin reads
         // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
@@ -547,6 +552,11 @@ impl TerrainFrame {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
+            // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10):
+            // the temporary sweep's period, the read above. The pin counts frames
+            // with it and its name says seconds; Ferroan does the same with the
+            // validated figure (`temp_cleaning_interval`, Q849).
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
             terrain_tx,
             _terrain_hold: None,
             terrain_upload: None,
@@ -719,6 +729,11 @@ impl TerrainFrame {
             cast_refused_logs,
             #[cfg(test)]
             pose_owner,
+            // Q849's copy of the period the door read above (227) and installed on
+            // the scene (526), for the reason `pose_owner`'s doc gives. The local
+            // is `update_temp_cleaning` because the pin's field is `m_update_temp_cleaning`.
+            #[cfg(test)]
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
         })
     }
 
