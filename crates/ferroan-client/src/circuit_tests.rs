@@ -7226,8 +7226,11 @@ async fn the_pinned_god_powers_request_datagram_posts_the_toggle() {
     );
     assert!(valid_packet_ids(&packet, &expect), "the ids match");
     // The body by hand: two UUIDs at 0 and 16, the bool at 32, the token at
-    // 33. The three values differ, so a field read from the wrong slot cannot
-    // post the same call.
+    // 33, inside the template's 49 body bytes. What this row pins is that
+    // layout and the `Godlike` byte. It does not pin that a field read from
+    // the wrong slot would post a different call: the generator fills all
+    // three UUID slots with the same value, so a wrong slot would post the
+    // same one.
     assert_eq!(packet.body.len(), 49, "the template's 49 body bytes");
     for offset in [0usize, 16, 33] {
         let mut fill = [0u8; 16];
