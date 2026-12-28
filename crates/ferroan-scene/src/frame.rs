@@ -2999,8 +2999,8 @@ pub(crate) enum Request {
     /// operation and not by a post behind it (Q451's review FIX A): the pin
     /// builds the presence with its client view's group already read
     /// (`ScenePresence.cs` 1253, the constructor's last statement, over
-    /// `LLClientView.RefreshGroupMembership` 13197-13241) and only then puts it
-    /// in the scene graph (`SceneGraph.cs` 732, `m_scenePresenceMap[id] =
+    /// `LLClientView.RefreshGroupMembership` 13198-13239) and only then puts it
+    /// in the scene graph (`SceneGraph.cs` 743, `m_scenePresenceMap[id] =
     /// presence`), so no script can reach a presence whose group is unread. A
     /// `None` names nothing and leaves the presence's group as it is, which is
     /// the module-off and the no-active-membership case; `Request::ActiveGroup`

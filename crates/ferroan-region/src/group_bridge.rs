@@ -10,7 +10,7 @@
 //! added: the active group an arriving viewer's presence is named with, which the
 //! pin's `ScenePresence` constructor takes from the same connector
 //! (`ScenePresence.cs` 1253 over `LLClientView.RefreshGroupMembership`
-//! 13197-13241) and this crate can only read here.
+//! 13198-13239) and this crate can only read here.
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
 //! no body, so a feature that adds one of them lands here and not in `main.rs`,
@@ -128,14 +128,14 @@ pub(super) fn group_activate(
 /// (`Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` 1253, the last
 /// statement in it), so a presence exists with the client view's active group
 /// already named: `RefreshGroupMembership`
-/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 13197-13241)
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 13198-13239)
 /// reads the module's `GetActiveMembershipData`
 /// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 943-947) and, when the agent
 /// holds an active group that is among its memberships, takes that group's id
-/// (13224); with no active membership it zeroes the id, the name and the powers
-/// (13228-13233). The scene graph publishes the presence only after that
+/// (13225); with no active membership it zeroes the id, the name and the powers
+/// (13234-13236). The scene graph publishes the presence only after that
 /// constructor has run (`Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs`
-/// 719-745, `m_scenePresenceMap[id] = presence` at 732), so no script can reach
+/// 719-745, `m_scenePresenceMap[id] = presence` at 743), so no script can reach
 /// a presence whose group is unread. Q451's review: a flags-zero transfer reads
 /// that field (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 3981) and writes it
 /// to every part (`Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs`
