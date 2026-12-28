@@ -99,12 +99,12 @@
 //! Q637's bot give, animation and profile (P5.47a): the give `NPCAvatar`
 //! raises, the two `BotManager` animation doors and the two profile doors.
 //!
-//! The four `BotManager` doors here run the gate Q634's, Q635's and Q636's run
-//! — `BotManager.GetBotWithPermission` (`BotManager.cs` 276–282 at Pin10
+//! Four of the five bodies here run the gate Q634's, Q635's and Q636's run —
+//! `BotManager.GetBotWithPermission` (`BotManager.cs` 276–282 at Pin10
 //! `7dbaf74dd6`), which is [`Scene::bot_door_gate`] — and answer whether the
-//! door ran, as Q636's sit and stand answer, because the pin's methods answer
-//! void and throw the presence's absence away at 1522 and 1533. The read does
-//! not gate: `GetBotProfile` (1570) calls `GetBot` (267–274) and not
+//! door ran, as Q636's sit and stand answer, because the pin's three methods
+//! answer void and throw the presence's absence away at 1522 and 1533. The
+//! fifth does not gate: `GetBotProfile` (1570) calls `GetBot` (267–274) and not
 //! `GetBotWithPermission`, so any caller in the region may read any bot's
 //! profile, and that asymmetry with the write beside it (1544) is the pin's own
 //! and is reproduced rather than settled.
