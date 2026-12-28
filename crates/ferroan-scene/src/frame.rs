@@ -81,11 +81,11 @@ use ferroan_diag::{
     REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
+    REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -246,6 +246,9 @@ use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::objects::{InventoryItem, omv_uuid};
+use crate::owner_names::{
+    DeferredTextBox, OWNER_NAME_JOBS, OwnerNameInbox, OwnerNameJob, OwnerNames,
+};
 use crate::prim_appearance::number_of_sides;
 use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
@@ -3875,6 +3878,25 @@ pub(crate) enum Request {
     OffRegionUndelivered {
         giver: Uuid,
     },
+    /// One owner identity's answer, posted by the region's owner-name worker
+    /// with the job it took (Q368). The frame sends the text box that job
+    /// deferred when the answer carries a pair, and sends nothing when it does
+    /// not. No answer: the worker does not wait on the send, as
+    /// [`Self::account_resolved`] does not.
+    OwnerNameFetched {
+        job: OwnerNameJob,
+        answer: Option<(String, String)>,
+    },
+    /// The region's owner-identity reach (Q368), installed before the region's
+    /// scripts start: the pin's `SceneObjectGroup.GetOwnerName` (6973-6998 at
+    /// Pin10), whose two legs are `IGroupsModule.GetGroupRecord` for a
+    /// group-owned root and `UserManagementModule.GetUserName` over
+    /// `IUserAccountService.GetUserAccount` otherwise. `None` answers the pin's
+    /// false branch, which is what a region with neither service gets there too.
+    OwnerNames {
+        names: Option<Arc<dyn OwnerNames>>,
+        reply: oneshot::Sender<()>,
+    },
     /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
     /// `ParcelAccessListReply` packets.
     ParcelAccessList {
@@ -5507,6 +5529,10 @@ pub struct TerrainFrame {
     /// has not taken yet, bounded by [`ACCOUNT_JOBS`] (Q484b). Handed out once
     /// by [`Self::account_inbox`].
     account_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AccountJob>>>,
+    /// Owner identities `llTextBox`'s sends are gated on and the frame has
+    /// accepted but the region's owner-name worker has not taken yet, bounded by
+    /// [`OWNER_NAME_JOBS`] (Q368). Handed out once by [`Self::owner_name_inbox`].
+    owner_name_rx: Mutex<Option<tokio::sync::mpsc::Receiver<OwnerNameJob>>>,
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
@@ -6327,9 +6353,11 @@ impl TerrainFrame {
     /// `llMapDestination` scene-call handlers reach the region's dialog module
     /// and the avatar circuits through (Q367). `None` removes it, and the
     /// scene then runs the pin's null-module case on the two module calls and
-    /// the pin's absent-client case on the two direct sends — the shipped
-    /// region's behavior until P4.F3.4a (Q368) mounts the module and the
-    /// three viewer packets.
+    /// the pin's absent-client case on the two direct sends. Q368 opens every
+    /// scene with a door of its own — [`crate::dialog_seats::production`], which
+    /// writes the family's four sends to the seated viewer's feed — so `None`
+    /// here is no longer the shipped region's stance but the pin's moduleless
+    /// one, and the two replay sections that run it ask for it by name.
     pub fn set_dialog_door(
         &self,
         door: Option<Arc<dyn DialogDoor>>,
@@ -7834,6 +7862,32 @@ impl TerrainFrame {
         answer: AccountAnswer,
     ) -> Result<(), TerrainError> {
         self.request(Request::AccountFetched { job, answer })
+    }
+
+    /// The region's owner-identity reach (Q368), installed before the region's
+    /// scripts start: the pin's `SceneObjectGroup.GetOwnerName` (6973-6998 at
+    /// Pin10), the pair `llTextBox`'s send is gated on. A region that installs
+    /// none answers the pin's false branch on every text box.
+    pub fn set_owner_names(
+        &self,
+        names: Option<Arc<dyn OwnerNames>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::OwnerNames { names, reply })?;
+        Ok(answer)
+    }
+
+    /// One owner identity's answer, posted by the region's owner-name worker with
+    /// the job it took (Q368). The frame sends the text box that job deferred
+    /// when the answer carries a pair and sends nothing when it does not, which
+    /// is the pin's own silent false branch at `DialogModule.cs` 172; the worker
+    /// does not wait. A stopped frame refuses the post.
+    pub fn owner_name_resolved(
+        &self,
+        job: OwnerNameJob,
+        answer: Option<(String, String)>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::OwnerNameFetched { job, answer })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -11385,6 +11439,9 @@ fn answer(
             };
             link.feed.configure_culling(scene.interest);
             link.feed.set_viewer(agent);
+            // Q368's dialog seat: the feed the family's four sends write to,
+            // cloned out of the link before the link moves into the viewer.
+            scene.dialog_seats.seat(agent, Arc::clone(&link.feed));
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -12411,6 +12468,17 @@ fn answer(
                 AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
             );
         }
+        Request::OwnerNameFetched { job, answer } => {
+            scene.deliver_text_box_owner_name(job, answer);
+        }
+        Request::OwnerNames { names, reply } => {
+            // Q368: the region's owner-identity reach, installed before the
+            // region's scripts start. A region with none keeps the field `None`,
+            // which is the pin's false branch at `DialogModule.cs` 172 and
+            // answers no text box.
+            scene.owner_names = names;
+            let _ = reply.send(());
+        }
         Request::ParcelAccessList {
             agent,
             local_id,
@@ -12773,6 +12841,9 @@ fn answer(
                 scene.derez_attachments(agent);
             }
             if let Some(viewer) = scene.viewers.remove(&agent) {
+                // Q368's dialog seat leaves with the viewer it named, so a
+                // send that arrives after a departure reaches nobody.
+                scene.dialog_seats.unseat(&agent);
                 scene.board.remove(viewer.local_id);
                 // `RemoveClient` kills a root on every client.
                 if root {
@@ -28015,9 +28086,9 @@ impl Scene {
         };
         // 1764-1773: the send, the texture the body's `UUID.Zero` writes
         // (1771). The pin reaches the avatar's client directly and its null
-        // answers no send with the sleep still due; the door absent is that
-        // case until Q368's packets give it a sender, and the door's refusal
-        // is Ferroan's own bound (Q369's shape).
+        // answers no send with the sleep still due; Q368's door answers that
+        // case with an avatar the region holds no viewer for, and the door's
+        // refusal is Ferroan's own bound (Q369's shape).
         if let Some(door) = self.dialog_door.as_ref() {
             let request = DialogRequest {
                 avatar,
@@ -28046,15 +28117,28 @@ impl Scene {
     /// `llTextBox` (1777-1788): the module gate first — no door returns with
     /// no sleep and no shout, before the key is read (1778-1780), so a bad
     /// key with no module shouts nothing — then the parse refusal, the zero
-    /// key's sleep-without-send (1783-1784), the message's cut (1785) and the
-    /// send's 1 s (1787).
-    fn scene_text_box(&self, call: &SceneCall) -> SceneAnswer {
+    /// key's sleep-without-send (1783-1784), the message's cut (1785), the
+    /// target's presence and the owner's name the module resolves and gates on
+    /// (1786 → `DialogModule.cs` 166-178), and the send's 1 s (1787).
+    ///
+    /// The lookup the name needs is I/O the frame thread may not run (D39), so
+    /// it leaves as a job and the **call parks**: the arm's sender comes out of
+    /// [`Self::scene_reply_slot`] and waits in [`Self::pending_text_box`] for the
+    /// region's worker, which is Q376's synchronous notecard read's own shape
+    /// (`SyscallShim.cs` 1145-1150 at Pin10 parks the script the same way). That
+    /// is what puts 1787's second after the send rather than after the queueing
+    /// — the pin calls the module and only then sleeps — and it is what lets
+    /// 169's presence gate hand its session to the answer instead of the answer
+    /// resolving a uuid again.
+    fn scene_text_box(&mut self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
-        // The null module (1778-1780): the door absent is the module absent
-        // until Q368 installs one.
-        let Some(door) = self.dialog_door.as_ref() else {
+        // The null module (1778-1780): the door absent is the module absent.
+        // Q368 opens every scene with a door, so this is the stance the
+        // recording's moduleless sections ask for by name. The door is read
+        // again on the answer, where the deferred send runs.
+        if self.dialog_door.is_none() {
             return gone;
-        };
+        }
         let (Some(avatar_text), Some(message), Some(channel)) = (
             call.args.texts.first(),
             call.args.texts.get(1),
@@ -28077,11 +28161,7 @@ impl Scene {
         };
         // 1784: the zero key sends nothing and still takes the 1 s.
         if avatar.is_nil() {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 1000,
-                shout: None,
-            };
+            return Self::text_box_silent_sleep();
         }
         // 1785: the cut, with its own bound's readout; the pin cuts silently.
         let message = cap_text_box_message(&strict_text(message)).into_owned();
@@ -28094,27 +28174,221 @@ impl Scene {
         let Some(part) = self.objects.script_part(local_id) else {
             return gone;
         };
-        let request = TextBoxRequest {
-            avatar,
-            message,
-            channel: *channel,
-            object_name: part.name.clone(),
-            object_id: part.uuid,
-            owner_id: part.owner_id,
+        // 1786 reaches the gated overload, and its gate is the target's presence
+        // and not the owner's: `DialogModule.SendTextBoxToUser` (166-178 at
+        // Pin10 `7dbaf74dd6`) reads `GetScenePresence(avatarid)` at 169 and
+        // returns on a null **before** the owner-name lookup at 172, then writes
+        // through that presence's `ControllingClient` at 174-175. So the viewer
+        // is settled at the call, and the feed the seat registry holds for it
+        // travels to the answer with the job.
+        //
+        // The registry is the presence here: `Request::Attach` seats the viewer
+        // and `Request::Remove` takes the seat out, and the production door
+        // writes to the same feed. A target the region holds no viewer for
+        // answers the pin's null-presence branch — no job, no send, no shout,
+        // and 1787's second still due — and a target seated *while* the lookup
+        // runs is a different call as far as the pin is concerned, because the
+        // pin never reaches it: `sp` was null at 169 and the body returned.
+        let Some(session) = self.dialog_seats.feed(&avatar) else {
+            return Self::text_box_silent_sleep();
         };
-        match door.send_text_box_to_user(&request) {
-            Ok(()) => SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 1000,
-                shout: None,
+        // `GetOwnerName` (120-129, over `SceneObjectGroup.GetOwnerName`
+        // 6973-6998) runs the group record for a group-owned root and the
+        // account service otherwise, and `SendTextBoxRequest` (13463-13464)
+        // writes the pair. It **never reads the presence**, so an offline owner
+        // and a group both send. The lookup is I/O the frame thread may not run
+        // (D39), so it leaves as a job carrying the send it defers and comes
+        // back to [`Scene::deliver_text_box_owner_name`], which sends the box or
+        // takes the miss and answers the parked call with 1787's second either
+        // way.
+        //
+        // No reach installed is the region's own false branch and is answered
+        // here rather than queued. A start that finds neither a registered
+        // groups connector nor a `[UserAccountService] UserAccountServerURI`
+        // installs no reach (`ferroan-region`'s `OwnerNameReach::installed`),
+        // which is the pin's unregistered connector at
+        // `SceneObjectGroup.cs` 6980 and its null `UserManagementModule` at
+        // 6992 — `docs/tranquillity-bugs/tb454-getownername-dereferences-a-null-
+        // usermanagementmodule.md` — and `GetOwnerName` answers false for both,
+        // so `SendTextBoxToUser` (172) sends nothing and 1787's second is due.
+        // Queueing a job for it would put it in a queue no worker drains, and a
+        // queue that fills reports `region.owner-name-jobs` about a region that
+        // installed nothing: a bound read as a fault rather than as a stance.
+        if self.owner_names.is_none() {
+            return Self::text_box_silent_sleep();
+        }
+        // The job's two lookup keys are the ROOT's, not the calling part's.
+        // `SceneObjectPart.GetOwnerName` (`SceneObjectPart.cs` 6217-6225 at
+        // Pin10 `7dbaf74dd6`) hands the call to `ParentGroup`, and
+        // `SceneObjectGroup.GetOwnerName` (6973-6998) compares
+        // `RootPart.OwnerID` with `RootPart.GroupID` and reads the pair off the
+        // root — so a child prim in a group-owned link looks its owner up under
+        // the group's own key whatever the child carries. Taking the calling
+        // part's pair instead sends a child whose owner matches its root's and
+        // whose group is nil down the account leg under the group UUID, and a
+        // miss there drops the box. The packet's three fields stay the calling
+        // part's: 1786 passes `m_host`'s name, UUID and owner, so the child
+        // names itself and the root supplies the identity.
+        let root_id = self.objects.root_local(local_id).unwrap_or(local_id);
+        let keys = if root_id == local_id {
+            (part.owner_id, part.group_id)
+        } else {
+            // The root the link names is one the scene no longer holds, which
+            // is the pin's null `RootPart` at 6974: `GetOwnerName` answers
+            // false, `SendTextBoxToUser` (172) sends nothing and 1787's second
+            // is still due. A child's own pair is not the fallback — it is the
+            // wrong service, which is what this line exists to not do.
+            let Some(root) = self.objects.script_part(root_id) else {
+                return Self::text_box_silent_sleep();
+            };
+            (root.owner_id, root.group_id)
+        };
+        let (owner, group) = keys;
+        let job = OwnerNameJob {
+            scope: self.sim_geo.scope_id,
+            owner,
+            group,
+            send: DeferredTextBox {
+                avatar,
+                message,
+                channel: *channel,
+                object_name: part.name.clone(),
+                object_id: part.uuid,
+                owner_id: part.owner_id,
             },
-            Err(DialogDoorError::Bound) => {
-                // The pin's module bounds nothing, so the refusal is
-                // Ferroan's own bound reporting through the frame's
-                // established shape: the script stops.
-                SceneAnswer::Failed("llTextBox was refused by a module bound".into())
+        };
+        // One deferral at a time, for the reason
+        // [`Self::pending_sync_reply`] gives: the parked reply is the only thing
+        // that can unblock the script thread that made the first call, and a
+        // second deferral would leave the landing job answering the wrong call.
+        // The region's one script thread blocks in `SceneBridge::call`, so
+        // production does not reach this; the answer is what makes it harmless
+        // if it ever does, and it is the pin's false branch — no send, and 1787's
+        // second — rather than a refusal, because the pin's own second `llTextBox`
+        // would find the module busy and not queue behind it.
+        if self.pending_text_box.is_some() {
+            log::warn!(
+                "ferroan-scene: an llTextBox arrived while another one's owner-name lookup was \
+                 parked; answering it with the miss and queueing no second job"
+            );
+            return Self::text_box_silent_sleep();
+        }
+        // The reply the frame's `ScriptScene` arm left for this call, and the
+        // call's own session: 1787's second is owed when the answer lands, not
+        // now, so the arm must find an empty slot and send nothing. A call with
+        // no reply — a test driving `scene_call` itself — answers now and queues
+        // no job, the same rule Q376's synchronous read takes: a job whose answer
+        // has nowhere to land would find the next call parked and answer the
+        // wrong one.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return Self::text_box_silent_sleep();
+        };
+        match self.owner_name_tx.try_send(job) {
+            Ok(()) => {
+                self.pending_text_box = Some((session, reply));
+                // The call's answer is the lookup's, so the frame's
+                // `ScriptScene` arm finds an empty slot and sends nothing. This
+                // value is unreachable, and a bug that dropped the parked reply
+                // would stop the script with this line rather than let it sleep
+                // for a send that never ran.
+                SceneAnswer::Failed("a deferred text box has no answer of its own".into())
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                refuse(
+                    REGION_OWNER_NAME_JOBS,
+                    Kind::Hard,
+                    OWNER_NAME_JOBS as u64,
+                    (OWNER_NAME_JOBS as u64).saturating_add(1),
+                    "text-box owner name",
+                );
+                log::warn!(
+                    "ferroan-scene: an llTextBox owner-name lookup was refused at the queue's \
+                     depth; the box is not sent and the script takes its 1 s"
+                );
+                self.scene_reply_slot = Some(reply);
+                Self::text_box_silent_sleep()
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                log::warn!(
+                    "ferroan-scene: an llTextBox owner-name lookup was dropped; no owner-name \
+                     worker holds the queue"
+                );
+                self.scene_reply_slot = Some(reply);
+                Self::text_box_silent_sleep()
             }
         }
+    }
+
+    /// `LSLSystemAPI.cs` 1787's second, the answer every false branch of
+    /// `llTextBox` owes: no send, no shout, and the script parks a second. The
+    /// pin's sleep follows whatever `SendTextBoxToUser` answered, including the
+    /// two returns inside it that send nothing (169's null presence and 172's
+    /// unresolved name), so the branch is silent and the second is still due.
+    fn text_box_silent_sleep() -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        }
+    }
+
+    /// The answer to one `llTextBox` owner identity (Q368), posted by the
+    /// region's owner-name worker with the job it took.
+    ///
+    /// A pair is the pin's true branch: `DialogModule.SendTextBoxToUser`
+    /// (166-178 at Pin10 `7dbaf74dd6`) writes it into `SendTextBoxRequest`
+    /// (13463-13464) and this is that send. `None` is its false branch — the
+    /// group leg's null record or null module, the individual leg's unknown
+    /// user, a region with neither service installed — and the false branch is
+    /// silent: 172 sends nothing.
+    ///
+    /// The parked call is answered with `LSLSystemAPI.cs` 1787's second whatever
+    /// the lookup gave and whatever the send did, which is the ordering the pin
+    /// has: the body calls the module at 1786 and sleeps at 1787, so the script
+    /// resumes after the prompt reached the viewer and not after the queue took
+    /// the job. A viewer who leaves during the lookup takes their seat with
+    /// them, and the send reaches the feed the gate at 169 found — the pin's
+    /// captured `sp.ControllingClient` — so nothing lands on a viewer who arrived
+    /// after the call, which is what the review's probe measured.
+    ///
+    /// The host's three fields were read off the part at the call, before the
+    /// job left, because the part may be gone by now and the pin reads them
+    /// inside the send it has already made; a box whose object has since been
+    /// deleted still goes, as the pin's queued packet would.
+    fn deliver_text_box_owner_name(&mut self, job: OwnerNameJob, answer: Option<(String, String)>) {
+        let Some((session, reply)) = self.pending_text_box.take() else {
+            // Nothing parked this job: the frame stopped, or a call answered
+            // without a reply to park. Dropping the box is the honest answer —
+            // there is no session to write to and no script waiting on it.
+            log::warn!(
+                "ferroan-scene: an llTextBox owner-name lookup came back with no parked call to \
+                 answer; the box is dropped"
+            );
+            return;
+        };
+        if let (Some((owner_first, owner_last)), Some(door)) = (answer, self.dialog_door.as_ref()) {
+            let send = job.send;
+            let request = TextBoxRequest {
+                avatar: send.avatar,
+                message: send.message,
+                channel: send.channel,
+                object_name: send.object_name,
+                object_id: send.object_id,
+                owner_id: send.owner_id,
+                owner_first,
+                owner_last,
+            };
+            if let Err(error) = door.send_text_box_request(&request, &session) {
+                // The pin's module bounds nothing, so a bound is Ferroan's own
+                // and the production door never answers one: its `deliver_to`
+                // writes to the session it is handed and answers `Ok`. The
+                // script is parked on this reply, so the refusal is logged and
+                // the box dropped and the second still owed, which is the pin's
+                // own null-client case.
+                log::warn!("ferroan-scene: the deferred llTextBox send was refused ({error})");
+            }
+        }
+        let _ = reply.send(Self::text_box_silent_sleep());
     }
 
     /// `llLoadURL` (17539-17547): the module and the key parse gate the send
@@ -39021,6 +39295,7 @@ mod tests {
     mod scene_admin;
     mod scene_grab_replay;
     mod script_accounting_replay;
+    mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;
@@ -39139,6 +39414,7 @@ mod tests {
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
@@ -39236,6 +39512,7 @@ mod tests {
             off_region_send: None,
             frame_tx,
             dialog_door: None,
+            dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs
@@ -39327,9 +39604,13 @@ mod tests {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
+            owner_names: None,
+            owner_name_tx,
+            _owner_name_hold: Some(owner_name_rx),
             name_places: Arc::new(AtomicUsize::new(0)),
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
@@ -62323,6 +62604,21 @@ mod tests {
                 // rung's seconds.
                 | AvatarPacket::RestartNotice { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
+                // The dialog family's four sends (Q368) fall on the one viewer
+                // the handler named, never on an arrival, and none of the four
+                // carries an `AgentData`, so there is no session to stamp and
+                // no agent id to report. `ScriptDialog` — `SendDialog`
+                // (3259-3289) and `SendTextBoxRequest` (13455-13484) — and
+                // `LoadURL` — `SendLoadURL` (3246-3257) — each name the object
+                // that asked, reported under `B` and `W`.
+                AvatarPacket::ScriptDialog(dialog) => Some(('B', dialog.data.object_id.as_u128())),
+                AvatarPacket::LoadURL(url) => Some(('W', url.data.object_id.as_u128())),
+                // `ScriptTeleportRequest` — `SendScriptTeleportRequest`
+                // (3871-3882) — names the object and the destination sim by
+                // name and carries no key at all, so there is nothing here to
+                // report and the map test reads that packet off the feed by
+                // variant.
+                | AvatarPacket::ScriptTeleportRequest(_) => None,
             })
             .collect()
     }
@@ -64223,6 +64519,7 @@ mod tests {
         let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
@@ -64327,6 +64624,7 @@ mod tests {
             off_region_send: None,
             frame_tx,
             dialog_door: None,
+            dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs
@@ -64418,9 +64716,13 @@ mod tests {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
+            owner_names: None,
+            owner_name_tx,
+            _owner_name_hold: Some(owner_name_rx),
             name_places: Arc::new(AtomicUsize::new(0)),
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),

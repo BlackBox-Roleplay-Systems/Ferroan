@@ -229,6 +229,39 @@ impl PoseOwner {
         self == Self::Characters
     }
 
+    /// The one line a region logs at start, naming which owner of the pose it
+    /// resolved (Q830). The live harness reads that phrase back out of the
+    /// region's own log for a Ferroan run with physics, so the two phrases are
+    /// the witness and not prose: `xtask/src/live.rs` names each as a constant
+    /// and refuses a run whose log carries neither.
+    ///
+    /// A `tracing` record and not a `log` one. `ferroan_log::install` builds a
+    /// `tracing` registry whose layer writes to the region's stdout and, when
+    /// `LOGDIR` names one, to its daily file; nothing in the workspace bridges a
+    /// `log` record into that registry, so a `log::info!` here would be emitted
+    /// to nobody and the harness would read an absence that meant nothing.
+    ///
+    /// The caller hands this the region's own `region_ini` and the line is
+    /// written only when it is `true`, so the decision stays [`Self::resolve`]'s
+    /// and this only reports it. Every rig opens through a door that passes
+    /// `false`, which is how the gate silences them: a rig's config already
+    /// carries the production default for `[Startup] physics`, and a line from a
+    /// test frame would say nothing about a region and would drown the one that
+    /// does.
+    pub(crate) fn log_resolved(self, region_ini: bool) {
+        if !region_ini {
+            return;
+        }
+        match self {
+            Self::Characters => tracing::info!(
+                "ferroan-scene: [POSE OWNER] characters - the region ini's [Startup] physics is Jolt"
+            ),
+            Self::StandIn => tracing::info!(
+                "ferroan-scene: [POSE OWNER] stand-in - the region ini's [Startup] physics is absent or not Jolt"
+            ),
+        }
+    }
+
     /// The line this owner logs once when the scene opens, and `None` for the
     /// stand-in (Q842c).
     ///
