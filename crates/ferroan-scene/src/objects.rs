@@ -132,6 +132,8 @@ use crate::payloads::{
     parse_animations, parse_dyn_attrs, parse_inertia, parse_keyframe, parse_linkset,
     parse_materials, parse_media, parse_vehicle,
 };
+use crate::shape_floats::ShapeFloats;
+use crate::xml::decode_shape_floats;
 
 /// Prim count a region load admits. Scene startup has no such cap (D42).
 pub const MAX_REGION_OBJECTS: u64 = 100_000;
@@ -401,6 +403,12 @@ pub struct ObjectShape {
     pub last_attach_point: u8,
     pub texture: Vec<u8>,
     pub extra_params: Vec<u8>,
+    /// The extra-parameter values the blob does not carry exactly, beside it at
+    /// the precision the pin holds them. No column carries them: the pin's own
+    /// fields are `[XmlIgnore]` (`PrimitiveBaseShape.cs` 114-132) and its row
+    /// stores only `ExtraParams`, so every load re-derives them from the blob
+    /// and loses the precision, which is what each reader here does.
+    pub shape_floats: ShapeFloats,
     /// The face list, with the `Option` each entry carries: the object reader
     /// never produces a null (`parse_media`), but a media update or a
     /// `SetMediaEntry` stores one, and the reply and the column writer render
@@ -1161,6 +1169,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
 }
 
 fn build_shape(row: &SqliteRow) -> Result<ObjectShape, ()> {
+    let extra_params = required_blob(row, "ExtraParams")?;
+    let shape_floats = decode_shape_floats(&extra_params);
     Ok(ObjectShape {
         default_box: false,
         scale: vec3(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -1186,13 +1196,14 @@ fn build_shape(row: &SqliteRow) -> Result<ObjectShape, ()> {
         state: required_u8(row, "State")?,
         last_attach_point: required_u8(row, "LastAttachPoint")?,
         texture: required_blob(row, "Texture")?,
-        extra_params: required_blob(row, "ExtraParams")?,
+        extra_params,
+        shape_floats,
         media_entries: None,
         materials: None,
     })
 }
 
-fn default_box() -> ObjectShape {
+pub(crate) fn default_box() -> ObjectShape {
     ObjectShape {
         default_box: true,
         scale: [0.5, 0.5, 0.5],
@@ -1219,6 +1230,9 @@ fn default_box() -> ObjectShape {
         last_attach_point: 0,
         texture: DEFAULT_BOX_TEXTURE.to_vec(),
         extra_params: vec![0],
+        // The literal blob above decodes to exactly this. The test in
+        // `shape_floats` holds the two together.
+        shape_floats: ShapeFloats::default(),
         media_entries: None,
         materials: None,
     }
@@ -2102,6 +2116,7 @@ fn mysql_shape(row: &MySqlRow) -> Result<ObjectShape, ()> {
         Some(bytes) => bytes,
         None => vec![0],
     };
+    let shape_floats = decode_shape_floats(&extra);
     Ok(ObjectShape {
         default_box: false,
         scale: mysql_vec3_required(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -2128,6 +2143,7 @@ fn mysql_shape(row: &MySqlRow) -> Result<ObjectShape, ()> {
         last_attach_point: mysql_i64(row, "LastAttachPoint").ok_or(())? as u8,
         texture,
         extra_params: extra,
+        shape_floats,
         media_entries: None,
         materials: None,
     })
@@ -2847,6 +2863,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
 fn pg_shape(row: &PgRow) -> Result<ObjectShape, ()> {
     let texture = pg_blob(row, "Texture")?.ok_or(())?;
     let extra = pg_blob(row, "ExtraParams")?.ok_or(())?;
+    let shape_floats = decode_shape_floats(&extra);
     Ok(ObjectShape {
         default_box: false,
         scale: pg_vec3_req(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -2876,6 +2893,7 @@ fn pg_shape(row: &PgRow) -> Result<ObjectShape, ()> {
         last_attach_point: 0,
         texture,
         extra_params: extra,
+        shape_floats,
         media_entries: None,
         materials: None,
     })

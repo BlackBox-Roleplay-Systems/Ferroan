@@ -178,6 +178,7 @@ pub(super) async fn serve(
         mut response_drive,
         mut notecard_drive,
         mut account_drive,
+        mut owner_name_drive,
         mut landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -327,6 +328,7 @@ pub(super) async fn serve(
         &mut response_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut owner_name_drive,
         &mut landmark_drive,
         &mut http,
         stop_http,
@@ -382,6 +384,7 @@ pub(super) async fn serve(
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut owner_name_drive,
         &mut landmark_drive,
         &mut start_chat,
         &mut instant_message,
@@ -882,14 +885,19 @@ async fn stage_listeners(
         stop: Arc::clone(stop_slot),
     };
     // The services the remote-admin user bodies post to: the two the P5.76a1
-    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
-    // The pin reaches all of them through its scene, so every one is the
-    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
-    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
-    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
-    // client the region already builds for startup registration below — and
+    // body reads (Q694a), the authentication service P5.76a2 adds (Q694b), and
+    // the grid, inventory and region P5.76a3 adds (Q694c). The pin reaches all
+    // of them through its scene, so every one is the configuration's own read:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id),
+    // `[GridUserService] GridUserServerURI` — the last behind the client the
+    // region already builds for startup registration below —
     // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
-    // pin's scene holding no authentication module and so carries no client.
+    // pin's scene holding no authentication module and so carries no client,
+    // `[GridService] GridServerURI`, `[InventoryService] InventoryServerURI`
+    // (whose absence is the pin's scene holding no inventory service and so
+    // carries no client) and `[RegionInfo] RegionID`, the home the create body
+    // falls to when the grid's default regions are empty.
     // P5.77b (Q698) adds the last, `[MapImageService]`, which is not a client
     // but the module `XmlRpcRefreshMap` asks the scene for.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
@@ -899,6 +907,14 @@ async fn stage_listeners(
         auth: (!config.authentication_server_uri.is_empty()).then(|| {
             ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
         }),
+        grid: GridClient::from_base(&config.grid_server_uri),
+        inventory: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok()
+            .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http)),
+        region_id: config.id,
         // `[MapImageService]`, which `XmlRpcRefreshMap` (2336–2363) asks the
         // scene for as its `IMapImageUploadModule` (Q698). The region's own
         // service object, so the same one `generate_maptiles` would spawn a
@@ -1188,6 +1204,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1271,6 +1288,7 @@ async fn stage_workers(
     let mut response_drive = None;
     let mut notecard_drive = None;
     let mut account_drive = None;
+    let mut owner_name_drive = None;
     let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -1864,6 +1882,63 @@ async fn stage_workers(
                 }
             }
         }
+        // Q368: the region's owner-identity reach, and the one worker that runs
+        // the lookup the frame thread may not (D39). `llTextBox` reaches the
+        // gated `DialogModule.SendTextBoxToUser` (`DialogModule.cs` 166-178 at
+        // Pin10), which sends only when `SceneObjectGroup.GetOwnerName`
+        // (6973-6998) resolves the owner's pair — the group record for a
+        // group-owned root and the account service otherwise, and never the
+        // presence, so an offline owner and a group both send — and the lookup
+        // leaves the frame as a job carrying the send it defers and comes back
+        // through `owner_name_resolved`. A region with neither service installs
+        // no reach and answers the pin's false branch: no text box, and the
+        // script's 1 s at `LSLSystemAPI.cs` 1787 still due.
+        //
+        // Both legs are gated inside `OwnerNameReach::new`, which drops a groups
+        // connector that answered no setup gate — `SceneObjectGroup.cs` 6980's
+        // `groups is not null`, the pin's `AddRegion` (100-108) test — and an
+        // empty account URI, so a region with neither installs no reach and the
+        // guard below is a branch and not a formality. The grid user leg
+        // (`UserManagementModule.cs` 1040-1077, reached only where 1024's account
+        // answered null) is installed behind that account leg and not beside it,
+        // because 1045 is never reached on a region whose 1024 read faults
+        // (TB426); `[GridUserService] GridUserServerURI` is required in a shipped
+        // config, so the leg is there for every region that has an account one.
+        let owners = ferroan_region::owner_name_drive::OwnerNameReach::new(
+            Some(&config.groups),
+            Some(&config.user_account_server_uri),
+            &config.grid_user_server_uri,
+            &config.grid_home,
+        );
+        if owners.installed() {
+            let names: Arc<dyn ferroan_scene::owner_names::OwnerNames> = Arc::new(owners);
+            match frame.set_owner_names(Some(Arc::clone(&names))) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the owner-name reach was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the owner-name reach was not installed: {error}"
+                    );
+                }
+            }
+            match frame.owner_name_inbox() {
+                Some(inbox) => {
+                    owner_name_drive = Some(ferroan_region::owner_name_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        names,
+                    ));
+                }
+                None => {
+                    tracing::warn!("ferroan-region: the owner-name queue was already taken");
+                }
+            }
+        }
         // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
         // queue their asset read here, as the pin queues every one on the
         // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
@@ -1986,6 +2061,7 @@ async fn stage_workers(
         response_drive,
         notecard_drive,
         account_drive,
+        owner_name_drive,
         landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -2640,6 +2716,7 @@ async fn stage_register(
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -2822,6 +2899,13 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The owner-name worker goes with it (Q368): a lookup in flight is
+        // abandoned the same way, and the text box it owed is left unsent, which
+        // is the pin's own null-client case and not a new observable.
+        if let Some(task) = owner_name_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // The landmark fetch worker goes with it (Q448): a fetch in flight is
         // abandoned the way the notecard worker's is, and the answers it owed
         // are left without their events as the pin leaves them.
@@ -2981,6 +3065,13 @@ async fn stage_circuits(
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
     let terrain_hold = terrain.clone();
+    // Q726: the viewer restart ladder's worker for this start, reached through
+    // the process-wide command slot the (260) `restart` raise and the
+    // remote-admin cancel send into. One start stands one worker; a later
+    // start's spawn replaces the slot, and this start's worker returns once its
+    // queue drains. The frame is this start's region, the same the circuits post
+    // their notices through.
+    ferroan_region::estate_restart::spawn(terrain_hold.clone());
     let mut circuits = tokio::spawn(dispatch_circuits(
         circuit,
         config.clone(),
@@ -2995,6 +3086,7 @@ async fn stage_circuits(
         estate_handler,
         estate_connector,
         estate_fanout,
+        simulation.clone(),
     ));
     let mut circuits_consumed = false;
     let mut restart_requested = false;
@@ -3127,6 +3219,7 @@ async fn stage_shutdown(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
@@ -3277,6 +3370,11 @@ async fn stage_shutdown(
     }
     // The account lookup worker goes with it (Q484b), as the notecard one does.
     if let Some(task) = account_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The owner-name worker goes with it (Q368), as the account one does.
+    if let Some(task) = owner_name_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -4042,6 +4140,75 @@ mod tests {
              over, so the region ships a map service the configuration does not \
              name and `admin_refresh_map` answers the pin's null-module \
              `success` false in a region whose ini turns the module on"
+        );
+    }
+
+    /// Q694c: `stage_listeners`' `admin_services` closure hands the grid client,
+    /// the inventory client and the scene's own region id over, each read from
+    /// the configured key and none of them from a literal.
+    ///
+    /// A source-structure witness, in the shape the two above use and for the
+    /// reason they give: the closure is a local of a stage that takes thirty
+    /// arguments and binds the region's listeners, so neither it nor `serve` is
+    /// reachable from this crate's tests. Every test that drives a create-user
+    /// case builds `AdminServices` by hand and names its own grid, its own
+    /// inventory and its own region — `crates/ferroan-region/tests/create_user.rs`
+    /// is the only reader of all three — so all twenty-one recorded cases stay
+    /// green with `grid` dropped, with `inventory` left permanently `None` or
+    /// with `region_id` another region's: a shipped region then fails the create
+    /// the pin answers (`RemoteAdminPlugin.cs` 2568–2582, the inventory client
+    /// read before the account lookup and the store behind it) or homes the
+    /// account somewhere other than the region that asked for it (2603–2604).
+    /// The mutations this reddens are the closure's own.
+    ///
+    /// Each needle carries its field's name and the configured key's read, so a
+    /// comment naming either cannot satisfy it, and each is killed by a mutation
+    /// the other two survive.
+    #[test]
+    fn stage_listeners_hands_the_grid_inventory_and_region_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as the two above are: each assertion is a
+        // substring of one squashed run, so a reflow of the closure cannot move
+        // it.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("grid:GridClient::from_base(&config.grid_server_uri)"),
+            "`admin_services` does not hand the grid client over from \
+             `[GridService] GridServerURI`, so the create body's home lookup and \
+             its `setaccount` post reach no grid and every case the pin answers \
+             fails here"
+        );
+        assert!(
+            closure.contains("InventoryClient::new(&config.inventory_server_uri"),
+            "`admin_services` does not build the inventory client from \
+             `[InventoryService] InventoryServerURI`, so a region whose ini names \
+             the service ships no client and every create fails with the pin's \
+             `No IInventoryService available...` before any account lookup. \
+             `InventoryClient::new` answers `None` on an empty endpoint, which is \
+             the gate the configuration's absence reads through"
+        );
+        assert!(
+            closure.contains("region_id:config.id"),
+            "`admin_services` does not hand the scene's own region over as \
+             `[RegionInfo] RegionID`, so a create whose grid answers no default \
+             region homes the account in a region other than the one that asked \
+             for it"
         );
     }
 }

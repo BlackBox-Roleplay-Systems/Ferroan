@@ -228,7 +228,75 @@ impl PoseOwner {
     pub(crate) fn uses_characters(self) -> bool {
         self == Self::Characters
     }
+
+    /// The one line a region logs at start, naming which owner of the pose it
+    /// resolved (Q830). The live harness reads that phrase back out of the
+    /// region's own log for a Ferroan run with physics, so the two phrases are
+    /// the witness and not prose: `xtask/src/live.rs` names each as a constant
+    /// and refuses a run whose log carries neither.
+    ///
+    /// A `tracing` record and not a `log` one. `ferroan_log::install` builds a
+    /// `tracing` registry whose layer writes to the region's stdout and, when
+    /// `LOGDIR` names one, to its daily file; nothing in the workspace bridges a
+    /// `log` record into that registry, so a `log::info!` here would be emitted
+    /// to nobody and the harness would read an absence that meant nothing.
+    ///
+    /// The caller hands this the region's own `region_ini` and the line is
+    /// written only when it is `true`, so the decision stays [`Self::resolve`]'s
+    /// and this only reports it. Every rig opens through a door that passes
+    /// `false`, which is how the gate silences them: a rig's config already
+    /// carries the production default for `[Startup] physics`, and a line from a
+    /// test frame would say nothing about a region and would drown the one that
+    /// does.
+    pub(crate) fn log_resolved(self, region_ini: bool) {
+        if !region_ini {
+            return;
+        }
+        match self {
+            Self::Characters => tracing::info!(
+                "ferroan-scene: [POSE OWNER] characters - the region ini's [Startup] physics is Jolt"
+            ),
+            Self::StandIn => tracing::info!(
+                "ferroan-scene: [POSE OWNER] stand-in - the region ini's [Startup] physics is absent or not Jolt"
+            ),
+        }
+    }
+
+    /// The line this owner logs once when the scene opens, and `None` for the
+    /// stand-in (Q842c).
+    ///
+    /// [`Self::resolve`] admits [`Self::Characters`] only for the region's own
+    /// ini and only for the exact value `Jolt`, so the line is derived from the
+    /// same decision and not from a second reading of the key: a region that
+    /// logs it is a region whose characters write the pose, and one that runs
+    /// the stand-in logs nothing. That is what makes it a witness. The live
+    /// harness reads the bytes back out of a Ferroan region's log to check that
+    /// a `--physics jolt` run reached the region
+    /// (`xtask/src/live.rs`, `FERROAN_JOLT_SELECTION`, which holds the same
+    /// bytes and names this constant); the pin's own witness is a different
+    /// line, `[JOLT SCENE] enabled (physics = Jolt).`, which only the C#
+    /// module logs.
+    #[must_use]
+    pub(crate) const fn startup_line(self) -> Option<&'static str> {
+        match self {
+            Self::Characters => Some(JOLT_SELECTION_LINE),
+            Self::StandIn => None,
+        }
+    }
 }
+
+/// The one line a region logs when its own ini put the frame on Jolt, and the
+/// bytes the live harness holds as the Ferroan side of a `--physics jolt` run
+/// (Q842c). Two tests hold it from either side and catch different changes.
+/// `ferroan_jolt_selection_matches_the_region` in `xtask/src/live.rs` reads this
+/// constant out of this file at compile time, so a reword of either copy
+/// reddens it. `the_jolt_line_is_what_the_harness_reads` in
+/// `frame/tests/character.rs` opens a frame through each door under a capturing
+/// subscriber and requires the emitted bytes to be this constant, so it catches
+/// a line that stops being emitted or is emitted on the wrong door rather than
+/// a change of wording: it imports the constant, so a reword keeps it green.
+pub(crate) const JOLT_SELECTION_LINE: &str =
+    "[Startup] physics = Jolt; the Jolt characters write an avatar's position";
 
 /// One presence's Jolt character, as `JoltScene._avatars[handle]` holds it
 /// (`JoltScene.cs` 1197). The frame thread keys these by the presence's agent

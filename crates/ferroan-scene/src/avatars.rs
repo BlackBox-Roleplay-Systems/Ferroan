@@ -167,6 +167,14 @@ pub enum AvatarPacket {
     /// The flag rides with the text to the circuit, which builds the packet
     /// the same way [`AgentAlert`] does.
     AgentAlertModal(String, bool),
+    /// `RestartModule.DoOneNotice`'s restart countdown (Q726): the
+    /// `SendAlertMessage(message, info, extra)` (`LLClientView.cs` 3210–3223)
+    /// the pin posts to every root client before each rung
+    /// (`RestartModule.cs` 203–217). The region name and the seconds to the
+    /// next rung ride to the circuit, which builds the `AlertMessage` carrying
+    /// its one filled `AlertInfo` block — unlike [`Alert`], whose `AlertInfo`
+    /// the pin leaves empty.
+    RestartNotice { sim_name: String, seconds: i32 },
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
@@ -522,6 +530,44 @@ pub enum AvatarPacket {
     /// nothing deviates. The packet carries no `AgentData`, so there is no
     /// session to stamp.
     ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
+    /// `LLClientView.SendLoadURL` (Q368, 3246-3257): one viewer's `LoadURL`
+    /// (194), built by [`crate::dialog_wire::load_url`] from the `llLoadURL`
+    /// handler's [`crate::dialog::UrlRequest`]. The pin takes all three text
+    /// fields through `Util.StringToBytes256` (3250, 3254, 3255), passes the
+    /// group flag through (3253) and writes the packet on the `Task` category
+    /// (3256), which this circuit models. The template marks 194 `Trusted
+    /// Unencoded` (`message_template.msg` 4353) and the packet class sets no
+    /// header field, so the circuit's reliable and plain defaults are the
+    /// wire's and its arm needs no override. The packet carries no `AgentData`,
+    /// so there is no session to stamp.
+    LoadURL(Box<ferroan_protocol::msgs::LoadURL>),
+    /// `LLClientView.SendDialog` (Q368, 3259-3289) and
+    /// `SendTextBoxRequest` (13455-13484): the one `ScriptDialog` packet (190)
+    /// both `llDialog` and `llTextBox` reach, built by
+    /// [`crate::dialog_wire::script_dialog`] and
+    /// [`crate::dialog_wire::text_box_dialog`]. The two senders differ in what
+    /// their request carries beyond the owner's resolved name pair both write,
+    /// the pair Ferroan reads off the owner's presence — the script's texture
+    /// key and the walked labels at the 24-rule for `llDialog`, the body's own
+    /// zero image key (13460) and the one `!!llTextBox!!` marker at the
+    /// 255-rule (13471) for `llTextBox` — and both write on the `Task` category.
+    /// The template marks
+    /// 190 `Trusted Zerocoded` (`message_template.msg` 4279), which the
+    /// packet class carries, so the circuit's `encode_payload` answers zero
+    /// coding and a reliable packet as the wire's. The packet carries no
+    /// `AgentData`, so there is no session to stamp.
+    ScriptDialog(Box<ferroan_protocol::msgs::ScriptDialog>),
+    /// `LLClientView.SendScriptTeleportRequest` (Q368, 3871-3882): one
+    /// viewer's `ScriptTeleportRequest` (195), built by
+    /// [`crate::dialog_wire::script_teleport_request`] from the
+    /// `llMapDestination` handler's [`crate::dialog::TeleportRequest`]. The
+    /// sender sets `Header.Zerocoded` by hand (3874) over a template that marks
+    /// 195 `Trusted Unencoded` (`message_template.msg` 4371), so the circuit's
+    /// arm forces zero coding as the [`AvatarPacket::ViewerTime`] arm does for
+    /// 150; the rest of the header is the circuit's default, the pin writing on
+    /// the `Task` category (3881). The packet carries no `AgentData`, so there
+    /// is no session to stamp.
+    ScriptTeleportRequest(Box<ferroan_protocol::msgs::ScriptTeleportRequest>),
     /// `LLClientView.SendTaskInventory` (Q856, P5.103): one prim's task
     /// inventory, answered to the viewer that asked for it with a
     /// `RequestTaskInventory` (289). `Scene.RequestTaskInventory`

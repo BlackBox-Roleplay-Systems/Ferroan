@@ -863,6 +863,18 @@ enum Command {
         event: RegionEvent,
         reply: Sender<Result<(), ScheduleError>>,
     },
+    /// Reset the region-start session `item` keeps from outside a drive
+    /// (Q850): the pin's queued route, `ProcessResets` applying the viewer's
+    /// reset on the scheduler thread between two slices. The command runs on
+    /// this thread's command loop, which only runs between execute calls, so
+    /// the reset lands where no drive is in flight and the script is resting.
+    /// The reply is the pin's `ResetNow` bool — whether the script was there
+    /// to reset (`PhloxExecutionScheduler.cs` 844) — and an engine refusal
+    /// is the error.
+    RegionReset {
+        item: Uuid,
+        reply: Sender<Result<bool, ScheduleError>>,
+    },
     /// Test-only injection seam (Q630a): write `seconds` as the held
     /// session's engine sleep without the host-glue mark, between drives.
     /// The command loop runs only between execute calls, so the write
@@ -2812,6 +2824,100 @@ fn apply_reset(
     }
 }
 
+/// The outside reset's thread half (Q850): reset the held session `item`
+/// between two drives, on the script thread that owns it, and answer whether
+/// the script was there. This is the pin's queued route — `ProcessResets`
+/// (`PhloxExecutionScheduler.cs` 3019-3031) applies the viewer's reset on the
+/// scheduler thread from `DoWork` (1365), between one slice and the next — and
+/// the answer is `ResetNow`'s own bool: `false` for an item the scheduler does
+/// not run (844), as an item this thread does not hold is here.
+///
+/// The engine half is [`executor::region_reset`], which runs the same
+/// `Script::reset()` the drive's own reset runs, so the order of the pin's
+/// `RuntimeState.Reset` (`RuntimeState.cs` 410-447) exists once and neither
+/// route compiles the script again or copies its source. The scheduler half is
+/// [`apply_reset`], the function both drive reset branches call, so the
+/// throttle, the queue clear's drops, the reset's HTTP release and the
+/// re-queue are one piece of code for both routes.
+///
+/// Three lines a drive's reset branch runs around [`apply_reset`] are not
+/// here, each absent for a reason. A drive hands its ran list and its says
+/// over first because a drive ran something; this reset ran no handler, so the
+/// report's `ran` and `says` are empty and [`hand_ran`] and [`hand_says`]
+/// would hand nothing. [`sync_delay`] folds the floor the drive observed, and
+/// a reset does not change the floor — `RuntimeState.Reset` leaves
+/// `MinEventDelayMs` alone (`RuntimeState.cs` 133) — so the fold has nothing
+/// new to write and [`delay.floor_ms`](DelayState) keeps the reading the last
+/// drive left. The throttle's warning, when this reset is one too many in an
+/// engine-clock second, reaches the sink from inside [`apply_reset`] as it
+/// does from a drive.
+///
+/// Two things this route does that neither drive branch meets. A session that
+/// stopped in a lane host call is parked in the lane's own map, the last drive
+/// having reported `lane_parked`; the reset destroys the frame that call was
+/// made in, so the park goes with it and the answer, when it comes, is dropped
+/// by [`Lane::guard_return`] and counted stale ([`Lane::unpark`]) instead of
+/// resumed onto a fresh instance. And a session the engine refuses — one
+/// inside an execute call, which the command loop's own guarantee excludes and
+/// the shim's `executing` guard is the second line of — is an error that
+/// changes nothing, as every held-session command's refusal is.
+fn reset_held(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    runtime: &SharedRuntime,
+    item: Uuid,
+    now: u64,
+) -> Result<bool, ScheduleError> {
+    let Some(held) = started.get_mut(&item) else {
+        return Ok(false);
+    };
+    // Read before the engine half: the reset's own report carries no park,
+    // and `held.state` is replaced below.
+    let parked = held.state.lane_parked;
+    // The hold's pause goes the same way and for the same reason. `paused` is
+    // host state the engine has no reading of — every [`RegionStart`] the shim
+    // builds reads it false, `region_open`'s `run` flag being spent by the time
+    // the session is held — while the pin keeps a script the region holds
+    // not-run not-run through a reset: `RuntimeState.Reset` (410-447) touches
+    // neither `LocalDisable` nor the parcel's flag, and `ResetNow` puts the
+    // owner's `GeneralEnable` back off for a stopped script (861-862) before
+    // its re-queue asks for `Enabled` (892). So the report the reset writes
+    // carries the pause over, and [`ScriptThread::region_state`] keeps reading
+    // the session the region holds.
+    let paused = held.state.paused;
+    // The engine half runs under the session's own scene-call context, the
+    // way [`drive_held`] installs it for a drive. The two frame calls the
+    // pin's `OnScriptReset` reaches — the listen release and the permission
+    // end (`LSLSystemAPI.cs` 691-697) — read the item, the owner and the
+    // bridge off this thread's context, and with none installed each answers
+    // the no-op of a thread outside a drive (`executor.rs`'s
+    // `with_scene_context`), leaving the frame's registrations and the grant
+    // standing while the shim zeroes its own listen count. The guard is
+    // scoped to the engine call, so both frame calls — each a round trip the
+    // frame answers on its own thread — finish before [`apply_reset`] queues
+    // the fresh `state_entry`, whose own `llListen` then arms against an
+    // empty item. A session with no bridge or no owner installs none, and
+    // the two calls stay the no-op they are for it.
+    let (mut state, _drive) = {
+        let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
+        executor::region_reset(&held.session).map_err(from_exec)?
+    };
+    state.paused = paused;
+    if parked {
+        lane.unpark(item);
+    }
+    // As both drive reset branches (Q474): the reset destroys a sliced damage
+    // handler, and the pin's `Reset` nulls `RunningEvent` without signalling
+    // it (`RuntimeState.cs` 429), so the completion goes un-signalled and the
+    // door's bound takes it.
+    held.pending_damage = None;
+    apply_reset(held, host, runtime, item, now);
+    held.state = state;
+    Ok(true)
+}
+
 /// The clock ticks one engine sleep of seconds makes, in whole
 /// milliseconds — rounded, not counted up. The engine's sleep field is
 /// float seconds and the host's sleeps write integer milliseconds through
@@ -3114,6 +3220,19 @@ fn drive_held(
             .len()
             .saturating_sub(usize::from(held.posted.front().is_some())),
     );
+    // Q509b's event-boundary sample is not taken here. The pin folds it in
+    // `StartEvent`, immediately before it runs the handler
+    // (`PhloxExecutionScheduler.cs` 3138-3144 at Pin10 `7dbaf74dd6`, the call
+    // commented `// Event boundary` at 3143), and `StartEvent`'s one call site
+    // is the event queue's pop for a script whose run state is Waiting
+    // (1847-1858). One reading per drive would fold what the pin leaves alone:
+    // a sleep's wake, which resumes without starting, and a head this door
+    // hands the drive while a handler is already in flight — the pin queued
+    // that event because the script was Running or Sleeping (1866-1868) and
+    // delivers it from `TransitionToWait`'s drain (1545), which samples
+    // nothing. So the engine takes the sample at a handler start inside the
+    // drive, where the pin's run state at the pop is the drive's own question,
+    // and crosses it here (`ferroan_sample_memory_peak`).
     let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
@@ -3591,6 +3710,23 @@ fn inject_unmarked_sleep(
 /// dropping either would leave the door's counter waiting on a handler that
 /// cannot finish, which is the 500 ms bound they exist to avoid.
 /// `docs/found/Q474.md` carries the measurement.
+///
+/// `start_event` is the pin's distinction between the two handler-start
+/// deliveries this function makes (Q509b), and its three callers are the three
+/// ways a post reaches a handler here. [`post_region_event`]'s deliver arm
+/// passes `true`: the session was idle and outside its floor, so the pin's
+/// `ProcessEventQueue` pops the event against `Waiting` and reaches
+/// `StartEvent`, the one place it folds the profiler peak (3138-3147 at Pin10
+/// `7dbaf74dd6`). [`drain_held`] and [`min_delay_wake`] pass `false`: every
+/// event they deliver came out of [`RegionHeld`]'s held window, which is the
+/// pin's `EventQueue` and is fed only by its `QueueEvent` branches — a session
+/// that was running or sleeping (1866-1868), or one inside its minimum-delay
+/// floor — and both drains call `DoEvent`, which folds nothing
+/// (`TransitionToWait` 1542-1545, `DeliverNextQueuedEvent` 2203-2204). The
+/// window is the reason a drain that begins a drive of its own is still a
+/// drain: by the time it runs, the session holds no handler in flight, and
+/// reading the pin's `Waiting` off that alone folds a peak the pin leaves where
+/// the last `StartEvent` left it.
 #[allow(clippy::too_many_arguments)]
 fn run_delivery(
     lane: &mut Lane,
@@ -3602,6 +3738,7 @@ fn run_delivery(
     kind: i32,
     arg: i32,
     exempt: Option<i32>,
+    start_event: bool,
     runtime: &SharedRuntime,
 ) -> bool {
     let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
@@ -3636,10 +3773,16 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
+    // Q509b's event-boundary sample is taken inside the drive, at the handler
+    // start, as `drive_held`'s comment records: the delivered event's handler
+    // has not run yet when the engine folds the reading. `region_post` makes
+    // the posted event this drive's work, and `start_event` says which of the
+    // pin's two deliveries that is: this function's own doc names the three
+    // callers and the queue each one drains.
     let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
-        executor::region_post(&mut held.session, kind, arg, clock, held.facts)
+        executor::region_post(&mut held.session, kind, arg, clock, held.facts, start_event)
     };
     // The delivered event runs in a timeslice as the pin's scheduler runs
     // it, so its elapsed folds into the session's decaying execution time
@@ -3836,8 +3979,11 @@ fn drain_held(
                 None => return,
             }
         };
+        // The window's own drain: every event in it was `QueueEvent`'d against
+        // a session that was not idle, and the pin's `TransitionToWait` delivers
+        // one through `DoEvent` with no sample (Q509b).
         if !run_delivery(
-            lane, started, host, account, bridge, item, event.0, event.1, None, runtime,
+            lane, started, host, account, bridge, item, event.0, event.1, None, false, runtime,
         ) {
             return;
         }
@@ -3872,7 +4018,10 @@ fn min_delay_wake(
         // the pin's TB258: `DeliverNextQueuedEvent` goes through
         // `DoEvent`, not `StartEvent` (2189-2216) — so a window holding
         // two or more events releases the second at the same instant as
-        // the first ([D237](../../../docs/DECISIONS.md)).
+        // the first ([D237](../../../docs/DECISIONS.md)). That same
+        // `DoEvent` is why `start_event` is false here (Q509b): the event was
+        // queued against the floor, and the drain that delivers it folds no
+        // peak, nor does the window's drain behind it.
         if run_delivery(
             lane,
             started,
@@ -3883,6 +4032,7 @@ fn min_delay_wake(
             kind,
             arg,
             Some(kind),
+            false,
             runtime,
         ) {
             drain_held(lane, started, host, account, bridge, item, runtime);
@@ -3996,6 +4146,9 @@ fn post_region_event(
         // 3138-3152), arming the floor at the start.
         true
     };
+    // `deliver` is the pin's own `StartEvent` arm, so this delivery is the one
+    // of the three that folds the peak (Q509b); the window's drain behind it is
+    // the `TransitionToWait` drain and folds nothing, as the two arguments say.
     if deliver
         && run_delivery(
             lane,
@@ -4007,6 +4160,7 @@ fn post_region_event(
             event.kind(),
             event.arg(),
             None,
+            true,
             runtime,
         )
     {
@@ -5495,6 +5649,32 @@ impl ScriptThread {
     pub fn region_post(&self, item: Uuid, event: RegionEvent) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::RegionPost { item, event, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Reset the region-start session `item` keeps from outside a drive
+    /// (Q850): the pin's queued route, the viewer's reset packet applied on
+    /// the scheduler thread between two slices — `ProcessResets`,
+    /// `PhloxExecutionScheduler.cs` 3019-3031, from `DoWork` 1365 — and not
+    /// its in-call route, which a drive reaches through `ll_reset_script`. The
+    /// command runs on this thread's command loop, which only runs between
+    /// execute calls, so the reset lands with the script resting and no drive
+    /// in flight, the one place the engine's `!mInExecution` holds.
+    ///
+    /// The answer is `ResetNow`'s own bool: `true` when the session was there
+    /// and was reset, `false` when the thread holds no session for `item`, the
+    /// pin's `m_AllScripts.TryGetValue` miss (844). The engine's refusal —
+    /// a session inside an execute call, which this command's own guarantee
+    /// excludes and the shim's guard is the second line of — is the error and
+    /// changes nothing.
+    ///
+    /// Nothing in the region calls this yet. The packet that raises it, the
+    /// `Scene.ProcessScriptReset` route and the running flag the pin's
+    /// `wasStopped` arm reads all belong to the script lifecycle, Q799, which
+    /// waits on this row.
+    pub fn region_reset(&self, item: Uuid) -> Result<bool, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionReset { item, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -8057,6 +8237,25 @@ fn script_main(
                     &runtime,
                 ));
             }
+            Command::RegionReset { item, reply } => {
+                note(&ran);
+                // The pin's queued reset route (Q850): the command loop runs
+                // only between execute calls, so the reset lands between two
+                // drives with the script resting — the one place the pin's
+                // `ProcessResets` applies one, and the one place the engine's
+                // `!mInExecution` holds without the shim's guard being reached.
+                // The thread's bridge rides along so the reset's two frame
+                // calls reach the frame as they do inside a drive.
+                let _ = reply.send(reset_held(
+                    &mut lane,
+                    &mut started,
+                    &mut region_host,
+                    scene_bridge.as_ref(),
+                    &runtime,
+                    item,
+                    runtime.now_ms(),
+                ));
+            }
             Command::InjectUnmarkedSleep {
                 item,
                 seconds,
@@ -9699,6 +9898,168 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The session is held but off both lists while the lane owns it.
         assert!(thread.region_state(item(100)).unwrap().is_some());
         released.store(true, Ordering::SeqCst);
+        thread.stop().unwrap();
+    }
+
+    /// The reset from outside a drive releases the park a lane call holds
+    /// (Q850). [`a_lane_call_parks_the_script`] parks a script and releases the
+    /// call with no reset in between, and the lane's own test does the same at
+    /// the lane; this holds a park across [`ScriptThread::region_reset`], which
+    /// destroys the frame the call was made in. Both halves of the release are
+    /// witnessed: the lane's park goes with `Lane::unpark`, and the engine's own
+    /// record of the park goes with the reset (`run_session_reset` in
+    /// `executor.cpp`), without which the next drive reports a park no instance
+    /// holds, the call cannot be taken and the session closes on a fault instead
+    /// of running its fresh `state_entry`.
+    ///
+    /// The call is made from `touch_start` and not from `state_entry`, so the
+    /// reset's fresh `state_entry` does not park a second call of its own: the
+    /// park this row is about is the one the destroyed handler holds. The
+    /// readings are the lane's and the session's — `parked` 1 before the reset
+    /// and 0 after, the session still held and no longer parked, the fresh
+    /// `state_entry` run, and the answer the worker posts afterwards counted
+    /// stale with no sweep post and no late drop, which is what `Lane`'s guard
+    /// does for a return whose script is no longer parked in the call the return
+    /// names. A reset that ran only the scheduler's half leaves the lane's park
+    /// standing; one that ran only the lane's half loses the session on the park
+    /// the engine still claims.
+    #[test]
+    fn a_reset_from_outside_releases_a_parked_lane_call() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        // The clock is held at one reading, as the recording harness holds its
+        // own: the reset's fresh `state_entry` is pumped by hand below and the
+        // lane's service deadline, 35 s out, cannot answer the call first.
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, and a failed
+        // assert above unwinds while it still spins, so the guard releases it
+        // first: declared after `thread`, it drops before `ScriptThread`'s drop
+        // joins the lane workers.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llRequestSimulatorData",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                            email: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"entered\");\
+            }\
+            touch_start(integer n) {\
+                llSay(0, \"ask\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let item = item(102);
+        let start = thread
+            .region_start(
+                item,
+                asset(102),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(!start.lane_parked, "the start made no lane call");
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The touch parks the script in the call. `region_post` answers after
+        // the drive has run, so the park is there when it returns.
+        thread.region_post(item, RegionEvent::TouchStart).unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stats = thread.lane_stats().unwrap();
+        assert_eq!(stats.parked, 1, "the touch did not park the script");
+        assert_eq!(stats.outstanding, 1, "the lane holds no call to park in");
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"ask")]);
+        // The reset from outside a drive, on a session the lane owns.
+        assert!(
+            thread.region_reset(item).unwrap(),
+            "the thread did not hold the session to reset"
+        );
+        assert_eq!(
+            thread.lane_stats().unwrap().parked,
+            0,
+            "the reset left the lane's park standing"
+        );
+        // The session is still held and no longer parked: the reset destroyed
+        // the frame the call was made in, and a park the engine's record still
+        // claimed would close the session on a call nothing can take.
+        let state = thread.region_state(item).unwrap();
+        assert_eq!(
+            state.map(|held_state| held_state.lane_parked),
+            Some(false),
+            "the reset left the session's own park standing, or lost the session"
+        );
+        // The pump runs the fresh `state_entry` the reset posted, as the pin's
+        // `ResetNow` puts the script back on the run queue (890-898).
+        let report = thread.set_region_clock(Some(t0)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The answer arrives after the reset and finds no park for itself, so
+        // the guard drops it and counts it, and the fresh instance runs nothing
+        // more of the destroyed handler.
+        released.store(true, Ordering::SeqCst);
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let stats = thread.lane_step().unwrap();
+            if stats.stale_returns_dropped == 1 {
+                assert_eq!(stats.sweep_posts, 0, "the deadline answered the call");
+                assert_eq!(
+                    stats.late_answer_dropped, 0,
+                    "the worker's answer was late, not the reset's doing"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "the late answer was not dropped as stale: {stats:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_quiet(&notes);
         thread.stop().unwrap();
     }
 
