@@ -403,10 +403,12 @@ fn landing_type_name(landing_type: u8) -> String {
 
 /// OpenMetaverse `ParcelStatus`'s member names, read off the same assembly and
 /// recorded under `landConsole.enums.parcelStatus`: Leased 0, LeasePending 1,
-/// Abandoned 2 and None -1. `LandData.cs` 454's comment names three of them and
-/// puts two of the numbers somewhere else, and there is no `ForSale` member at
-/// all, which is why the table is measured rather than read. A value outside the
-/// four prints as its number, as `landConsole.unnamed.parcelStatus` records.
+/// Abandoned 2 and None -1. The table is measured off the assembly and not read
+/// off the source's own comment, because `LandData.cs` 454 gives nothing to read:
+/// it says `Status of Parcel, Leased, Abandoned, For Sale`, which carries no
+/// number at all, omits `LeasePending` and `None`, and names `ForSale`, a member
+/// the assembly does not have. A value outside the four prints as its number, as
+/// `landConsole.unnamed.parcelStatus` records.
 fn parcel_status_name(status: i32) -> String {
     match status {
         -1 => "None".to_owned(),
@@ -1559,10 +1561,11 @@ mod capture {
         assert_eq!(landing_type_name(99), capture.unnamed.landing_type);
     }
 
-    /// `ParcelStatus`'s four members and nothing a comment invented: `LandData.cs`
-    /// 454's comment names three and puts two of the numbers somewhere else, and
-    /// the assembly has no `ForSale` member at all, which is why an earlier draft's
-    /// table printed one for 2 and `Abandoned` for 1.
+    /// `ParcelStatus`'s four members and nothing a comment invented. `LandData.cs`
+    /// 454's comment reads `Status of Parcel, Leased, Abandoned, For Sale`: it
+    /// carries no number, omits `LeasePending` and `None` and names a `ForSale` the
+    /// assembly does not have, which is why an earlier draft's table printed one for
+    /// 2 and `Abandoned` for 1.
     #[test]
     fn every_parcel_status_member_is_the_pins_spelling() {
         let capture = fixture().land_console;
