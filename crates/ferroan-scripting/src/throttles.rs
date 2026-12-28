@@ -1,16 +1,18 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The engine's anti-abuse switches the format-string, chat and HTTP rows
-//! read: `[InWorldz.Phlox] FormatStringThrottle` (`iwFormatString`'s 100 ms),
-//! `[InWorldz.Phlox] ChatThrottle` (the 15 ms the over-limit shout's
-//! `ChatSleep` takes), and `[InWorldz.Phlox] HttpInFlightThrottle` (the
+//! The engine's anti-abuse switches the format-string, chat, HTTP and linked
+//! message rows read: `[InWorldz.Phlox] FormatStringThrottle` (`iwFormatString`'s
+//! 100 ms), `[InWorldz.Phlox] ChatThrottle` (the 15 ms the over-limit shout's
+//! `ChatSleep` takes), `[InWorldz.Phlox] HttpInFlightThrottle` (the
 //! `HttpInFlightThrottle` back-pressure `llHTTPRequest` runs under — the
-//! per-object and per-region in-flight caps and the throttle's 80 ms, Q372).
+//! per-object and per-region in-flight caps and the throttle's 80 ms, Q372),
+//! and `[InWorldz.Phlox] LinkMessageThrottle` (the 50 ms a linked message
+//! leaves when a receiver's event queue is 20% or more full, P4.23/Q275).
 //!
-//! The pin reads both in `PhloxEngine.Initialise`
-//! (`PhloxEngine.cs` 304 and 310), default `true`
-//! (`PhloxEngine.cs` 185 and 203-204), through Nini's `GetBoolean`, which
+//! The pin reads all four in `PhloxEngine.Initialise`
+//! (`PhloxEngine.cs` 304, 307, 310 and 311), default `true` where each
+//! property is declared (185, 191, 204 and 210), through Nini's `GetBoolean`, which
 //! raises on a value that is neither `true` nor `false` — the same raise the
 //! OSSL gate's booleans make (`OsslGate.cs` 94-95), and the same refusal
 //! shape [`crate::ossl_gate::OsslConfigError::Boolean`] answers. A region
@@ -19,11 +21,15 @@
 //! (`RegionModulesControllerPlugin.cs` 401, no catch).
 //!
 //! Without the `[InWorldz.Phlox]` section the pin's `Initialise` returns
-//! before either read (`PhloxEngine.cs` 252-256), so both properties keep
-//! their `true` initializers; this reads them the same way. `ChatThrottle`
+//! before any of the four reads (`PhloxEngine.cs` 252-256), so all four
+//! properties keep their `true` initializers; this reads them the same way.
+//! `ChatThrottle`
 //! is read here because the format row's over-limit path takes its 15 ms
-//! under it; the chat-throttle row that gives `llSay` its pause consumes the
-//! same value.
+//! under it, and P4.23 (Q275) gives the chat calls theirs from the same
+//! reading: the frame's chat handlers carry the switch on the `Scene` they
+//! read it from, and the native bodies the script thread runs carry it in the
+//! thread's own cell, `ScriptThread::set_engine_throttles` putting both there
+//! from this struct.
 
 use std::fmt;
 
@@ -31,7 +37,7 @@ use ferroan_config::Config;
 
 use crate::ossl_gate::dotnet_bool;
 
-/// The two switches, read once where the pin reads them.
+/// The switches, read once where the pin reads them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineThrottles {
     /// `[InWorldz.Phlox] FormatStringThrottle`, default `true`
@@ -39,8 +45,10 @@ pub struct EngineThrottles {
     /// clock moves during a replacement.
     pub format_string_throttle: bool,
     /// `[InWorldz.Phlox] ChatThrottle`, default `true`
-    /// (`PhloxEngine.cs` 185, 304): the 15 ms `ChatSleep` after a shout,
-    /// and (for the chat row) after every say.
+    /// (`PhloxEngine.cs` 185, 304): the 15 ms `ChatSleep` leaves after a chat
+    /// call speaks (`LSLSystemAPI.cs` 257-261 at Pin10) and the one
+    /// `ScriptShoutError` leaves after its shout (269-272). P4.23 (Q275)
+    /// carries both on the scene chat calls' answers.
     pub chat_throttle: bool,
     /// `[InWorldz.Phlox] HttpInFlightThrottle`, default `true`
     /// (`PhloxEngine.cs` 207-210, 311): `llHTTPRequest`'s back-pressure —
@@ -48,6 +56,12 @@ pub struct EngineThrottles {
     /// refusal sleep. `false` removes both caps and the sleep, and the
     /// throttle's per-second buckets keep running.
     pub http_in_flight_throttle: bool,
+    /// `[InWorldz.Phlox] LinkMessageThrottle`, default `true`
+    /// (`PhloxEngine.cs` 190-191, 307): the 50 ms a linked message leaves when
+    /// a receiver's event queue is 20% or more full
+    /// (`LinkMessageBackPressure`, `LSLSystemAPI.cs` 305-323). `false` removes
+    /// the sleep and leaves the posts.
+    pub link_message_throttle: bool,
 }
 
 impl EngineThrottles {
@@ -58,6 +72,7 @@ impl EngineThrottles {
             format_string_throttle: true,
             chat_throttle: true,
             http_in_flight_throttle: true,
+            link_message_throttle: true,
         }
     }
 
@@ -82,6 +97,7 @@ impl EngineThrottles {
             format_string_throttle: boolean(&keys, "FormatStringThrottle")?,
             chat_throttle: boolean(&keys, "ChatThrottle")?,
             http_in_flight_throttle: boolean(&keys, "HttpInFlightThrottle")?,
+            link_message_throttle: boolean(&keys, "LinkMessageThrottle")?,
         })
     }
 }
@@ -105,8 +121,8 @@ pub enum EngineThrottleError {
     Boolean {
         /// The section the pin reads: `InWorldz.Phlox`.
         section: String,
-        /// `FormatStringThrottle`, `ChatThrottle` or
-        /// `HttpInFlightThrottle`.
+        /// `FormatStringThrottle`, `ChatThrottle`,
+        /// `HttpInFlightThrottle` or `LinkMessageThrottle`.
         key: &'static str,
         /// The stored value.
         value: String,
@@ -148,7 +164,8 @@ mod tests {
     #[test]
     fn the_section_reads_the_keys() {
         let config = Config::parse(
-            "[InWorldz.Phlox]\nEnabled = true\nFormatStringThrottle = false\nChatThrottle = FALSE\nHttpInFlightThrottle = false\n",
+            "[InWorldz.Phlox]\nEnabled = true\nFormatStringThrottle = false\nChatThrottle = FALSE\n\
+            HttpInFlightThrottle = false\nLinkMessageThrottle = false\n",
         )
         .expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
@@ -157,12 +174,15 @@ mod tests {
         // case-insensitive after the trim, and so is the read.
         assert!(!throttles.chat_throttle);
         assert!(!throttles.http_in_flight_throttle);
+        assert!(!throttles.link_message_throttle);
         let config = Config::parse("[InWorldz.Phlox]\nChatThrottle = true\n").expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
         assert!(throttles.format_string_throttle);
         assert!(throttles.chat_throttle);
-        // The absent key keeps the pin's default: on (`PhloxEngine.cs` 311).
+        // The absent keys keep the pin's default: on (`PhloxEngine.cs` 307,
+        // 311).
         assert!(throttles.http_in_flight_throttle);
+        assert!(throttles.link_message_throttle);
     }
 
     #[test]
@@ -171,6 +191,7 @@ mod tests {
             "FormatStringThrottle",
             "ChatThrottle",
             "HttpInFlightThrottle",
+            "LinkMessageThrottle",
         ] {
             let config =
                 Config::parse(&format!("[InWorldz.Phlox]\n{key} = yes\n")).expect("parses");

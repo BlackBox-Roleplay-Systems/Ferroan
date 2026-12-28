@@ -13,12 +13,16 @@
 //!
 //! The 50 ms back-pressure the link call can raise after its posts
 //! (`LinkMessageBackPressure`, `LSLSystemAPI.cs` 305-323) is P4.23/Q275's,
-//! which is not merged: this row leaves the sleep to it, and both handlers
-//! answer without it. YEngine's single-prim link number 0 (`LSL_Api.cs`
-//! 5815-5817) is a divergence the Phlox reference does not have and this row
-//! does not reproduce (D124).
+//! which has landed since: `llMessageLinked` walks its receivers under
+//! `[InWorldz.Phlox] LinkMessageThrottle` and answers with the pause
+//! [`crate::sleeps::LINK_BACK_PRESSURE_SLEEP_MS`] carries. `osMessageObject`
+//! does not — the pin's `PostObjectEvent` path runs no back-pressure
+//! (13047-13058) — and it answers without one. YEngine's single-prim link
+//! number 0 (`LSL_Api.cs` 5815-5817) is a divergence the Phlox reference does
+//! not have and this row does not reproduce (D124).
 
 use super::*;
+use crate::sleeps::link_back_pressure_sleep;
 
 impl Scene {
     /// `llMessageLinked` (Q371, P4.F3.7): the pin's body at
@@ -44,8 +48,15 @@ impl Scene {
     /// `OfferToOtherEngines` (3093-3126) has no other engine to offer:
     /// Ferroan runs one script engine per region, and the posts below reach
     /// every item of every targeted prim. `LinkMessageBackPressure`
-    /// (305-323) is P4.23/Q275's, which is not merged; the sleep is left to
-    /// that row and this call answers without it.
+    /// (305-323) runs after that walk, under `[InWorldz.Phlox]
+    /// LinkMessageThrottle`: the pin's `ScriptItemsIn(targets)` (3087) is the
+    /// list of LSL items the posts went to, and the first of them whose event
+    /// queue has 20% or less free leaves the call asleep for 50 ms
+    /// ([`crate::sleeps::LINK_BACK_PRESSURE_SLEEP_MS`]). The depth read is the
+    /// script thread's own publication for that item
+    /// ([`SharedRuntime::queue_depth`]), the reading Q372's queue-pressure
+    /// sleep takes for the same figure, and `docs/found/Q275.md` records how
+    /// it differs from the pin's live queue.
     pub(super) fn scene_message_linked(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let (Some(str_text), Some(id_text)) = (call.args.texts.first(), call.args.texts.get(1))
@@ -143,6 +154,13 @@ impl Scene {
             }
             return gone;
         };
+        // The pin's `ScriptItemsIn(targets)` (3087, 326-338): the LSL items of
+        // the targeted prims, in the same order the posts below go to them,
+        // and the list `LinkMessageBackPressure` walks after them. An item
+        // whose post was refused stays on it — the pin builds the list from
+        // the inventory and ignores `PostObjectEvent`'s answer — and so does
+        // one whose depth the thread publishes nothing for.
+        let mut receivers: Vec<Uuid> = Vec::new();
         for target in &targets {
             // The pin's `PostObjectEvent` answers false for a part the world
             // does not have (`PhloxEngine.cs` 1970-1971), and its callers
@@ -163,12 +181,29 @@ impl Scene {
                 .iter()
                 .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
             {
+                receivers.push(item.item_id);
                 if let Err(error) = thread.post_link_message(item.item_id, post.clone()) {
                     log::warn!(
                         "ferroan-scene: the link message did not reach {}: {error}",
                         item.item_id
                     );
                 }
+            }
+        }
+        // `LinkMessageBackPressure` (305-323), after the walk and under the
+        // engine's switch. The pin returns at the first low receiver, so this
+        // walks in the pin's order and stops at the first `Some`; the free
+        // space and the 50 ms are [`crate::sleeps`]'s.
+        if self.link_message_throttle {
+            let runtime = self.script_runtime.as_ref();
+            if let Some(sleep_ms) = link_back_pressure_sleep(receivers.iter().map(|item| {
+                runtime.and_then(|runtime| runtime.queue_depth(SessionId::Item(*item)))
+            })) {
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms,
+                    shout: None,
+                };
             }
         }
         gone

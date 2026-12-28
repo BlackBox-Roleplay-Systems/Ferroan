@@ -11125,6 +11125,23 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     RunResult result;
     bool globals_written = false;
     for (int slice = 0; slice < 8; slice += 1) {
+        // A sleep the handler wrote is served here, before the window opens,
+        // the way the engine's own harness serves it (CLI/src/Harness.cpp
+        // run_to_completion:98-107, which collects the sleep and zeroes it
+        // before the next window). This run has no scheduler behind it to
+        // resume the handler when the sleep is served, and beginRunWindow
+        // opens no window over an unserved sleep (Script.cpp:273-277), so a
+        // sleep left standing would break the handler at the next safepoint
+        // (Script.cpp interruptHandler:956-959) and every slice after it
+        // would resume nothing under a window the engine refuses, burning the
+        // cap below and answering the refusal at its end. The region drive
+        // parks on the same sleep instead, because it has the scheduler that
+        // can serve it (the park is beside kRegionStartSlices' head). The
+        // sleep is dropped rather than banked: this run reports no figure for
+        // it, and the harness banks only because it prints one.
+        if (script->getSleep() > 0.0f) {
+            script->setSleep(0.0f);
+        }
         int event = Luau::LSLEvent::None;
         if (!script->isHandlerActive()) {
             const bool entry_pending =

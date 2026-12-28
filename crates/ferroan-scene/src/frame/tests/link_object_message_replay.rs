@@ -95,9 +95,9 @@
 //!
 //! The rules the recording cannot carry are left to the rows that own them:
 //! the 50 ms back-pressure (`LinkMessageBackPressure`, `LSLSystemAPI.cs`
-//! 305-323) is P4.23/Q275's, which is not merged, and this row leaves the
-//! sleep to it; `OfferToOtherEngines` has no other engine to offer, Ferroan
-//! running one script engine per region; and the null host's
+//! 305-323) was left to P4.23/Q275, which has merged it and drives it against
+//! the recording's own link section; `OfferToOtherEngines` has no other engine
+//! to offer, Ferroan running one script engine per region; and the null host's
 //! `osMessageObject` dereference the pin would die on is a gap
 //! `docs/found/Q371.md` records — the pin's harness cannot rez a script into
 //! a part that is not there, so the recording carries no such section.

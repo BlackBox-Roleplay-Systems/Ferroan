@@ -624,6 +624,13 @@ pub(super) struct Scene {
     /// `PhloxEngine.cs` 311). The script thread's engine state has no third
     /// switch, so the frame holds this reading itself.
     pub(super) http_in_flight_throttle: bool,
+    /// `[InWorldz.Phlox] LinkMessageThrottle`, default true (P4.23/Q275): the
+    /// switch `LinkMessageBackPressure` tests before it walks the receivers
+    /// (`LSLSystemAPI.cs` 312 at Pin10, `PhloxEngine.cs` 190-191, 307). The
+    /// frame holds this reading itself for the same reason as the one above:
+    /// the script thread's engine state carries no copy of it, and the walk is
+    /// the frame's.
+    pub(super) link_message_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`

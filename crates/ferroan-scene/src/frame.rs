@@ -266,6 +266,7 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
+use crate::sleeps::chat_sleep;
 use crate::stored_scene::{
     ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, MoveState, PartFacts, REGION_EDGE,
     ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
@@ -23351,7 +23352,8 @@ impl Scene {
             // Q371's two calls (P4.F3.7): the link-message call and the
             // object-message call. The bodies live in
             // `scene_link_object_message.rs`, beside the row; the 50 ms
-            // back-pressure the link call can raise is P4.23/Q275's.
+            // back-pressure the link call can raise is P4.23/Q275's and the
+            // handler carries it, the object call's path running none.
             SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
             SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
@@ -24072,7 +24074,8 @@ impl Scene {
     /// installed scene-chat sink. The pin's body is `LSLSystemAPI.cs`
     /// 1550-1561 at Pin10 — `CapChatBytes`, `HostSimChat` (the cut line spoken
     /// as the chat type through `Scene.SimChat`, 670-683) and `ChatSleep` (the
-    /// 15 ms chat throttle, 257-260, whose implementation is P4.23). A gone
+    /// 15 ms chat throttle, 257-260, P4.23/Q275's, as
+    /// [`crate::sleeps::chat_sleep`]). A gone
     /// part, a missing sink or the null host are the pin's silence: nothing is
     /// spoken and the call answers. The generated arm has already checked the
     /// argument counts, so a call without its channel or message is the shape
@@ -24124,7 +24127,15 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (257-261), after the send and under the engine's switch
+        // (P4.23/Q275): the pin's `llWhisper` and `llShout` bodies reach it on
+        // every path that speaks, a gone part included, and the pause is the
+        // recording's `say` section's 15 ms.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llRegionSay` (Q365, the P4.F3.2 row): the pin's body at
@@ -24135,10 +24146,9 @@ impl Scene {
     /// 658-663): the line's own `"Script error: "` prefix, `CapChatBytes` over
     /// the whole of it, spoken as `ChatTypeEnum.Say` on `DEBUG_CHANNEL`, then
     /// `ChatSleep` and `return`. Nothing else is sent, so the answer carries
-    /// the shout and no chat. The 15 ms `ChatSleep` is the P4.19o recording
-    /// (`fixtures/script-oracle/sleeps.txt`) and its implementation is P4.23
-    /// (Q275), so this call carries no pause, as Q364's whisper and shout
-    /// carry none.
+    /// the shout and no chat, and the pause is `ScriptShoutError`'s own
+    /// `ChatSleep` (269-272) — 15 ms under the engine's switch, P4.23/Q275's.
+    /// The line spoken below carries the same `ChatSleep` (1617).
     ///
     /// Any other channel cuts the text with [`cap_region_say`] — the pin's
     /// `CapCharacters` (1585-1591), 1024 UTF-16 code units and not
@@ -24167,7 +24177,7 @@ impl Scene {
         if *channel == 0 {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(script_error_shout("llRegionSay: cannot use channel 0")),
             };
         }
@@ -24190,7 +24200,13 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1617), after the send and under the engine's switch
+        // (P4.23/Q275).
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llRegionSayTo` (Q365): the pin's body at `LSLSystemAPI.cs`
@@ -24240,7 +24256,7 @@ impl Scene {
         if *channel == DEBUG_CHANNEL {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(script_error_shout(
                     "Cannot use llRegionSayTo() on DEBUG_CHANNEL.",
                 )),
@@ -24282,7 +24298,15 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1675), after the send and under the engine's switch
+        // (P4.23/Q275). The two refusals above return before it, as the pin's
+        // comment at 1675 says, except the `DEBUG_CHANNEL` one — that is a
+        // `ScriptShoutError` (269-272), whose own `ChatSleep` carries it.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llOwnerSay` (Q365): the pin's body at `LSLSystemAPI.cs` 1594-1605 at
@@ -24309,8 +24333,8 @@ impl Scene {
     /// The text takes no API cut — the pin cuts nothing on this path — so it
     /// runs to the packet's own 1024-byte message field
     /// (`LLClientView.SendChatMessage` 1135-1148). `ChatSleep` (1603) runs
-    /// whether or not the owner hears it; like the other two it is the P4.19o
-    /// recording and P4.23's implementation, so this call carries no pause.
+    /// whether or not the owner hears it, and is carried now — P4.23/Q275, as
+    /// [`crate::sleeps::chat_sleep`].
     fn scene_owner_say(&mut self, call: &SceneCall) -> SceneAnswer {
         let void = || SceneAnswer::Value(SceneValue::Void);
         let Some(source) = self.scene_chat_speaker(&call.owner) else {
@@ -24357,7 +24381,16 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1603), which the pin's own comment says runs whether or
+        // not the owner hears it (P4.23/Q275). The three returns above it are
+        // this port's null-host and missing-argument answers; the pin's body
+        // has no return before its `ChatSleep` and sleeps on every one of
+        // them, which docs/found/Q275.md records.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
@@ -39285,6 +39318,7 @@ mod tests {
     mod sit_ranges;
     mod sit_ranges_replay;
     mod sit_target_replay;
+    mod sleeps_run;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;
@@ -39485,6 +39519,7 @@ mod tests {
             http_request: None,
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
+            link_message_throttle: true,
             instant_message: None,
             off_region_send: None,
             frame_tx,
@@ -40417,6 +40452,7 @@ mod tests {
             .unwrap();
 
         let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let (tx, notes) = mpsc::channel();
         let started = frame
             .start_region_script(
                 RegionScriptItem {
@@ -40426,22 +40462,33 @@ mod tests {
                 },
                 source,
                 true,
-                Box::new(|_| {}),
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
                 shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
             .unwrap();
 
-        // The say rode the outbox and came back in the outcome, not the sink.
+        // The whisper's `ChatSleep` (P4.23/Q275) parks the handler at the
+        // drive's next safepoint, so the outcome is that first drive's
+        // readout: the item started and did not finish, and it carries no say.
         match started {
-            RegionScriptOutcome::Started { says, .. } => {
-                assert_eq!(says.len(), 1, "the say is the only outbox line");
-                assert_eq!(says[0].channel, 0);
-                assert_eq!(&says[0].message, b"say");
-            }
-            other => panic!("the item did not start: {other:?}"),
+            RegionScriptOutcome::Started {
+                finished: false, ..
+            } => {}
+            other => panic!("the item did not start, or ran past its pause: {other:?}"),
         }
+        // The shout and the say ride the drives the scheduler resumes the
+        // session with, and the sink is handed those says as they are made.
+        let said = wait_for_state_entry(&notes, Duration::from_secs(20), "the start");
+
+        // The say rode the outbox and came back over the sink: the scene-chat
+        // sink never sees it, and neither does the first drive's outcome.
+        assert_eq!(said.len(), 1, "the say is the only outbox line");
+        assert_eq!(said[0].channel, 0);
+        assert_eq!(&said[0].message, b"say");
 
         // The whisper and shout reached the sink, in call order, each with the
         // kind, channel, cut message and the part's identity and pose.
@@ -40563,9 +40610,17 @@ mod tests {
             }
         }
 
-        /// Run one script through the region-start drive, then answer with the
-        /// outcome and the lines the sink took.
+        /// Run one script through the region-start drive out to the end of its
+        /// state entry, then answer with the first drive's outcome and the
+        /// lines the sink took.
+        ///
+        /// The drive is run out and not taken where it answers because a chat
+        /// call now carries the pin's `ChatSleep` (P4.23/Q275), which parks the
+        /// handler: the outcome is the first drive's readout and the lines a
+        /// script speaks after the call ride the drives the scheduler resumes
+        /// the session with. `wait_for_state_entry` carries the reason.
         fn say(&self, source: &str) -> (RegionScriptOutcome, Vec<ScriptChat>) {
+            let (tx, notes) = mpsc::channel();
             let started = self
                 .frame
                 .start_region_script(
@@ -40576,12 +40631,15 @@ mod tests {
                     },
                     source.as_bytes(),
                     true,
-                    Box::new(|_| {}),
+                    Box::new(move |note| {
+                        let _ = tx.send(note);
+                    }),
                     shipped_layout(),
                 )
                 .unwrap()
                 .blocking_wait()
                 .unwrap();
+            wait_for_state_entry(&notes, Duration::from_secs(20), "the rig's script");
             let mut guard = self
                 .collected
                 .lock()
@@ -46231,6 +46289,64 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "frame did not tick");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Wait a region start's run out to the state entry's completion note,
+    /// answering with every say the sink was handed on the way.
+    ///
+    /// A pause the host wrote parks the handler at the drive's next safepoint
+    /// and ends that drive holding the session, so the outcome a start answers
+    /// with is that first drive's readout and not the run's: `finished` is
+    /// false, and the says after the pause ride the drives the script thread's
+    /// scheduler resumes the session with. The pin's `ScriptSleep` assigns
+    /// `NextWakeup` and `RunState.Sleeping` and leaves the handler running —
+    /// its own words are that the script sees its call work as before and runs
+    /// on after the sleep (`LSLSystemAPI.cs` 241-256 at Pin10) — so this is
+    /// Ferroan's shape and not the recording's, and `docs/found/Q275.md`
+    /// records where the two part. The wait ends on the note's own deadline
+    /// and not on a line of text: a run that faults or is killed never carries
+    /// the note, so it answers the deadline's panic rather than hanging, and a
+    /// drive's trace that arrives without the completion is read and waited
+    /// on rather than mistaken for the end.
+    fn wait_for_state_entry(
+        notes: &Receiver<ferroan_scripting::RegionNote>,
+        wait: Duration,
+        what: &str,
+    ) -> Vec<HostSay> {
+        use ferroan_scripting::{RanEvent, RegionNote};
+        let mut says: Vec<HostSay> = Vec::new();
+        loop {
+            match notes.recv_timeout(wait) {
+                Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Ran(ran)) => {
+                    if ran
+                        .iter()
+                        .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+                    {
+                        break;
+                    }
+                }
+                Ok(RegionNote::Fault(fault)) => panic!("{fault}"),
+                Ok(RegionNote::Killed { message }) => {
+                    panic!("the script was killed: {message}")
+                }
+                Err(error) => panic!(
+                    "{what} did not reach the end of its state entry within {wait:?}: {error}"
+                ),
+            }
+        }
+        // The resume drive's ran-event trace may follow the says, as the sleep
+        // test beside `a_sleeping_region_start_is_driven_on_by_the_script_thread`
+        // reads; only the trace is tolerated inside the settle window and a
+        // stray note is a failure there too.
+        loop {
+            match notes.recv_timeout(Duration::from_millis(100)) {
+                Ok(RegionNote::Ran(_)) => {}
+                Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+                Err(_) => break,
+            }
+        }
+        says
     }
 
     /// A look that turns an arrival to the identity rotation.
@@ -64597,6 +64713,7 @@ mod tests {
             http_request: None,
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
+            link_message_throttle: true,
             instant_message: None,
             off_region_send: None,
             frame_tx,

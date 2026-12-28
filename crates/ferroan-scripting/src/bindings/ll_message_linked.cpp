@@ -22,9 +22,11 @@
 // walk (Q243's seam).
 //
 // The 50 ms back-pressure the call can raise after its posts
-// (`LinkMessageBackPressure`, LSLSystemAPI.cs 305-323) is P4.23/Q275's: that
-// row is not merged, this one leaves the sleep to it, and the recording's
-// queues stay far under the 52-of-64 the sleep reads, so no call here sleeps.
+// (`LinkMessageBackPressure`, LSLSystemAPI.cs 305-323) is P4.23/Q275's and is
+// carried now: the handler walks the receivers under
+// `[InWorldz.Phlox] LinkMessageThrottle` and answers with the pause when one
+// of their event queues is 20% or more full, the recording's own link section
+// driving that figure beside its control.
 // YEngine's single-prim link number 0 (`LSL_Api.cs` 5815-5817, 5836) is the
 // divergence docs/found/Q371.md records: Phlox sends `m_host.LinkNum` as it
 // is, and this row reproduces the Phlox reference (D124).
