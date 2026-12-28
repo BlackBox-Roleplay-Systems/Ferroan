@@ -11,12 +11,12 @@
 //! [`ScriptOutboundDoors::install`](ferroan_region::script_outbound::ScriptOutboundDoors::install)
 //! — the installer `startup.rs`'s `stage_environment` calls beside
 //! `set_service_source`, `install_chat_sink` and `set_server_teleport_sender` —
-//! and never `set_http_request_door` or `set_remote_data_door` itself. The nine
-//! runs at the end of this header do not: they build the transport `install`
-//! hands the worker out of the same three calls and drive it themselves, which
-//! witnesses a different half and is counted separately rather than folded into
-//! this sentence. That is
-//! the difference between this file and the two replays beside it: Q372's
+//! and never `set_http_request_door` or `set_remote_data_door` itself. The
+//! thirteen runs at the end of this header do not: they build the transport
+//! `install` hands the worker out of the same three calls and drive it
+//! themselves, which witnesses a different half and is counted separately
+//! rather than folded into this sentence. That is the difference between this
+//! file and the two replays beside it: Q372's
 //! `http_request_replay.rs` hands the frame a door it built with an inline
 //! transport, and Q443's `remote_data_replay.rs` hands it a spy over a module it
 //! built, so neither can tell a region that installs a door from one that
@@ -57,21 +57,26 @@
 //! * `close` ends both doors: the region's stop takes them off the frame, and a
 //!   script then answers the pin's null-module case on both.
 //!
-//! Nine further runs reach the **transport** the door's worker calls rather than a
-//! script, because what each of them is about stands above the socket a script
-//! cannot see or is answered by the door's own pre-check first: a reply past the
-//! prefix the script configured keeps its status; a connection that never opens
-//! carries the pin's sentence; a service whose first permitted address is closed
-//! is reached on the second; a name with one refused answer is refused whole
-//! before a socket, with the refused server recording no connection; a configured
-//! exception hostname is resolved again when its refresh is due; and the four the
-//! operator's route costs — a configured route carrying the request in absolute
-//! form while its target records no connection, an exception entry sending that
-//! same request to its own target instead, a loopback target going to its own
-//! target under a configured route, and a route that will not accept the
-//! connection answering the pin's bare catch, a 499 with no text. See `transport`
-//! below for why those nine do not go through a script, and what they still
-//! witness.
+//! Thirteen further runs reach the **transport** the door's worker calls rather
+//! than a script, because what each of them is about stands above the socket a
+//! script cannot see or is answered by the door's own pre-check first: a reply
+//! past the prefix the script configured keeps its status; a response interrupted
+//! mid-body keeps its status and gives no body, the pin assigning the body only
+//! after its read loop completes; a connection that never opens carries the pin's
+//! sentence; a service whose first permitted address is closed is reached on the
+//! second; a name with one refused answer is refused whole before a socket, with
+//! the refused server recording no connection; a configured exception hostname is
+//! resolved again when its refresh is due; a first exception hostname whose
+//! lookup outlasts the shared wait is skipped within the batch and the request
+//! still answers; and the six the operator's route costs — a configured route
+//! carrying the request in absolute form while its target records no connection,
+//! an exception entry sending that same request to its own target instead, an
+//! entry anchored to the request's own scheme-and-port text sending it to its
+//! target where a host-only anchor leaves the route to carry it, a loopback
+//! target going to its own target under a configured route, and a route that will
+//! not accept the connection answering the pin's bare catch, a 499 with no text.
+//! See `transport` below for why those thirteen do not go through a script, and
+//! what they still witness.
 //!
 //! Two things no **script-driven** run in this file witnesses, and the rows that
 //! own them. The connect-time filter's own verdict over a name resolving into a
