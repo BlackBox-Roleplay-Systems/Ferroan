@@ -48,62 +48,95 @@ the unread flag still costs — a wear made after the failed read, lost when the
 worker writes back the rows it read — is Q887's, split out by the manager's
 ruling of 28 December 2026, and is not built here.
 
-Two divergences on the copy itself are recorded and not closed. The pin's copy is
-**ungated**: 725–726 tests nothing but `addToInventory` and the presence type,
-1189–1208 tests nothing, and `CopyToInventory` itself bundles by owner and copies
-(`InventoryAccessModule.cs` 442–482). Ferroan routes the same copy through
-`DeRezObjects` and its `can_take`, whose `TakeCopy` arm needs `PERM_COPY` in the
-group's effective owner masks (`src/object_permissions.rs`), so a group whose
-owner masks lack copy is refused here with a take-copy alert and copied there. And
-the frame cannot reproduce a refusal: the pin's 1202 indexes `[0]` of what the
-copy returned and has no failure its caller can test, while a Ferroan job can be
-refused at admission or lost with a closed queue, so the row is written **only
-once the job has ridden** and a refusal leaves the group exactly as it arrived
-rather than pointing `FromItemID` and the record at an item the inventory does not
-hold. Both belong to Q512's door as much as to this row's, and
-[docs/found/Q571g.md](../../../docs/found/Q571g.md) carries the first.
+Of the two divergences on the copy itself, the first is **closed** and the second
+stands. The pin's copy is ungated, and ungated end to end: 725–726 tests nothing
+but `addToInventory` and the presence type, 1189–1208 tests nothing,
+`CopyToInventory` bundles by owner and copies (`InventoryAccessModule.cs`
+442–482), and nothing in `CopyBundleToInventory` (496–650) tests a permission
+either — the only masks it writes are the narrowed `NextOwnerMask` at 538–544 and
+its only null is `CreateItemForObject`'s at 575–576. The packet's own door does
+gate, and the two doors are not the same road: `DeRezObjects` tests
+`CanTakeCopyObject` at 2937, `CanTakeObject` at 2946 and `CanDeleteObject` at
+2960 before it enqueues. Ferroan routed the attachment copy through that door and
+inherited its `can_take` with it, so a group whose owner masks lack `PERM_COPY`
+was refused here with a take-copy alert and copied there. The gate is closed by
+`src/take.rs`'s `DerezGate`, which carries these citations: the copy is asked with
+`DerezGate::None`, the packet's two callers keep `DerezGate::Rights`, and the copy
+leg no longer reads the wearer's viewer link, because a presence with no link is a
+state this frame represents (`src/frame.rs` 11944–11947 allocates a local id for
+one) and a refusal drawn from a lookup an ungated path never makes has no
+counterpart in the pin. What the closure costs — a wearer can obtain a copy of a
+group whose masks lack `PERM_COPY` by wearing it, which is what the pin does and
+what `fixtures/attachments/attach.txt`'s `attach-chest` case records — is in
+[docs/found/Q571g.md](../../../docs/found/Q571g.md).
 
-A third divergence on the same door was recorded and **left open**, and the review
-of 28 December asked it closed. At the bound the hold's refusal
-(`src/frame/scene_attachments.rs`, inside `update_user_inventory_with_attachment`)
-published no id, and its caller ran the seat at 728 regardless, so a worn object
-carried a nil `FromItemID`. The review's second FIX ordered the wear refused before
-it changes the scene, on the strength of the pin's copy-then-seat order — the item
-admitted at `InventoryAccessModule.cs` 631 and its id written at
-`AttachmentsModule.cs` 1205 before the seat at 728 — and that shape was committed as
-`2c4ddabc13` and **reverted the same day**, because the pin owes no such refusal and
-the recording this row compares against says the opposite.
+The second stands: the frame cannot reproduce a refusal the pin does not have, so
+the row is written **only once the job has ridden** and a refusal leaves the group
+exactly as it arrived rather than pointing `FromItemID` and the record at an item
+the inventory does not hold. Since the review of 28 December at 13:45 the wear
+goes with it, which is the third divergence below.
 
-**The seat runs whatever the copy did, and that is the pin's own order.**
-`AttachmentsModule.cs` 725–728 at Pin10 `7dbaf74dd6` reads `if (addToInventory &&
-sp.PresenceType != PresenceType.Npc) UpdateUserInventoryWithAttachment(sp, group,
-attachmentPt, append);` and then `AttachToAgent(sp, group, attachmentPt, attachPos,
-silent, experience);`, with nothing between them and nothing testing the first: 748
-declares the call `void`, and 752 takes the new item's id out of the copy's own
-return rather than out of an answer. The pin reaches the seat with a nil
-`FromItemID` only by throwing — `AddSceneObjectAsNewAttachmentInInv` returns `null`
-when `m_invAccessModule is null` (1190–1191) and 752 dereferences `.ID` on it, and
-1201 indexes `[0]` of what `CopyToInventory` gave back — and a throw there leaves
-`Client_OnObjectAttach` past 730–743's scripts and attach event as well as past the
-seat, which is not a refusal a caller can act on. The loss the FIX names is then the
-pin's designed behavior on a nil id and not a gap in this port: 930–947 inside
-`DetachSingleAttachmentToInv` (916), under the comment "If this didn't come from
-inventory, it also shouldn't go there on detach. It's likely a temp attachment.",
-runs `m_scene.DeleteSceneObject(so, false, false)`, `RemoveScriptInstances` and
-`Dispose`, and `src/frame/scene_attachment_save.rs` 432–464 ports it. Q512's witness
-on main asserts the seat for exactly this reason in both of its arms:
-`src/frame/tests/attach_copy_handoff.rs` reads "the wear is admitted either way,
-{label}: 728's seat runs after 725–726" for a full take queue, and asserts
-`is_attachment(local)` for a full hold. This row's own oracle recording holds the key
-the refusal broke: `fixtures/attachments/attach.txt`'s `attach-chest` case records
-`after is-attachment true`, a key `ATTACH_COMPARED` compares, so the refusal reddened
-that case and both `attach_replay` sections, which wait on the seat's `attach` event.
-[region.attach-copy-waits](../../../docs/limits/region.attach-copy-waits.md) carries
-the bound's own half and names the seat as running on it.
+A third divergence on the same door was recorded, **applied, reverted the same day,
+and applied again by the review of 28 December at 13:45**. At the bound the hold's
+refusal (`src/frame/scene_attachments.rs`, inside
+`update_user_inventory_with_attachment`) published no id, and its caller ran the
+seat at 728 regardless, so a worn object carried a nil `FromItemID` — and
+`scene_attachment_save.rs` 434–461 then reads that nil as a temporary attachment's
+and removes the group, so the resident's object goes with the copy it never got.
+The shape was committed as `2c4ddabc13` and reverted as `3e84247fad` on two
+reasons, **and both are wrong against the pin**. The first was that the pin owes
+no such refusal: 748 declaring the call `void` and 725–728 running `AttachToAgent`
+unconditionally is true, and it is not the same claim as "the pin seats", because
+the pin does not reach the seat with a nil id at all. 752–753 dereference
+`AddSceneObjectAsNewAttachmentInInv`'s return, which is `null` under the guard at
+1190–1191, or index `[0]` of the list 1201's `CopyToInventory` gave back, and the
+throw leaves `Client_OnObjectAttach` past 730–743's scripts and attach event as
+well as past 728. "Owes no refusal branch" and "seats anyway" are different
+claims, and the revert read the first as the second. The second reason was that
+this row's recording says the opposite: `fixtures/attachments/attach.txt`'s
+`attach-chest` case does hold `after is-attachment true`, but that is a run whose
+copy **succeeded** — the pin's is synchronous and ungated — and it witnesses
+nothing about a copy that made no item, because the pin cannot be in that state.
+
+**The seat is now refused on a refusal, and that is the pin's shape.** Both of
+`update_user_inventory_with_attachment`'s `false` answers — the full hold, and a
+copy the queue did not admit — propagate to `attach_object_internal`, which
+returns before 728 and leaves the group on the ground it arrived on: unworn, with
+the `FromItemID` it came with, and no appearance row. The loss the review names is
+the pin's designed behaviour on a nil id and not a gap in this port: 930–947
+inside `DetachSingleAttachmentToInv` (916), under the comment "If this didn't come
+from inventory, it also shouldn't go there on detach. It's likely a temp
+attachment.", runs `m_scene.DeleteSceneObject(so, false, false)`,
+`RemoveScriptInstances` and `Dispose`, and `src/frame/scene_attachment_save.rs`
+432–464 ports it.
+
+Three witnesses carry it, and all three were read failing on `2f28416422` and
+passing here. `src/frame/tests/attach_copy_handoff.rs` holds
+`a_refused_copy_leaves_the_group_on_the_ground_so_113_removes_nothing`, which
+fills the take queue, wears a second group, drives `Inbound::ObjectDetach` and
+then reads the group still in the scene and no longer an attachment; the two
+older cases in that file now assert the seat for the admitted arm only — "the wear
+seats only on the arm whose copy was admitted, {label}" — and that the bound's
+refusal wears nothing. `the_attach_outcomes_match_the_attach_oracle` stays green,
+which a propagating refusal does not while the gate stands: the fixture's
+`attach-chest` case is a group `attach_group` builds with `blank_part`'s zero
+masks and the pin copies it, so closing the gate is what let the refusal land
+without reddening the recording. And both `attach_replay` sections that wait on
+the seat's `attach` event stay green, because the wearer that harness logs in has
+no viewer link and the copy leg no longer reads one.
+[region.attach-copy-waits](../../../docs/limits/region.attach-copy-waits.md)
+carries the bound's own half and names the seat as refused on it.
+
+What this buys and what it costs, stated plainly: a wear whose copy is refused no
+longer happens, where before it happened without an item id. That is the pin's
+shape and not a smaller one — its throw takes 730–743 with it — but it is a
+behaviour change on a live grid, and the take queue's bound is the reachable door
+to it.
 
 The witnesses are Q512's four in
-`src/frame/tests/attach_copy_handoff.rs` — the bound's own among them, which asserts
-the seat on its refusal — its end-to-end in
+`src/frame/tests/attach_copy_handoff.rs` — the bound's own among them, which now
+asserts that the refusal wears nothing, and the review's own witness, which follows
+a refused copy through a `113` — its end-to-end in
 `crates/ferroan-region/src/take_drive.rs`, and the two in `src/stored_scene.rs`
 over the slot's order against the clear; this row's own are the three save-leg
 cases in `src/frame/tests/attach.rs` — an arrival with no rows to read arms a save

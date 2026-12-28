@@ -39427,10 +39427,17 @@ impl Scene {
     /// only when the copy was admitted, because the pin's
     /// `AddSceneObjectAsNewAttachmentInInv` (1198–1205) takes its id out of the
     /// item `CopyToInventory` returned and never writes one for a copy that did
-    /// not run. False therefore covers every way no job went: no viewer, no
-    /// candidate past the describe or rights guard, a snapshot that kept nothing,
-    /// and a queue that refused or found itself closed. The packet's two callers
+    /// not run. False therefore covers every way no job went: no viewer under
+    /// [`crate::take::DerezGate::Rights`], no candidate past the describe or,
+    /// under that same gate, the rights guard, a snapshot that kept nothing, and
+    /// a queue that refused or found itself closed. The packet's two callers
     /// name no item and discard the answer, as they did before.
+    ///
+    /// `gate` is [`crate::take::DerezGate`], and it is a parameter and not a
+    /// property of `action` because the pin's two doors carry the same
+    /// `DeRezAction` and disagree about rights: an admitted packet TakeCopy and
+    /// an admitted attachment TakeCopy are the same job to the worker, and only
+    /// the first is reached through a permission test.
     fn derez_objects(
         &mut self,
         agent: Uuid,
@@ -39438,14 +39445,25 @@ impl Scene {
         destination: Uuid,
         local_ids: &[u32],
         named_item: Option<Uuid>,
+        gate: crate::take::DerezGate,
     ) -> bool {
-        let Some(rights) = self
+        // The rights the packet door tests each group against. The attachment
+        // copy tests nothing (`crate::take::DerezGate::None`) and so does not
+        // look them up either. A wearer whose presence carries no viewer link is
+        // a state this frame represents — the `Request::Attach` arm at 11944–11947
+        // allocates a local id for one — and a refusal drawn from a lookup this
+        // gate never reads would be one the pin has no counterpart for: its
+        // `ScenePresence` always carries a `ControllingClient`, and
+        // `AddSceneObjectAsNewAttachmentInInv` hands that client to
+        // `CopyToInventory` for `AddPermissions` (623–630) and the notification
+        // (633–641) and never for admission.
+        let rights = self
             .viewers
             .get(&agent)
-            .map(|viewer| viewer.link.rights.clone())
-        else {
+            .map(|viewer| viewer.link.rights.clone());
+        if gate == crate::take::DerezGate::Rights && rights.is_none() {
             return false;
-        };
+        }
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
         let mut denied: Vec<String> = Vec::new();
@@ -39461,22 +39479,40 @@ impl Scene {
                 .objects
                 .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
             self.offer_flag_effect(&effect);
-            let allowed = if action == crate::take::DerezAction::Delete {
-                self.can_delete(agent, root, &rights)
-            } else {
-                self.can_take(
-                    agent,
-                    root,
-                    &rights,
-                    action == crate::take::DerezAction::TakeCopy,
-                )
+            let allowed = match (gate, rights.as_ref()) {
+                // The attachment copy, which the pin runs ungated end to end
+                // (`crate::take::DerezGate::None`'s own citations). Every group
+                // that describes and is not already worn is admitted here, and
+                // `denied` stays empty so no take-copy alert goes to the wearer,
+                // as none does at 725–726.
+                (crate::take::DerezGate::None, _) => true,
+                (crate::take::DerezGate::Rights, Some(rights)) => {
+                    if action == crate::take::DerezAction::Delete {
+                        self.can_delete(agent, root, rights)
+                    } else {
+                        self.can_take(
+                            agent,
+                            root,
+                            rights,
+                            action == crate::take::DerezAction::TakeCopy,
+                        )
+                    }
+                }
+                // Not reached: the guard above answered false for this gate
+                // without a link, before the first candidate. The arm keeps the
+                // match total and answers the same false.
+                (crate::take::DerezGate::Rights, None) => false,
             };
             if allowed {
                 // The trash decision (2962): the setting, or a god deleting
                 // another owner's object, sends the group down the copy path;
                 // a plain delete of one's own object removes without a copy.
-                let trashes =
-                    self.use_trash_on_delete || (rights.is_god && facts.owner_id != agent);
+                // Only a Delete reads it, and the attachment copy is always a
+                // TakeCopy, so the absent link the `None` gate allows here has
+                // nothing to answer.
+                let trashes = self.use_trash_on_delete
+                    || (rights.as_ref().is_some_and(|rights| rights.is_god)
+                        && facts.owner_id != agent);
                 if action == crate::take::DerezAction::Delete && !trashes {
                     plain.push(root);
                 } else {

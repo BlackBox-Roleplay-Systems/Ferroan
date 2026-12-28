@@ -919,12 +919,17 @@ fn a_temp_group_at_the_point_is_not_lifted() {
 
 /// [`attach_group`]'s box with the owner masks the take tests give their own
 /// box (`frame.rs`'s `part` helper, 73120–73129): a `blank_part` carries none,
-/// and 1198–1202's copy leg runs through `derez_objects`' `can_take`, whose
-/// `CanTakeCopyObject` arm needs `PERM_COPY` in the effective owner mask. A
-/// group the packet could not copy would answer the same "no job" as one that
-/// needed no copy, so both arms below use this shape and differ in nothing but
-/// the item id. The masks are set here and not in [`attach_group`] because
-/// twenty-odd cases read that fixture's plain part. `pub(super)` because Q512's
+/// and 1198–1202's copy leg narrows the group's `NextOwnerMask` off these
+/// (`crate::take::copy_next_owner_mask`, which is the pin's 538–544). They used
+/// to decide admission as well: the copy ran through `derez_objects`'
+/// `can_take`, whose `CanTakeCopyObject` arm needs `PERM_COPY` in the effective
+/// owner mask, so a group the packet could not copy answered the same "no job"
+/// as one that needed no copy. Q571g closed that — the pin tests nothing on the
+/// attachment copy, so the leg asks with [`crate::take::DerezGate::None`] and a
+/// `blank_part` group copies too — but both arms below still use this shape and
+/// differ in nothing but the item id, and the snapshot above still reads the
+/// masks. They are set here and not in [`attach_group`] because twenty-odd cases
+/// read that fixture's plain part. `pub(super)` because Q512's
 /// `attach_copy_handoff` wears and drops the same shape through the same two
 /// doors, and a case that rebuilt the masks would be reading its own copy of
 /// them and not this fixture's.

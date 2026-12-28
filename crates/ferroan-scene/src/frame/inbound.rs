@@ -1303,13 +1303,15 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // (`CreateItemForObject` 881), as it does for every admission but
             // the attachment copy. Nothing waits on a reply for an id the frame
             // never named, so the answer is discarded here and read only by
-            // `scene_attachments.rs` (Q512).
+            // `scene_attachments.rs` (Q512). The gate is the packet's own: 2960
+            // tests `CanDeleteObject` on every group before the enqueue.
             let _ = scene.derez_objects(
                 agent,
                 crate::take::DerezAction::Delete,
                 destination_id,
                 &local_ids,
                 None,
+                crate::take::DerezGate::Rights,
             );
         }
         Inbound::DeRezTake {
@@ -1324,8 +1326,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 crate::take::DerezAction::Take
             };
             // As the delete arm above: no named item, so no one reads the
-            // answer (Q512).
-            let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
+            // answer (Q512), and the packet's gate — `CanTakeCopyObject` at 2937
+            // on the TakeCopy arm and `CanTakeObject` at 2946 on the Take one
+            // (Q571g).
+            let _ = scene.derez_objects(
+                agent,
+                action,
+                destination_id,
+                &local_ids,
+                None,
+                crate::take::DerezGate::Rights,
+            );
         }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
