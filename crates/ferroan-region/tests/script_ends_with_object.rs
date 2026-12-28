@@ -52,9 +52,9 @@
 //!   past the figure — held by the thread and still saying its line, which is
 //!   the fault a cap at record time caused.
 //!
-//! What this leg has no recording of, and where the retained copy's is. A take
-//! copy raises no unload on either side — the guard above is why — so neither of
-//! the pin's two `DoUnload` arms is reached and there is no row for the pin to
+//! What the take copy is compared against, and where the retained copy's is. A
+//! take copy raises no unload on either side — the guard above is why — so neither
+//! of the pin's two `DoUnload` arms is reached and there is no row for the pin to
 //! write or delete over this leg. The recording that does exist for the retained
 //! copy is `departing-group-save` and `retained-copy-restores` in
 //! `fixtures/script-oracle/script-state-at-stop.txt`, and they are the *save*
@@ -64,7 +64,18 @@
 //! which reads them against Ferroan's `item_left_its_prim` and the entry the drain
 //! leaves; the write itself is P4.22's (Q274 puts no script state in object XML
 //! leaving the region), so no run here can yet witness a Ferroan retained copy
-//! restoring, and this leg's own comparison stays against the pin's guard.
+//! restoring.
+//!
+//! What this leg has, and until this round had not, is the seventh section of that
+//! same recording: `take-copy-keeps-script`, a viewer's take copy of the object
+//! whose script is running with the original left in the scene, and what the
+//! original does after the copy. `a_taken_copy_is_read_against_the_pins_recording`
+//! at the end of this file runs `Leg::TakeCopy` and reads every fact that section
+//! states against the run: two on the same instrument the pin reads them with, four
+//! on the counterpart Ferroan has where the pin has another, and six the run cannot
+//! read, each named with its reason. The digest test in `ferroan-scripting` refuses
+//! a fixture whose bytes have moved without its digest, and the comparison's own
+//! census of keys reddens on a fact the set grows that this run has not answered.
 //!
 //! Nothing here calls the inner function. The departure rides the frame's
 //! inbound queue and the end rides the store's queue into the frame's own
@@ -644,20 +655,58 @@ fn wait_end(
     }
 }
 
-/// The take-copy refusals the viewer was sent, as text. A refused copy answers
-/// with `No permission to take copy object <name>` (`Scene.cs` 2997-3013), and
-/// a refusal leaves the prim in the scene exactly as an admitted one does — so
-/// without this the take copy leg would pass on a refusal, and the leg would
-/// prove nothing about the end of an object's scripts.
-fn take_copy_alerts(feed: &ViewerFeed) -> Vec<String> {
-    feed.take_avatar_packets(usize::MAX)
-        .into_iter()
-        .filter_map(|packet| match packet {
-            AvatarPacket::Alert(text) => Some(text),
-            _ => None,
-        })
-        .filter(|text| text.contains("take copy"))
-        .collect()
+/// What the viewer was sent on the way out, as two lists off **one** take.
+///
+/// A refused copy answers with `No permission to take copy object <name>`
+/// (`Scene.cs` 2997-3013), and a refusal leaves the prim in the scene exactly as
+/// an admitted one does — so without the alerts the take copy leg would pass on a
+/// refusal, and the leg would prove nothing about the end of an object's scripts.
+/// A removed object answers with `SendKillObject`, which is the pin's
+/// `kills-sent` read from the other side (`AsyncSceneObjectGroupDeleter.cs`
+/// 131-135 gates `DeleteSceneObject` on `permissionToDelete`, and a take copy
+/// passes false). Both readings have to come off one `take_avatar_packets`, which
+/// drains the feed, so a second call would answer empty and hide whichever of the
+/// two it did not make first.
+fn viewer_sent(feed: &ViewerFeed) -> (Vec<String>, Vec<u32>) {
+    let mut alerts = Vec::new();
+    let mut kills = Vec::new();
+    for packet in feed.take_avatar_packets(usize::MAX) {
+        match packet {
+            AvatarPacket::Alert(text) if text.contains("take copy") => alerts.push(text),
+            AvatarPacket::Kill(ids) => kills.extend(ids),
+            _ => {}
+        }
+    }
+    (alerts, kills)
+}
+
+/// What one leg's run observed, read back by the recording comparison and ignored
+/// by the three legs' own tests, which assert as they go.
+///
+/// Every field is accurate for all three legs and not only for the take copy: a
+/// deleted or taken object leaves the scene and loses its session and says nothing
+/// across the window, which is what the fields hold for those legs. Only
+/// `a_taken_copy_is_read_against_the_pins_recording` reads them, and only for
+/// `Leg::TakeCopy`.
+struct Observations {
+    /// The subject's group is still live in the scene, by local id — the pin's
+    /// `group-in-scene`.
+    group_in_scene: bool,
+    /// The script thread still holds the subject's session. This is Ferroan's
+    /// reading of the pin's `unloads-posted 0` and `row-after-copy false`: the
+    /// session an unload would have retired, and Ferroan keeps no other record of
+    /// an end than the one this read answers.
+    session_held: bool,
+    /// The subject's own lines across the window held after the departure — the
+    /// pin's `said-after-copy`, which for Ferroan's timer script is a count and
+    /// not the list of lines the pin's two-sleep script says.
+    said_after: usize,
+    /// The kills the viewer was sent — the pin's `kills-sent`.
+    kills: Vec<u32>,
+    /// The take-copy refusals the viewer was sent — the pin's
+    /// `permissions-module false`, whose Ferroan counterpart is a copy that was
+    /// admitted and not denied.
+    alerts: Vec<String>,
 }
 
 /// The departure the leg raises, through the frame's inbound queue.
@@ -695,8 +744,8 @@ fn depart(frame: &TerrainFrame, agent: Uuid, local: u32, leg: Leg) {
         .expect("the flush lands");
 }
 
-/// One leg's whole run.
-fn run(leg: Leg) {
+/// One leg's whole run, and what it observed.
+fn run(leg: Leg) -> Observations {
     // The region's services reach a runtime weakly; the frame's own threads do
     // not, but the read-back and the take channel are tokio's, so the run holds
     // one for its length and calls the blocking reads off its workers.
@@ -773,7 +822,7 @@ fn run(leg: Leg) {
     let local = local_of(&frame, Uuid::from_u128(SUBJECT_UUID));
     depart(&frame, agent, local, leg);
 
-    match leg {
+    let observed = match leg {
         Leg::TakeCopy => {
             // The prim stays, so the script stays: the object goes on saying
             // its line across the window and the thread still holds it.
@@ -804,6 +853,20 @@ fn run(leg: Leg) {
                 held(&frame, neighbour, "the neighbour after the take copy").is_some(),
                 "the take copy released the neighbour's session"
             );
+            // The two booleans are not a second read: the asserts above are the
+            // reads, and each had panicked on its way here if the value it states
+            // were false. `said_after` is the one field taken from the notes.
+            let (alerts, kills) = viewer_sent(&feed);
+            Observations {
+                group_in_scene: true,
+                session_held: true,
+                // Read as a count and not as the pin's list: Ferroan's speaker
+                // says one line every tick and the pin's script says two different
+                // lines inside one run, so the count is what both sides can carry.
+                said_after: notes.count(SUBJECT_LINE) - alpha,
+                kills,
+                alerts,
+            }
         }
         Leg::Delete | Leg::Take => {
             // The thread's own record drops the item first: the end rode the
@@ -852,8 +915,19 @@ fn run(leg: Leg) {
                 held(&frame, neighbour, "the neighbour while the subject is gone").is_some(),
                 "the departure released the neighbour's session too"
             );
+            // Both booleans state what the two asserts above just proved, and
+            // `said_after` is the delta the equality assert above just pinned to
+            // nothing. Nothing here is read twice.
+            let (alerts, kills) = viewer_sent(&feed);
+            Observations {
+                group_in_scene: false,
+                session_held: false,
+                said_after: notes.count(SUBJECT_LINE) - alpha,
+                kills,
+                alerts,
+            }
         }
-    }
+    };
     // Neither object was refused, throttled or killed on the way: the silence
     // of a departed object is the end of its scripts and not a shout, and the
     // take copy leg's prim stayed because the copy was admitted and not
@@ -864,14 +938,15 @@ fn run(leg: Leg) {
         leg.name(),
         notes.shouts()
     );
-    // Taken once and held: `take_avatar_packets` drains the feed, so a second
-    // call in the message would answer empty and hide the refusal.
-    let refused = take_copy_alerts(&feed);
+    // The take was admitted and not refused, read off the list the arm took off
+    // the feed: `take_avatar_packets` drains, so the arm's take is the only one.
     assert!(
-        refused.is_empty(),
-        "{}: the take was refused — {refused:?}",
-        leg.name()
+        observed.alerts.is_empty(),
+        "{}: the take was refused — {:?}",
+        leg.name(),
+        observed.alerts
     );
+    observed
 }
 
 /// A deleted object falls silent, and the thread's own count of its scripts
@@ -1036,5 +1111,309 @@ fn a_linkset_holding_more_script_rows_than_the_bound_ends_every_session() {
         notes.shouts().is_empty(),
         "the run shouted — {:?}",
         notes.shouts()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The pin's own recording of a take copy
+// ---------------------------------------------------------------------------
+
+/// The pin the recording was written at: the one `REFERENCES.md` names for
+/// everything but the Jolt oracles (D157). `tools/script-oracle` writes it into the
+/// fixture's first line and the digest file beside it carries the script's sha256,
+/// which `crates/ferroan-scripting/tests/script_oracle_digests.rs` refuses a
+/// fixture whose bytes have moved; the line below is the check that the bytes this
+/// run reads are the bytes the pinned checkout wrote and not one an older pin left
+/// behind.
+const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The section of the recording this comparison reads.
+const TAKEN_COPY_SECTION: &str = "take-copy-keeps-script";
+
+/// One section of the recording: its name and the facts under it, in the order the
+/// set wrote them.
+struct Section {
+    name: String,
+    facts: Vec<(String, String)>,
+}
+
+impl Section {
+    /// One fact's value. A section that lost a fact this comparison reads panics
+    /// here rather than answering `None` into an assertion that would then pass on
+    /// the absence, the way
+    /// `crates/ferroan-scene/src/frame/tests/script_end_store_arms.rs` does.
+    fn fact(&self, key: &str) -> &str {
+        self.facts
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("section `{}` states no `{key}`", self.name))
+            .1
+            .as_str()
+    }
+
+    /// The keys the section states, in the order it states them.
+    fn keys(&self) -> Vec<&str> {
+        self.facts.iter().map(|(key, _)| key.as_str()).collect()
+    }
+}
+
+/// The recording's pin and its sections. The head lines are space-separated and
+/// the facts under a section are tab-separated, the form every set writes; a line
+/// in neither form is a fact this parser does not know and stops the run, so a
+/// recording that grows a shape this comparison ignores fails here instead of
+/// quietly comparing against half of it.
+fn recording() -> (String, Vec<Section>) {
+    let text = include_str!("../../../fixtures/script-oracle/script-state-at-stop.txt");
+    let mut pin = String::new();
+    let mut sections: Vec<Section> = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("pin ") {
+            assert!(pin.is_empty(), "the recording names its pin twice");
+            pin = rest.to_string();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("section ") {
+            sections.push(Section {
+                name: rest.to_string(),
+                facts: Vec::new(),
+            });
+            continue;
+        }
+        // The script asset's sha256, which the digest file beside the fixture
+        // carries. This comparison reads no fact off the script itself — the pin's
+        // two-sleep script and this run's timer speaker are not the same script and
+        // are not meant to be — so the line is passed over rather than folded into
+        // a section it belongs to.
+        if line.starts_with("script ") {
+            continue;
+        }
+        let (key, value) = line.split_once('\t').unwrap_or_else(|| {
+            panic!("the recording states `{line}`, which is neither a head nor a fact")
+        });
+        sections
+            .last_mut()
+            .unwrap_or_else(|| panic!("the recording states `{key}` before any section"))
+            .facts
+            .push((key.to_string(), value.to_string()));
+    }
+    (pin, sections)
+}
+
+/// One named section, or a panic naming what the recording does hold.
+fn section<'a>(sections: &'a [Section], name: &str) -> &'a Section {
+    sections
+        .iter()
+        .find(|section| section.name == name)
+        .unwrap_or_else(|| {
+            let held: Vec<&str> = sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect();
+            panic!("the recording has no `{name}` section; it holds {held:?}")
+        })
+}
+
+/// What this run does with one fact the pin's section states.
+enum Account {
+    /// The run reads the fact with the instrument the pin reads it with and both
+    /// answer the same value, which the comparison asserts against the run below.
+    Compared,
+    /// The pin states the fact from an instrument Ferroan does not have and the run
+    /// reads its counterpart instead, which the comparison asserts against below.
+    /// The string names the counterpart, so the census reads as the comparison's
+    /// own account of the section and not as a list of keys.
+    Counterpart(&'static str),
+    /// The run cannot read the fact. The string says why, and the reason is part of
+    /// the comparison: a fact named here is one this run has looked at and cannot
+    /// answer, and not one it has skipped.
+    Unreadable(&'static str),
+}
+
+/// A take copy ends nothing, read against the pin's own recording of one.
+///
+/// `take-copy-keeps-script` is the leg `Leg::TakeCopy` had no recording of. The set
+/// sends the derez through `Scene.DeRezObjects` into
+/// `m_asyncSceneObjectDeleter.DeleteToInventory` with `permissionToDelete` false
+/// (`Scene.Inventory.cs` 3022-3026 at Pin10 `7dbaf74dd6`), so the
+/// `if (x.permissionToDelete)` guard (`AsyncSceneObjectGroupDeleter.cs` 131-135)
+/// skips `DeleteSceneObject`, no unload is posted and neither of the pin's two
+/// `DoUnload` arms is reached — which is why the two sections
+/// `crates/ferroan-scene/src/frame/tests/script_end_store_arms.rs` compares are the
+/// save arm's and not this one's. The copy does reach the engine read-only, and the
+/// section records what the original script does *after* it: the rest of its two
+/// says, beside the four things a take copy has to leave alone.
+///
+/// The two scripts are not the same script and are not meant to be. The pin's says
+/// two different lines around a one-second sleep, so it has a run state to name at
+/// the copy and a list to name after it; this run's speaker sets a 250 ms timer and
+/// says one line every period, so it has neither, and the four facts that follow
+/// from that are named `Unreadable` below rather than compared across a difference
+/// that is the script's and not the implementation's. What the two do share is the
+/// question: does an object whose script is running lose anything when a viewer
+/// takes a copy of it.
+#[test]
+fn a_taken_copy_is_read_against_the_pins_recording() {
+    let (pin, sections) = recording();
+    assert_eq!(
+        pin, PIN10,
+        "the recording was not written at the pin this file cites"
+    );
+    let taken = section(&sections, TAKEN_COPY_SECTION);
+
+    // The run, whole: the same `Leg::TakeCopy` the leg's own test drives, and the
+    // observations it hands back.
+    let observed = run(Leg::TakeCopy);
+
+    // Two facts on the same instrument the pin reads them with.
+    assert_eq!(taken.fact("group-in-scene"), "true", "the recording moved");
+    assert!(
+        observed.group_in_scene,
+        "the pin's take copy leaves the group in the scene and this run's removed it"
+    );
+    assert_eq!(taken.fact("kills-sent"), "0", "the recording moved");
+    assert!(
+        observed.kills.is_empty(),
+        "the pin's take copy kills nothing and this run's sent {} kill(s)",
+        observed.kills.len()
+    );
+
+    // Four on the counterpart Ferroan has where the pin has another instrument.
+    // No unload posted and no row left are one read here, because Ferroan keeps no
+    // record of an end but the session an unload would have retired: the copy
+    // raised no end, so the session stands, and there is no row for it to leave.
+    assert_eq!(taken.fact("unloads-posted"), "0", "the recording moved");
+    assert_eq!(taken.fact("row-after-copy"), "false", "the recording moved");
+    assert!(
+        observed.session_held,
+        "the pin's take copy posts no unload and leaves no row, and this run's released the \
+         subject's session"
+    );
+    // The pin states the admission as the absence of a permissions module — its rig
+    // registers none, so `ScenePermissions.CanTakeCopyObject` takes its
+    // null-handler arm (`Scene.Permissions.cs` 403-420) — and the run states it as
+    // the absence of a refusal on the feed. Both are "the copy was admitted"; the
+    // divergence is the pin's own rig and the section records it as
+    // `permissions-module false` rather than leaving it to guess.
+    assert_eq!(
+        taken.fact("permissions-module"),
+        "false",
+        "the recording moved"
+    );
+    assert!(
+        observed.alerts.is_empty(),
+        "the pin's copy was admitted and this run's was refused: {:?}",
+        observed.alerts
+    );
+    // The original goes on after the copy. The pin says two lines and this run
+    // counts periods, so the comparison is that the script said more after the
+    // copy than it had said before it, across a window six periods long.
+    assert_eq!(
+        taken.fact("said-after-copy"),
+        "n=2,done",
+        "the recording moved"
+    );
+    assert!(
+        observed.said_after >= TICKS_BEFORE,
+        "the pin's script finished its run after the take copy and this run's said {} line(s) \
+         across the window",
+        observed.said_after
+    );
+
+    // The census. Every fact the section states is either compared above or named
+    // here with its reason, and the two lists have to be the section's whole: a
+    // fact the set grows reddens this run instead of being read past, and a fact
+    // named here and not stated reddens it too, so the account cannot drift away
+    // from the recording in either direction. Sorted rather than ordered, because
+    // the order the set writes its facts in is the set's own and not a claim this
+    // comparison makes.
+    let accounted: Vec<(&str, Account)> = vec![
+        (
+            "permissions-module",
+            Account::Counterpart("the copy was admitted, read as no refusal on the feed"),
+        ),
+        (
+            "runstate-at-copy",
+            Account::Unreadable(
+                "the pin's script is in a one-second sleep at the copy; this run's speaker sets \
+                 a timer and is never in a sleep when the derez lands, and the frame answers a \
+                 session's name and queue depth and not a Phlox run state",
+            ),
+        ),
+        (
+            "said-at-copy",
+            Account::Unreadable(
+                "the pin's script says `start` and `n=1` around that sleep, so there is a list \
+                 before the copy; this run's speaker says one line every period and the run \
+                 counts lines rather than naming them",
+            ),
+        ),
+        ("group-in-scene", Account::Compared),
+        (
+            "group-deleted",
+            Account::Unreadable(
+                "`ObjectGroup` carries no deleted flag, so the frame's map from uuid to local id \
+                 is the whole of what it has and `group-in-scene` is that reading; the pin reads \
+                 `SceneObjectGroup.IsDeleted` beside it (`EntityBase.cs` 90)",
+            ),
+        ),
+        (
+            "item-in-its-prim",
+            Account::Unreadable(
+                "the run reads the group and the session and not the prim's inventory, so the row \
+                 staying in its prim is witnessed indirectly — the session stands, and the two \
+                 legs above show what happens to it when the prim goes",
+            ),
+        ),
+        ("kills-sent", Account::Compared),
+        (
+            "copies-added",
+            Account::Unreadable(
+                "the run's frame carries no inventory service, so there is nowhere for a copy to \
+                 land and the leg reads the admission and not the payload; the pin's copy is \
+                 written by `BasicInventoryAccessModule`",
+            ),
+        ),
+        (
+            "unloads-posted",
+            Account::Counterpart("the session still stands, which is the record Ferroan has"),
+        ),
+        (
+            "row-after-copy",
+            Account::Counterpart("the same session read: Ferroan writes no row for a take copy"),
+        ),
+        (
+            "said-after-copy",
+            Account::Counterpart("the subject's own lines across the window, counted"),
+        ),
+        (
+            "runstate-after",
+            Account::Unreadable(
+                "`Waiting` is the Phlox run state a finished script is left in; the frame answers \
+                 a session's name and queue depth and not that state, and this run's speaker has \
+                 no run left to finish",
+            ),
+        ),
+    ];
+    for (key, account) in &accounted {
+        match account {
+            Account::Compared => {}
+            Account::Counterpart(note) | Account::Unreadable(note) => assert!(
+                !note.is_empty(),
+                "`{key}` is accounted for with no reason, and a fact the run cannot read has to \
+                 say why it cannot"
+            ),
+        }
+    }
+    let mut stated = taken.keys();
+    stated.sort_unstable();
+    let mut named: Vec<&str> = accounted.iter().map(|(key, _)| *key).collect();
+    named.sort_unstable();
+    assert_eq!(
+        stated, named,
+        "the recording's `{TAKEN_COPY_SECTION}` section and this comparison's account of it \
+         disagree on what it states"
     );
 }

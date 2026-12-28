@@ -52,7 +52,29 @@
 // it still stands cannot tell a fresh save from bytes left untouched; without the second,
 // "retained" says nothing about what the retention is for.
 //
-// Six sections, one script, seven engines. The item and asset ids are drawn per run
+// The seventh section records the end that never happens, because the leg it stands
+// for had no recording: a viewer's take copy of the object whose script is running,
+// the original left in the scene. `Scene.DeRezObjects` sends a take copy to
+// `m_asyncSceneObjectDeleter.DeleteToInventory` with `permissionToDelete` false
+// (Scene.Inventory.cs 3022-3026), so the `if (x.permissionToDelete)` guard
+// (AsyncSceneObjectGroupDeleter.cs 131-135) skips `DeleteSceneObject`, no unload is
+// posted and neither of the two `DoUnload` arms is reached; the copy is written to
+// the taker's inventory by `BasicInventoryAccessModule` while the group, its prim
+// and its script stay where they are. What the section records is therefore what the
+// original script does *after* the copy - the rest of its two says - beside the four
+// things a take copy has to leave alone: the group in the scene, the item in its
+// prim, nothing killed and no row written or deleted. The copy does reach the
+// engine, read-only: `CopyBundleToInventory` serializes the group with script states
+// (`SceneObjectSerializer.cs` 263-264 into `SaveScriptedState`,
+// SceneObjectGroup.cs 2776-2808) and `GetScriptStates` asks every registered engine
+// for each item's state through `GetXMLState`
+// (SceneObjectPartInventory.cs 1948-1996, the call at 1978). One divergence is
+// recorded rather than hidden: the rig registers no permissions module, so the
+// admission this section witnesses is `ScenePermissions.CanTakeCopyObject`'s
+// null-handler arm (Scene.Permissions.cs 403-420) and not a region's real permission
+// check.
+//
+// Seven sections, one script, eight engines. The item and asset ids are drawn per run
 // (`UUID.Random`) and recorded nowhere: every section writes its own row inside the
 // run and reads it back inside the same run, so a stale row of an earlier run of the
 // shared database file can neither be restored by mistake nor hide the mismatch the
@@ -61,10 +83,15 @@
 // "n=1" was said - so the restored run's two says ("n=2", "done") and the fresh run's
 // four ("start", "n=1", "n=2", "done") each pin where the capture stood: a row saved
 // at any other point would say a different count of lines, and a state_entry that
-// re-ran would say "start" where the restored run must not.
+// re-ran would say "start" where the restored run must not. The take copy takes its
+// capture at the same second sleep, for the same reason: a copy taken after "done"
+// would leave nothing running across it to record.
 //
 // The recording's first two lines are the pin and the SHA-256 of the script; each
 // `section <name>` then carries its keyword, a tab, and tab-separated fields.
+
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
+using OpenSim.Region.Framework.Interfaces;
 
 namespace Ferroan.ScriptOracle;
 
@@ -107,8 +134,8 @@ internal static partial class Program
         + "}\n";
 
     /// <summary>P4.27c's recording: the stop's save, the restart's restore, the two
-    /// ways a saved row gives way to a fresh start, and the two ways an item that left
-    /// keeps its row.</summary>
+    /// ways a saved row gives way to a fresh start, the two ways an item that left
+    /// keeps its row, and the one way an item that stayed loses nothing.</summary>
     private static string RunScriptStateAtStop(string revision)
     {
         var sb = new StringBuilder();
@@ -119,6 +146,7 @@ internal static partial class Program
         AssetChangedGivesWayToFresh(sb);
         RemovalDeletesTheRow(sb);
         DepartingGroupSavesTheRow(sb);
+        TakeCopyLeavesTheScriptRunning(sb);
         return sb.ToString();
     }
 
@@ -135,6 +163,8 @@ internal static partial class Program
         public UUID RemoveAsset { get; } = UUID.Random();
         public UUID DepartItem { get; } = UUID.Random();
         public UUID DepartAsset { get; } = UUID.Random();
+        public UUID CopyItem { get; } = UUID.Random();
+        public UUID CopyAsset { get; } = UUID.Random();
     }
 
     /// <summary>The stop-and-restore pair: the first engine is stopped the way the
@@ -431,5 +461,183 @@ internal static partial class Program
         Line(sb, "said\t" + string.Join(",", h7.Said));
         Line(sb, "start-reran\tfalse");
         Line(sb, "runstate-after\t" + h7.RunStateOf(ids.DepartItem));
+    }
+
+    /// <summary>The taken copy and the script that goes on: a viewer's take copy of the
+    /// object whose script is running, the original left in the scene. This is the
+    /// recording `crates/ferroan-region/tests/script_ends_with_object.rs`'s take-copy leg
+    /// had none of - a take copy raises no unload on either side, so neither of the pin's
+    /// two `DoUnload` arms is reached and there is no row for the pin to write or delete
+    /// over the leg, which is why the two sections above are the save arm's and not
+    /// this one's. What the section carries is what the original script does *after* the
+    /// copy, beside the four things a take copy has to leave alone.</summary>
+    private static void TakeCopyLeavesTheScriptRunning(StringBuilder sb)
+    {
+        StateAtStopIds ids = new();
+
+        string saidAtCopy;
+        string runStateAtCopy;
+        int copiesBefore;
+        using (var h8 = new SchedulerHarness(cfg =>
+        {
+            // The key `BasicInventoryAccessModule.Initialise` gates on
+            // (InventoryAccessModule.cs 78-84), set through the harness's own config the
+            // way `Attach.cs`'s rig sets it (Attach.cs 452-464).
+            cfg.AddConfig("Modules").Set("InventoryAccessModule", "BasicInventoryAccessModule");
+        }))
+        {
+            // The inventory access module the copy path needs and no permissions module:
+            // `ScenePermissions.CanTakeCopyObject` (Scene.Permissions.cs 403-420) answers
+            // true where no handler is subscribed, so the admission this section records
+            // is that null-handler arm and not a region's real permission check. The
+            // recording says so in its own `permissions-module` line rather than leaving
+            // the comparison to guess.
+            SceneHelpers.SetupSceneModules(h8.Scene, h8.Config, new BasicInventoryAccessModule());
+            Require(
+                h8.Scene.RequestModuleInterface<IInventoryAccessModule>() != null,
+                "the take-copy rig registered the inventory access module and it does not resolve");
+
+            StateManager manager = (StateManager)h8.StateManagerOf();
+            Require(manager != null, "the state manager is not up on the taking engine");
+
+            // An agent of its own with an inventory of its own, because
+            // `CreateItemForObject` sends a take or a take copy to the taker
+            // (InventoryAccessModule.cs 733-742) and a zero user id skips the copy whole
+            // (764-767). `SceneHelpers.AddScenePresence` runs the login sequence, and
+            // `Scene.AddNewAgent` sets `client.SceneAgent` (Scene.cs 3458), which the
+            // derez reads to get the presence the admission check wants.
+            UUID agent = UUID.Random();
+            UserAccountHelpers.CreateUserWithInventory(h8.Scene, "Bill", "Bailey", agent, "troll");
+            TestClient taker = (TestClient)SceneHelpers.AddScenePresence(h8.Scene, agent).ControllingClient;
+            Require(taker.SceneAgent != null, "the taker has no scene agent, so the derez refuses it");
+
+            h8.RezScript(StateAtStopScript, ids.CopyAsset, ids.CopyItem);
+            Require(
+                h8.PumpUntil(
+                    () => h8.RunStateOf(ids.CopyItem) == "Sleeping" && h8.Said.Contains("n=1"), Cap),
+                "the taken-copy script never reached the second sleep: " + h8.Diagnose(ids.CopyItem));
+            Require(
+                h8.Said.Count == 2 && h8.Said[0] == "start" && h8.Said[1] == "n=1",
+                "the take-copy capture said [" + string.Join(",", h8.Said) + "], not [start, n=1]");
+            saidAtCopy = string.Join(",", h8.Said);
+
+            // The capture is taken in the script's second sleep, where something is still
+            // running across the copy to record. A copy taken after "done" would leave the
+            // section nothing to say.
+            runStateAtCopy = h8.RunStateOf(ids.CopyItem);
+            Require(
+                runStateAtCopy == "Sleeping",
+                "the copy was taken at " + runStateAtCopy
+                    + ", not in the script's second sleep, so nothing runs across it");
+
+            // No row stands before the copy, for the reason `departing-group-save` gives:
+            // these ids are this run's own and no section wrote them, so a row the section
+            // records after is one the copy wrote and not bytes an earlier section left.
+            Require(
+                !manager.HasSavedState(ids.CopyItem, ids.CopyAsset),
+                "a row stood before the take copy");
+
+            InventoryFolderBase objects =
+                h8.Scene.InventoryService.GetFolderForType(agent, FolderType.Object);
+            Require(objects != null, "the taker has no Objects folder to copy into");
+            copiesBefore = ScriptStateAtStopObjectCount(
+                h8.Scene.InventoryService.GetFolderItems(agent, objects.ID));
+
+            // The derez the viewer's take copy sends, with the deleter's own timer off and
+            // the job cranked by hand, which is the way the pin's own take-copy test does it
+            // (`SceneObjectCopyTests.cs` 84-85 and 113, reaching the deleter through
+            // `TestScene`'s public property (TestScene.cs 67-70) and asserting
+            // `retrievedPart.ParentGroup.IsDeleted` false at 111 - the flag this section
+            // reads itself). `DeleteToInventory` enqueues the job and, with `Enabled` false,
+            // runs the drain inline (`AsyncSceneObjectGroupDeleter.cs` 91-104), so no
+            // `Util.FireAndForget` is involved and the process-wide
+            // `FireAndForgetMethod.RegressionTest` the pin's test sets in its constructor
+            // (SceneObjectCopyTests.cs 57) is not needed here; the second call below is then
+            // a no-op over an empty queue and is kept because a stale `m_running` - static,
+            // and shared by every scene in the process (60-62) - would otherwise skip the
+            // inline one.
+            AsyncSceneObjectGroupDeleter deleter = h8.Scene.SceneObjectGroupDeleter;
+            Require(deleter != null, "the scene has no async object deleter");
+            deleter.Enabled = false;
+            h8.Scene.DeRezObjects(
+                taker, new List<uint> { h8.Prim.LocalId }, UUID.Zero, DeRezAction.TakeCopy, UUID.Zero);
+            deleter.InventoryDeQueueAndDelete();
+
+            // The group is still in the scene and not marked deleted, nothing was killed,
+            // and the item is still in its prim's inventory. `IsDeleted`'s getter is
+            // public though its setter is `protected internal` (EntityBase.cs 90), so
+            // unlike `departing-group-save` this section can read the flag itself.
+            SceneObjectPart after = h8.Scene.GetSceneObjectPart(h8.Prim.LocalId);
+            Require(after != null, "the take copy took the part out of the scene");
+            Require(!after.ParentGroup.IsDeleted, "the take copy marked the group deleted");
+            Require(
+                taker.ReceivedKills.Count == 0,
+                "the take copy killed " + taker.ReceivedKills.Count.ToString(CultureInfo.InvariantCulture)
+                    + " object(s)");
+            Require(
+                h8.Prim.Inventory.GetInventoryItem(ids.CopyItem) != null,
+                "the take copy took the script item out of its prim");
+
+            // The copy landed: one more Object item in the taker's Objects folder, which
+            // is where `CreateItemForObject` sends a take copy whatever the destination
+            // argument was (837-838).
+            int copiesAfter = ScriptStateAtStopObjectCount(
+                h8.Scene.InventoryService.GetFolderItems(agent, objects.ID));
+            Require(
+                copiesAfter == copiesBefore + 1,
+                "the take copy put "
+                    + (copiesAfter - copiesBefore).ToString(CultureInfo.InvariantCulture)
+                    + " object(s) in the taker's inventory, not one");
+
+            // The script goes on. The says up to the copy are cleared so what the section
+            // records is what the original does after it, which is the question the leg
+            // asks; the conjunctive pump is the one the restored run above takes, for the
+            // reason its comment names.
+            h8.ClearSaid(ids.CopyItem);
+            Require(
+                h8.PumpUntil(
+                    () => h8.Said.Contains("done") && h8.RunStateOf(ids.CopyItem) == "Waiting", Cap),
+                "the original never finished after the take copy: " + h8.Diagnose(ids.CopyItem));
+
+            // No unload was posted, so no row was written or deleted: the loader's
+            // pending-unload list is empty and the saved state is untouched on both sides.
+            int unloads = ScriptStateAtStopPendingUnloads(h8);
+            Require(unloads == 0, "the take copy posted " + unloads.ToString(CultureInfo.InvariantCulture) + " unload(s)");
+            Require(
+                !manager.HasSavedState(ids.CopyItem, ids.CopyAsset),
+                "the take copy left a saved row for the script");
+
+            Line(sb, "section take-copy-keeps-script");
+            Line(sb, "permissions-module\tfalse");
+            Line(sb, "runstate-at-copy\t" + runStateAtCopy);
+            Line(sb, "said-at-copy\t" + saidAtCopy);
+            Line(sb, "group-in-scene\ttrue");
+            Line(sb, "group-deleted\tfalse");
+            Line(sb, "item-in-its-prim\ttrue");
+            Line(sb, "kills-sent\t0");
+            Line(sb, "copies-added\t" + (copiesAfter - copiesBefore).ToString(CultureInfo.InvariantCulture));
+            Line(sb, "unloads-posted\t" + unloads.ToString(CultureInfo.InvariantCulture));
+            Line(sb, "row-after-copy\tfalse");
+            Line(sb, "said-after-copy\t" + string.Join(",", h8.Said));
+            Line(sb, "runstate-after\t" + h8.RunStateOf(ids.CopyItem));
+        }
+    }
+
+    /// <summary>The Object-type items of one folder, counted.</summary>
+    private static int ScriptStateAtStopObjectCount(List<InventoryItemBase> items) =>
+        items.Count(item => item.InvType == (int)InventoryType.Object);
+
+    /// <summary>The loader's pending-unload list, counted by name the way the harness's
+    /// own `Diagnose` counts it (SchedulerHarness.cs 372-377): the field is private and
+    /// the list is the one `PostUnloadRequest` adds to (`PhloxScriptLoader.cs` 277-284),
+    /// so an empty one is the witness that no end was raised.</summary>
+    private static int ScriptStateAtStopPendingUnloads(SchedulerHarness h)
+    {
+        object loader = h.Loader;
+        Require(loader != null, "the harness has no loader");
+        FieldInfo field = loader!.GetType().GetField(
+            "m_PendingUnloads", BindingFlags.NonPublic | BindingFlags.Instance);
+        Require(field != null, "the loader has no pending-unload list");
+        return field!.GetValue(loader) is ICollection queue ? queue.Count : -1;
     }
 }
