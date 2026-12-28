@@ -39017,27 +39017,42 @@ impl Scene {
         parcels.is_administrator(root.owner_id)
     }
 
+    /// Every open viewer is offered the edit, in the circuit order
+    /// [`Self::viewer_order`] gives.
     fn offer_edit(&self, offers: &[Offer]) {
+        let order = self.viewer_order();
+        for (viewer_agent, _) in order {
+            self.offer_to(viewer_agent, offers);
+        }
+    }
+
+    /// One viewer is offered the whole list, part by part in the order it
+    /// arrives — the shape `ScenePresence.SendAttachmentUpdate` sends in
+    /// (`ScenePresence.cs` 6206–6207 for the wearer, then 6224–6225 per other
+    /// presence, Q859). Both refusals are the frame's own: a closed circuit
+    /// takes nothing, and a part the prioritizer gives no responsiveness to is
+    /// passed over. [`Self::offer_edit`] reaches it for every viewer in circuit
+    /// order, and [`Self::offer_worn_terse`] for a worn group's wearer and its
+    /// loop at 6212–6226.
+    fn offer_to(&self, agent: Uuid, offers: &[Offer]) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         for offer in offers {
             let (local_id, terse) = match *offer {
                 Offer::Terse(id) => (id, true),
                 Offer::Full(id) => (id, false),
             };
-            for (viewer_agent, _) in self.viewer_order() {
-                if !self.is_open(&viewer_agent) {
-                    continue;
-                }
-                let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
-                    continue;
-                };
-                let Some(viewer) = self.viewers.get(&viewer_agent) else {
-                    continue;
-                };
-                if terse {
-                    viewer.link.feed.offer_terse(priority, local_id);
-                } else {
-                    viewer.link.feed.offer_full(priority, local_id);
-                }
+            let Some(priority) = self.offer_priority(agent, local_id) else {
+                continue;
+            };
+            if terse {
+                viewer.link.feed.offer_terse(priority, local_id);
+            } else {
+                viewer.link.feed.offer_full(priority, local_id);
             }
         }
     }

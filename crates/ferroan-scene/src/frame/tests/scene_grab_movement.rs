@@ -50,6 +50,13 @@ const MOVE_ITEM: u128 = 0x859_0021;
 /// byte with no append bit and the one `attach.rs` wears the real door with.
 const MOVE_WORN_POINT: u8 = 1;
 
+/// The first private attachment point, `HUD_FIRST_POINT` (`attachments.rs` 522,
+/// carrying `SceneObjectGroup.HasPrivateAttachmentPoint`'s range at
+/// `SceneObjectGroup.cs` 467–473). A group worn here is seen by its wearer
+/// alone, so the terse update a worn group's refused drag offers stops at the
+/// wearer's own circuit.
+const MOVE_HUD_POINT: u8 = 31;
+
 /// `PCodeEnum.Primitive`, the pcode the pin's own attachment term names beside
 /// the state byte (`SceneObjectGroup.cs` 816–820). The crate's shape tests read
 /// the pair as a bare `9` (`arrival.rs` 189, `compressed_update.rs` 86); named
@@ -266,6 +273,93 @@ fn move_terse_ids(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
     ids
 }
 
+/// Complete the two arrivals `move_seats` logged in.
+///
+/// `Request::Pose` holds the actor back — "Chat can read this pose
+/// immediately. The actor waits until the arrival packet samples it"
+/// (`frame.rs` 13225–13227) — and `ScenePresence.SendAttachmentUpdate` 6167
+/// returns on `IsChildAgent`, which Ferroan's body answers from that hold
+/// (`motion.rs` 645–647: the child flag **or no actor**). A worn group's terse
+/// offer is therefore nothing at all until the arrival runs, and the two cases
+/// below that read it complete the arrival the way `agent_info_replay.rs`
+/// 942–952 does: `TerrainFrame::arrive` is the frame's `CompleteMovement`, and
+/// `arrive_at_rest` (`frame.rs` 14729–14734) clears the child flag and takes a
+/// new actor — the pin's "`sp.Velocity = Vector3.Zero` and a new physics actor
+/// at rest" (`motion.rs` 979).
+fn move_arrived(frame: &TerrainFrame, seats: [(Uuid, [f32; 3]); 2]) {
+    for (agent, at) in seats {
+        let look_at = [at[0] + 1.0, at[1], at[2]];
+        frame
+            .arrive(agent, pose_at(at), look_at)
+            .expect("the arrival posts")
+            .blocking_wait()
+            .expect("the frame answered the arrival");
+    }
+    wait_frames(frame, 3);
+}
+
+/// The touch trio as one running LSL item on the root, started through the
+/// frame's own region-start door — the run that seats the session and publishes
+/// the word the engine's mask carries, which is what
+/// [`TerrainFrame::holds_anytouch`] reads and the inventory row alone is not.
+/// The sink's notes are dropped: what these cases observe is the drag and the
+/// viewer feeds, and a `llSay` on channel 0 rides neither.
+fn move_start_touch_script(frame: &TerrainFrame) -> Arc<ScriptThread> {
+    let source = b"default {\
+        touch_start(integer n) { llSay(0, \"start\"); }\
+        touch(integer n) { llSay(0, \"touch\"); }\
+        touch_end(integer n) { llSay(0, \"end\"); }\
+    }";
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(MOVE_ITEM),
+        part_id: Uuid::from_u128(MOVE_ROOT_UUID),
+        asset_id: Uuid::nil(),
+    };
+    let sink: RegionSink = Box::new(|_note| {});
+    let outcome = frame
+        .start_region_script(item, source, true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the start answered");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
+    frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle was read")
+        .expect("the frame's worker started no script thread")
+}
+
+/// Wait for the engine to apply an enable or a disable.
+///
+/// `SetScriptEvents`'s request is recorded and answered at once, and the flag
+/// and the published word both move on the scheduler's next pass
+/// (`PhloxExecutionScheduler.cs` 1363 calls `ProcessEnableDisable` between
+/// `CheckSleepingScripts` and `DoTimeslices`), so the read is polled. The
+/// witness is the session's own flag and not the published mask: polling the
+/// mask would settle the instant the fix published it and would spin forever
+/// without it, which is a hang and not a red test.
+fn move_wait_enabled(thread: &ScriptThread, item: Uuid, enabled: bool) {
+    let until = std::time::Instant::now() + MOVE_WAIT;
+    loop {
+        let lifecycle = thread
+            .region_lifecycle(item)
+            .expect("the session is held")
+            .expect("the session is still held");
+        if lifecycle.general_enable == enabled {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the session's enable flag never settled at {enabled}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 // ── The drag ─────────────────────────────────────────────────────────────────
 
 /// The owner's drag on a non-physical root it may move: the group goes to the
@@ -283,7 +377,8 @@ fn an_admitted_drag_moves_the_group_and_offers_the_terse_update() {
         owner,
         vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
     );
-    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let (owner, stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, MOVE_STRANGER_AT)]);
     let root = move_local(&frame, MOVE_ROOT_UUID);
     let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
     frame.set_collision_clock_override(Some(MOVE_AGE_MS));
@@ -501,7 +596,8 @@ fn a_block_grab_root_refuses_the_turn() {
         owner,
         vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, true, false)],
     );
-    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let (owner, stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, MOVE_STRANGER_AT)]);
     let root = move_local(&frame, MOVE_ROOT_UUID);
     let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
 
@@ -723,20 +819,23 @@ fn a_drag_inside_the_touch_window_is_refused_and_the_next_one_admitted() {
 /// reachable: `lastTouchTime` stays 0 (4850), so the window is the region's own
 /// age and only a young region refuses — which is what the case above measures.
 ///
-/// The decision is the subscription and not the inventory. This frame has no
-/// script thread — `TerrainFrame`'s harness installs none, and
-/// `start_region_script` is the door that would — so nothing is published, and
-/// the part's one LSL item decides nothing: 2973–2986 stamps nothing and the
-/// `anytouch` gate at 4929–4934 answers false. That is the defect this replaces
-/// witnessed at the packet door. The old version of this case read the item's
-/// presence as the subscription and so refused the drag whatever the clock
-/// said, which is how a stopped script and one declaring only `timer()` came to
-/// hold their group still.
+/// The decision is the subscription and not the inventory. The frame does run a
+/// script thread and [`move_start_touch_script`] starts one on it, but no script
+/// is started here, so nothing is published and the part's one LSL item decides
+/// nothing: 2973–2986 stamps nothing and the `anytouch` gate at 4929–4934
+/// answers false. That is the defect this replaces witnessed at the packet door.
+/// The old version of this case read the item's presence as the subscription and
+/// so refused the drag whatever the clock said, which is how a stopped script
+/// and one declaring only `timer()` came to hold their group still.
 ///
-/// The positive direction — a published `anytouch` mask stamps and refuses — is
-/// witnessed at the seam the frame reads, among `ferroan-scripting`'s own cases
-/// for `SharedRuntime::publish_subscription`, because the published word is
-/// what decides and the inventory is not consulted at all.
+/// The positive direction — a published `anytouch` mask stamps and refuses, and
+/// the stop clearing it — is witnessed at the seam the frame reads, among
+/// `ferroan-scripting`'s own cases for `SharedRuntime::publish_subscription`,
+/// and through this door by
+/// `a_stopped_touch_script_lets_the_drag_through_and_a_restart_holds_it_again`,
+/// which starts a real touch script on a frame and drags it once the window has
+/// closed. The seam cases read the published word and not the item, which is the
+/// point: the inventory is not consulted at all.
 #[test]
 fn an_item_alone_neither_stamps_the_touch_nor_holds_the_drag() {
     let owner = move_agent(MOVE_OWNER);
@@ -772,6 +871,86 @@ fn an_item_alone_neither_stamps_the_touch_nor_holds_the_drag() {
     assert_eq!(
         moved, MOVE_TO,
         "an item the part holds refused the drag with no subscription"
+    );
+}
+
+/// The same `anytouch` gate (4929–4934) across a stop and a restart, which is
+/// the case `an_item_alone_neither_stamps_the_touch_nor_holds_the_drag` above
+/// cannot reach: an inventory row that no thread holds is one state, and a
+/// session that ran and was stopped is another. The pin refreshes the item's
+/// subscription word on both transitions — `ChangeEnabledStatus`'s apply calls
+/// `script.SetScriptEventFlags()` at `PhloxExecutionScheduler.cs` 2074, outside
+/// its own `if (req.Enable)` / `else if`, and `LSLSystemAPI.cs` 562–569 gives
+/// the word the call publishes: the session's mask while it is enabled and
+/// unpaused, and zero otherwise. So the drag the stop admits is admitted by the
+/// engine and not by a missing row, and the drag the restart refuses is refused
+/// by the same word the first one was.
+///
+/// Every drag here clears the window first, so what moves the answer is the
+/// subscription and not the 250 ms arithmetic: the first reads a 10 s old region
+/// against `lastTouchTime` 0, the second 500 ms past the stamp the first
+/// refusal wrote, and the third past the 0 the admitted drag reset (4936).
+#[test]
+fn a_stopped_touch_script_lets_the_drag_through_and_a_restart_holds_it_again() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, true)],
+    );
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    let item = Uuid::from_u128(MOVE_ITEM);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    let thread = move_start_touch_script(&frame);
+
+    // Running: the refusal is `anytouch`'s and not the window's, and it
+    // re-stamps at the reading (4929–4934).
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (running, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        running, MOVE_AT,
+        "a running touch script did not hold its group's drag"
+    );
+    assert_eq!(
+        frame.objects.last_touch(root),
+        MOVE_AGE_MS,
+        "the refusal did not re-stamp the touch"
+    );
+
+    // Stopped: the word goes to zero with the flag and the session is still
+    // held, so 500 ms past that stamp the drag is admitted.
+    assert!(
+        thread
+            .region_set_enabled(item, false)
+            .expect("the stop was sent"),
+        "the session was not there to stop"
+    );
+    move_wait_enabled(&thread, item, false);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS + 500));
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (stopped, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        stopped, MOVE_TO,
+        "a stopped touch script still held its group's drag"
+    );
+
+    // Restarted: the declared word comes back, and with the stamp the admitted
+    // drag reset to 0 the window is clear at once, so the drag is refused and
+    // the group stays where the admitted drag put it.
+    assert!(
+        thread
+            .region_set_enabled(item, true)
+            .expect("the start was sent"),
+        "the session was not there to restart"
+    );
+    move_wait_enabled(&thread, item, true);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS + 1_000));
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (again, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        again, MOVE_TO,
+        "a restarted touch script did not hold its group's drag again"
     );
 }
 
@@ -835,7 +1014,8 @@ fn an_admitted_turn_writes_the_group_rotation() {
         owner,
         vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
     );
-    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let (owner, stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, MOVE_STRANGER_AT)]);
     let root = move_local(&frame, MOVE_ROOT_UUID);
     let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
 
@@ -991,6 +1171,114 @@ fn a_worn_group_refuses_the_drag_and_offers_terse() {
         move_terse_ids(&owner_feed, 1),
         vec![root],
         "a worn group's offer goes out in terse flags, as 4166 gives it"
+    );
+}
+
+/// Q859's review FIX 5, the fan-out leg: a worn group's terse update takes the
+/// wearer's own route, and at a point that is not private every other open
+/// viewer is in it. `SceneObjectGroup.SendGroupTerseUpdate` 4163–4167 asks
+/// `ScenePresence.SendAttachmentUpdate` for `PrimUpdateFlags.TerseUpdate` and
+/// returns, and that method offers the wearer at 6206–6207 and then loops the
+/// region's presences at 6212–6226 — skipping the wearer, and skipping a
+/// presence whose circuit is closed, which Ferroan's `is_open` answers for the
+/// `p.ControllingClient` 6221 dereferences with no null test — and skipping
+/// across parcels a wearer who hides (6218). The case above marks the group
+/// worn through the store's own setter, which writes the registry half alone,
+/// so its `wearer_of` finds nobody and the offers fan out the way an unworn
+/// group's do; this one seats the attach through the frame's test-only door
+/// onto `Scene::add_attachment`, the one place Ferroan writes both halves, and
+/// so runs the route.
+///
+/// Both viewers are on the fixture's one parcel and neither hides, which is
+/// what 6218 compares, so the second viewer is in the update and the assertion
+/// is that it is — a route that offered the wearer alone would pass the case
+/// below and fail here.
+#[test]
+fn a_worn_group_at_a_public_point_offers_its_terse_update_to_both_viewers() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, MOVE_STRANGER_AT)]);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    let worn = frame
+        .admit_attachment(owner, root, MOVE_WORN_POINT)
+        .expect("the admit posts")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the wearer holds a presence and the part a stored group");
+    assert_eq!(worn, uuid, "the seat wore a different root");
+    assert!(
+        frame.objects.is_attachment(root),
+        "the group is worn, or this proves nothing"
+    );
+    while stranger_feed.take_update().is_some() {}
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "the drag moved a group the viewer wears");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "6206–6207 did not offer the wearer its own group's update"
+    );
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "6212–6226 did not offer the second viewer a public point's update"
+    );
+}
+
+/// The same route's private leg: 6209–6210 returns before the fan-out on
+/// `SceneObjectGroup.HasPrivateAttachmentPoint` (`SceneObjectGroup.cs`
+/// 467–473, the 31–38 HUD range `crate::attachments::is_private_attachment_point`
+/// carries), so a HUD worn here reaches its wearer's circuit and no other.
+/// The reader is the stranger's own feed drained before the drag and then read
+/// empty after it: the offer is queued on the frame thread inside the handler,
+/// so the three frames `move_grab_update` waits are the ones that would have
+/// carried it, and `move_terse_ids` has by then drained the wearer's.
+#[test]
+fn a_worn_group_at_a_hud_point_offers_its_terse_update_to_its_wearer_alone() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, MOVE_STRANGER_AT)]);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    let worn = frame
+        .admit_attachment(owner, root, MOVE_HUD_POINT)
+        .expect("the admit posts")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the wearer holds a presence and the part a stored group");
+    assert_eq!(worn, uuid, "the seat wore a different root");
+    assert!(
+        frame.objects.is_attachment(root),
+        "the group is worn, or this proves nothing"
+    );
+    while stranger_feed.take_update().is_some() {}
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "the drag moved a group the viewer wears");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "6206–6207 did not offer the wearer its own HUD's update"
+    );
+    assert!(
+        stranger_feed.take_update().is_none(),
+        "6209–6210 let a private attachment point's update past to another viewer"
     );
 }
 

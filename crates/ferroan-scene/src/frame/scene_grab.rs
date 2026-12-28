@@ -30,6 +30,9 @@
 //      NonPhysicalSpinMovement, UpdateGroupPosition, UpdateGroupRotationR)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs
 //     (ProcessObjectGrab, ProcessObjectGrabUpdate, ProcessObjectDeGrab)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (SendAttachmentUpdate, the recipient route a worn group's terse update
+//      takes at SceneObjectGroup.cs 4163-4167)
 //   Source/Phlox.ScriptEngine/PhloxEngine.cs (the detect params)
 //   Source/OpenSim.Region.ScriptEngine.Shared/Helpers.cs
 //     (initializeSurfaceTouch, SurfaceTouchArgs)
@@ -706,27 +709,13 @@ impl Scene {
     /// it — to every open viewer of a worn group, where the pin sends the wearer
     /// the terse flags alone.
     ///
-    /// The three recipient checks around that send stay departed from, and all
-    /// three key off `SceneObjectGroup.AttachedAvatar`: the wearer's own send
-    /// (`ScenePresence.cs` 6206–6207), the private-HUD stop before the fan-out
-    /// (6209) and the parcel-visibility skip (6218), which reads the *wearer's*
-    /// `ParcelHideThisAvatar` and `currentParcelUUID`. Ferroan's attachment
-    /// registry holds the point alone — `stored_scene.rs` 1355's
-    /// `HashMap<u32, u8>`, written by `set_attachment` at 10653 — and carries no
-    /// wearer on the group side. That is not this path's oversight but the
-    /// position the crate already records for the closest pin shape:
-    /// `avatars.rs` 391–396, on `SoundModule.PlayAttachedSound`'s
-    /// "the wearer alone at a private attachment point", answers "nobody at all
-    /// while Ferroan carries no wearer to look up", and Q610 F1 and Q571a record
-    /// the same for the attachment lists. The delete path gets round it by
-    /// taking the wearer as an argument its caller already has
-    /// (`scene_attachment_save.rs` 287's `wearer`, over `LLClientView.cs` 4905's
-    /// owner test); this path's caller has only the viewer that sent the packet,
-    /// and a group whose wearer is not found fails 4164's null test and falls
-    /// to the pin's own all-parts loop (4171–4173), so an owner stand-in would
-    /// not be a translation of
-    /// 6206–6218 but a third departure. The offers therefore fan out to every
-    /// open viewer as every other path's do, in the pin's own terse flags.
+    /// A group whose wearer is found takes the branch and returns, as 4167's
+    /// `return` does; a group whose wearer is **not** found falls to the
+    /// all-parts loop at 4171–4173, which is 4164's null test and not an
+    /// omission. [`Self::wearer_of`] is the read of `AttachedAvatar` the
+    /// presence-side lists stand in for (Q571a), the same stand-in the detach
+    /// path takes (`scene_script_attach.rs` 395) and the push path takes
+    /// (`scene_push.rs` 332).
     ///
     /// [`SceneObjectPart.SendTerseUpdateToAllClientsInternal`] (3714–3736)
     /// sends at once and clears the part's queued flag; [`Self::offer_edit`]
@@ -748,7 +737,86 @@ impl Scene {
             .iter()
             .map(|part| Offer::Terse(part.local_id))
             .collect();
+        if self.objects.is_attachment(root)
+            && let Some(wearer) = self.wearer_of(root)
+        {
+            self.offer_worn_terse(wearer, root, &offers);
+            return;
+        }
         self.offer_edit(&offers);
+    }
+
+    /// `ScenePresence.SendAttachmentUpdate` (6165–6226 at Pin10
+    /// `7dbaf74dd6`) for the terse update 4166 asks for — Q859's review FIX 5,
+    /// the three recipient checks the offers used to fan out past.
+    ///
+    /// The pin's flags computation strips `Animations` from a part whose shape
+    /// is no mesh or whose `Animations` is null (6178–6200) and returns at
+    /// `nparts == 0` (6203). Neither can bite here: `PrimUpdateFlags.TerseUpdate`
+    /// is `Position | Rotation | Velocity | Acceleration | AngularVelocity`
+    /// (`IClientAPI.cs` 645) and carries no `Animations` bit (648), so
+    /// `cur &= ~Animations` is a no-op, `nparts` is every part of the link order
+    /// — the list [`Self::send_group_terse_update`] built — and 6221's extra send
+    /// of the root with the raw `update` is the same word a second time, which
+    /// the entity queue merges into the waiting entry (`entity_queue.rs` 389).
+    ///
+    /// 6167–6168's `IsChildAgent` has a counterpart in the presence's body;
+    /// its `IsInTransit` has none, a presence carrying no transit flag in
+    /// Ferroan, and the group's own transit mark — the read at the head of
+    /// [`Self::send_group_terse_update`], against 4158's `inTransit` — is the
+    /// one this crate holds and is already refused before the wearer is looked
+    /// up. That guard reads `in_transit` alone, so 4158's other half,
+    /// `IsDeleted`, is not carried here either.
+    fn offer_worn_terse(&self, wearer: Uuid, root: u32, offers: &[Offer]) {
+        // 6167: `if (IsChildAgent || IsInTransit) return;`.
+        let Some(wearer_avatar) = self.presences.get(&wearer) else {
+            return;
+        };
+        if wearer_avatar.body.is_child() {
+            return;
+        }
+        // 6206–6207: the wearer's own `ControllingClient`.
+        self.offer_to(wearer, offers);
+        // 6209–6210: a private attachment point stops before the fan-out, so a
+        // HUD is seen by its wearer alone. The point is the group's own
+        // registry entry — the seated byte the seat wrote
+        // (`stored_scene.rs` 10771's reader) — and the range is
+        // `SceneObjectGroup.HasPrivateAttachmentPoint` (467–473), which
+        // [`crate::attachments::is_private_attachment_point`] carries.
+        if crate::attachments::is_private_attachment_point(self.objects.attachment_point(root)) {
+            return;
+        }
+        // 6212–6226: every other presence, and `p == this` is the wearer. 6221
+        // and 6224 dereference `p.ControllingClient` with no null test, and the
+        // pin gives it none anywhere: the property is a plain setter (769),
+        // assigned once when the presence is built (1199) and nulled in its
+        // `Dispose` (1311, "gc gets confused with this cycling"), while 6212's
+        // `GetScenePresences` hands back the registry's values with no deleted
+        // filter (`SceneGraph.cs` 963–977). [`Self::is_open`] is Ferroan's
+        // answer to that gap and not a translation of a test the pin makes: a
+        // presence with no viewer, or one whose circuit is closed, fails and is
+        // passed over.
+        for (agent, avatar) in &self.presences {
+            if *agent == wearer || !self.is_open(agent) {
+                continue;
+            }
+            // 6218: the *wearer's* hide flag and the wearer's parcel against
+            // the other presence's, and a viewer-UI god is never hidden from.
+            // Two absent parcels compare equal, as two `UUID.Zero` do at the
+            // pin's `NotEqual`; `parcel_hide` is Ferroan's derived `!SeeAVs`,
+            // written with the parcel's id (`frame.rs` 21185), so a hidden
+            // wearer normally carries one.
+            if wearer_avatar.parcel_hide
+                && wearer_avatar.parcel != avatar.parcel
+                && !self
+                    .viewers
+                    .get(agent)
+                    .is_some_and(|viewer| viewer.link.god.viewer_ui_god())
+            {
+                continue;
+            }
+            self.offer_to(*agent, offers);
+        }
     }
 
     /// `SceneObjectGroup.ReleaseGrab` (5054–5061, Q859): only the agent that
