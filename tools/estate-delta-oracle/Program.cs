@@ -1890,7 +1890,7 @@ public static class Program
             ("nomodule", "nil-actor-adds-key", "nil", KeyAdd, "added",
                 "none", "none", "none", "none"),
             // The all-estates flag (1369) and the walk's own three answers: the
-            // eligibility recheck (1391, 1423), the walked estate's cap (1425-
+            // eligibility recheck (1400, 1423), the walked estate's cap (1425-
             // 1426) and the per-estate `changed` (1428).
             ("enforce", "owner-fanout-adds-key", "owner", KeyAdd | OtherEstatesBit, "added",
                 "none", "none", "none", "two"),
@@ -2110,7 +2110,7 @@ public static class Program
     /// eighth, `full` id 1 at the 8-id key cap the walk skips silently (1425-1426)
     /// beside id 2 under it, and `mixed` id 1 the case's manager is seeded into and
     /// id 2 the manager is not - the pair the walk's own eligibility recheck
-    /// (1391, 1423) reads.
+    /// (1400, 1423) reads.
     static (int, UUID, UUID[], UUID[], UUID[], bool)[] ExperienceEstates(string word) => word switch
     {
         "none" => Array.Empty<(int, UUID, UUID[], UUID[], UUID[], bool)>(),
