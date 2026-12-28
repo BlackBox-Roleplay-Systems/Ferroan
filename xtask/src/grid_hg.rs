@@ -831,6 +831,7 @@ fn start_hg_region(
         objects_culling: false,
         probe_parts: false,
         sit_store: false,
+        physics_course: false,
         teleport_probe: None,
         remote_console: false,
         estate_owner: grid.estate_owner,

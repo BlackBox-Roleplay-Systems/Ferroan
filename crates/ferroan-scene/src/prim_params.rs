@@ -295,8 +295,9 @@ impl SetWalkStop {
 pub(crate) const SET_WALK_APPLY_CAP: u64 = 1_048_576;
 
 /// Where the setter walk ended: at the end of the list, with one of the
-/// pin's two shouts, or on the application cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// pin's two shouts, on a rule the pin's own case threw out of the syscall, or
+/// on the application cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SetWalkEnd {
     /// The walk ran to the end of the list, or ended silently as the pin's
     /// own silent stops do; no shout rides it.
@@ -304,6 +305,16 @@ pub(crate) enum SetWalkEnd {
     /// The walk stopped with one of the pin's two shouts; the rules before
     /// it have applied.
     Shouted(SetWalkStop),
+    /// A rule the pin's case threw on and its own `switch` caught nothing: the
+    /// exception left the syscall (`SyscallShim.cs` 1218-1228) and the
+    /// scheduler stopped the script (`PhloxExecutionScheduler.cs` 1441-1449),
+    /// so the walk ends here and the rules after it do not run. The text is
+    /// the exception's own, which the engine carries in the kill's shout and
+    /// in `RegionNote::Killed`. Only one of the pin's setter cases has no
+    /// `try`/`catch` over its conversions — `case PRIM_TYPE` at 8395-8486 —
+    /// so only that rule answers this; a short remainder is the pin's `break`
+    /// and [`SetWalkEnd::Done`], not a throw.
+    Threw(String),
     /// The walk stopped on the application cap — Ferroan's guard, not the
     /// pin's: the rule that would carry the walk past [`SET_WALK_APPLY_CAP`]
     /// does not run, the rules before it have applied, and `observed` is the
@@ -311,6 +322,12 @@ pub(crate) enum SetWalkEnd {
     /// `script.prim-params-set-applies` with it.
     Capped { observed: u64 },
 }
+
+/// One prim's application of one rule, under a name because the type carries
+/// the rule's three arguments beside the exception text: the writing half of
+/// [`PartReader`], which answers a rule's values for one part instead of
+/// applying one to it.
+pub(crate) type PartWriter<'a> = &'a mut (dyn FnMut(u32, i32, &[ListValue]) -> Option<String> + 'a);
 
 /// The setter walk: each rule in turn, on every prim the caller's list holds.
 ///
@@ -332,6 +349,14 @@ pub(crate) enum SetWalkEnd {
 /// every `PRIM_LINK_TARGET`; `apply` runs per rule per prim, in the pin's
 /// order, over the list's remainder from the rule's first value.
 ///
+/// `apply` answers `None` for a rule that ran or that the pin's own `break`
+/// skipped, and `Some(text)` for a rule the pin's case threw on: the text is
+/// the .NET exception's own message, the walk stops at that prim, and the
+/// [`SetWalkEnd::Threw`] answer carries it for the frame to refuse the call
+/// with. The rules before it stay applied, as a shout's do; the rules after it
+/// never run, because on the pin the exception unwound out of `SetPrimParams`
+/// rather than out of one rule.
+///
 /// The walk counts its applications and stops on [`SET_WALK_APPLY_CAP`] —
 /// Ferroan's guard the pin has none of (docs/found/Q501.md): a rule whose
 /// applications would carry the walk past the cap does not run, and the
@@ -341,7 +366,7 @@ pub(crate) fn set_walk(
     rules: &[ListValue],
     parts: &mut Vec<u32>,
     resolve_link: &dyn Fn(i32) -> Vec<u32>,
-    apply: &mut dyn FnMut(u32, i32, &[ListValue]),
+    apply: PartWriter<'_>,
 ) -> SetWalkEnd {
     let mut idx = 0usize;
     let mut rule = 0usize;
@@ -386,7 +411,14 @@ pub(crate) fn set_walk(
         }
         for &part in parts.iter() {
             applies += 1;
-            apply(part, code, &rules[values..]);
+            if let Some(message) = apply(part, code, &rules[values..]) {
+                // The rule threw: the exception left the syscall and stopped
+                // the script, so the walk ends at this prim. The applications
+                // already charged stay charged, and the rules after this one
+                // never run — on the pin the exception unwound out of
+                // `SetPrimParams`, not out of a single rule.
+                return SetWalkEnd::Threw(message);
+            }
         }
         // The pin's `LogUnimplementedPrimRule` for a list the prims are on and
         // no prim acted on: a server-log line (7859-7865), no counterpart.
@@ -746,10 +778,11 @@ mod tests {
 
     // ── The setter walk ─────────────────────────────────────────────────────
 
-    /// Records every `(part, code)` the walk applied, in order.
-    fn recorder(log: &mut Vec<(u32, i32)>) -> impl FnMut(u32, i32, &[ListValue]) {
+    /// Records every `(part, code)` the walk applied, in order. No rule throws.
+    fn recorder(log: &mut Vec<(u32, i32)>) -> impl FnMut(u32, i32, &[ListValue]) -> Option<String> {
         move |part: u32, code: i32, _values: &[ListValue]| {
             log.push((part, code));
+            None
         }
     }
 
@@ -902,6 +935,43 @@ mod tests {
         assert_eq!(log, vec![(7, PRIM_OMEGA), (7, PRIM_NAME)]);
     }
 
+    #[test]
+    fn a_rule_that_throws_ends_the_walk_and_carries_the_exception_text() {
+        // The pin's `case PRIM_TYPE` (8395-8486) has no `try`/`catch` over its
+        // conversions, so an exception leaves the syscall and stops the script:
+        // the walk ends at the throwing prim, the rule before it stays applied,
+        // and the rule after it never runs (Q502's review round,
+        // docs/found/Q502.md). The text is the exception's own, measured on the
+        // runtime the oracle builds against.
+        let rules = [
+            int(PRIM_NAME),
+            text("Before"),
+            int(PRIM_TYPE),
+            text("abc"),
+            int(PRIM_NAME),
+            text("Never"),
+        ];
+        let mut parts = vec![7u32, 8];
+        let mut log = Vec::new();
+        let thrown = "The input string 'abc' was not in a correct format.".to_owned();
+        let mut once = Some(thrown.clone());
+        let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |part, code, _| {
+            log.push((part, code));
+            if code == PRIM_TYPE {
+                // Thrown on the first prim, so the walk must not reach 8.
+                return once.take();
+            }
+            None
+        });
+        assert_eq!(stop, SetWalkEnd::Threw(thrown));
+        assert_eq!(
+            log,
+            vec![(7, PRIM_NAME), (8, PRIM_NAME), (7, PRIM_TYPE)],
+            "the walk ran on past the rule that threw, or reached the second prim \
+             after it"
+        );
+    }
+
     // ── The getter walk ─────────────────────────────────────────────────────
 
     /// A reader that records `(part, the slice's first code)` per answer, so
@@ -1030,7 +1100,8 @@ mod tests {
         let mut parts = vec![0u32; (SET_WALK_APPLY_CAP / 2) as usize];
         let mut applied: u64 = 0;
         let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _| {
-            applied += 1
+            applied += 1;
+            None
         });
         assert_eq!(end, SetWalkEnd::Done);
         assert_eq!(applied, SET_WALK_APPLY_CAP);
