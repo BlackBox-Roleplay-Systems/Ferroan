@@ -252,14 +252,15 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// that would push the outbox past it is refused here. A smaller cap would
 /// make that documented limit unreachable.
 ///
-/// Four writers append to this queue and all four are inside the bound.
+/// Five functions append to this queue and all five are inside the bound.
 /// [`State::admits_whole`] gates the two reply paths, [`Self::enqueue_task`]
-/// and the forced-zerocode reply. The entity and avatar paths take
-/// `task_room`, the window's remaining room, and so cannot exceed the window's
-/// 256 on their own. [`State::drain_map_blocks`] consults neither: the name
-/// queue behind its alert is bounded by `udp.map-name-queue` and not by the
-/// outbox, so it is the last writer that could push past this bound on its own
-/// and it checks it too.
+/// and [`Self::enqueue_forced_zerocode`]. The entity and avatar paths take the
+/// window's remaining room — [`Self::task_room`] in the avatar path and the
+/// same subtraction written out in [`Self::take_entity_updates`] — and so
+/// cannot exceed the window's 256 on their own. [`State::drain_map_blocks`]
+/// consults neither: the name queue behind its alert is bounded by
+/// `udp.map-name-queue` and not by the outbox, so it is the last writer that
+/// could push past this bound on its own and it checks it too.
 const MAX_TASK_OUTBOX: usize = 1024;
 /// Group bridges one circuit may have in flight. C# runs the 386 handler on
 /// the client's async job queue, bounded at 5000 jobs per client and dropped

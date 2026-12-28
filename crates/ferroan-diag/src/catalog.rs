@@ -153,7 +153,7 @@ pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
 /// The datagrams one circuit's task outbox holds waiting to be sent
 /// (`crates/ferroan-client/src/circuit.rs` `MAX_TASK_OUTBOX`). Every writer of
-/// that queue is inside the bound, and the four are not alike: a message that
+/// that queue is inside the bound, and the five are not alike: a message that
 /// leaves as one datagram joins the outbox whatever the reliable window leaves,
 /// because that is the entry the window's own sends already count slot by slot
 /// and refusing it would drop the local teleport a backlog is queued behind, so
