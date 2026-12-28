@@ -313,9 +313,9 @@ impl Scene {
         if !blank {
             // Ferroan's refusal and not the pin's: the pin stores a script's
             // whole argument. It returns in the same shape as the constructor's
-            // throw below, so the two read alike, and it reports the bound's own
-            // id, `parcel.script-url-bytes`
-            // (docs/limits/parcel.script-url-bytes.md).
+            // throw below, so the two read alike, and it reports under the bound's
+            // own id, `parcel.script-url-bytes`, whose limits row is
+            // docs/limits/parcel.script-url-bytes.md.
             if !self.parcel_url_within_bounds(url, field) {
                 return;
             }

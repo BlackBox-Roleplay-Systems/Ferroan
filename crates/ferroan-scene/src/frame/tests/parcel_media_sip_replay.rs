@@ -70,8 +70,8 @@
 //!
 //! ## The bound, and the recording's longest url
 //!
-//! `owner-media-long` is the case the two differ on the *bound* and no longer on
-//! the text. The pin bounds no length on this path — its absolute-`Uri` check
+//! `owner-media-long` is the recording's longest url and the case the bound must not
+//! refuse. The pin bounds no length on this path — its absolute-`Uri` check
 //! bounds the form of the text alone — so it stores and sends all 262 bytes, and
 //! Ferroan's `parcel.script-url-bytes` is measured against the carrier that
 //! carries the url to a viewer and not against a packet field's width, so 262 is
@@ -2372,9 +2372,6 @@ fn the_gate_sections_replay_on_the_frame_channel() {
 /// drive compared.
 #[test]
 fn the_owner_section_runs_through_the_rez_door() {
-    // The same counter and the same reason as the frame-channel drive above: the
-    // rezzed owner script runs the recording's 262-byte case and refuses it.
-    let _limits = crate::parcels::limits_lock();
     let recording = sip_recording();
     let section = recording.section("owner");
     let rezzed = sip_rez(section);
@@ -2931,7 +2928,7 @@ fn the_setters_queue_the_land_store_with_no_viewer_present() {
     );
     assert_eq!(
         land.parcel.media_url, url,
-        "the queued row does not carry the url the set wrote, which is the row the review asked for"
+        "the queued row does not carry the url the set wrote, so a restart reads the old one back"
     );
     assert_eq!(
         land.parcel.music_url.as_ref(),

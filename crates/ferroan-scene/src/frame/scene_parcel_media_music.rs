@@ -305,17 +305,11 @@ impl Scene {
         local_id: i32,
         write: impl FnOnce(&mut crate::parcels::Parcel),
     ) -> Option<crate::persist::StoredLand> {
-        let Some(map) = self.parcels.clone() else {
-            return None;
-        };
-        let Some(current) = map.by_local_id(local_id) else {
-            return None;
-        };
+        let map = self.parcels.clone()?;
+        let current = map.by_local_id(local_id)?;
         let mut updated = current.clone();
         write(&mut updated);
-        let Some(next) = map.replaced(local_id, updated) else {
-            return None;
-        };
+        let next = map.replaced(local_id, updated)?;
         let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
         queued
