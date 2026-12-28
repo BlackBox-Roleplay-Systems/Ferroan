@@ -33,10 +33,6 @@
 //      VolumeDetectActive 310-318, SendCollisionSound 3132-3157)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (CollisionSoundThrottled 6948-6973)
-//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
-//     (RaiseCollisionScriptEvents 7220-7368, the parcel gate ahead of its
-//      try 7222-7224, the sound-list block 7261-7311 with the dispatcher's
-//      two compares at 7277 and 7296, and the state it commits 7364-7365)
 //   Source/OpenSim.Framework/Util.cs
 //     (EnvironmentTickCount 3620-3623, the mask 3625,
 //      EnvironmentTickCountSubtract 3635-3639, GetTimeStampMS 3685-3688)
@@ -55,10 +51,17 @@
 //! `PartCollisionSound` (115-252) into `SendCollisionSound` (3132-3157) into
 //! `SoundModule.TriggerCollisionSound` (211-258). This file holds the two
 //! middle steps' arithmetic and the tables; [`crate::frame`] holds the state
-//! machine around them: the dispatcher gate and the part state
-//! (`m_lastColliders`, `m_lastLandCollide`) the [`crate::frame::Scene::collision_sound`]
-//! replays, the per-send tick window and stamp `send_collision_sound` runs,
-//! and the module half `trigger_collision_sound` mirrors.
+//! machine around them: the part state (`m_lastColliders`, `m_lastLandCollide`)
+//! the [`crate::frame::Scene::collision_sound`] replays, the per-send tick
+//! window and stamp `send_collision_sound` runs, and the module half
+//! `trigger_collision_sound` mirrors.
+//!
+//! The avatar's dispatcher gate is not this file's: the child module
+//! `frame/scene_avatar_collision.rs` ports `RaiseCollisionScriptEvents`'s sound
+//! half — the parcel gate ahead of its try, the sound-list build and the state
+//! commit — and carries that region's own header and pin, so this port header
+//! names no line of `ScenePresence.cs`, though the doc comments below still
+//! cite its two 0.2 compares to say where a number comes from.
 //!
 //! The recordings are two `case` blocks of one
 //! `fixtures/jolt-file/collision/replay.txt` (`cargo xtask jolt file`).
