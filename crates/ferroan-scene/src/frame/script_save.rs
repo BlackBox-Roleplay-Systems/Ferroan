@@ -274,6 +274,14 @@ pub(super) fn restore_at_restart(
                         // still refuses, arrives as a fresh start's does, under
                         // `script.yengine-only` (D125).
                         let done = Arc::clone(&held);
+                        // The session's URL bridge (Q844a), boxed over the same
+                        // seat the fresh start's arm boxes it over, because the
+                        // restart's fallthrough is a fresh start.
+                        let url = scene.url_bridge(
+                            item_id,
+                            part.uuid,
+                            root.map_or(Uuid::nil(), |root| root.uuid),
+                        );
                         let sent = decide_async(
                             thread,
                             item,
@@ -285,6 +293,7 @@ pub(super) fn restore_at_restart(
                             layout,
                             facts,
                             local,
+                            url,
                             Box::new(move |outcome| {
                                 if let Some(reply) = take_reply(&done) {
                                     let _ = reply.send(outcome);
