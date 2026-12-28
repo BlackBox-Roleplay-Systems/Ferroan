@@ -213,13 +213,13 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 pub use error::Failure;
 pub use events::{
     ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
-    EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
-    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
+    EVENT_RETAIN, EventQueue, HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost,
+    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
     POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
-    POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
-    Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
-    TargetEvent, TargetPost,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES,
+    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES,
+    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
+    RestoredParam, SessionPost, TargetEvent, TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
@@ -261,9 +261,10 @@ pub use ossl_gate::{
     parse_openmetaverse_uuid,
 };
 pub use routing::{
-    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
-    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
-    refuse_yengine_only_if, resolve_engine, yengine_only,
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, SaveTarget, StartRouting,
+    YENGINE_ONLY_ROUTE, apply_save_target, choice_from_flags, header_engine, parse_save_target,
+    refuse_yengine_only, refuse_yengine_only_if, resolve_engine, save_target_here,
+    with_save_target, yengine_only,
 };
 pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
@@ -287,10 +288,11 @@ pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start. The key-value
 /// reaches Q445's bodies read through ride the same trait, with their
-/// [`KvDoorError`].
+/// [`KvDoorError`]. The URL bridge's seat and source (Q844a) carry the same
+/// shape: region state, one box per session.
 pub use service::{
     EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
-    ServiceMail,
+    ServiceMail, UrlHostSource, UrlSeat,
 };
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
