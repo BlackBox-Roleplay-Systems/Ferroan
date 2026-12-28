@@ -153,3 +153,21 @@ recording's too. The second builds its frame before its runtime, because
 `Pending::blocking_wait` refuses a thread that is driving asynchronous tasks, while
 production's handler runs on the `spawn_blocking` thread the console dispatch puts it
 on — the door the port waits through.
+
+The fake ID is the one cell of the two reports Ferroan derives rather than reads,
+and the one place the port answers a leg the pin does not have. The pin prints
+`lo.FakeID`, a field `LandData`'s constructor assigns `UUID.Random()`
+(`LandData.cs` 748) and `UpdateGeometryValues` (1203-1292) rewrites from the
+parcel's own cells; Ferroan walks the region's parcel map with
+`ParcelMap::parcel_fake_id`, which reproduces that walk, so a derivation can be
+refused where a field read cannot. Four legs can refuse it — the region holds no
+parcel map, the frame refuses the region handle, the region does not answer the
+handle it was asked for, and the map holds no cell for the parcel's local id —
+and each logs the reason and answers the nil id rather than dropping the row,
+because the pin prints a `Fake ID` row in both reports and a report with a row
+missing reads as a different parcel's. None of the four is reachable from a
+region that is running, and `a_stopped_region_still_prints_the_nil_fake_id` is
+the witness for the one a shutdown reaches: a stopped frame still holds its map,
+`TerrainFrame::parcels` being a field read and no door, and refuses the handle
+read with `TerrainError::Stopped`. [docs/found/Q703.md](../../../docs/found/Q703.md)
+records the deviation.

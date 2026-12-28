@@ -621,22 +621,73 @@ fn owner_name_for_parcel(
     }
 }
 
-/// Look up the fake ID for a parcel. The C# reads `lo.FakeID`, which is computed
-/// from the parcel's last cell and the region handle.
+/// The parcel's fake ID: the detail report's `Fake ID` row (2813) and the
+/// summary's last column, whose width 2781 passes as the literal 38.
+///
+/// The pin reads `lo.FakeID` off the land object and has no leg where that read
+/// fails. `LandData`'s constructor assigns the field `UUID.Random()`
+/// (`LandData.cs` 748) and `LandObject.UpdateGeometryValues` (1203-1292)
+/// rewrites it from the parcel's own cells, so by the time 2813 prints it the
+/// number is simply there. Ferroan derives the same number from the region's
+/// parcel map — `ParcelMap::parcel_fake_id`, which walks the map's cells the way
+/// the pin's own walk does — and a derivation can be refused where a field read
+/// cannot, so this function has four failure legs the pin does not have.
+///
+/// Every one of them logs the reason and answers the nil id rather than dropping
+/// the row or answering a refusal, because the pin prints a `Fake ID` row in
+/// both reports and a report with a row missing reads as a different parcel's
+/// report. That is a deviation and not a port, and docs/found/Q703.md records
+/// it. The refusal shape `read_cleared` uses is not available here: it answers
+/// the console's one line, and a report is one line carrying forty-four rows.
+///
+/// The `blocking_wait` is safe here for the reason `read_cleared`'s doc gives:
+/// the console dispatches a registered command on a `spawn_blocking` thread
+/// (`ferroan-log`'s `console.rs` 906-928), which is not a runtime worker.
+///
+/// None of the four legs is reachable from a region that is running. A
+/// lookup-reached parcel always has a cell, which is what `parcel_fake_id`
+/// refuses on; the region handle is a plain read of the scene's `RegionInfo`;
+/// and the two legs that remain — a region holding no parcel map, and a frame
+/// whose worker has been stopped — leave the console with no parcel to report at
+/// all, or with one only inside a shutdown. The test
+/// `a_stopped_region_still_prints_the_nil_fake_id` drives the second of them.
 fn fake_id_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
-    // The frame computes the fake ID from the parcel's cells and region handle.
-    match console.frame.parcels() {
-        Some(map) => match console.frame.region_handle() {
-            Ok(pending) => match pending.blocking_wait() {
-                Ok(region_handle) => map
-                    .parcel_fake_id(region_handle, parcel.local_id)
-                    .map(|id| id.to_string())
-                    .unwrap_or_else(|| Uuid::nil().to_string()),
-                Err(_) => Uuid::nil().to_string(),
-            },
-            Err(_) => Uuid::nil().to_string(),
-        },
-        None => Uuid::nil().to_string(),
+    let map = match console.frame.parcels() {
+        Some(map) => map,
+        None => {
+            tracing::warn!(
+                "ferroan-region: the land console has no parcel map to derive a fake id from"
+            );
+            return Uuid::nil().to_string();
+        }
+    };
+    let pending = match console.frame.region_handle() {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the land console could not read the region handle: {error}"
+            );
+            return Uuid::nil().to_string();
+        }
+    };
+    let region_handle = match pending.blocking_wait() {
+        Ok(region_handle) => region_handle,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the region did not answer the handle the fake id needs: {error}"
+            );
+            return Uuid::nil().to_string();
+        }
+    };
+    match map.parcel_fake_id(region_handle, parcel.local_id) {
+        Some(id) => id.to_string(),
+        None => {
+            tracing::warn!(
+                "ferroan-region: the parcel map holds no cell for local id {}",
+                parcel.local_id
+            );
+            Uuid::nil().to_string()
+        }
     }
 }
 
@@ -835,6 +886,55 @@ mod tests {
             assert!(help.contains(&format!("<LongHelp>{long}</LongHelp>")));
             assert!(help.contains(&format!("<Description>{description}</Description>")));
         }
+    }
+
+    /// The fake id's one reachable refusal. A frame whose worker has been
+    /// stopped still holds its parcel map — `TerrainFrame::parcels` is a field
+    /// read and no door — and refuses the region handle with
+    /// `TerrainError::Stopped`, which is the leg `land show` meets inside a
+    /// shutdown. The pin has no such leg, so what this witnesses is Ferroan's
+    /// own answer and not something a capture could settle: the nil id, logged
+    /// under the reason, and the report still served with its row intact.
+    ///
+    /// The stop is waited for and not raced. `stop` only sends the request; the
+    /// run loop returns on it and drops the channel, and until that happens the
+    /// send succeeds and the leg below is the handle read's, not the refusal's.
+    /// The bounded poll is that wait, and a frame that went on answering fails
+    /// this test rather than letting the assertion below pass for the wrong
+    /// reason.
+    #[test]
+    fn a_stopped_region_still_prints_the_nil_fake_id() {
+        use ferroan_scene::parcels::test_parcel_cover;
+        use std::time::Duration;
+
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let parcel = map.parcels()[0].clone();
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(map))
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        assert!(frame.parcels().is_some(), "the frame holds the parcel map");
+
+        frame.stop();
+        let mut refused = false;
+        for _ in 0..500 {
+            if frame.region_handle().is_err() {
+                refused = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(
+            refused,
+            "the stopped frame went on answering the region handle"
+        );
+
+        let console = LandConsole::new(frame, REGION);
+        assert_eq!(
+            fake_id_for_parcel(&console, &parcel),
+            Uuid::nil().to_string(),
+            "a region the frame has stopped prints the nil fake id and not a row the pin cannot print"
+        );
     }
 }
 
