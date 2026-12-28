@@ -93380,7 +93380,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 40, "the link fixture case count");
+        assert_eq!(cases.len(), 41, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }

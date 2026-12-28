@@ -26,7 +26,7 @@
 //! pending in `docs/found/Q859.md`.
 //!
 //! `the_link_fixture_matches_pin10` in the parent module replays the same
-//! eight operations against the pin's own recording (`fixtures/link/cases.json`);
+//! nine operations against the pin's own recording (`fixtures/link/cases.json`);
 //! this file is the packet-to-answer test beside it, and `scene_grab_replay.rs`
 //! is the recording of the three grab packets' touch events, which carries no
 //! movement.
@@ -420,6 +420,47 @@ fn a_block_grab_part_refuses_the_drag() {
         move_terse_ids(&owner_feed, 1),
         vec![root],
         "the refused drag still offered the snap-back"
+    );
+}
+
+/// The same stored bit on the turn, where the pin reads it twice: `SpinStart`
+/// refuses at 5137 (`BlockGrabOverride || m_rootPart.BlockGrab`) before the
+/// release that follows, and `SpinMovement` at 5276–5280 before
+/// `EndSpin`/`NonPhysicalSpinMovement`, so a blocked root neither ends a hold
+/// nor takes the rotation the packet carries. The terse update still goes out,
+/// because `ProcessSpinObject` sends it at 468 outside `SpinMovement`
+/// altogether — the same out-of-gate offer the drag's refusal above gets at
+/// 371–375, and the fixture's `turn-block-grab-refused` recorded it from the
+/// pin beside `turn-stranger-refused`.
+#[test]
+fn a_block_grab_root_refuses_the_turn() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, true, false)],
+    );
+    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "BlockGrab did not refuse the turn");
+    assert_eq!(
+        rotation, MOVE_UNTURNED,
+        "the refused turn wrote the rotation"
+    );
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "the refused turn still offered the snap-back"
+    );
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "SendGroupTerseUpdate sends the refused turn to every client"
     );
 }
 

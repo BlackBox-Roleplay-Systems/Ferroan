@@ -429,6 +429,16 @@ public static class Program
             Op("turn-stranger-refused", "turn", ("agent", S("stranger")), ("part", S("a-root")),
                 ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))))));
 
+        // BlockGrab on the root, refused twice on the turn: SpinStart returns at
+        // SceneObjectGroup.cs 5137 before the release that follows it, and
+        // SpinMovement at 5276–5280 before EndSpin and NonPhysicalSpinMovement,
+        // so the group neither ends a hold nor takes the rotation. The terse
+        // update still goes to every client, ProcessSpinObject sending it at
+        // Scene.PacketHandlers.cs 468 outside SpinMovement altogether.
+        cases.Add(Case(W(G("a", P("a-root", 120, blockGrab: true))),
+            Op("turn-block-grab-refused", "turn", ("agent", S("owner")), ("part", S("a-root")),
+                ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))))));
+
         // The spin stop after a turn: ReleaseSpin ends a hold the group never
         // took, so the turn stands.
         cases.Add(Case(W(G("a", P("a-root", 120))),
