@@ -1646,9 +1646,14 @@ pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
 /// the same row. The hard kind marks the refused add, as `estate.max-access`
 /// marks a refused allow entry; the three remove branches (1440-1458,
 /// 1493-1511, 1549-1567) have no cap and raise nothing. The alert the three add
-/// branches share is deduplicated per delta by the pin's `sentAllowedFull`
-/// (1323, tested 1411, 1464, 1520) and never reset inside the branch, and the
-/// key branch's alert names the *allowed* list - `Estate Allowed Experiences
+/// branches share is deduplicated by the pin's `sentAllowedFull` (1323, tested
+/// 1411, 1464, 1520), declared outside the branch loop and never reset inside
+/// it, so the pin alerts once per worker run however many lists are full; the
+/// frame's idle batch carries that flag across the requests of one burst and
+/// gives it back at the flush, so a burst filling two lists raises one sentence
+/// here as there, which `two_full_lists_across_one_burst_alert_once` pins, and
+/// what is not the pin's is the run's length. The key branch's alert names the
+/// *allowed* list - `Estate Allowed Experiences
 /// list is full` at 1414 - which
 /// docs/tranquillity-bugs/tb459-the-key-list-full-alert-names-the-allowed-list.md
 /// records. The store read's bounds stay

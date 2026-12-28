@@ -525,8 +525,12 @@ fn refuse_walked_cap(list: &[Uuid]) {
         ESTATE_MAX_EXPERIENCES,
         Kind::Hard,
         ESTATE_EXPERIENCE_LIMIT as u64,
-        // INFALLIBLE: the cap bound is 8 and the list cannot hold more, so the
-        // count the add would have reached cannot overflow.
+        // INFALLIBLE: the list is a stored row's own and `estate.list-rows`
+        // bounds a stored list at 4096 ids, refusing a longer one on load, so
+        // the count the add would have reached is that bound plus one and cannot
+        // overflow. The cap of 8 is not what makes it so: a row the cap never
+        // saw written can hold far more than the cap, and the readout reports the
+        // count the list would have reached, not the cap.
         (list.len() + 1) as u64,
         "estate fan-out",
     );
