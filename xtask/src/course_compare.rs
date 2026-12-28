@@ -275,26 +275,47 @@ fn is_forced_landing(plane: &Plane) -> bool {
 }
 
 /// One side's recording: the file the watching circuit wrote.
+///
+/// `samples` is the list every judgment in this module reads, and it is not always
+/// the file's own rows: [`read_recording`] drops a row that repeats an earlier one
+/// exactly, so the counts below are kept apart and both are reported.
 struct Recording {
     path: String,
     side: String,
     region: Option<String>,
+    /// The drop count the file's own header states, which is the watching circuit's
+    /// and not this reader's.
     dropped: u64,
+    /// How many rows the file carried.
+    rows: usize,
+    /// How many of those rows repeated an earlier one exactly - the same
+    /// millisecond, the same position and the same plane - and were dropped.
+    repeated: usize,
+    /// How many rows at the head of the file carried the same block as the first,
+    /// counted before the repeats were dropped.
+    opening_run: usize,
     samples: Vec<Sample>,
 }
 
 /// One change of state inside one recording, and the sample it happens at.
+///
+/// An event is read off the two samples directly around it and off nothing else.
+/// Nothing later in the file can take it back: the previous reading also asked
+/// whether the avatar was *still* up, by taking the lowest flat support after the
+/// climb, and a course that returns to ground level - which is what a walker
+/// leaving the one-metre-long box at `tools/bot/src/scenario/physics_course.rs`
+/// 168 does - vetoed a climb the two samples beside it had already witnessed.
 struct Moment {
     /// The index of the first sample carrying the new state.
     at: usize,
     at_ms: u64,
     from: Face,
     to: Face,
-    /// What kind of change this is, and the key the two sides' moments are matched
+    /// What kind of change this is, and the key the two sides' events are matched
     /// on. It carries no numbers: a flat landing on one side and a flat landing on
     /// the other are the same transition whatever their sizes, and the table's row
     /// judges the step-up verdict and the transition sample and not the height.
-    change: Change,
+    event: Event,
     /// The before and after state the table's step row asks to have recorded, and
     /// `None` for every other kind of change.
     step: Option<Step>,
@@ -307,20 +328,26 @@ impl Moment {
     /// before and after state recorded" asks for the state beside the window.
     fn state(&self) -> String {
         match self.step {
-            Some(step) => format!(
-                ", its support elevation rising {:.4} m from {:.4} m to {:.4} m and its position \
-Z from {:.4} m to {:.4} m",
-                step.elevation.1 - step.elevation.0,
-                step.elevation.0,
-                step.elevation.1,
-                step.height.0,
-                step.height.1
-            ),
+            Some(step) => {
+                let verb = match self.event {
+                    Event::StepDown => "falling",
+                    _ => "rising",
+                };
+                let (rise, fall) = (
+                    (step.elevation.1 - step.elevation.0).abs(),
+                    (step.height.1 - step.height.0).abs(),
+                );
+                format!(
+                    ", its support elevation {verb} {rise:.4} m from {:.4} m to {:.4} m and its \
+position Z {verb} {fall:.4} m from {:.4} m to {:.4} m",
+                    step.elevation.0, step.elevation.1, step.height.0, step.height.1
+                )
+            }
             None => String::new(),
         }
     }
 
-    /// What two moments are matched on: the kind of change and the two classes it
+    /// What two events are matched on: the kind of change and the two classes it
     /// runs between.
     ///
     /// It carries no numbers and no position in a list, so a flat landing on one
@@ -330,75 +357,156 @@ Z from {:.4} m to {:.4} m",
     /// at all and a step and a landing has the one-heartbeat window - so pairing
     /// them by ordinal let the argument order pick the row and the verdict with
     /// it, which is a judgment that depends on which file was named first.
-    fn key(&self) -> (Change, Face, Face) {
-        (self.change, self.from, self.to)
+    fn key(&self) -> (Event, Face, Face) {
+        (self.event, self.from, self.to)
     }
 }
 
-/// One contact moment on each side, matched or not: the index of each moment in
-/// that side's own list, or `None` where the side has no moment of that kind to
-/// match.
+/// One event on each side, matched or not: the index of each event in that side's
+/// own list, or `None` where the side has no event of that kind to match.
 type Pair = (Option<usize>, Option<usize>);
 
-/// The two sides' contact moments, matched like for like.
+/// The order the report reads events in, and the same order whichever file was
+/// named first.
 ///
-/// Each moment on the first side takes the first moment on the second that has
-/// the same key and is still free, and the pairs come back ordered by where they
-/// fall in both recordings rather than by the order the scan found them in. That
-/// order is what makes the judgment survive an exchange of the arguments: the same
-/// two moments are matched with each other either way round, and the lines they
-/// produce come out in the same order, so swapping which file is named first
-/// changes nothing a reader can see.
-fn pair_moments(moments_a: &[Moment], moments_b: &[Moment]) -> Vec<Pair> {
+/// The key carries no side: the two stamps and the two indices enter as a minimum
+/// and a maximum, so exchanging the arguments produces the same key for the same
+/// pair, and the lines come out in the same order. A key that read the first
+/// recording's position instead let the command line decide the order of the
+/// report, and with it which line a reader met first.
+fn pair_order(
+    moments_a: &[Moment],
+    moments_b: &[Moment],
+    pair: &Pair,
+) -> (u64, u64, usize, usize, u8, u8, u8, u8) {
+    match *pair {
+        (Some(left), Some(right)) => {
+            let (a, b) = (&moments_a[left], &moments_b[right]);
+            (
+                a.at_ms.min(b.at_ms),
+                a.at_ms.max(b.at_ms),
+                a.at.min(b.at),
+                a.at.max(b.at),
+                a.event.rank(),
+                face_rank(a.from),
+                face_rank(a.to),
+                0,
+            )
+        }
+        // The event one side has and the other does not is ordered by its own
+        // recording's stamp and index, and the two sides' unmatched events share
+        // one key space, so the last field only says a pair is matched.
+        (Some(index), None) => {
+            let moment = &moments_a[index];
+            (
+                moment.at_ms,
+                moment.at_ms,
+                moment.at,
+                moment.at,
+                moment.event.rank(),
+                face_rank(moment.from),
+                face_rank(moment.to),
+                1,
+            )
+        }
+        (None, Some(index)) => {
+            let moment = &moments_b[index];
+            (
+                moment.at_ms,
+                moment.at_ms,
+                moment.at,
+                moment.at,
+                moment.event.rank(),
+                face_rank(moment.from),
+                face_rank(moment.to),
+                1,
+            )
+        }
+        (None, None) => (u64::MAX, u64::MAX, usize::MAX, usize::MAX, 0, 0, 0, 2),
+    }
+}
+
+/// The two sides' events, matched like for like and ordered so that the order
+/// does not depend on which side was named first.
+///
+/// Within a key class the k-th event of one side takes the k-th of the same class
+/// on the other, which is the same set of pairs either way round; the pairs and
+/// the ones no side has a match for then come back in [`pair_order`]'s order.
+///
+/// The second side's events are held in one list per key class rather than
+/// scanned for each event of the first, because the number of events one recording
+/// holds is bounded by the number of rows it holds and [`SAMPLES_LIMIT`] bounds
+/// those - a file of one megabyte cannot carry more than about twenty-one thousand
+/// rows, since every row the parser accepts costs at least the width of four
+/// decimal numbers and a 32-character plane column - and a scan per event would
+/// make the pairing quadratic in that bound for no reason the matching needs.
+fn pair_events(moments_a: &[Moment], moments_b: &[Moment]) -> Vec<Pair> {
+    use std::collections::{HashMap, VecDeque};
+    let mut free: HashMap<(u8, u8, u8), VecDeque<usize>> = HashMap::new();
+    for (index, moment) in moments_b.iter().enumerate() {
+        let (event, from, to) = moment.key();
+        free.entry((event.rank(), face_rank(from), face_rank(to)))
+            .or_default()
+            .push_back(index);
+    }
+    let mut out: Vec<Pair> = Vec::with_capacity(moments_a.len());
     let mut taken = vec![false; moments_b.len()];
     let mut matched_a = vec![false; moments_a.len()];
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (index, left) in moments_a.iter().enumerate() {
-        if let Some(other) = moments_b
-            .iter()
-            .enumerate()
-            .find(|(other, right)| !taken[*other] && left.key() == right.key())
-            .map(|(other, _)| other)
-        {
-            taken[other] = true;
-            matched_a[index] = true;
-            pairs.push((index, other));
-        }
+    for (index, moment) in moments_a.iter().enumerate() {
+        let (event, from, to) = moment.key();
+        // The head of the class is the first event of that class on the second
+        // side still waiting, and taking it leaves the rest of the class in order
+        // for the next event of the same class on the first side.
+        let Some(other) = free
+            .get_mut(&(event.rank(), face_rank(from), face_rank(to)))
+            .and_then(|bucket| bucket.pop_front())
+        else {
+            continue;
+        };
+        taken[other] = true;
+        matched_a[index] = true;
+        out.push((Some(index), Some(other)));
     }
-    pairs.sort_by_key(|&(left, right)| (moments_a[left].at, moments_b[right].at));
-    let mut out: Vec<Pair> = pairs
-        .into_iter()
-        .map(|(left, right)| (Some(left), Some(right)))
-        .collect();
     for (index, paired) in matched_a.into_iter().enumerate() {
         if !paired {
             out.push((Some(index), None));
         }
     }
-    for (index, &paired) in taken.iter().enumerate() {
-        if !paired {
+    for (index, used) in taken.into_iter().enumerate() {
+        if !used {
             out.push((None, Some(index)));
         }
     }
+    out.sort_by(|left, right| {
+        pair_order(moments_a, moments_b, left).cmp(&pair_order(moments_a, moments_b, right))
+    });
     out
 }
 
-/// The clause an unmatched moment carries: the row it would have been judged
+/// The clause an unmatched event carries: the row it would have been judged
 /// against, and the side that made the contact alone.
 ///
 /// The table's row for a step and a landing says "step-up or no-step exact", so a
 /// side that stepped up while the other held the level below it is a difference
-/// the exit code carries and not a note. Every other unmatched contact is a
-/// contact one side made alone, which no row reaches, because the table's rows
-/// are written about two sides meeting the same piece.
+/// the exit code carries and not a note. Every other unmatched event is a contact
+/// one side made alone, which no row reaches, because the table's rows are written
+/// about two sides meeting the same piece.
 fn unmatched_tail(moment: &Moment, other: &str) -> String {
-    match moment.change {
-        Change::StepUp => format!(
+    match moment.event {
+        Event::StepUp => format!(
             "; against \"obstacle collision / a step and a landing\": step-up or no-step exact, \
 and this side's step up is not {other}'s{}",
             moment.state()
         ),
-        Change::Class => format!(
+        Event::StepDown => format!(
+            "; against no row of the table, which reads its step row as \"step-up or no-step \
+exact\" and reaches a step down on neither side, and this side stepped down where {other} did not"
+        ),
+        Event::Airborne => format!(
+            "; against no row of the table, which judges the moment a contact begins and both \
+sides made, and this side left its support where {other} did not"
+        ),
+        Event::Contact => format!(
             "; against no row of the table, which judges a contact both sides made, and this is \
 a contact {other} did not make"
         ),
@@ -419,7 +527,7 @@ struct Anchor {
 }
 
 /// Which sample of the second recording lines up with a given sample of the
-/// first.
+/// first, and the events both sides made inside the window that it was cut by.
 ///
 /// Two recordings read by index alone pair a sample one side has already left
 /// with a sample the other side has not reached, and the plane and position
@@ -429,39 +537,48 @@ struct Anchor {
 /// the same contact one sample apart, and every sample from there to the next
 /// contact is then out of step by that one.
 ///
-/// The index is therefore the pairing, and a contact both sides made inside the
-/// window is the one exception to it: from that contact the samples are read
-/// against the other side's by the event and not by the index, and the reading
-/// ends at the next contact both sides made, whatever the gap there, because
-/// from that contact the two recordings are read at their own samples again and
-/// a disagreement about it is the contact moment's to report. A contact one side
-/// made alone is not an exception, because there is no contact on the other side
-/// to pair it with, and a contact the two sides made further apart than the
-/// window is not one either, because there the table's own row says the two
-/// transition samples differ and that is a failure and not a reading to be
-/// adjusted around.
+/// The events both sides made therefore cut the two recordings into segments,
+/// and the samples inside a segment are paired by their offset from that
+/// segment's own starting event rather than by their index. The head, up to the
+/// first event either side has, is paired at its own indices, because both
+/// recordings open on the same arrival and that is the one run the two sides are
+/// certain to agree about the index of. A segment whose two sides differ in
+/// length pairs only as far as the shorter one reaches, and the samples past
+/// that have no pair and are named rather than read against a sample the other
+/// side does not hold.
 ///
-/// A contact the two sides took in opposite orders is not an exception either:
-/// one is kept only where the sample it reads against advances on the second
-/// recording, so one that would move the second backwards relative to the contact
-/// before it reads one side's first contact against the other's second. A contact
-/// that falls one sample *early* on the second recording while both sides take it
-/// in the same order is an exception, and the run it moves is the backwards one;
-/// the bound on that run is what keeps it inside the second recording, because a
-/// recording shorter than the first has samples the first's own indices reach
-/// past its end.
+/// # Why the pairing does not move with the arguments
+///
+/// The rule before this one was the index everywhere except from a contact both
+/// sides made inside the window onward, where the run after it was shifted by
+/// the contact's offset. That shift ran one way only: it was read off the first
+/// recording's transition and applied to the samples after it. A recording with
+/// one extra observation in the middle therefore kept its own indices and paired
+/// the other side's landed sample with an airborne one, and reversing the
+/// arguments compared the two states the other way round and failed a landing
+/// the table allows.
+///
+/// Every rule here names a minimum or a maximum of the two sides' own numbers
+/// and never one side's, so one reading of it produces the same set of pairs
+/// whichever recording was named first. The two sides' events are read in the
+/// same order only where they took them in the same order, though, so the cut is
+/// made twice - once reading them in the first recording's order and once in the
+/// second's - and a sample is paired only where both cuts agree. Where the two
+/// sides took their events in opposite orders that leaves the samples around the
+/// crossing unpaired instead of paired one way in one order and the other way in
+/// the other, and the events themselves are still reported by [`contacts`].
 struct Alignment {
     /// `to[index]` is the index in the second recording that lines up with
     /// `index` of the first, or `None` where no sample of the second does.
     to: Vec<Option<usize>>,
-    /// The contacts the exception was read off, in the order they fall in the
-    /// first recording.
+    /// The events both sides made at samples that are not the same index, in the
+    /// order they fall in the first recording.
     anchors: Vec<Anchor>,
 }
 
 impl Alignment {
-    /// The contacts both sides made inside the window, and the pairing they put
-    /// the samples from them onward in.
+    /// The pairing the two recordings' samples are read through, and the events
+    /// both sides made inside the window that it was read off.
     fn of(
         pairs: &[Pair],
         moments_a: &[Moment],
@@ -471,80 +588,55 @@ impl Alignment {
         let (a_len, b_len) = lengths;
         // The window is the table's own, read as samples of the recording.
         let window = usize::try_from(MOMENT_SAMPLES).unwrap_or(usize::MAX);
-        let mut anchors: Vec<Anchor> = pairs
+        // The events both sides made, as the pair of sample indices each side
+        // reads the transition at and the class it went to. The class is the same
+        // on both sides by construction, since [`Moment::key`] carries it and
+        // only equal keys are matched.
+        let mut matched: Vec<(usize, usize, Face)> = Vec::with_capacity(pairs.len());
+        for (left, right) in pairs {
+            if let (Some(left), Some(right)) = (*left, *right) {
+                matched.push((moments_a[left].at, moments_b[right].at, moments_a[left].to));
+            }
+        }
+        let anchors: Vec<Anchor> = matched
             .iter()
-            .filter_map(|(left, right)| {
-                let (Some(left), Some(right)) = (*left, *right) else {
-                    return None;
-                };
-                let (left, right) = (&moments_a[left], &moments_b[right]);
-                let gap = left.at.max(right.at) - left.at.min(right.at);
+            .filter_map(|&(first, second, to)| {
+                let gap = first.max(second) - first.min(second);
                 (gap != 0 && gap <= window).then_some(Anchor {
-                    first: left.at,
-                    second: right.at,
+                    first,
+                    second,
                     gap,
-                    to: left.to,
+                    to,
                 })
             })
             .collect();
-        anchors.sort_by_key(|anchor| anchor.first);
-        // Every contact both sides made, and where an exception ends: from there
-        // the two recordings are read at their own samples again.
-        let mut bounds: Vec<usize> = pairs
+        // The same set of pairs read in each recording's own order of the events.
+        let mut by_first: Vec<(usize, usize)> = matched
             .iter()
-            .filter_map(|(left, right)| {
-                let (Some(left), Some(_)) = (*left, *right) else {
-                    return None;
-                };
-                Some(moments_a[left].at)
+            .map(|&(first, second, _)| (first, second))
+            .collect();
+        by_first.sort_unstable();
+        let mut by_second: Vec<(usize, usize)> = matched
+            .iter()
+            .map(|&(first, second, _)| (second, first))
+            .collect();
+        by_second.sort_unstable();
+        let forward = segment(&by_first, lengths);
+        let backward = segment(&by_second, (b_len, a_len));
+        // A sample is paired only where both cuts agree on its partner, and a
+        // sample either cut leaves alone is left alone. Every read of the pairing
+        // - `planes`, `forced_landing`, `positions` and `phases` - indexes the
+        // second recording's samples with it, so one that ran past the end would
+        // index outside a file the parser had just accepted.
+        let to: Vec<Option<usize>> = (0..a_len)
+            .map(|index| match forward[index] {
+                Some(partner) if backward.get(partner).copied().flatten() == Some(index) => {
+                    Some(partner)
+                }
+                _ => None,
             })
             .collect();
-        bounds.sort_unstable();
-        // An exception is kept only where the sample it reads against advances on
-        // the second recording, so no two of them move overlapping runs against
-        // each other. One that would move the second backwards relative to the one
-        // before it - two contacts the sides took in opposite orders - is not an
-        // exception, and the samples it would have moved are left at their own
-        // indices.
-        let mut kept: Vec<Anchor> = Vec::with_capacity(anchors.len());
-        let mut last = 0usize;
-        for anchor in anchors {
-            if anchor.second > last {
-                last = anchor.second;
-                kept.push(anchor);
-            }
-        }
-        // Until an anchor says otherwise the two recordings line up at their own
-        // indices, and a sample past the end of the second has no pair.
-        let mut to: Vec<Option<usize>> = (0..a_len)
-            .map(|index| (index < b_len).then_some(index))
-            .collect();
-        for anchor in &kept {
-            let stop = bounds
-                .iter()
-                .find(|&&at| at > anchor.first)
-                .copied()
-                .unwrap_or(a_len);
-            // The shift is the same for every sample of the run and in whichever
-            // direction the contact falls, and a sample it would carry off the end
-            // of the second recording has no pair rather than a wrapped one or an
-            // index past that recording's end. Both directions need the bound and
-            // only one used to have it: a contact one sample early on a second
-            // recording shorter than the first paired the first's last sample past
-            // the second's own last, and every read of the pairing - `planes`,
-            // `forced_landing` and `positions` - indexes the second's samples with
-            // it, so the run panicked on a file the parser had just accepted.
-            for (offset, slot) in to[anchor.first..stop].iter_mut().enumerate() {
-                let index = anchor.first + offset;
-                let shifted = if anchor.second > anchor.first {
-                    index.checked_add(anchor.second - anchor.first)
-                } else {
-                    index.checked_sub(anchor.first - anchor.second)
-                };
-                *slot = shifted.filter(|partner| *partner < b_len);
-            }
-        }
-        Alignment { to, anchors: kept }
+        Alignment { to, anchors }
     }
 
     /// The sample of the second recording that lines up with `index` of the
@@ -598,29 +690,143 @@ sample(s) apart",
             Verdict::Print,
             "alignment",
             format!(
-                "{} contact(s) inside the one-heartbeat window that the two sides made at samples \
-that are not the same index: {listed}. From each of them the samples are read against the other \
-side's by the event and not by the index, to the next contact both sides made, so a line below \
-names the sample of the second recording it read against; against \"obstacle collision / a step \
-and a landing\": the sample at which the transition happens either side by one heartbeat",
+                "{} event(s) inside the one-heartbeat window that the two sides show at samples \
+that are not the same index: {listed}. The samples between two of them are read against the other \
+side's by their offset from the event and not by their index, and only as far as the shorter of \
+the two sides reaches, so a line below names the sample of the second recording it read against \
+and a sample past that shorter end has no pair and is not judged; against \"obstacle collision / \
+a step and a landing\": the sample at which the transition happens either side by one heartbeat",
                 self.anchors.len()
             ),
         );
     }
 }
 
-/// What kind of change a moment is.
+/// One reading of two recordings cut by the events both sides made, and the
+/// pairing it produces.
+///
+/// `events` are the matched pairs as the two recordings' own sample indices, in
+/// the order the first recording reads them, and `lengths` are the two
+/// recordings' lengths. The returned vector has one slot per sample of the first
+/// recording and holds the index of the sample of the second it lines up with.
+///
+/// Three rules and no fourth. The head, up to the first event, is paired at its
+/// own indices. Each event is paired with the event it matched. And the samples
+/// between two events are paired by their offset from the earlier one, as far as
+/// the shorter of the two sides reaches. Every one of them names a minimum or a
+/// maximum of the two sides' own numbers and never one side's, which is what
+/// [`Alignment::of`] relies on when it cuts twice and keeps only the agreement.
+fn segment(events: &[(usize, usize)], lengths: (usize, usize)) -> Vec<Option<usize>> {
+    let (first_len, second_len) = lengths;
+    let mut to: Vec<Option<usize>> = vec![None; first_len];
+    // A sample the other recording does not hold has no pair rather than a wrapped
+    // one or an index past that recording's end.
+    let put = |to: &mut Vec<Option<usize>>, first: usize, second: usize| {
+        if let Some(slot) = to.get_mut(first) {
+            *slot = (second < second_len).then_some(second);
+        }
+    };
+    let Some(&(head_first, head_second)) = events.first() else {
+        // No event both sides made, so there is nothing to cut the two recordings
+        // at and the index is the whole pairing.
+        for index in 0..first_len.min(second_len) {
+            put(&mut to, index, index);
+        }
+        return to;
+    };
+    for index in 0..head_first.min(head_second) {
+        put(&mut to, index, index);
+    }
+    for (position, &(first, second)) in events.iter().enumerate() {
+        put(&mut to, first, second);
+        // The next event on each side, or the end of that recording for the last
+        // one. The span is the shorter of the two gaps, so a segment pairs as far
+        // as the shorter recording reaches and no further, and where the two sides
+        // took their events in opposite orders the span is negative and nothing
+        // inside the segment is paired.
+        let (next_first, next_second) = events
+            .get(position + 1)
+            .copied()
+            .unwrap_or((first_len, second_len));
+        let span = next_first
+            .saturating_sub(first)
+            .min(next_second.saturating_sub(second));
+        for offset in 1..span {
+            put(&mut to, first + offset, second + offset);
+        }
+    }
+    to
+}
+
+/// What kind of change an event is.
 ///
 /// A recording carries no case label and no step verdict, so the kind is read off
-/// the two samples' own planes: a change of surface class, or a change between two
-/// flat supports whose support elevation and position both rise.
+/// the two samples directly around it and off nothing later: the next block
+/// carried no plane, the next block carried a support of a class the previous one
+/// did not have, or the two are the same flat support and the avatar moved up or
+/// down between them by more than [`STEP_RISE_METRES`].
+///
+/// The four are the events a course can show, and they are derived one recording
+/// at a time and without looking at the other one, so that an event either side
+/// witnessed stands on its own whether or not the other side made it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Change {
-    /// The surface class changed.
-    Class,
-    /// Flat ground to flat ground with the support and the avatar both higher:
-    /// the avatar stepped up and is still up.
+enum Event {
+    /// The avatar left its support: the block before carried a plane and the block
+    /// after carried none.
+    Airborne,
+    /// The avatar met a support: the two blocks' classes differ and the one after
+    /// carries a plane. [`Moment::to`] names the class.
+    Contact,
+    /// Flat support to flat support with the support elevation and the position Z
+    /// both higher: the avatar stepped up.
     StepUp,
+    /// The same pair lower: the avatar stepped down. No row of the table reaches a
+    /// step down - its step row reads "step-up or no-step exact" - so the event is
+    /// derived and reported and never failed on.
+    StepDown,
+}
+
+impl Event {
+    /// The order the report reads events in, which is the kind first and never a
+    /// position in either side's list.
+    fn rank(self) -> u8 {
+        match self {
+            Event::Airborne => 0,
+            Event::Contact => 1,
+            Event::StepUp => 2,
+            Event::StepDown => 3,
+        }
+    }
+
+    /// The word this kind carries in a line that names the event and not its
+    /// destination.
+    fn name(self) -> &'static str {
+        match self {
+            Event::Airborne => "left its support",
+            Event::Contact => "met a support",
+            Event::StepUp => "stepped up",
+            Event::StepDown => "stepped down",
+        }
+    }
+}
+
+/// The rank of a surface class in a key, so a key can be ordered without `Face`
+/// being `Ord`.
+fn face_rank(face: Face) -> u8 {
+    match face {
+        Face::None => 0,
+        Face::Ground => 1,
+        Face::Ramp => 2,
+        Face::Wall => 3,
+        Face::Forced => 4,
+    }
+}
+
+/// Which way a step between two flat supports goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StepKind {
+    Up,
+    Down,
 }
 
 /// The before and after state of a step, which the table's step row asks to have
@@ -657,16 +863,23 @@ impl Verdict {
     }
 }
 
-/// The whole comparison: the report's lines and the three counters.
+/// The whole comparison: the report's lines, the measure each judged line belongs
+/// to, and the three counters.
 pub(crate) struct Report {
     lines: Vec<String>,
+    /// One entry per [`Report::push`], in the order they were pushed, and `None`
+    /// for a note. The measure is carried beside the line and not parsed back out
+    /// of it because the symmetry check compares the measures a report produced in
+    /// both argument orders, and reading them back out of a formatted line would
+    /// make that check depend on the padding.
+    measures: Vec<Option<&'static str>>,
     failures: usize,
     reported: usize,
     printed: usize,
 }
 
 impl Report {
-    fn push(&mut self, verdict: Verdict, measure: &str, detail: String) {
+    fn push(&mut self, verdict: Verdict, measure: &'static str, detail: String) {
         match verdict {
             Verdict::Fail => self.failures += 1,
             Verdict::Report => self.reported += 1,
@@ -674,10 +887,12 @@ impl Report {
         }
         self.lines
             .push(format!("{:6} {measure:<13} {detail}", verdict.word()));
+        self.measures.push(Some(measure));
     }
 
     fn note(&mut self, line: impl Into<String>) {
         self.lines.push(line.into());
+        self.measures.push(None);
     }
 }
 
@@ -714,6 +929,7 @@ pub(crate) fn compare(first: &Path, second: &Path) -> Result<Report, String> {
     let b = read_recording(second)?;
     let mut report = Report {
         lines: Vec::new(),
+        measures: Vec::new(),
         failures: 0,
         reported: 0,
         printed: 0,
@@ -748,14 +964,14 @@ has no pair and the sample is not judged",
     }
 
     arrival(&mut report, &a, &b);
-    // The contact moments are read once here and not again inside `contacts`:
-    // the offset a matched contact puts between the two recordings is what
-    // `planes` and `positions` have to read their samples through, and a second
-    // scan of both files to find the same moments out would only be a chance for
-    // the two reads to disagree.
+    // The events are read once here and not again inside `contacts`: the offset a
+    // matched event puts between the two recordings is what `planes`, `positions`
+    // and `phases` have to read their samples through, and a second scan of both
+    // files to find the same events out would only be a chance for the two reads
+    // to disagree.
     let moments_a = moments(&a.samples);
     let moments_b = moments(&b.samples);
-    let pairs = pair_moments(&moments_a, &moments_b);
+    let pairs = pair_events(&moments_a, &moments_b);
     let alignment = Alignment::of(
         &pairs,
         &moments_a,
@@ -765,6 +981,7 @@ has no pair and the sample is not judged",
     alignment.note(&mut report, &a, &b);
     planes(&mut report, &a, &b, &alignment);
     positions(&mut report, &a, &b, &alignment);
+    phases(&mut report, &a, &b, &alignment);
     contacts(&mut report, &a, &b, &moments_a, &moments_b, &pairs);
     coverage(&mut report, &a, &b);
 
@@ -781,11 +998,14 @@ has no pair and the sample is not judged",
 
 fn header(report: &mut Report, which: &str, recording: &Recording) {
     report.note(format!(
-        "{which}: {}  side {}  region {}  {} samples, {} dropped",
+        "{which}: {}  side {}  region {}  {} rows, {} samples judged, {} repeated dropped, {} \
+dropped by the watcher",
         recording.path,
         recording.side,
         recording.region.as_deref().unwrap_or("not stated"),
+        recording.rows,
         recording.samples.len(),
+        recording.repeated,
         recording.dropped
     ));
 }
@@ -848,29 +1068,16 @@ fn arrival(report: &mut Report, a: &Recording, b: &Recording) {
             ),
         );
     }
-    let (run_a, run_b) = (leading_run(a), leading_run(b));
+    let (run_a, run_b) = (a.opening_run, b.opening_run);
     report.push(
         Verdict::Print,
         "arrival",
         format!(
-            "the recording opens on {} sample(s) of the same block on side {} ({} ms) and \
-{} on side {} ({} ms)",
+            "the recording opens on {} row(s) of the same block on side {} ({} ms) and {} on \
+side {} ({} ms), and the repeats among them carry nothing new and are not judged twice",
             run_a, side_a, first.at_ms, run_b, side_b, second.at_ms
         ),
     );
-}
-
-/// How many samples at the head of a recording carry the same block as the first.
-fn leading_run(recording: &Recording) -> usize {
-    let first = &recording.samples[0];
-    let mut count = 1;
-    for sample in recording.samples.iter().skip(1) {
-        if sample.position != first.position || sample.plane.raw() != first.plane.raw() {
-            break;
-        }
-        count += 1;
-    }
-    count
 }
 
 /// The collision plane, on every paired sample: the normal within one degree,
@@ -889,6 +1096,17 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
             continue;
         };
         let right = &b.samples[partner];
+        // The two sides are read against each other only where they were in the
+        // same phase. An airborne sample on one side and a landed one on the other
+        // carry a plane for different states of the avatar, and comparing them put
+        // one side's "no plane computed" against the other's "flat ground" and
+        // failed the landing - a failure that reversed with the arguments, because
+        // which sample held which state depended on which file was named first.
+        // `phases` says where the two sides were in different phases, so nothing
+        // is lost by not reading them against each other here.
+        if left.face() != right.face() {
+            continue;
+        }
         let sample = alignment.label(index, side_b);
         match (left.plane.measured(), right.plane.measured()) {
             (None, None) => {}
@@ -999,12 +1217,18 @@ byte-exactness for the plane",
                     );
                 }
             }
+            // Not reachable on the current classes: `Face::None` is exactly the
+            // case where a plane reports no measurement, so two samples the phase
+            // gate above put in the same class carry the same measuredness. It is
+            // reported rather than dropped, so that a class added later cannot make
+            // this line silent by falling into the arm above.
             _ => report.push(
-                Verdict::Fail,
+                Verdict::Report,
                 "collision plane",
                 format!(
-                    "sample {sample}: side {} carries {} and side {} carries {}, so the two \
-sides disagree on whether a plane was computed at all; against \"collision plane / all six\"",
+                    "sample {sample}: side {} carries {} and side {} carries {}, and the two are \
+in the same surface class, so the gate above let them here; the table sets no row for two \
+samples of one class that disagree about whether a plane was measured at all",
                     side_a,
                     presence_word(left),
                     side_b,
@@ -1135,27 +1359,32 @@ fn positions(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alig
             continue;
         };
         let right = &b.samples[partner];
+        let face_a = left.face();
+        // The gate `planes` applies, for the same reason and in the same words: a
+        // pose is read against the other side's pose only where the two sides were
+        // in the same phase, and never an airborne sample against a landed one.
+        if face_a != right.face() {
+            continue;
+        }
         let sample = alignment.label(index, side_b);
         let off = distance(&left.position, &right.position);
-        let (face_a, face_b) = (left.face(), right.face());
         // The arrival is judged exactly above, and sample 1 is the first one the
         // input script could have moved.
-        if face_a == Face::None || face_b == Face::None {
+        if face_a == Face::None {
             if off > PER_SAMPLE_METRES {
                 report.push(
                     Verdict::Fail,
                     "position",
                     format!(
                         "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, on \
-a sample whose plane is {} on one side and {} on the other; against \"feet height / walking\": \
-1 mm of position per sample on the samples that are not in contact",
+a sample whose plane is {} on both sides; against \"feet height / walking\": 1 mm of position \
+per sample on the samples that are not in contact",
                         side_a,
                         join_position(left.position),
                         side_b,
                         join_position(right.position),
                         off,
-                        face_a.name(),
-                        face_b.name()
+                        face_a.name()
                     ),
                 );
             }
@@ -1165,29 +1394,28 @@ a sample whose plane is {} on one side and {} on the other; against \"feet heigh
         // raised the avatar and attached a plane that names nothing, so the depth
         // against a support is meaningless and the position is judged under the
         // walking row, exactly as an airborne sample's is.
-        if face_a == Face::Forced || face_b == Face::Forced {
+        if face_a == Face::Forced {
             if off > PER_SAMPLE_METRES {
                 report.push(
                     Verdict::Fail,
                     "position",
                     format!(
                         "sample {sample}: side {} is at {} and side {} at {}, {:.4} m apart, and \
-{} on one side and {} on the other is a state the server put the avatar in rather than a surface \
-it landed on; against \"feet height / walking\": 1 mm of position per sample on the samples that \
-are not in contact",
+{} on both sides is a state the server put the avatar in rather than a surface it landed on; \
+against \"feet height / walking\": 1 mm of position per sample on the samples that are not in \
+contact",
                         side_a,
                         join_position(left.position),
                         side_b,
                         join_position(right.position),
                         off,
-                        face_a.name(),
-                        face_b.name()
+                        face_a.name()
                     ),
                 );
             }
             continue;
         }
-        if face_a == Face::Wall || face_b == Face::Wall {
+        if face_a == Face::Wall {
             report.push(
                 Verdict::Report,
                 "position",
@@ -1205,25 +1433,10 @@ stays on the ground it started from and a vertical face is a contact and not a s
             );
             continue;
         }
-        if face_a != face_b {
-            report.push(
-                Verdict::Report,
-                "position",
-                format!(
-                    "sample {sample}: side {} is on {} and side {} on {}, {:.4} m apart, \
-and no row of the table covers two different faces on one sample",
-                    side_a,
-                    face_a.name(),
-                    side_b,
-                    face_b.name(),
-                    off
-                ),
-            );
-            continue;
-        }
-        // Both sides are on the same kind of support, so the feet measure is the
-        // depth against that face and not the position along it: the table's 1 mm
-        // per sample belongs to the samples that are not in contact, and these are.
+        // The gate above has already put both sides on the same kind of support, so
+        // the feet measure is the depth against that face and not the position along
+        // it: the table's 1 mm per sample belongs to the samples that are not in
+        // contact, and these are.
         if let (Some(depth_a), Some(depth_b)) = (left.depth(), right.depth()) {
             let off = (depth_a - depth_b).abs();
             if off > DEPTH_METRES {
@@ -1265,11 +1478,104 @@ plane / all six\"",
     }
 }
 
-/// The moment of each contact: every change of state inside one recording, paired
-/// like for like between the two, and the ones a side made alone said by side.
+/// Where the two sides were in a different phase, said once per pair of classes
+/// and not sample by sample.
 ///
-/// The moments and their pairing are read in `compare` and passed in, because the
-/// offset a matched contact puts between the two recordings is also what `planes`
+/// `planes` and `positions` read a sample against the other side's only where the
+/// two were in the same phase, so the samples that are *not* read against each
+/// other are named here rather than left for a reader to infer from their absence.
+/// A run in which one side was airborne while the other had already landed is a
+/// difference between the two servers, and Q153d's table sets no row for it: every
+/// row is about what one side does with its own plane or its own contact, and none
+/// is about two sides being in a different state at the same sample. So this is a
+/// reported difference and not a failure, and the events each side made alone are
+/// said by side in `contacts` beside it.
+fn phases(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignment) {
+    /// One pair of classes the two sides were in at the same sample, and how
+    /// often and over which span of samples.
+    struct Apart {
+        on_a: Face,
+        on_b: Face,
+        count: usize,
+        first: usize,
+        last: usize,
+    }
+    let (side_a, side_b) = labels(a, b);
+    // Borrowed and not owned: one report names each side in several lines, and a
+    // `String` would move out of itself the first time one of them read it.
+    let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+    // Bounded by the number of pairs of classes the five faces make, which is
+    // twenty-five and not by the number of samples, so the report a run produces
+    // does not grow with the file it read.
+    let mut apart: Vec<Apart> = Vec::new();
+    let mut paired = 0usize;
+    for (index, left) in a.samples.iter().enumerate() {
+        let Some(partner) = alignment.partner(index) else {
+            continue;
+        };
+        paired += 1;
+        let (face_a, face_b) = (left.face(), b.samples[partner].face());
+        if face_a == face_b {
+            continue;
+        }
+        match apart
+            .iter_mut()
+            .find(|seen| seen.on_a == face_a && seen.on_b == face_b)
+        {
+            Some(seen) => {
+                seen.count += 1;
+                seen.last = index;
+            }
+            None => apart.push(Apart {
+                on_a: face_a,
+                on_b: face_b,
+                count: 1,
+                first: index,
+                last: index,
+            }),
+        }
+    }
+    if apart.is_empty() {
+        return;
+    }
+    let listed = apart
+        .iter()
+        .map(|seen| {
+            let span = if seen.first == seen.last {
+                format!("sample {}", seen.first + 1)
+            } else {
+                format!("samples {} to {}", seen.first + 1, seen.last + 1)
+            };
+            format!(
+                "side {} on {} and side {} on {} for {} of them, at {}",
+                side_a,
+                seen.on_a.name(),
+                side_b,
+                seen.on_b.name(),
+                seen.count,
+                span
+            )
+        })
+        .collect::<Vec<String>>()
+        .join("; ");
+    let total: usize = apart.iter().map(|seen| seen.count).sum();
+    report.push(
+        Verdict::Report,
+        "phase",
+        format!(
+            "{total} paired sample(s) of {paired} are in a different phase on the two sides, and \
+no plane or pose is read against the other side's on any of them: {listed}; against no row of \
+the table, which sets a row for what one side does with its own plane and not for two sides \
+being in a different state at the same sample, so this is reported and not failed"
+        ),
+    );
+}
+
+/// The moment of each event: every event inside one recording, paired like for
+/// like between the two, and the ones a side made alone said by side.
+///
+/// The events and their pairing are read in `compare` and passed in, because the
+/// offset a matched event puts between the two recordings is also what `planes`
 /// and `positions` read their samples through.
 fn contacts(
     report: &mut Report,
@@ -1306,7 +1612,7 @@ has no envelope, so it is printed and never judged",
             right.map(|index| &moments_b[index]),
         ) {
             (Some(left), Some(right)) => judge_moment(report, a, b, left, right),
-            // A contact one side made alone has no row that can judge it, because
+            // An event one side made alone has no row that can judge it, because
             // the table's rows are about two sides meeting the same piece; an
             // unmatched step-up is the one exception, since its row says the
             // verdict is exact and one side taking the course's step while the
@@ -1314,7 +1620,7 @@ has no envelope, so it is printed and never judged",
             // is, and the state that goes with it, is `unmatched_tail`'s decision
             // and not this loop's.
             (Some(left), None) => report.push(
-                if left.change == Change::StepUp {
+                if left.event == Event::StepUp {
                     Verdict::Fail
                 } else {
                     Verdict::Report
@@ -1332,7 +1638,7 @@ has no such change{}",
                 ),
             ),
             (None, Some(right)) => report.push(
-                if right.change == Change::StepUp {
+                if right.event == Event::StepUp {
                     Verdict::Fail
                 } else {
                     Verdict::Report
@@ -1446,10 +1752,10 @@ unjudged here and not passed",
 and no collider, no recipient, no contact point and no support class the server itself \
 reported, so of \"obstacle collision\" the file witnesses the sample at which the transition \
 happens and, read as the support elevation under each position, the class the plane bytes put \
-the sample in and the step-up or no-step verdict on a step that persists and is not undone; \
-the recipient, the collider and the contact point are unjudged because no column here carries \
-them; and \"feet height / walking\"'s 2 percent on steady horizontal speed is a speed and not \
-a per-sample difference, so it is unjudged here too"
+the sample in and the step-up or step-down or no-step verdict on the pair of samples beside it \
+and off no later one; the recipient, the collider and the contact point are unjudged because no \
+column here carries them; and \"feet height / walking\"'s 2 percent on steady horizontal speed \
+is a speed and not a per-sample difference, so it is unjudged here too"
             .to_string(),
     );
 }
@@ -1499,60 +1805,86 @@ reaches it is \"feet height / walking\"'s 1 mm of position per sample"
 /// arrival and not the two servers' agreement, and on a real recording it both
 /// repeats exactly and gaps by hundreds of milliseconds.
 enum Timing {
-    /// The sample count is inside the window and the clock does not contradict
-    /// it, so the packet order is the judgment.
+    /// Both witnesses say the transition happened at the same point on the two
+    /// sides, so the row judges it and prints.
     Inside,
-    /// The sample count is outside the window, which is the judged witness and
-    /// fails on its own whatever the clock says.
+    /// Both witnesses say it did not, so the row fails it.
     Outside,
-    /// The sample count is inside the window and the clock is wider than one
-    /// frame of the pin, so the two witnesses part company: the packet order
-    /// cannot certify on time what the clock says was late, and the criterion is
-    /// one these recordings cannot decide.
+    /// The two witnesses disagree about which side of the criterion this is, so
+    /// the criterion is one these recordings cannot decide and the line says so.
     Parted,
 }
 
 /// Reads the two witnesses of one matched transition.
+///
+/// Both are read, and neither is dropped for the other. The sample count is the
+/// packet order the table's row is written in - "the sample at which the
+/// transition happens either side by one heartbeat" - and the stamp is the
+/// heartbeat itself, which is the criterion the row is about.
+///
+/// # Why neither one decides alone
+///
+/// The sample count used to decide first and the clock only broke a tie inside the
+/// window, so an extra observation on one side decided the verdict whatever the
+/// stamps said: repeating one airborne block at the same millisecond put the two
+/// landings two samples apart and zero milliseconds apart at the same time and
+/// failed the landing. A recording's sample count is a count of what the watching
+/// circuit received, and a circuit that receives a block twice moves the count
+/// without moving the avatar.
+///
+/// The clock does not decide alone either. A stamp is
+/// `self.armed.elapsed().as_millis()` at
+/// `tools/bot/src/scenario/observer.rs` 217 - the milliseconds since *this*
+/// watcher was armed - so the two recordings' stamps come from two armings that
+/// are not the same instant and are not the server's clock, and the captured C#
+/// fixture repeats a position exactly across blocks whose stamps differ by 3,043 ms.
+/// A rule that let the clock fail a transition the packet order put inside the
+/// window would judge on the least reliable of the two.
+///
+/// So both are read as absolute differences and they have to agree: both inside,
+/// the row prints; both outside, the row fails; and where they part company the
+/// criterion is unjudged. A gap of one sample with a clock of 1,000 ms is the
+/// second of those three, and a gap of two samples with a clock of 0 ms is the
+/// first, and each was a failure before.
 fn timing(gap: u64, clock: u64) -> Timing {
-    if gap > MOMENT_SAMPLES {
-        Timing::Outside
-    } else if clock > FRAME_MS {
-        Timing::Parted
-    } else {
-        Timing::Inside
+    let outside = gap > MOMENT_SAMPLES;
+    let late = clock > FRAME_MS;
+    match (outside, late) {
+        (false, false) => Timing::Inside,
+        (true, true) => Timing::Outside,
+        _ => Timing::Parted,
     }
 }
 
 /// The line the two witnesses part company on.
 ///
-/// The sample count is the judged witness and it is inside the window, so this is
-/// not a failure; but the stamps are wider than one frame of the pin, and a stamp
-/// is when this watching circuit recorded a block and not when the two servers
-/// agreed on the transition. Neither witness can simply be dropped for the other.
-/// Honouring the count alone certifies a landing the clock says was a second late,
-/// which is what the packet order was doing; honouring the clock alone judges a
-/// criterion the captured fixture's own stamps show these recordings do not carry,
-/// since they repeat exactly and gap by 3,043 ms between blocks that hold the same
-/// position. So the criterion is reported as one these recordings cannot decide,
-/// and the line carries both witnesses: `detail` already names the sample count
-/// and the clock gap, and what is added here is the frame the clock gap was
-/// measured against.
+/// One witness puts the transition inside the row's criterion and the other puts it
+/// outside, and neither can be dropped for the other without deciding on the one
+/// these recordings carry least well. So the criterion is reported as one these
+/// recordings cannot decide, and the line carries both witnesses and the frame the
+/// clock gap was measured against: `detail` already names the sample count and the
+/// clock gap.
 fn parted(detail: &str, row: &str) -> String {
     format!(
-        "{detail}, and the clock is wider than one frame of the pin, which is {FRAME_MS} ms, \
-while the row allows {MOMENT_SAMPLES} sample(s) of it: the two witnesses part company, so the \
-heartbeat criterion cannot be judged from these recordings and the packet order does not certify \
-it; against {row}"
+        "{detail}, and the two witnesses of the row do not agree: the sample count is one of the \
+row's and the clock is wider or narrower than one frame of the pin, which is {FRAME_MS} ms, by \
+the same amount in the other direction, so the heartbeat criterion cannot be judged from these \
+recordings and neither witness certifies it; against {row}"
     )
 }
 
-/// One matched contact moment, judged against the row its kind reaches.
+/// One matched event, judged against the row its kind reaches.
 ///
-/// The pair comes from [`pair_moments`], which matches on [`Moment::key`], so both
+/// The pair comes from [`pair_events`], which matches on [`Moment::key`], so both
 /// ends carry the same kind and the same two classes and the rule below cannot
 /// depend on which recording was named first: it reads them off the left moment
 /// and the right one has the same two. Of what is left, the sample count and the
 /// clock are read as absolute differences and the line names both sides.
+///
+/// The row is reached off the kind of the event and not off its position in either
+/// side's list, which is what let the argument order pick the row: a flat landing
+/// on one side and a ramp contact on the other were matched by ordinal, and the
+/// ordinal differed when the files were exchanged.
 fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment, right: &Moment) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
@@ -1566,72 +1898,48 @@ fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment
         .unwrap_or(0)
         .abs_diff(i64::try_from(right.at_ms).unwrap_or(0));
     let detail = format!(
-        "moment: side {} changes from {} to {} at sample {} ({} ms) and side {} from {} \
-to {} at sample {} ({} ms), {} sample(s) and {} ms apart{}",
+        "moment: side {} {} at sample {} ({} ms) and side {} {} at sample {} ({} ms), the same \
+transition on both sides - {} before and {} after - {} sample(s) and {} ms apart{}",
         side_a,
-        left.from.name(),
-        left.to.name(),
+        left.event.name(),
         sample,
         left.at_ms,
         side_b,
-        right.from.name(),
-        right.to.name(),
+        right.event.name(),
         right.at + 1,
         right.at_ms,
+        left.from.name(),
+        left.to.name(),
         gap,
         clock,
         left.state()
     );
-    match (left.change, left.to) {
-        // The course's step, under the table's row for a step and a landing:
-        // "step-up or no-step exact, and the sample at which the transition happens
-        // either side by one heartbeat". Both sides took it, so what is judged here
-        // is the sample it happened at and not whether it happened, and the
-        // recorded before and after state goes with it, which is what the
-        // feet-height step row asks for beside the window.
-        (Change::StepUp, _) => {
-            const ROW: &str = "\"obstacle collision / a step and a landing\": step-up or \
+    // The row a step and a landing reach, and the two the table splits apart.
+    // "step-up or no-step exact, and the sample at which the transition happens
+    // either side by one heartbeat" reaches the step, and the landing reaches the
+    // same row's second clause.
+    const STEP_ROW: &str = "\"obstacle collision / a step and a landing\": step-up or \
 no-step exact, and the sample at which the transition happens either side by one heartbeat";
-            match timing(gap, clock) {
-                Timing::Outside => report.push(
-                    Verdict::Fail,
-                    "contact moment",
-                    format!("{detail}, more than one sample either side; against {ROW}"),
-                ),
-                Timing::Inside => report.push(
-                    Verdict::Print,
-                    "contact moment",
-                    format!("{detail}, inside the one-heartbeat window; against {ROW}"),
-                ),
-                Timing::Parted => {
-                    report.push(Verdict::Report, "contact moment", parted(&detail, ROW))
-                }
-            }
-        }
-        // A step and a landing are both a ground contact that begins after the
-        // recording's own opening one - every moment is, by construction, since
-        // the opening contact is not a change - and the table gives them one row.
-        (Change::Class, Face::Ground) => {
-            const ROW: &str = "\"obstacle collision / a step and a landing\": the sample at \
+    const LANDING_ROW: &str = "\"obstacle collision / a step and a landing\": the sample at \
 which the transition happens either side by one heartbeat";
-            match timing(gap, clock) {
-                Timing::Outside => report.push(
-                    Verdict::Fail,
-                    "contact moment",
-                    format!("{detail}, more than one sample either side; against {ROW}"),
-                ),
-                Timing::Inside => report.push(
-                    Verdict::Print,
-                    "contact moment",
-                    format!("{detail}, inside the one-heartbeat window; against {ROW}"),
-                ),
-                Timing::Parted => {
-                    report.push(Verdict::Report, "contact moment", parted(&detail, ROW))
-                }
-            }
+    match (left.event, left.to) {
+        // The course's step. Both sides took it, so what is judged here is the
+        // sample it happened at and not whether it happened, and the recorded
+        // before and after state goes with it, which is what the feet-height step
+        // row asks for beside the window.
+        (Event::StepUp, _) => {
+            let (verdict, line) = timed(&detail, STEP_ROW, gap, clock);
+            report.push(verdict, "contact moment", line);
+        }
+        // A landing is a ground contact that begins after the recording's own
+        // opening one - every event is, by construction, since the opening contact
+        // is not a change - and the table gives it the step's row.
+        (Event::Contact, Face::Ground) => {
+            let (verdict, line) = timed(&detail, LANDING_ROW, gap, clock);
+            report.push(verdict, "contact moment", line);
         }
         // The ramp has no contact-moment row, so this is printed and not judged.
-        (Change::Class, Face::Ramp) => report.push(
+        (Event::Contact, Face::Ramp) => report.push(
             Verdict::Print,
             "contact moment",
             format!(
@@ -1641,7 +1949,7 @@ moment on a ramp has no envelope, so it is printed and never judged"
         ),
         // The wall's moment is a reported difference and not a failure, in the
         // table's own words.
-        (Change::Class, Face::Wall) => report.push(
+        (Event::Contact, Face::Wall) => report.push(
             Verdict::Report,
             "contact moment",
             format!(
@@ -1654,7 +1962,7 @@ reported difference and not a failure"
         // on geometry: the server raised it and attached a plane that names no
         // surface, so the table's row for a transition onto geometry does not
         // reach it and the moment is reported rather than judged.
-        (Change::Class, Face::Forced) => report.push(
+        (Event::Contact, Face::Forced) => report.push(
             Verdict::Report,
             "contact moment",
             format!(
@@ -1662,9 +1970,33 @@ reported difference and not a failure"
 and not a state the server put the avatar in"
             ),
         ),
+        // A step down is the course's step read the other way, and the row is
+        // written as "step-up or no-step exact": it reaches a step down on neither
+        // side, so the event is reported beside the ones that do rather than
+        // judged by a row that does not cover it.
+        (Event::StepDown, _) => report.push(
+            Verdict::Report,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which reads its step row as \"step-up or \
+no-step exact\" and reaches a step down on neither side, so this is reported and not judged"
+            ),
+        ),
         // Contact ending has no row either, and is reported beside the ones that
         // do rather than dropped.
-        _ => report.push(
+        (Event::Airborne, _) => report.push(
+            Verdict::Report,
+            "contact moment",
+            format!(
+                "{detail}; against no row of the table, which covers the moment a contact begins \
+and not the moment one ends"
+            ),
+        ),
+        // Not reachable: `moments` reads `Event::Contact` only where the block
+        // after the pair carries a plane, so a contact always ends on one. It is
+        // listed because the match is exhaustive on the type and a future event
+        // kind should not be able to fall into another kind's row.
+        (Event::Contact, Face::None) => report.push(
             Verdict::Report,
             "contact moment",
             format!(
@@ -1675,68 +2007,70 @@ and not the moment one ends"
     }
 }
 
+/// The verdict and line a row whose criterion is the timing produces, from the two
+/// witnesses of one matched event.
+fn timed(detail: &str, row: &str, gap: u64, clock: u64) -> (Verdict, String) {
+    match timing(gap, clock) {
+        Timing::Outside => (
+            Verdict::Fail,
+            format!(
+                "{detail}, more than one sample either side and wider than one frame of the \
+pin; against {row}"
+            ),
+        ),
+        Timing::Inside => (
+            Verdict::Print,
+            format!(
+                "{detail}, inside the one-heartbeat window and within one frame of the pin; \
+against {row}"
+            ),
+        ),
+        Timing::Parted => (Verdict::Report, parted(detail, row)),
+    }
+}
+
 /// What each sample's own bytes say about it, computed once per recording.
-///
-/// The persistence a step has to satisfy looks at every later flat support, so
-/// reading the class and the elevation per pair would be quadratic in the file
-/// bound - some sixteen thousand rows at [`SAMPLES_LIMIT`] - and the lowest one
-/// after each index is carried instead, read backwards in one pass.
 struct Readings {
     /// The surface class of each sample, in order.
     faces: Vec<Face>,
     /// The support elevation under each position, or `None` where the plane names
     /// no walkable surface.
     elevations: Vec<Option<f32>>,
-    /// `lowest[i]` is the lowest flat support at or after index `i`, or `None`
-    /// where there is none. `lowest[samples.len()]` is always that `None`.
-    lowest: Vec<Option<f32>>,
 }
 
 impl Readings {
     fn of(samples: &[Sample]) -> Readings {
-        let faces: Vec<Face> = samples.iter().map(Sample::face).collect();
-        let elevations: Vec<Option<f32>> = samples.iter().map(Sample::support_elevation).collect();
-        let mut lowest = vec![None; samples.len() + 1];
-        let mut running = None;
-        for index in (0..samples.len()).rev() {
-            // `support_elevation` answers `Some` only for a finite elevation, so
-            // this minimum is over finite numbers and cannot be poisoned by a NaN
-            // a malformed row left behind.
-            if faces[index] == Face::Ground
-                && let Some(elevation) = elevations[index]
-            {
-                running = Some(match running {
-                    Some(best) if best <= elevation => best,
-                    _ => elevation,
-                });
-            }
-            lowest[index] = running;
-        }
         Readings {
-            faces,
-            elevations,
-            lowest,
+            faces: samples.iter().map(Sample::face).collect(),
+            elevations: samples.iter().map(Sample::support_elevation).collect(),
         }
     }
 
     /// The step, with its recorded before and after state, that the pair of samples
     /// at `index` and `index + 1` makes - or nothing.
     ///
-    /// Two witnesses and a persistence, because any one alone is ambiguous. The
-    /// support elevation has to rise, which is what the plane says about the
-    /// surface under the avatar; the position Z has to rise with it, which is what
-    /// the avatar did; and no later flat support may sit back at the old level,
-    /// which is what makes it a step and not a bump the avatar came back off. The
-    /// two thresholds are [`STEP_RISE_METRES`] for the first two and the table's
-    /// own contact envelope for the last, since "back at the old level" is a
-    /// statement about the level the table already allows the avatar to rest at.
+    /// Two witnesses, and both of them local. The support elevation has to move,
+    /// which is what the plane says about the surface under the avatar; the
+    /// position Z has to move with it, which is what the avatar did; and the move
+    /// has to be more than [`STEP_RISE_METRES`], which is half the course's step
+    /// and far above the drift the ground itself shows - the largest per-sample
+    /// change in the support elevation over the four recordings this row was built
+    /// on is 1.4 mm up and 35 mm down, a sixteenth and a sixth of the threshold.
     ///
-    /// A fall between two flat supports is not looked for. On this course a piece
-    /// is left through the air, which is a change of class [`moments`] already
-    /// witnesses, and the largest per-sample fall between two flat supports in the
-    /// four recordings this row was built on is 35 mm, a sixth of
-    /// [`STEP_RISE_METRES`].
-    fn step(&self, samples: &[Sample], index: usize) -> Option<Step> {
+    /// Nothing after the pair is read. The previous version also asked whether the
+    /// avatar was *still* up, by taking the lowest flat support after the climb, and
+    /// that vetoed a step the two samples beside it had witnessed whenever the
+    /// course went back to ground level afterwards - which is what a walker leaving
+    /// the top of the one-metre-long box at
+    /// `tools/bot/src/scenario/physics_course.rs` 168 does, and it turned a
+    /// witnessed 0.4000 m climb into four reported position differences and no
+    /// event at all. A climb the avatar comes back off now reads as a step up and
+    /// then a step down, which is what the file says happened.
+    ///
+    /// The direction comes from the same two thresholds, written as a negation and
+    /// not as two `>` tests: a NaN rise compares false against every threshold, and
+    /// a step that cannot be measured is not a step.
+    fn step(&self, samples: &[Sample], index: usize) -> Option<(StepKind, Step)> {
         let (before, after) = (&samples[index], &samples[index + 1]);
         if self.faces[index] != Face::Ground || self.faces[index + 1] != Face::Ground {
             return None;
@@ -1747,39 +2081,45 @@ impl Readings {
             return None;
         };
         let climb = after.position[2] - before.position[2];
-        // Written as a negation and not as two `>` tests: a NaN rise compares false
-        // against every threshold, and a step that cannot be measured is not a step.
-        let rose =
-            (elevation_after - elevation_before > STEP_RISE_METRES) && climb > STEP_RISE_METRES;
-        if !rose {
+        let rise = elevation_after - elevation_before;
+        let kind = if rise > STEP_RISE_METRES && climb > STEP_RISE_METRES {
+            StepKind::Up
+        } else if rise < -STEP_RISE_METRES && climb < -STEP_RISE_METRES {
+            StepKind::Down
+        } else {
             return None;
-        }
-        // `after` is a flat support with a finite elevation itself, so this is
-        // always `Some`; the empty arm cannot contradict a step either way.
-        let still_up =
-            self.lowest[index + 1].is_none_or(|lowest| lowest >= elevation_after - DEPTH_METRES);
-        still_up.then_some(Step {
-            elevation: (elevation_before, elevation_after),
-            height: (before.position[2], after.position[2]),
-        })
+        };
+        Some((
+            kind,
+            Step {
+                elevation: (elevation_before, elevation_after),
+                height: (before.position[2], after.position[2]),
+            },
+        ))
     }
 }
 
-/// Every change of state in one recording, in order.
+/// Every event one recording shows, in order, each read off the two samples around
+/// it and off no other.
 fn moments(samples: &[Sample]) -> Vec<Moment> {
     let readings = Readings::of(samples);
     let mut found = Vec::new();
     for (index, pair) in samples.windows(2).enumerate() {
         let (from, to) = (readings.faces[index], readings.faces[index + 1]);
-        let (change, step) = if from != to {
-            (Change::Class, None)
+        let (event, step) = if from != to {
+            if to == Face::None {
+                (Event::Airborne, None)
+            } else {
+                (Event::Contact, None)
+            }
         } else {
             // The same class on both sides of the pair, which is exactly where a
             // step hides: the course's step is flat on top, so an avatar that
             // climbed it never changes class and the transition detector sees flat
             // ground on both sides of it.
             match readings.step(samples, index) {
-                Some(step) => (Change::StepUp, Some(step)),
+                Some((StepKind::Up, step)) => (Event::StepUp, Some(step)),
+                Some((StepKind::Down, step)) => (Event::StepDown, Some(step)),
                 None => continue,
             }
         };
@@ -1788,7 +2128,7 @@ fn moments(samples: &[Sample]) -> Vec<Moment> {
             at_ms: pair[1].at_ms,
             from,
             to,
-            change,
+            event,
             step,
         });
     }
@@ -1895,13 +2235,62 @@ fn read_recording(path: &Path) -> Result<Recording, String> {
             samples.len()
         ));
     }
+    let rows = samples.len();
+    let opening_run = leading_run(&samples);
+    let repeated = distinct(&mut samples);
     Ok(Recording {
         path: path.display().to_string(),
         side,
         region,
         dropped,
+        rows,
+        repeated,
+        opening_run,
         samples,
     })
+}
+
+/// The rows with the repeats taken out, and how many were: a row that carries the
+/// same millisecond, the same position and the same sixteen plane bytes as an
+/// earlier one says nothing the earlier one did not, and keeping it lets a second
+/// watching circuit that received one block twice move every sample number behind
+/// it.
+///
+/// The first of each is kept, in order. The set is as large as the number of rows
+/// the file carries, which [`SAMPLES_LIMIT`] bounds: every row the parser accepts
+/// costs at least the width of four decimal numbers and a 32-character plane
+/// column, so a file inside the bound cannot build a set of consequence, and the
+/// bound is reported under [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before the
+/// file is read at all.
+fn distinct(samples: &mut Vec<Sample>) -> usize {
+    let mut seen: std::collections::HashSet<(u64, [u8; 12], [u8; 16])> =
+        std::collections::HashSet::with_capacity(samples.len());
+    let rows = samples.len();
+    samples.retain(|sample| {
+        // The position is hashed as its own bits and not as its bytes in a struct,
+        // so two runs of the same file cannot differ by padding.
+        let mut position = [0u8; 12];
+        for (index, value) in sample.position.iter().enumerate() {
+            position[index * 4..index * 4 + 4].copy_from_slice(&value.to_bits().to_le_bytes());
+        }
+        seen.insert((sample.at_ms, position, sample.plane.raw()))
+    });
+    rows - samples.len()
+}
+
+/// How many rows at the head of a recording carry the same block as the first.
+fn leading_run(samples: &[Sample]) -> usize {
+    let Some(first) = samples.first() else {
+        return 0;
+    };
+    let mut count = 1;
+    for sample in samples.iter().skip(1) {
+        if sample.position != first.position || sample.plane.raw() != first.plane.raw() {
+            break;
+        }
+        count += 1;
+    }
+    count
 }
 
 /// The leading number of a header's value. `dropped` carries more than the
@@ -2129,6 +2518,18 @@ carried, in hex, unnormalised\n\
             .unwrap_or_else(|error| panic!("the comparison was refused: {error}"))
     }
 
+    /// The approach the reviewer's three reproductions add after [`CSHARP_ROWS`]:
+    /// the avatar leaves the ground it arrived on at 4867 ms, carrying no plane.
+    fn approach() -> String {
+        format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n")
+    }
+
+    /// The landing that ends it at 5070 ms, on the step's own flat support and
+    /// 203 ms after the approach - two heartbeats of the pin's 91 ms frame.
+    fn landing() -> String {
+        format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n")
+    }
+
     /// The report's lines carrying one verdict word on one measure.
     fn selected(report: &Report, word: &str, measure: &str) -> Vec<String> {
         report
@@ -2143,6 +2544,79 @@ carried, in hex, unnormalised\n\
         report.lines.join("\n")
     }
 
+    /// The measure of every line of a report, sorted so two reports can be
+    /// compared as a multiset. A line that carries no measure - a header, a blank
+    /// - is `None`, and `None` sorts before every `Some`.
+    fn measures(report: &Report) -> Vec<Option<&'static str>> {
+        let mut measures = report.measures.clone();
+        measures.sort();
+        measures
+    }
+
+    /// The same two recordings compared in both argument orders, and the demand
+    /// that the verdict be the same.
+    ///
+    /// Q834's three findings have one cause between them: the two recordings were
+    /// paired by their index in the file, and an index is a property of one
+    /// recording and not of the pair, so a comparator that moves when the two
+    /// files change place is reporting the command line. The reviewer's
+    /// acceptance criterion is that reversing the arguments preserve the judgment,
+    /// so every case in this module goes through here rather than through
+    /// [`compare_pair`] alone, the old cases included.
+    ///
+    /// The demand is on the verdict and not on the transcript: the three counters
+    /// and the measure of every line, read as a multiset. A line's place among two
+    /// whose ordering key ties is decided by the pairing, and each side is named
+    /// from the slot its file went into, so a transcript that swapped two lines of
+    /// one measure for another is still the same verdict and the two sides have to
+    /// be allowed to trade places.
+    fn both_orders(dir: &Path, a: &str, b: &str) -> (Report, Report) {
+        let forward = compare_pair(dir, a, b);
+        let reversed = compare_pair(dir, b, a);
+        let context = || {
+            format!(
+                "forward:\n{}\nreversed:\n{}",
+                transcript(&forward),
+                transcript(&reversed)
+            )
+        };
+        assert_eq!(
+            (forward.failures, forward.reported, forward.printed),
+            (reversed.failures, reversed.reported, reversed.printed),
+            "the verdict moved with the arguments:\n{}",
+            context()
+        );
+        assert_eq!(
+            measures(&forward),
+            measures(&reversed),
+            "the measures moved with the arguments:\n{}",
+            context()
+        );
+        (forward, reversed)
+    }
+
+    /// The same demand on a refusal: the pair refuses the same way whichever slot
+    /// each file went into.
+    ///
+    /// A refusal carries no verdict to compare - it has one message and no
+    /// counters - but it has the same property [`both_orders`] is about, and it is
+    /// the one a reader of the exit code depends on: a file the reader will not
+    /// accept in the first argument has to be one it will not accept in the second,
+    /// or the refusal is a property of the command line and not of the file.
+    fn both_orders_refusal(first: &Path, second: &Path) -> String {
+        let forward = compare(first, second)
+            .err()
+            .unwrap_or_else(|| panic!("the forward order accepted a pair this case refuses"));
+        let reversed = compare(second, first)
+            .err()
+            .unwrap_or_else(|| panic!("the reversed order accepted a pair this case refuses"));
+        assert_eq!(
+            forward, reversed,
+            "the refusal moved with the arguments:\nforward: {forward}\nreversed: {reversed}"
+        );
+        forward
+    }
+
     /// The dispatch's green half: the C# recording against a second C# recording,
     /// one server, one course, two runs whose clocks drift 400–403 ms while their
     /// contacts stay put. Nothing here is outside its envelope, so the run is
@@ -2150,7 +2624,7 @@ carried, in hex, unnormalised\n\
     #[test]
     fn two_csharp_recordings_are_green() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-green");
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", CSHARP_ROWS),
             &recording("csharp", CSHARP_OTHER_ROWS),
@@ -2189,18 +2663,34 @@ carried, in hex, unnormalised\n\
     #[test]
     fn a_tenth_of_a_millimetre_on_the_arrival_fails() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-arrival");
-        // One token of one row: the arrival's x, 127.9986 to 127.9987. Every
-        // other byte of the two files is the same, so this is the only
-        // difference the comparator can see.
-        let offset = CSHARP_ROWS.replacen("405 127.9986", "405 127.9987", 1);
+        // One token of the arrival's block: its x, 127.9986 to 127.9987. Every
+        // other byte of the two files is the same, so this is the only difference
+        // the comparator can see.
+        //
+        // Both rows the opening block occupies are altered and not the first one
+        // alone, because the capture received that block twice at the same
+        // millisecond and a reader now drops the repeat: altering one row would
+        // leave side a holding a seventh sample that side b does not, and every
+        // sample after the arrival would then be read against a different one. The
+        // two rows stay identical to each other, so the repeat is still a repeat
+        // and both sides still hold six samples.
+        let offset = CSHARP_ROWS.replacen("405 127.9986", "405 127.9987", 2);
         assert_ne!(
             offset, CSHARP_ROWS,
             "the offset did not land in the fixture"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &offset),
             &recording("csharp", CSHARP_ROWS),
+        );
+        // Both sides hold the same number of samples, so the arrival is the only
+        // difference the comparator can see and nothing below it is read against a
+        // different sample.
+        assert!(
+            selected(&report, "REPORT", "recording").is_empty(),
+            "the two recordings did not hold the same number of samples:\n{}",
+            transcript(&report)
         );
         let failures = selected(&report, "FAIL", "position");
         assert_eq!(
@@ -2227,8 +2717,9 @@ carried, in hex, unnormalised\n\
         dir.assert_removed();
     }
 
-    /// One offset, on the collision plane: the height term of sample 3's plane,
-    /// 2 mm further from the surface. The table's collision-plane row allows the
+    /// One offset, on the collision plane: the height term of the plane the
+    /// capture's third row carries, which is the second sample once the reader has
+    /// dropped the repeat of the first, 2 mm further from the surface. The table's collision-plane row allows the
     /// height term 1 mm, so this is a failure under that row, and the feet
     /// height row for a standing avatar allows the same millimetre, so the same
     /// sample fails a second time. The normal is untouched and stays inside its
@@ -2236,7 +2727,8 @@ carried, in hex, unnormalised\n\
     #[test]
     fn two_millimetres_of_plane_height_fails() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-plane");
-        // Sample 3's plane, whose last four bytes are its height term at exponent 4:
+        // The capture's third row's plane, whose last four bytes are its height term
+        // at exponent 4:
         // 2 mm is 1049 mantissa steps of 2^-19 m there, so 0x3c109c becomes
         // 0x3c14b5 and the bytes read b514bc41.
         let offset = CSHARP_ROWS.replacen(
@@ -2248,7 +2740,7 @@ carried, in hex, unnormalised\n\
             offset, CSHARP_ROWS,
             "the offset did not land in the fixture"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &offset),
             &recording("csharp", CSHARP_ROWS),
@@ -2266,7 +2758,7 @@ carried, in hex, unnormalised\n\
             planes[0]
         );
         assert!(
-            planes[0].contains("sample 3"),
+            planes[0].contains("sample 2"),
             "the plane failure does not name its sample:\n{}",
             planes[0]
         );
@@ -2286,27 +2778,48 @@ carried, in hex, unnormalised\n\
         dir.assert_removed();
     }
 
-    /// One offset, on the moment of a contact.
+    /// One offset, on the moment of a contact, with both witnesses agreeing.
     ///
     /// The real C# recording has no moment to move: C# never leaves the ground on
     /// this course, so the recording holds exactly one contact, the opening one,
     /// and the table has no row for that - Q830's first gap. A moment can only be
     /// judged when both sides have one to pair, so this pair is the captured rows
     /// with an airborne span and a landing appended to both, side b's span two
-    /// samples longer. The two landings carry the same millisecond, so the
-    /// difference the failure names is the sample count and not the clock.
+    /// samples longer and 406 ms later.
+    ///
+    /// Both witnesses have to agree before the row fails, and this fixture is the
+    /// half of that rule where they do. The sample count used to decide on its own:
+    /// the pair that carried the same millisecond on both landings and two
+    /// observations more on one side failed the landing, and a watching circuit
+    /// that received a block twice is not a server that moved an avatar two
+    /// heartbeats late. The clock is not the witness either - a stamp is
+    /// `armed.elapsed()` measured from each watcher's own arming, at
+    /// `tools/bot/src/scenario/observer.rs` 217, and the two captured C# legs
+    /// carry identical positions across blocks whose stamps differ by 400-403 ms -
+    /// so a gap of two samples with a clock of zero is reported as a criterion
+    /// these recordings cannot decide, and a gap of two samples with a clock wider
+    /// than the pin's frame is failed. This is the second of the two.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries
+    /// it, the pin's frame at `RegionServerDefaults.ini` 204 in `7dbaf74dd6`, the
+    /// watcher's own stamp, and the rows from [`CSHARP_ROWS`]' captured C# legs.
     #[test]
-    fn a_contact_moment_two_samples_late_fails() {
+    fn a_contact_two_samples_and_more_than_a_frame_apart_fails() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-moment");
         let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
-        let side_a = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n{landing}");
+        let airborne = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let side_a = format!("{airborne}{landing}");
+        // Side b receives the same airborne block at three milliseconds and lands
+        // 406 ms after side a does. The three blocks are not repeats of one
+        // another - each carries its own stamp - so all three are kept and the
+        // landing really is two samples further along on this side.
         let side_b = format!(
-            "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
-             4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
-             5070 130.4236 128.0953 26.1987 {AIRBORNE}\n\
-             {landing}"
+            "{airborne}\
+             5161 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5262 130.4236 128.0953 26.1987 {AIRBORNE}\n\
+             5476 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
@@ -2319,8 +2832,8 @@ carried, in hex, unnormalised\n\
             transcript(&report)
         );
         assert!(
-            moments[0].contains("2 sample(s) and 0 ms apart"),
-            "the failure does not name a sample gap with no clock gap:\n{}",
+            moments[0].contains("2 sample(s) and 406 ms apart"),
+            "the failure does not name both witnesses:\n{}",
             moments[0]
         );
         assert!(
@@ -2328,12 +2841,18 @@ carried, in hex, unnormalised\n\
             "the failure does not name the row it judges against:\n{}",
             moments[0]
         );
-        // The sample at which one side is still airborne and the other has
-        // landed is the same difference seen from two more measures, and it
-        // fails them too.
         assert!(
-            report.failures >= 3,
-            "the moment failure did not reach the other measures:\n{}",
+            moments[0].contains("wider than one frame of the pin"),
+            "the failure does not say the clock agreed with the sample count:\n{}",
+            moments[0]
+        );
+        // Nothing else differs: the two landings carry the same position and the
+        // same plane, so the moment is the whole of the failure and not the first
+        // of several.
+        assert_eq!(
+            report.failures,
+            1,
+            "the moment failure reached a measure the two sides agree on:\n{}",
             transcript(&report)
         );
         dir.assert_removed();
@@ -2349,7 +2868,7 @@ carried, in hex, unnormalised\n\
             "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
              5070 130.5942 128.0960 26.2487 {RAMP_FACE}\n"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
@@ -2385,7 +2904,7 @@ carried, in hex, unnormalised\n\
             "4867 130.4236 128.0953 26.1987 {AIRBORNE}\n\
              5070 130.5942 128.0960 26.2487 {OFF_PITCH_FACE}\n"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
@@ -2394,8 +2913,8 @@ carried, in hex, unnormalised\n\
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("side a sample 9 at 40.118 degrees")
-                    && line.contains("side b sample 9 at 40.118 degrees")),
+                .any(|line| line.contains("side a sample 8 at 40.118 degrees")
+                    && line.contains("side b sample 8 at 40.118 degrees")),
             "the off-pitch support was not named with its tilt:\n{}",
             transcript(&report)
         );
@@ -2421,7 +2940,7 @@ carried, in hex, unnormalised\n\
              5070 130.4236 128.0953 26.1987 {AIRBORNE}\n\
              5273 130.5942 128.0960 26.1987 {WALL_FACE}\n"
         );
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{rows}")),
@@ -2449,7 +2968,7 @@ carried, in hex, unnormalised\n\
     #[test]
     fn coverage_names_the_rows_a_recording_exercised() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-coverage");
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", CSHARP_ROWS),
             &recording("csharp", CSHARP_ROWS),
@@ -2458,7 +2977,7 @@ carried, in hex, unnormalised\n\
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("flat ground: 7 sample(s) on side a and 7 on side b")),
+                .any(|line| line.contains("flat ground: 6 sample(s) on side a and 6 on side b")),
             "the samples on flat ground were not counted:\n{}",
             transcript(&report)
         );
@@ -2471,13 +2990,15 @@ carried, in hex, unnormalised\n\
             );
         }
         // What a pose-samples file cannot carry is said outright, so naming a row a
-        // face reaches is not read as though the run judged it - and the step-up
-        // verdict the support elevation now reaches is named in the same breath, so
-        // it is not left unclaimed in the other direction either.
+        // face reaches is not read as though the run judged it - and the step verdict
+        // the support elevation now reaches is named in the same breath, with the
+        // two samples it is read off and not a later one, so it is not left
+        // unclaimed in the other direction either.
         for claim in [
             "no collider, no recipient, no contact point and no support class the server itself \
 reported",
-            "the step-up or no-step verdict on a step that persists and is not undone",
+            "the step-up or step-down or no-step verdict on the pair of samples beside it and off \
+no later one",
             "2 percent on steady horizontal speed is a speed and not a per-sample difference",
         ] {
             assert!(
@@ -2538,6 +3059,15 @@ reported",
             "a recording at the bound went red:\n{}",
             transcript(&report)
         );
+        // The bound is a property of the file and not of the slot it went into, so
+        // the same pair is read with the two files exchanged. This one comparison is
+        // not through [`both_orders`] because the case is the bound and not a
+        // verdict: the file at the bound is 1 MiB of blank lines and the transcript
+        // of the pair is not what is being asserted on.
+        assert!(
+            compare(&second, &inside).is_ok(),
+            "the bound refused the same pair with the two files exchanged"
+        );
 
         let over = format!("{at_bound}\n");
         assert_eq!(
@@ -2547,9 +3077,7 @@ reported",
         );
         let outside = write(dir.path(), "c.txt", &over);
         let before = refusals();
-        let error = compare(&outside, &second)
-            .err()
-            .unwrap_or_else(|| panic!("an oversized recording was accepted"));
+        let error = both_orders_refusal(&outside, &second);
         assert!(
             error.contains(ferroan_diag::LIVE_COURSE_SAMPLES_BYTES),
             "the refusal does not name its limit id: {error}"
@@ -2580,9 +3108,7 @@ reported",
         assert_ne!(text, honest, "the fixture's column was not altered");
         let first = write(dir.path(), "a.txt", &text);
         let second = write(dir.path(), "b.txt", &honest);
-        let error = compare(&first, &second)
-            .err()
-            .unwrap_or_else(|| panic!("a 32-byte column of emoji was accepted as a plane"));
+        let error = both_orders_refusal(&first, &second);
         assert!(
             error.contains("a plane column carries"),
             "the refusal does not name the column: {error}"
@@ -2635,9 +3161,7 @@ reported",
             assert_ne!(text, honest, "the fixture's column was not altered");
             let first = write(dir.path(), "a.txt", &text);
             let second = write(dir.path(), "b.txt", &honest);
-            let error = compare(&first, &second)
-                .err()
-                .unwrap_or_else(|| panic!("{defect} was judged instead of refused"));
+            let error = both_orders_refusal(&first, &second);
             assert!(
                 error.contains("non-finite"),
                 "the refusal does not name the defect for {defect}: {error}"
@@ -2666,9 +3190,7 @@ reported",
         assert_ne!(text, honest, "the fixture's header was not altered");
         let first = write(dir.path(), "a.txt", &text);
         let second = write(dir.path(), "b.txt", &honest);
-        let error = compare(&first, &second).err().unwrap_or_else(|| {
-            panic!("a recording whose count disagrees with its rows was accepted")
-        });
+        let error = both_orders_refusal(&first, &second);
         assert!(
             error.contains("declares 8 samples and carries 7"),
             "the refusal does not name both counts: {error}"
@@ -2700,7 +3222,7 @@ reported",
     fn an_identical_forced_landing_does_not_fail_against_itself() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-forced");
         let rows = format!("{CSHARP_ROWS}5270 130.2530 128.0946 26.2587 {FORCED_LANDING}\n");
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &rows),
             &recording("csharp", &rows),
@@ -2748,14 +3270,25 @@ reported",
     ///
     /// The step is witnessed by the support elevation - the Z of the plane point
     /// directly below the position, which for a flat support is the height term -
-    /// and by the position rising with it. A rise that later samples undo is the
-    /// avatar settling, and only a persistent one is a step.
+    /// and by the position rising with it, and it is read off the two samples
+    /// directly around the climb and off no later one.
+    ///
+    /// The rule before this one also asked whether the avatar was *still* up, by
+    /// taking the lowest flat support anywhere after the climb, and a course that
+    /// goes back to ground level - which is what a walker leaving the one-metre-long
+    /// box at `tools/bot/src/scenario/physics_course.rs` 168 does - vetoed a climb
+    /// the two samples beside it had already witnessed. Appending one identical
+    /// ground-level sample to both sides of this pair turned exit 1 into exit 0 and
+    /// took the step event with it, leaving the four 0.4000 m position differences
+    /// and no event to explain them. A climb the avatar comes back off now reads as
+    /// a step up and then a step down, which is what the file says happened, and
+    /// `a_step_down_is_derived_and_reported_and_never_failed` is that second half.
     ///
     /// Source of the expectation: Q153d's table row as `docs/found/Q834.md` 22
     /// carries it, the 0.40 m from the course's own scenario, and the plane bytes
     /// from [`CSHARP_ROWS`]' captured C# rows.
     #[test]
-    fn a_persistent_step_up_the_other_side_misses_fails_the_step_row() {
+    fn a_step_up_the_other_side_misses_fails_the_step_row() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-step");
         let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
         let airborne = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
@@ -2771,7 +3304,7 @@ reported",
             ));
             side_b.push_str(&format!("{ms} 130.7000 128.0960 26.0487 {FLAT_ABOVE}\n"));
         }
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording(
                 "csharp",
@@ -2839,7 +3372,7 @@ reported",
             ));
         }
         let body = format!("{CSHARP_ROWS}{airborne}{landing}{raised}");
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &body),
             &recording("csharp", &body),
@@ -2881,6 +3414,13 @@ reported",
     /// judgment, which is what makes the verdict a property of the two recordings
     /// and not of the command line.
     ///
+    /// This case is kept beside the rest rather than folded into [`both_orders`],
+    /// because it is the reviewer's own acceptance criterion and it witnesses the
+    /// one thing the helper cannot: that the two unlike contacts are each reported
+    /// by the side that has them and are never paired with one another. The
+    /// symmetry every other case in this module demands goes through the helper,
+    /// and this case goes through it too.
+    ///
     /// Source of the expectation: the ramp's pitch from
     /// `tools/bot/src/scenario/physics_course.rs` 92 and its plane bytes from the
     /// captured rows, with the landing's from [`CSHARP_ROWS`]' captured C# rows;
@@ -2901,28 +3441,20 @@ reported",
         );
         let left = recording("csharp", &format!("{CSHARP_ROWS}{flat}"));
         let right = recording("csharp", &format!("{CSHARP_ROWS}{ramp}"));
-        let forward = compare_pair(dir.path(), &left, &right);
-        let reversed = compare_pair(dir.path(), &right, &left);
-        assert_eq!(
-            (forward.failures, forward.reported, forward.printed),
-            (reversed.failures, reversed.reported, reversed.printed),
-            "the verdict moved with the arguments:\nforward:\n{}\nreversed:\n{}",
-            transcript(&forward),
-            transcript(&reversed)
-        );
+        let (forward, reversed) = both_orders(dir.path(), &left, &right);
         for report in [&forward, &reversed] {
             let text = transcript(report);
             assert!(
-                text.contains("changes to flat ground at sample 9")
-                    && text.contains("changes to the ramp at sample 11"),
+                text.contains("changes to flat ground at sample 8")
+                    && text.contains("changes to the ramp at sample 10"),
                 "the two unlike contacts were not each reported by side:\n{text}"
             );
             let paired = ["FAIL", "REPORT", "PRINT"]
                 .iter()
                 .flat_map(|word| selected(report, word, "contact moment"))
                 .any(|line| {
-                    line.contains("flat ground at sample 9")
-                        && line.contains("the ramp at sample 11")
+                    line.contains("flat ground at sample 8")
+                        && line.contains("the ramp at sample 10")
                 });
             assert!(
                 !paired,
@@ -2957,7 +3489,7 @@ reported",
         let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
         let side_a = format!("{airborne}{landing}");
         let side_b = format!("{airborne}4968 130.4236 128.0953 26.1987 {AIRBORNE}\n{landing}");
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
@@ -3021,7 +3553,7 @@ reported",
             side_a.push_str(&format!("{left} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"));
             side_b.push_str(&format!("{right} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"));
         }
-        let report = compare_pair(
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
             &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
@@ -3086,13 +3618,11 @@ reported",
     #[test]
     fn a_contact_one_sample_early_on_the_shorter_side_pairs_no_sample_past_it() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-backward");
-        let approach = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
-        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
         let after = format!("5273 130.7942 128.0960 26.0487 {FLAT_ABOVE}\n");
-        let side_a = format!("{CSHARP_ROWS}{approach}{landing}{after}");
+        let side_a = format!("{CSHARP_ROWS}{}{}{after}", approach(), landing());
         let prefix: Vec<&str> = CSHARP_ROWS.lines().take(6).collect();
-        let side_b = format!("{}\n{approach}{landing}", prefix.join("\n"));
-        let report = compare_pair(
+        let side_b = format!("{}\n{}{}", prefix.join("\n"), approach(), landing());
+        let (report, _) = both_orders(
             dir.path(),
             &recording("csharp", &side_a),
             &recording("csharp", &side_b),
@@ -3115,6 +3645,254 @@ reported",
                 .any(|line| line.contains("no pair")),
             "the sample the pairing left unpaired is not named:\n{}",
             transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// **A repeated observation is dropped and not judged twice.**
+    ///
+    /// The reviewer's third finding on the code as it stood: side b carried the
+    /// airborne observation three times at the same millisecond, and the landing
+    /// was then failed with "2 sample(s) and 0 ms apart" - two witnesses of the
+    /// sample count agreeing on a number the file had written twice, while the
+    /// clock put the landing exactly on time.
+    ///
+    /// The first of the four steps is the answer to it and not a patch on the
+    /// third: a recording does not judge an observation that carries nothing new.
+    /// The same timestamp, the same position and the same plane is one observation
+    /// received twice, and the second of the two says nothing the first did not. It
+    /// is dropped before any sample index is read off it, and the header names how
+    /// many were dropped, so the count a verdict is read off is the count the file
+    /// carried less the repeats rather than the count the file carried.
+    ///
+    /// Both sides then hold the same eight samples - [`CSHARP_ROWS`] contributes
+    /// six to each, because its own arrival block is written twice at 405 ms and is
+    /// a repeat on both sides - and the landing is judged on the clock and the
+    /// sample count of eight on eight.
+    ///
+    /// Source of the expectation: the capture's own repeated arrival block in
+    /// [`CSHARP_ROWS`], and the reviewer's reproduction of this finding, whose
+    /// rows are [`approach`] and [`landing`] repeated.
+    #[test]
+    fn a_repeated_observation_is_dropped_and_not_judged_twice() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-repeat");
+        let repeated = format!("{}{}{}", approach(), approach(), approach());
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}", approach(), landing()),
+            ),
+            &recording("csharp", &format!("{CSHARP_ROWS}{repeated}{}", landing())),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a repeated observation failed the landing it repeats:\n{}",
+            transcript(&report)
+        );
+        let text = transcript(&report);
+        assert!(
+            text.contains("9 rows, 8 samples judged, 1 repeated dropped"),
+            "the first side's own counts are not named:\n{text}"
+        );
+        assert!(
+            text.contains("11 rows, 8 samples judged, 3 repeated dropped"),
+            "the second side's own counts are not named:\n{text}"
+        );
+        assert!(
+            selected(&report, "PRINT", "contact moment")
+                .iter()
+                .any(|line| line.contains("inside the one-heartbeat window")),
+            "the landing was not judged on the clock and the sample count:\n{text}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **Extra observations beyond the window do not fail a landing the clock puts
+    /// on time.**
+    ///
+    /// The other direction of the reviewer's third finding, and the reason the
+    /// sample count is no longer the only witness. Side b carries two airborne
+    /// observations the clock puts *before* the landing and side a carries none, so
+    /// the landing is two samples apart on the count and 0 ms apart on the clock.
+    /// The two witnesses of that row part company, and a row whose criterion these
+    /// recordings cannot decide is reported and not failed - which is what the
+    /// reviewer's own verified correction asks for in the other direction, a
+    /// 1,000 ms delay at an unchanged packet index being reported as unjudged.
+    ///
+    /// Neither witness is dropped for the other. The clock is `armed.elapsed()` on
+    /// each watcher (`tools/bot/src/scenario/observer.rs` 217), so the two
+    /// recordings' stamps come from two armings that are not the same instant and
+    /// are not the server's clock; the sample count is a property of how many
+    /// blocks each watcher happened to receive. Each is a real witness of the row
+    /// and each is wrong on its own, so where they disagree the row is unjudged.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
+    /// "the sample at which the transition happens either side by one heartbeat",
+    /// read against the pin's own frame time at
+    /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 204.
+    #[test]
+    fn an_extra_observation_beyond_the_window_does_not_fail_a_landing_the_clock_puts_on_time() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-parted");
+        let extra = |at_ms: u64| format!("{at_ms} 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}", approach(), landing()),
+            ),
+            &recording(
+                "csharp",
+                &format!(
+                    "{CSHARP_ROWS}{}{}{}{}",
+                    approach(),
+                    extra(4968),
+                    extra(5000),
+                    landing()
+                ),
+            ),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing the clock puts on time failed on the sample count alone:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "REPORT", "contact moment")
+                .iter()
+                .any(|line| line.contains("2 sample(s) and 0 ms apart")
+                    && line.contains("cannot be judged")),
+            "the landing was not reported as one these recordings cannot decide:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// **A step down is derived and reported, and never failed.**
+    ///
+    /// The witness the reviewer's second finding leaves behind once the veto is
+    /// gone. Both sides climb the course's 0.40 m step and both come back off it,
+    /// which is what a walker leaving the top of the one-metre-long box at
+    /// `tools/bot/src/scenario/physics_course.rs` 168 does. The climb is read off
+    /// the two samples beside it and off no later one, so it is witnessed; the way
+    /// back off is read the same way and reported, because Q153d's step row is
+    /// written "step-up or no-step exact" and reaches a step down on neither side.
+    ///
+    /// Before the veto was removed this pair produced one event - the climb - and
+    /// the way back off produced nothing, so a recording that said the avatar left
+    /// the step said so only in four position differences.
+    ///
+    /// Source of the expectation: Q153d's table row as `docs/found/Q834.md` 22
+    /// carries it, the 0.40 m from the course's own scenario, and the plane bytes
+    /// from [`FLAT_ABOVE`] and [`FLAT_ABOVE_RAISED`]' captured terms.
+    #[test]
+    fn a_step_down_is_derived_and_reported_and_never_failed() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-stepdown");
+        let climb = format!("5273 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n");
+        let back = format!("5476 130.7942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let both = format!("{CSHARP_ROWS}{}{}{}{back}", approach(), landing(), climb);
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &both),
+            &recording("csharp", &both),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a step the avatar came back off failed:\n{}",
+            transcript(&report)
+        );
+        let text = transcript(&report);
+        assert!(
+            selected(&report, "PRINT", "contact moment")
+                .iter()
+                .any(|line| line.contains("support elevation rising 0.4000 m")),
+            "the climb was not witnessed on the two samples beside it:\n{text}"
+        );
+        assert!(
+            selected(&report, "REPORT", "contact moment")
+                .iter()
+                .any(|line| line.contains("stepped down")
+                    && line.contains("reaches a step down on neither side")),
+            "the way back off was not reported:\n{text}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **An airborne sample is never read against a landed one.**
+    ///
+    /// The fourth of the four steps, and the cause of the reviewer's first finding.
+    /// Side b holds one more airborne observation than side a, so from that sample
+    /// on the two sides are out of step: side a has landed on the step's flat
+    /// support and side b is still carrying no plane. Read by index the comparator
+    /// failed that pair on the plane's presence and on a 0.2272 m position
+    /// difference, which is a disagreement about the command line and not about the
+    /// world - the two sides were not in the same state at that sample.
+    ///
+    /// Where the two sides are in a different phase no plane and no pose is read
+    /// against the other side's at all, and the fact that they were in different
+    /// phases is itself reported once, by side and over the span, against no row of
+    /// the table: every row Q153d sets is about what one side does with its own
+    /// plane and with its own contact, and none is about two sides being in
+    /// different states at the same sample. What each side did alone is still said
+    /// by the side that did it, which is what the two unlike contact moments below
+    /// are.
+    ///
+    /// Source of the expectation: Q153d's envelope table as `docs/found/Q834.md`
+    /// carries it, and the reviewer's first finding, whose two sides are
+    /// [`approach`] with and without a landing.
+    #[test]
+    fn an_airborne_sample_is_never_read_against_a_landed_one() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-phase");
+        let extra = format!("4968 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let ramp = format!("5252 130.5942 128.0960 26.2487 {RAMP_FACE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}", approach(), landing()),
+            ),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}{ramp}", approach(), extra),
+            ),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "two sides in different phases were failed against each other:\n{}",
+            transcript(&report)
+        );
+        let text = transcript(&report);
+        assert!(
+            selected(&report, "REPORT", "phase")
+                .iter()
+                .any(|line| line.contains("in a different phase")
+                    && line.contains("no plane or pose is read against the other side's")),
+            "the two sides being in different phases is not reported:\n{text}"
+        );
+        for measure in ["collision plane", "position"] {
+            assert!(
+                selected(&report, "FAIL", measure).is_empty(),
+                "a {measure} difference was failed where the two sides were in different \
+phases:\n{text}"
+            );
+        }
+        assert!(
+            selected(&report, "REPORT", "contact moment")
+                .iter()
+                .any(|line| line.contains("changes to flat ground at sample 8")
+                    && line.contains("has no such change")),
+            "the landing one side made alone is not reported by side:\n{text}"
+        );
+        assert!(
+            selected(&report, "REPORT", "contact moment")
+                .iter()
+                .any(|line| line.contains("changes to the ramp at sample 9")
+                    && line.contains("has no such change")),
+            "the ramp contact one side made alone is not reported by side:\n{text}"
         );
         dir.assert_removed();
     }
