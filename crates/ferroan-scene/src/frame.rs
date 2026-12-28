@@ -822,10 +822,13 @@ pub use scene_grab::GrabSurface;
 // parcel id the viewer's lure names, parsed with the pin's non-validating
 // read, and the `ServerTeleport::Region` spec Q482c's far-handle forms already
 // ride. New methods of this row land there and not in this file, which is busy;
-// the declaration is the whole of its edit, since the request the method posts
-// is Q482c's and needs no variant of its own. `docs/found/Q863.md` names what
-// the row leaves out — `StartLure` (70), `TeleportCancel` (72) and
-// `TeleportProgress`.
+// what this file carries is the `mod` declaration, the two `Request` variants
+// the row adds — `LureModule`, which the region's `[Messaging]` selection posts
+// through `set_lure_module`, and `TeleportLureRequest`, which the door posts
+// and the frame thread answers by parsing — their two dispatch arms in name
+// order, and the field the test module's two `Scene` literals set.
+// `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
+// `TeleportCancel` (72) and `TeleportProgress`.
 mod scene_lure;
 // Q758's group-title row (P5.24a, activate): the frame half of
 // `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
@@ -12117,10 +12120,6 @@ fn answer(
             scene.dwell_module = enabled;
             let _ = reply.send(());
         }
-        Request::LureModule { enabled, reply } => {
-            scene.lure_module = enabled;
-            let _ = reply.send(());
-        }
         Request::DynamicTexture { req, reply } => {
             // Q604: the pin's `AddDynamicTextureData` / `AddDynamicTextureURL`
             // over the scene the frame owns (D39: the frame owns the scene
@@ -12657,6 +12656,10 @@ fn answer(
         } => {
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
+        }
+        Request::LureModule { enabled, reply } => {
+            scene.lure_module = enabled;
+            let _ = reply.send(());
         }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
