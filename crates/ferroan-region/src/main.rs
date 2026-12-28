@@ -7058,8 +7058,13 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
                 .expect("it is JSON");
-        // The same guard the other four readers of this recording make, so all
-        // seven do and the oracle note's sentence holds for all of them.
+        // The same guard the other three readers of this recording make, each
+        // covering one test of its own: the two walks in `presence_bridge`, the
+        // circuit's replay in `circuit_tests` and the uuid constructor test in
+        // `presence_module_uuid`. With the three tests that call this helper,
+        // six tests read the recording and all six carry the guard. The item's
+        // seventh test reads no fixture, so the oracle note's sentence names
+        // six and not seven.
         assert_eq!(
             fixture["env"]["openmetaverse"].as_str(),
             Some("1.2.0.0"),

@@ -1,6 +1,6 @@
 # Presence module recording
 
-`observations.json` is the complete recorded output of [tools/presence-module-oracle](../../tools/presence-module-oracle/README.md): what the pinned `PresenceModule` (`PresenceModule.cs` 116-146 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers when a viewer's `GenericMessage` (261) names `requestonlinenotification`, recorded over the pin's own client stack. `cargo xtask presence-module generate` writes it and `verify` recomputes and compares; ordinary CI does not run the oracle, and the seven Rust tests that read this file do.
+`observations.json` is the complete recorded output of [tools/presence-module-oracle](../../tools/presence-module-oracle/README.md): what the pinned `PresenceModule` (`PresenceModule.cs` 116-146 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answers when a viewer's `GenericMessage` (261) names `requestonlinenotification`, recorded over the pin's own client stack. `cargo xtask presence-module generate` writes it and `verify` recomputes and compares; ordinary CI does not run the oracle, and the six Rust tests that read this file do; the seventh compares against literals taken from it and reads no file.
 
 Top-level keys: `tool`, `sources` (the thirteen pin-relative C# files the run reads or builds against), `env`, `cases`, `revision` (the 40-hex pin the recording was made at).
 
