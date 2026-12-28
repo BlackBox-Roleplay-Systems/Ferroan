@@ -348,10 +348,12 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
 /// `HasGridUserTried` set returns at 1006 without reading the account, and the
 /// cache is an `ExpiringCacheOS` of 120000 ms at 65), so a report over many
 /// parcels of a few owners spends one call per distinct owner there and one per
-/// row here. [`OwnerNameReach`] holds no cache because the path it was built for
-/// is one call per send, and a cache would stale a name for that path on a
-/// question this one does not ask. docs/found/Q703.md records the difference and
-/// its arithmetic.
+/// row here. [`OwnerNameReach`] holds the two ids `UserManagementModule.Init`
+/// (1346-1347) seeds permanently, because those two answer with no service behind
+/// them and never stale, and holds no *expiring* cache because the path it was
+/// built for is one call per send and an expiring entry would stale a name for that
+/// path on a question this one does not ask. docs/found/Q703.md records the
+/// difference and its arithmetic.
 pub fn name_seams(
     reach: OwnerNameReach,
     scope: Uuid,
@@ -1128,6 +1130,10 @@ fn read_cleared(console: &LandConsole) -> Result<LandCleared, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The pin's own `Constants.m_MrOpenSimID`, so a parcel these tests build is
+    // owned by the id 1347 seeds and not by a second copy of the integer. Its
+    // literals are anchored in `owner_name_drive`'s own test.
+    use crate::owner_name_drive::MR_OPEN_SIM;
     use ferroan_scene::owner_names::OwnerNameFuture;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1715,6 +1721,9 @@ mod tests {
     /// `RegionConfig::scope_id`, which 1024's `GetUserAccount` reads and the group
     /// leg does not.
     const NAME_SCOPE: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0703_0001);
+    /// The pin's `UUID.Zero`: 1497 reads a parcel it owns as public land, and 1346
+    /// seeds it as `Unknown User`. [`MR_OPEN_SIM`] is the second id 1347 seeds.
+    const ZERO: Uuid = Uuid::nil();
 
     /// [`OwnerNameReach`]'s three legs over one stub, seeded the way that module's
     /// own tests seed one and with the three counters that say which leg a served
@@ -1725,6 +1734,13 @@ mod tests {
         group: Option<String>,
         account: Option<(String, String)>,
         grid_user: Option<(String, String)>,
+        /// What the account service would answer for [`ZERO`], seeded so that the
+        /// served cell is the pin's cache entry and not the service's record:
+        /// `GetUser` (1003-1006) returns from `m_userCacheByID` before 1024 reads
+        /// the account, so a cache hit for the zero id wins over any record the
+        /// service holds for it. `None` in every other test, which is why the
+        /// stub's other three legs answer exactly what they answered before.
+        public_account: Option<(String, String)>,
         group_calls: AtomicUsize,
         account_calls: AtomicUsize,
         grid_user_calls: AtomicUsize,
@@ -1761,6 +1777,8 @@ mod tests {
             self.account_calls.fetch_add(1, Ordering::SeqCst);
             let answer = if scope == NAME_SCOPE && owner == RESIDENT {
                 self.account.clone()
+            } else if owner == ZERO {
+                self.public_account.clone()
             } else {
                 None
             };
@@ -1785,9 +1803,17 @@ mod tests {
     /// and the group: 2790 and 2821 read `ld.IsGroupOwned`, a `LandData` field,
     /// and the two legs are the pin's.
     fn named_parcel_frame(group_owned: bool) -> Arc<TerrainFrame> {
+        parcel_frame(RESIDENT, GROUP, group_owned)
+    }
+
+    /// [`named_parcel_frame`] over an owner and a group the caller names, so the
+    /// same frame can hold a parcel 1497 reads as public land or a group-owned one
+    /// whose group is that same id. Everything else is the fixture's own, and the
+    /// region handle is the one 323 records.
+    fn parcel_frame(owner: Uuid, group: Uuid, group_owned: bool) -> Arc<TerrainFrame> {
         let mut parcel = ferroan_scene::parcels::test_parcel_blank();
-        parcel.owner = RESIDENT;
-        parcel.group = GROUP;
+        parcel.owner = owner;
+        parcel.group = group;
         parcel.group_owned = group_owned;
         parcel.local_id = 1;
         parcel.area = 256 * 256;
@@ -2051,6 +2077,145 @@ mod tests {
         assert!(
             show(&console, &[]).contains(&unknown_owner_name(RESIDENT)),
             "2798-2799's owner cell did not carry the miss text"
+        );
+    }
+
+    /// Both of the pin's permanent user-cache entries, through the served Owner row
+    /// in both reports (Q703's review FIX).
+    ///
+    /// `UserManagementModule.Init` (1344-1347) seeds `UUID.Zero` with
+    /// `AddSystemUser(UUID.Zero, "Unknown", "User")` and `Constants.m_MrOpenSimID`
+    /// (`Constants.cs` 84-85) with `AddSystemUser(..., "Mr", "Opensim")`. Both go in
+    /// through `AddSystemUser` (1135-1148) with `HasGridUserTried = true` (1141) and
+    /// `NOEXPIRE` (47, `int.MinValue`), so both sit in `m_userCacheByID` for the
+    /// process's life and `GetUser` (1003-1006) returns them before 1024 reads the
+    /// account service. 402 joins a pair with one space, so the two cells are
+    /// `Unknown User` and `Mr Opensim` and neither is 403's miss text.
+    ///
+    /// The zero id reaches this lookup because 1497 reads a parcel it owns as public
+    /// land, and `CreateDefaultParcel` (312-325) gives a fresh region's one parcel
+    /// `OwnerID = EstateSettings.EstateOwner`, which `EstateSettings.cs` 228 defaults
+    /// to `UUID.Zero`.
+    ///
+    /// Every expectation is the pin's text at those lines and nothing read off a
+    /// Ferroan value. The account leg is seeded to answer a *different* pair for the
+    /// zero id, so the served cell is 1003-1006's answer over 1024's rather than a
+    /// name either report could hard-code, and `account_calls` reading 0 for both
+    /// parcels is what says the ordering and not merely the spelling.
+    #[test]
+    fn the_two_permanent_identities_answer_the_served_owner_row() {
+        let runtime = test_runtime();
+
+        // The review's own observation: a region holding both services, an account
+        // with no record for the zero id, and the miss text served for it.
+        let unseeded = Arc::new(NameLegs::default());
+        let console = installed_console(
+            parcel_frame(ZERO, GROUP, false),
+            runtime.handle(),
+            Arc::clone(&unseeded),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(
+            served_detail_value(&show(&console, &["1"]), "Owner"),
+            "Unknown User",
+            "2829's row is 402's join of 1346's pair over 1003-1006, not 403's miss \
+             text for an id the module seeds a user for"
+        );
+        assert!(
+            show(&console, &[]).contains("Unknown User"),
+            "2798-2799's owner cell did not carry 1346's pair"
+        );
+
+        // The ordering, with the account holding a record for the same id: the cache
+        // entry wins, because 1003-1006 returns before 1024 reads.
+        let seeded = Arc::new(NameLegs {
+            public_account: Some(("Public".to_owned(), "Land".to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            parcel_frame(ZERO, GROUP, false),
+            runtime.handle(),
+            Arc::clone(&seeded),
+            false,
+            true,
+            true,
+        );
+        let detail = show(&console, &["1"]);
+        assert_eq!(
+            served_detail_value(&detail, "Owner"),
+            "Unknown User",
+            "1003-1006 is in front of 1024, so the account's record for the zero id \
+             is not what 2829 prints: {detail}"
+        );
+        assert!(
+            !detail.contains("Public Land") && !show(&console, &[]).contains("Public Land"),
+            "the account's pair printed for an id the cache answers first"
+        );
+        assert_eq!(
+            seeded.calls(),
+            (0, 0, 0),
+            "neither service was read for either id, which is 1006's return"
+        );
+
+        // The library owner: 1347's pair over `Constants.m_MrOpenSimID`. Its legs
+        // answer nothing, so the cell can only come from the cache.
+        let library = Arc::new(NameLegs::default());
+        let console = installed_console(
+            parcel_frame(MR_OPEN_SIM, GROUP, false),
+            runtime.handle(),
+            Arc::clone(&library),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(
+            served_detail_value(&show(&console, &["1"]), "Owner"),
+            "Mr Opensim",
+            "2829's row is 402's join of 1347's pair"
+        );
+        assert!(
+            show(&console, &[]).contains("Mr Opensim"),
+            "2798-2799's owner cell did not carry 1347's pair"
+        );
+        assert_eq!(
+            library.calls(),
+            (0, 0, 0),
+            "1347's entry is permanent too, so no service was read for it"
+        );
+    }
+
+    /// 2790's and 2821's `if (ld.IsGroupOwned)` is the only door to 2791-2792 and
+    /// 2822-2823, and it is in front of the resident leg: a group-owned parcel whose
+    /// group is an id the user cache holds permanently still reads the groups leg and
+    /// prints 2792's text, not 1346's. The guard against putting the two identities
+    /// somewhere ahead of that test.
+    #[test]
+    fn a_group_owned_parcel_never_reaches_the_permanent_identities() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            public_account: Some(("Public".to_owned(), "Land".to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            parcel_frame(ZERO, ZERO, true),
+            runtime.handle(),
+            Arc::clone(&legs),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(
+            served_detail_value(&show(&console, &["1"]), "Owner"),
+            UNKNOWN_GROUP,
+            "2790's else is the only door to 2796, so a group-owned parcel does not \
+             reach the resident leg at all"
+        );
+        assert_eq!(
+            legs.calls(),
+            (0, 0, 0),
+            "neither user service was read for a group-owned parcel"
         );
     }
 }

@@ -155,23 +155,64 @@ runs because `ferroan-log` dispatches one on a `spawn_blocking` thread
 (`console.rs` 914-928) and not on a runtime worker. An id the grid holds no record of
 still answers the pin's own miss text, `UnknownUMM2 <uuid>` from
 `UserManagementModule.GetUserName` (399-404) and `Unknown Group`, and not a UUID or
-`Group {uuid}`, which is what an earlier draft printed. One divergence is recorded and
-not hidden: the reach holds no cache and the pin's does — `m_userCacheByID`
-(`UserManagementModule.cs` 1003-1007, an `ExpiringCacheOS` of 120000 ms at 65) answers
-a cached record at 1006 without reading the account — so a report over many parcels of
-a few owners spends one call per row here and one per distinct owner there. Neither
-miss is in the capture: the oracle's stand-in answers a name for every uuid and the
-fixture's parcel is individually owned, so the tests reproduce that stand-in exactly in
-the seam and compare the cell byte for byte, and drive the two misses and the group
-record's name against the pin's own lines in the tests named for them. Four further
-tests in `src/land_console.rs` drive the installed seams over a reach built from stub
-legs — the fixture's own recorded name for the resident cell (326 over 325's id,
-joined by 402's one space), the grid-user leg behind the account's miss (1040-1077),
-the group leg's zero account reads for a group-owned parcel, and `(None, None)` for a
-reach holding neither service. The registration site is a local of `stage_http` and no
-test reaches it, so `startup.rs`'s `stage_http_hands_the_land_console_the_regions_own_legs`
-reads the block's own source, in the shape `stage_listeners_hands_the_authentication_client_over`
-carries for the same reason, and nothing drives a real account service through it.
+`Group {uuid}`, which is what an earlier draft printed.
+
+Two ids are not misses, which is the review's FIX of 28 December 2026 and the reason
+`OwnerNameReach::resident_name` answers them ahead of either service.
+`UserManagementModule.Init` (1344-1347) seeds `UUID.Zero` as `Unknown User` and
+`Constants.m_MrOpenSimID` (`Constants.cs` 84-85) as `Mr Opensim` through
+`AddSystemUser` (1135-1148), each with `HasGridUserTried` set (1143) and each added
+under `NOEXPIRE` (`int.MinValue`, 47), so `GetUser`'s cache test at 1003-1006 takes
+the `return true` at 1005 **before** 1024 reads the account service and neither entry
+ever expires or is replaced. `Init` runs from `Initialise` (95-101) while `[Modules]
+UserManagementModule` names the module, and the application's module loader calls
+`Initialise` on every shared module it creates (`RegionModulesControllerPlugin.cs`
+184), so a running region holds both entries whatever its services are; the string
+`GetString` reads defaults to the module's own `Name` (112), and
+`HGUserManagementModule` seeds the same two through `base.Init` (52). The zero id is
+the common case and not an edge: `CreateDefaultParcel` (`LandManagementModule.cs`
+312-325) gives a new parcel `RegionInfo.EstateSettings.EstateOwner`, which
+`EstateSettings.cs` 228 defaults to `UUID.Zero`, and 1497 reads that owner as public
+land — so a fresh region's one parcel is the parcel the review exercised, and before
+this fix its Owner row read `UnknownUMM2 00000000-0000-0000-0000-000000000000` where
+the pin reads `Unknown User`. The group leg is not behind the two entries: 6977's
+`owner == group`, and 2790's and 2821's `ld.IsGroupOwned`, are both in front, so a
+both-nil root and a group-owned parcel read the group leg and never reach them.
+
+One divergence remains recorded and not hidden: the reach holds no *expiring* cache
+and the pin's does. `m_userCacheByID` is an `ExpiringCacheOS` of 120000 ms at 65 and
+answers a resident `GetUser` resolved once at 1006 without reading the account again,
+so a report over many parcels of a few owners spends one call per distinct owner there
+and one per row here. The two permanent entries are not that cache — they are a fixed
+pair of two ids with no expiry and no growth, which is why they carry no bound and no
+[`docs/LIMITS.md`](../../../docs/LIMITS.md) row and nothing stales — and the reach
+still holds no per-resident entry. Nor does it hold the pin's shape for a region with
+no account service: 1003-1006 answers these two ids there and faults at 1024's
+unguarded read for every other
+([TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)),
+while `name_seams` installs neither seam and both cells read the miss text. That gate
+is the one recorded above and the FIX does not reopen it; the gap is
+[docs/found/Q703.md](../../../docs/found/Q703.md)'s to carry. Neither miss is in the
+capture: the oracle's stand-in answers a name for every uuid and the fixture's parcel
+is individually owned, so the tests reproduce that stand-in exactly in the seam and
+compare the cell byte for byte, and drive the two misses and the group record's name
+against the pin's own lines in the tests named for them. Six further tests in
+`src/land_console.rs` drive the installed seams over a reach built from stub legs —
+the fixture's own recorded name for the resident cell (326 over 325's id, joined by
+402's one space), the grid-user leg behind the account's miss (1040-1077), the group
+leg's zero account reads for a group-owned parcel, `(None, None)` for a reach holding
+neither service, the two permanent identities through the served Owner row of both
+reports with the account seeded to answer a *different* pair for the zero id so the
+cell witnesses 1006's ordering and not merely its spelling and both service counters
+reading zero, and a group-owned parcel whose group is the zero id reading `Unknown
+Group` with all three counters at zero. Four more in `src/owner_name_drive.rs` anchor
+`SYSTEM_USERS` against `Constants.cs` 84's literal and 1346-1347's pairs and 402's
+join, drive both entries through a reach holding no leg at all, hold an unseeded id on
+the account leg, and hold a both-nil root on the group leg. The registration site is a
+local of `stage_http` and no test reaches it, so `startup.rs`'s
+`stage_http_hands_the_land_console_the_regions_own_legs` reads the block's own source,
+in the shape `stage_listeners_hands_the_authentication_client_over` carries for the
+same reason, and nothing drives a real account service through it.
 
 The four enum rows are the assembly's spellings and not a reading of a declaration
 order. 2833 passes `ld.Status` and 2866 passes `ld.Category`, both already the enum,

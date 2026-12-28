@@ -2602,8 +2602,10 @@ async fn stage_http(
         //
         // The handle is this server's own runtime, which the console's blocking
         // thread drives each lookup to completion on; see
-        // `land_console::name_seams` for what one report spends and for the pin's
-        // cache this reach does not hold.
+        // `land_console::name_seams` for what one report spends, for the two ids
+        // `UserManagementModule.Init` (1346-1347) seeds permanently and which the
+        // reach answers ahead of both services, and for the expiring cache the
+        // reach does not hold.
         let names = ferroan_region::owner_name_drive::OwnerNameReach::new(
             Some(&config.groups),
             Some(&config.user_account_server_uri),

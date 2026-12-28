@@ -39,8 +39,11 @@
 //! - the individual leg is `UserManagementModule.GetUserName(OwnerID, out, out)`
 //!   (`Source/OpenSim.Region.CoreModules/Framework/UserManagement/
 //!   UserManagementModule.cs` 406-418), which is `GetUser`'s pair and
-//!   `!IsUnknownUser` (990-1001, 1081). `GetUser` reads **two** services under
-//!   it, in one order: `m_userAccountService.GetUserAccount(scopeID, uuid)`
+//!   `!IsUnknownUser` (990-1001, 1081). `GetUser` reads `m_userCacheByID` first
+//!   and a record with `HasGridUserTried` returns at 1003-1006 before any
+//!   service, so the two ids `Init` (1346-1347) seeds — [`SYSTEM_USERS`] — answer
+//!   there and never reach a service. Past that, `GetUser` reads **two** services
+//!   under it, in one order: `m_userAccountService.GetUserAccount(scopeID, uuid)`
 //!   (1024), and on a null account the grid user's universal identifier
 //!   (1040-1077) — `GetGridUserInfo`'s `UserID` parsed at 1049 and checked at
 //!   1051, a resident of this grid answering its own first and last (1055-1062)
@@ -121,6 +124,54 @@ async fn run(frame: Arc<TerrainFrame>, mut inbox: OwnerNameInbox, names: Arc<dyn
 /// group leg and the account is never read for it.
 fn group_owned(owner: Uuid, group: Uuid) -> bool {
     owner == group
+}
+
+/// [`Constants.m_MrOpenSimID`] (`Source/OpenSim.Framework/Constants.cs` 84-85),
+/// the library owner `Init` seeds as `Mr Opensim`. Written as the integer 84's
+/// literal spells: `Uuid::from_u128` reads the big-endian integer the canonical
+/// string denotes, and `the_two_seeded_ids_are_the_pins_own_literals` anchors it
+/// against that string. Crate-private so `land_console`'s tests build a parcel
+/// owned by the pin's own id rather than by a second copy of the integer.
+pub(crate) const MR_OPEN_SIM: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_0001_00bba000);
+
+/// The two ids `UserManagementModule.Init` (1344-1347) seeds into
+/// `m_userCacheByID` before any region starts, each with the pair
+/// `AddSystemUser` (1135-1148) writes: `UUID.Zero` as `Unknown User` and
+/// `m_MrOpenSimID` as `Mr Opensim`.
+///
+/// Both entries are permanent. `AddSystemUser` sets `HasGridUserTried` (1143) and
+/// adds with `NOEXPIRE` (`int.MinValue`, 47), so `GetUser`'s cache test at
+/// 1003-1006 takes the `return true` at 1005 **before** 1024 reads the account
+/// service, and nothing expires or replaces an entry. `GetUserName` (399-404)
+/// joins the pair with one space, which is the text both reports print and the
+/// text box's last name.
+///
+/// `Init` runs from `Initialise` (95-101) while `[Modules] UserManagementModule`
+/// names this module, and the application's module loader calls `Initialise` on
+/// every shared module (`RegionModulesControllerPlugin.cs` 184, 401, 463), so a
+/// running region has both entries whatever its services are.
+/// `HGUserManagementModule` seeds the same two through `base.Init` (52).
+///
+/// The zero id is the common case rather than an edge: `CreateDefaultParcel`
+/// (`LandManagementModule.cs` 312-325) gives a new parcel
+/// `RegionInfo.EstateSettings.EstateOwner`, which is `UUID.Zero` until an estate
+/// sets one (`Source/OpenSim.Framework/EstateSettings.cs` 228), and 1497 reads
+/// that owner as public land.
+const SYSTEM_USERS: [(Uuid, &str, &str); 2] = [
+    (Uuid::nil(), "Unknown", "User"),
+    (MR_OPEN_SIM, "Mr", "Opensim"),
+];
+
+/// The permanent entry [`SYSTEM_USERS`] holds for one id, or none.
+///
+/// Crate-private: the region builds one reach and nothing outside the crate names
+/// an id, and the two entries are a fixed pair rather than a store, so there is
+/// no bound to report and nothing to stale.
+pub(crate) fn system_user_name(owner: Uuid) -> Option<(&'static str, &'static str)> {
+    SYSTEM_USERS
+        .iter()
+        .find(|(id, _, _)| *id == owner)
+        .map(|(_, first, last)| (*first, *last))
 }
 
 /// The group leg (6977-6990): the XML-RPC groups module's `GetGroupRecord(UUID)`
@@ -358,12 +409,12 @@ impl OwnerNameReach {
     /// `LandData` field, so the `owner == group` test at 6977 is not in front of
     /// it here: a parcel that is neither group owned nor owned by anybody reads
     /// the account for the nil key, as `GetUserName` does. What runs is `GetUser`
-    /// over the region's two services in the pin's order — the account at 1024,
-    /// and the grid user at 1040-1077 behind that account's miss — and nothing
-    /// else. `UserManagementModule.GetUserName` (399-404) joins the pair with one
-    /// space and answers `"UnknownUMM2 " + uuid` where this answers `None`; the
-    /// join is the caller's, because this answers the pair
-    /// [`OwnerNames::owner_name`] answers and the two callers print it
+    /// in the pin's order — its permanent cache entries at 1003-1006, then the
+    /// account at 1024, then the grid user at 1040-1077 behind that account's
+    /// miss — and nothing else. `UserManagementModule.GetUserName` (399-404)
+    /// joins the pair with one space and answers `"UnknownUMM2 " + uuid` where
+    /// this answers `None`; the join is the caller's, because this answers the
+    /// pair [`OwnerNames::owner_name`] answers and the two callers print it
     /// differently.
     pub fn resident_name(
         &self,
@@ -371,6 +422,14 @@ impl OwnerNameReach {
         owner: Uuid,
     ) -> OwnerNameFuture<'_, Option<(String, String)>> {
         Box::pin(async move {
+            // 1003-1006: `m_userCacheByID` is read first and a record with
+            // `HasGridUserTried` returns at 1005, so the two ids `Init`
+            // (1346-1347) seeds answer here and 1024's account service is never
+            // read for them — which is also why a region with no account service
+            // has a defined answer for these two and not for any other (Q703).
+            if let Some((first, last)) = system_user_name(owner) {
+                return Some((first.to_owned(), last.to_owned()));
+            }
             // 1021-1038 over 1040-1077: the account, and on its null the grid
             // user. A pair from either sets `IsUnknownUser` false, which 1081
             // answers as true; both missing leaves it true and the send is not
@@ -882,6 +941,154 @@ mod tests {
         assert!(
             OwnerNameReach::new(Some(&groups), None, "", &home).installed(),
             "a registered groups connector installed no leg"
+        );
+    }
+
+    /// [`SYSTEM_USERS`] holds the pin's two literals and the pin's two pairs.
+    ///
+    /// The ids are anchored against the strings the pin writes rather than
+    /// against this file's own constants, because a typed integer is the one part
+    /// of `MR_OPEN_SIM` a reader cannot check by eye: `Constants.cs` 84 spells it
+    /// as a string and 85 parses it, and `Uuid::from_u128` has to read the same
+    /// big-endian integer. The pairs are anchored against 1346-1347's arguments
+    /// joined the way 402 joins them, so the text a report prints comes from the
+    /// pin's two lines and not from a transcription of them.
+    #[test]
+    fn the_two_seeded_ids_are_the_pins_own_literals() {
+        assert_eq!(
+            SYSTEM_USERS.len(),
+            2,
+            "Init seeds two ids and no more (1346-1347)"
+        );
+        assert_eq!(
+            SYSTEM_USERS[0].0.to_string(),
+            "00000000-0000-0000-0000-000000000000",
+            "the first seeded id is not 1346's UUID.Zero argument"
+        );
+        assert_eq!(
+            SYSTEM_USERS[1].0.to_string(),
+            "11111111-1111-0000-0000-000100bba000",
+            "the second seeded id is not Constants.m_MrOpenSimIDString (Constants.cs 84)"
+        );
+        assert_eq!(
+            system_user_name(SYSTEM_USERS[0].0),
+            Some(("Unknown", "User")),
+            "1346's pair did not come back"
+        );
+        assert_eq!(
+            system_user_name(SYSTEM_USERS[1].0),
+            Some(("Mr", "Opensim")),
+            "1347's pair did not come back"
+        );
+        // 402's join, and the text both reports' Owner row and the text box's
+        // last name carry.
+        assert_eq!(
+            system_user_name(Uuid::nil()).map(|(first, last)| format!("{first} {last}")),
+            Some("Unknown User".to_owned()),
+            "1346's pair does not join to the text the pin prints"
+        );
+        assert_eq!(
+            system_user_name(MR_OPEN_SIM).map(|(first, last)| format!("{first} {last}")),
+            Some("Mr Opensim".to_owned()),
+            "1347's pair does not join to the text the pin prints"
+        );
+        assert_eq!(
+            system_user_name(OWNER),
+            None,
+            "a resident of this grid read as one of the two permanent ids"
+        );
+    }
+
+    /// The two permanent entries answer a reach holding **no** leg, which is the
+    /// shape that makes them worth having in the lookup and not in the console:
+    /// 1003-1006 returns at 1005 before 1024's unguarded account read, so the
+    /// pin has an answer for these two ids on a region whose account service is
+    /// null (TB426) and has none for any other. `installed` is false here, so a
+    /// fix that lived behind a service gate would read as a miss.
+    #[tokio::test]
+    async fn the_two_seeded_ids_answer_a_reach_holding_no_leg() {
+        let (reach, seed) = seeded(Seeded::default(), false, false, false);
+        assert!(
+            !reach.installed(),
+            "the leg-less reach read as installed, so this test would not witness \
+             the no-service shape"
+        );
+
+        for (id, expected) in [
+            (Uuid::nil(), ("Unknown", "User")),
+            (MR_OPEN_SIM, ("Mr", "Opensim")),
+        ] {
+            assert_eq!(
+                reach.resident_name(SCOPE, id).await,
+                Some((expected.0.to_owned(), expected.1.to_owned())),
+                "the permanent entry for {id} did not answer a reach with no service"
+            );
+        }
+        assert_eq!(
+            seed.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "1003-1006 was not in front of 1024"
+        );
+        assert_eq!(
+            seed.grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the grid user leg was read for an id the cache answers"
+        );
+    }
+
+    /// An id no entry holds still reads the services and still answers false on a
+    /// leg-less reach: the two entries are two ids and not a rule that every
+    /// parcel is owned by one of them. The first half is the account leg still
+    /// running for an ordinary resident, and the second is TB426's region
+    /// unchanged — no account service, no answer, and the caller's own miss text.
+    #[tokio::test]
+    async fn an_id_no_entry_holds_still_reads_the_services() {
+        let seed = Seeded {
+            account: Some(("Nora".to_owned(), "Present".to_owned())),
+            ..Seeded::default()
+        };
+        let (reach, seed) = seeded(seed, false, true, false);
+
+        assert_eq!(
+            reach.resident_name(SCOPE, OWNER).await,
+            Some(("Nora".to_owned(), "Present".to_owned())),
+            "the account leg stopped answering an ordinary resident"
+        );
+        assert_eq!(
+            seed.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the account service was not read for an id no entry holds"
+        );
+
+        let (bare, _) = seeded(Seeded::default(), false, false, false);
+        assert_eq!(
+            bare.resident_name(SCOPE, OWNER).await,
+            None,
+            "a leg-less reach answered a resident it holds no entry for"
+        );
+    }
+
+    /// A both-nil root takes 6977's group leg and the permanent entries are not
+    /// in front of it: `SceneObjectGroup.GetOwnerName` reaches `GetUserName` only
+    /// from the `else`, so a root owned by nobody and in no group answers false
+    /// on the pin even though `GetUserName(UUID.Zero)` would return `Unknown
+    /// User`. This is the same precedence the two land reports hold at 2790 and
+    /// 2826, and the one test that would read as a pass if the entries were
+    /// consulted before the group leg.
+    #[tokio::test]
+    async fn a_both_nil_root_takes_the_group_leg_not_the_permanent_entries() {
+        let (reach, seed) = seeded(Seeded::default(), false, false, false);
+
+        assert_eq!(
+            reach.owner_name(SCOPE, Uuid::nil(), Uuid::nil()).await,
+            None,
+            "6977's group leg was not taken for a both-nil root"
+        );
+        assert_eq!(
+            seed.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the individual leg was read for a both-nil root"
         );
     }
 }
