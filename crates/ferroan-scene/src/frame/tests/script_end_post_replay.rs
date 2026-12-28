@@ -133,8 +133,8 @@ use ferroan_config::Config;
 use ferroan_scripting::scene_ids::{SCENE_LISTEN, SCENE_OS_LISTEN_REGEX};
 use ferroan_scripting::{
     COMMAND_QUEUE, EngineLayout, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME, OsslGate,
-    RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner, SceneValue, ScheduleError,
-    ScriptThread, SessionId, StartRouting, StatsError,
+    RegionNote, RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner, SceneValue,
+    ScheduleError, ScriptThread, SessionId, StartRouting, StatsError,
 };
 use uuid::Uuid;
 
@@ -142,6 +142,14 @@ use uuid::Uuid;
 /// pin holds the interpreter in `m_AllScripts`, and no line is said, so the
 /// run's verdicts read off the thread's own record and not off a sink.
 const SOURCE: &[u8] = b"default { state_entry() { } }";
+
+/// A script that says one line from its `state_entry`, and the line. The
+/// review's FIX 3 witness needs a load whose first slice is *observable*: a
+/// queued load taken up after the object left must be loaded and held and say
+/// nothing, and the control run below says the same source with nothing let go,
+/// so the silence is a verdict and not an empty sink.
+const SPEAKING_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"after exit\"); } }";
+const SPEAK_LINE: &[u8] = b"after exit";
 
 /// The ids of the run, in the row's 0x841 block and past every id the
 /// region's end-to-end run and the store's own tests already carry, so no two
@@ -275,20 +283,59 @@ fn park_and_fill(thread: &ScriptThread) -> mpsc::Sender<()> {
     release_tx
 }
 
+/// What `park_with_queued_load` hands back. `release` is the worker's release,
+/// as `park_and_fill`'s sender is; `notes` is the load's own sink, which the
+/// review's FIX 3 witness reads; `done` is the load's completion, which is the
+/// barrier `load_outcome` reads behind the notes.
+struct QueuedLoad {
+    release: mpsc::Sender<()>,
+    notes: mpsc::Receiver<RegionNote>,
+    done: mpsc::Receiver<Result<(), ScheduleError>>,
+}
+
+/// The load's completion, then every note its sink was handed. The completion
+/// runs on the script thread at the end of the start's own command, behind that
+/// command's `hand_says`, so a note the load made is already in `notes` by the
+/// time this returns: the read is a barrier and not a wait, and an empty `notes`
+/// is a verdict rather than a timeout that expired.
+fn load_outcome(queued: &QueuedLoad) -> (Result<(), ScheduleError>, Vec<RegionNote>) {
+    let done = queued
+        .done
+        .recv_timeout(BOUND)
+        .expect("the queued load's completion runs");
+    let mut notes = Vec::new();
+    while let Ok(note) = queued.notes.try_recv() {
+        notes.push(note);
+    }
+    (done, notes)
+}
+
+/// Whether a note carries the probe line — the one say [`SPEAKING_SOURCE`]
+/// makes from its `state_entry`.
+fn says_probe_line(note: &RegionNote) -> bool {
+    match note {
+        RegionNote::Says(says) => says.iter().any(|say| say.message.as_slice() == SPEAK_LINE),
+        _ => false,
+    }
+}
+
 /// Park the worker, put one **posted load** on the command queue while the
 /// queue still has room, and then fill the rest of the queue with real posts, so
 /// the load waits its turn behind fillers the worker has not taken and the next
 /// post comes back refused. This is the shape the review's fourth witness needs:
 /// an item whose load is queued and whose end arrives before the thread takes
 /// the load up. The channel is a FIFO the worker drains in order, so the load is
-/// the first command taken after the release. The returned sender is the
-/// release, as `park_and_fill`'s is.
+/// the first command taken after the release. `source` is the load's script: the
+/// silent [`SOURCE`] for the runs that read the thread's own record, and
+/// [`SPEAKING_SOURCE`] for the two the review's FIX 3 asks for, which read what
+/// the script said.
 fn park_with_queued_load(
     thread: &ScriptThread,
     part_id: u128,
     item: u128,
     asset: u128,
-) -> mpsc::Sender<()> {
+    source: &[u8],
+) -> QueuedLoad {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     thread
@@ -297,7 +344,11 @@ fn park_with_queued_load(
     entered_rx
         .recv_timeout(BOUND)
         .expect("the worker reaches the park");
-    let sink: RegionSink = Box::new(|_note| {});
+    let (notes_tx, notes_rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = notes_tx.send(note);
+    });
+    let (done_tx, done_rx) = mpsc::channel();
     let routing = StartRouting {
         object: Uuid::from_u128(part_id),
         flags: 0,
@@ -309,7 +360,7 @@ fn park_with_queued_load(
         .region_start_async(
             Uuid::from_u128(item),
             Uuid::from_u128(asset),
-            SOURCE,
+            source,
             0,
             true,
             0,
@@ -319,7 +370,9 @@ fn park_with_queued_load(
             None,
             None,
             None,
-            Box::new(|_result| {}),
+            Box::new(move |result| {
+                let _ = done_tx.send(result.map(|_| ()));
+            }),
         )
         .expect("the load is posted while the queue has room");
     // One slot went to the load, so one fewer filler fills the queue.
@@ -335,7 +388,11 @@ fn park_with_queued_load(
         ),
         "the queue is full at {COMMAND_QUEUE}, so the post is refused"
     );
-    release_tx
+    QueuedLoad {
+        release: release_tx,
+        notes: notes_rx,
+        done: done_rx,
+    }
 }
 
 #[test]
@@ -1135,10 +1192,19 @@ fn the_retained_set_holds_admitted_items_only_across_refusals() {
 ///
 /// What the run reads is the whole of it: the record stands while the load
 /// waits, the end survives the refusal, and once capacity returns the session
-/// the load admitted is retired and nothing is left held. The load itself does
-/// run — the queue took it — and the point is that it runs into an end that is
-/// already owed, not that it is refused. Refusing it would be the pin's own
-/// hazard: a re-rezzed item whose unload has not run would never start.
+/// the load admitted is retired and nothing is left held. The load itself is
+/// taken up — the queue took it, and refusing it would be the pin's own hazard,
+/// a re-rezzed item whose unload has not run never starting — so the point is
+/// that it is admitted into an end that is already owed.
+///
+/// The review's FIX 3 adds the script's own output to that witness. The row was
+/// marked let go before the load reached the worker, and the pin drops a marked
+/// item from the run queue before it executes (`PhloxExecutionScheduler.cs`
+/// 1417 at Pin10 `7dbaf74dd6`), so the first slice does not run either: the
+/// source below says one line from its `state_entry` and the run reads the sink
+/// and finds it silent. `the_same_queued_load_speaks_where_nothing_was_let_go`
+/// posts the same source with nothing let go and reads the line, which is what
+/// makes the silence here a verdict and not an empty sink.
 const QUEUED_PART: u128 = 0x841_0016;
 const QUEUED_ITEM: u128 = 0x841_0240;
 const QUEUED_ASSET: u128 = 0x841_0313;
@@ -1154,7 +1220,13 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
 
     // The load is posted while the queue has room and waits behind fillers the
     // worker has not taken; the queue is full by the time the poster returns.
-    let release = park_with_queued_load(&thread, QUEUED_PART, QUEUED_ITEM, QUEUED_ASSET);
+    let queued = park_with_queued_load(
+        &thread,
+        QUEUED_PART,
+        QUEUED_ITEM,
+        QUEUED_ASSET,
+        SPEAKING_SOURCE,
+    );
 
     // The poster's record, read before any departure: this is the admission the
     // thread has not taken yet, and it is what makes the end below keepable.
@@ -1200,7 +1272,25 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
     // then works through the fillers, and the sweep the refusal left owed
     // retires it. Each read below is behind the sweep on the same channel, so
     // none can answer before the worker has handled it.
-    release.send(()).expect("the worker is released");
+    queued.release.send(()).expect("the worker is released");
+
+    // FIX 3's witness, read before the sweep because it is the load's own
+    // answer and not the sweep's: the load was taken up after the object left,
+    // so the pin's rule reaches its first slice and the session is admitted and
+    // held into an end already owed and says nothing. The completion is the
+    // barrier — it runs on the script thread at the end of the load's own
+    // command, behind that command's `hand_says` — so the empty read is a
+    // verdict and not a timeout that expired.
+    let (done, notes) = load_outcome(&queued);
+    assert!(
+        done.is_ok(),
+        "the queued load is admitted into an end already owed: {done:?}"
+    );
+    assert!(
+        !notes.iter().any(says_probe_line),
+        "a script the region let go spoke from its queued load: {notes:?}"
+    );
+
     drain_until_sweep_settled(&mut scene);
     assert!(
         !scene.objects.retire_sweep_owed(),
@@ -1221,6 +1311,38 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
     assert!(
         runtime.let_go_marks().is_empty(),
         "the set is empty once the queued load's end has run"
+    );
+}
+
+/// The control for the run above, and the reason its silence is a verdict: the
+/// same helper, the same speaking source and the same wedged queue, with no
+/// departure between the post and the worker taking the load up. The session is
+/// admitted and held and the line goes over the sink, so an empty sink in the
+/// run above is the mark's doing and not a sink nobody read.
+const CONTROL_PART: u128 = 0x841_0018;
+const CONTROL_ITEM: u128 = 0x841_0260;
+const CONTROL_ASSET: u128 = 0x841_0315;
+
+#[test]
+fn the_same_queued_load_speaks_where_nothing_was_let_go() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let queued = park_with_queued_load(
+        &thread,
+        CONTROL_PART,
+        CONTROL_ITEM,
+        CONTROL_ASSET,
+        SPEAKING_SOURCE,
+    );
+    queued.release.send(()).expect("the worker is released");
+    let (done, notes) = load_outcome(&queued);
+    assert!(done.is_ok(), "the queued load is admitted: {done:?}");
+    assert!(
+        notes.iter().any(says_probe_line),
+        "the control's script said nothing, so the run above proves nothing: {notes:?}"
+    );
+    assert!(
+        session_held(&thread, Uuid::from_u128(CONTROL_ITEM)),
+        "the control's session is held, as the run above's was before its sweep"
     );
 }
 

@@ -3624,8 +3624,8 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// a sleep, back on the run queue for work its slices did not finish or a
 /// posted event still waiting (P4.6), or off both lists once its start
 /// finished with nothing posted — a settled session keeps its armed timer
-/// wake, as the pin's heap keeps it (`Host::settle`). A paused session is
-/// never put on either. The region sessions' lists hold at most
+/// wake, as the pin's heap keeps it (`Host::settle`). A session `off_queue`
+/// is never put on either. The region sessions' lists hold at most
 /// [`REGION_HELD`] distinct ids and the sleep heap's cap counts scripts, so
 /// a session that is not itself on the heap leaves at most
 /// [`REGION_HELD`] − 1 others: the cap cannot refuse a region session's
@@ -3633,6 +3633,17 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// session then waits on the run queue. A drive that left work without
 /// sleeping stopped at [`REGION_START_SLICES`]; that delay is reported once
 /// per drive as `script.region-start-slices`.
+///
+/// `off_queue` names the effect and not the cause: the session goes off both
+/// lists. What reaches it is a start that ran nothing — a parcel pause, a state
+/// document whose `Running` flag is cleared, and a start the region has let go,
+/// which leaves the queue for good as the pin's `DoTimeslices` drops a marked
+/// item from the run queue before it executes (`PhloxExecutionScheduler.cs`
+/// 1417 at Pin10 `7dbaf74dd6`; Q841's review FIX 3). The last is also what
+/// keeps such a start off the slice-cap readout below, an unfinished start
+/// reading as a cap although nothing was capped. A stopped or terminated
+/// session is taken off the queue by the caller that stopped it and not by this
+/// flag (Q799).
 ///
 /// `saved_rest_ms` is the wake a saved row carries for this session
 /// ([`SavedScript::sleep_rest_ms`], Q799's review FIX). Only a restore has
@@ -3643,13 +3654,13 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 fn schedule_held(
     host: &mut Host,
     held_id: u64,
-    paused: bool,
+    off_queue: bool,
     state: &RegionStart,
     now: u64,
     posted_pending: bool,
     saved_rest_ms: Option<u64>,
 ) {
-    if paused {
+    if off_queue {
         host.forget(held_id);
     } else if state.lane_parked {
         // A service lane host call parked the script (P4.21): the lane owns
@@ -8526,6 +8537,27 @@ fn script_main(
                                 sim_fps: account.region_fps(),
                                 time_dilation: account.region_time_dilation(),
                             };
+                            // The pin's rule reaches the first slice as it
+                            // reaches every one after it (Q841's review FIX
+                            // 3). `PhloxEngine.OnRemoveScript` marks the row
+                            // before it posts the unload (`PhloxEngine.cs`
+                            // 855 at Pin10 `7dbaf74dd6`, the
+                            // `HasOrIsLoading` read) and
+                            // `PhloxExecutionScheduler.DoTimeslices` drops a
+                            // marked item from the run queue before it
+                            // executes (1417), so a load the queue takes up
+                            // after the object left is loaded and held and
+                            // runs nothing — and a queue that was wedged when
+                            // the end arrived is exactly the queue this load
+                            // waited behind. `run` false is the pin's own
+                            // reading of "nothing runs" here, the source
+                            // compiled and the queued events reported, so the
+                            // mark folds into the drive flag and not into the
+                            // hold's pause: the lifecycle report reads
+                            // `paused` as the pin's `IsParcelPaused`
+                            // (`PhloxExecutionScheduler.cs` 949-954) and an
+                            // item the region let go is not a paused parcel's.
+                            let driven = run && !runtime.has_let_go(item);
                             // The first drive runs under the start's scene-call
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
@@ -8574,18 +8606,18 @@ fn script_main(
                                     change,
                                     post_on_rez,
                                     start_parameter,
-                                    run,
+                                    driven,
                                     clock,
                                     facts,
                                     url,
                                 )
                             };
-                            // A parcel-paused start (`run` false) ran nothing
-                            // and folds nothing, as a pin slice that never ran
-                            // carries no execution time; a faulted drive is
-                            // the pin's terminated slice, which the guard at
-                            // 1467 skips.
-                            if run && opened.is_ok() {
+                            // A start that runs nothing — a parcel pause or a
+                            // let-go mark above — folds nothing, as a pin slice
+                            // that never ran carries no execution time; a
+                            // faulted drive is the pin's terminated slice,
+                            // which the guard at 1467 skips.
+                            if driven && opened.is_ok() {
                                 runtime.note_drive(
                                     SessionId::Item(item),
                                     drive_started.elapsed().as_secs_f64() * 1000.0,
@@ -8742,10 +8774,19 @@ fn script_main(
                                                 now,
                                             );
                                         } else {
+                                            // `!driven` and not `!run`, the two
+                                            // differing only where the region
+                                            // let the item go: the session
+                                            // leaves the run queue as the
+                                            // pin's drop does
+                                            // (`PhloxExecutionScheduler.cs`
+                                            // 1417), and it is not the hold's
+                                            // pause, which the lifecycle report
+                                            // reads as `IsParcelPaused` (949-954).
                                             schedule_held(
                                                 &mut region_host,
                                                 held_id,
-                                                !run,
+                                                !driven,
                                                 &held.state,
                                                 now,
                                                 false,
@@ -8850,6 +8891,18 @@ fn script_main(
                             // as the region start's does.
                             let owner = SceneOwner::Part(routing.object);
                             runtime.mark(SessionId::Item(item), runtime.now_ms());
+                            // The pin's rule reaches this first slice as it
+                            // reaches the region start's (Q841's review FIX 3):
+                            // a marked item leaves the run queue before it
+                            // executes (`PhloxExecutionScheduler.cs` 1417 at
+                            // Pin10 `7dbaf74dd6`), so a document load the queue
+                            // took up after the object left is loaded and held
+                            // and runs nothing. The hold's pause is the parcel's
+                            // and the document's own `Running` flag, and the
+                            // let-go mark is neither, so the mark folds into the
+                            // drive flag alone and the pause below is left to
+                            // the two it names.
+                            let driven = run && !runtime.has_let_go(item);
                             // The document's read happens before the open: the
                             // plan names the state the import sets and carries
                             // the blob the shim places, and a refusal or an
@@ -8904,7 +8957,7 @@ fn script_main(
                                     // on_rez post: the same false and 0 pair the
                                     // synchronous wrappers pass.
                                     executor::region_open(
-                                        &source, change, false, 0, run, clock, facts, url_fresh,
+                                        &source, change, false, 0, driven, clock, facts, url_fresh,
                                     )
                                     .map(
                                         |(session, start, drive)| {
@@ -8958,7 +9011,7 @@ fn script_main(
                                                 &granter_text,
                                                 plan.perms.mask,
                                                 change,
-                                                run,
+                                                driven,
                                                 clock,
                                                 facts,
                                                 url,
@@ -9005,19 +9058,20 @@ fn script_main(
                                         DocumentRead::Unreadable => fresh(None),
                                     }
                                 };
-                                // The guard matches the pause below: the fresh
-                                // fallback runs on `run` alone and a planned
-                                // document on `run && plan.running` — a parcel
-                                // pause and a cleared Running flag run nothing,
-                                // and the ordinary arm folds nothing for them
-                                // either; a faulted drive is the pin's terminated
-                                // slice, which the guard at 1467 skips. The fold
-                                // lands on the mark published above the open, so
-                                // the session is there to take it.
+                                // The guard matches what ran above: the fresh
+                                // fallback on `driven` and a planned document on
+                                // `driven && plan.running` — a parcel pause, a
+                                // cleared Running flag and a let-go mark run
+                                // nothing, and the ordinary arm folds nothing
+                                // for them either; a faulted drive is the pin's
+                                // terminated slice, which the guard at 1467
+                                // skips. The fold lands on the mark published
+                                // above the open, so the session is there to
+                                // take it.
                                 let folds = match &opened {
                                     Ok((_, state, _)) => match &state.plan {
-                                        Some(plan) => run && plan.running,
-                                        None => run,
+                                        Some(plan) => driven && plan.running,
+                                        None => driven,
                                     },
                                     Err(_) => false,
                                 };
@@ -9218,10 +9272,18 @@ fn script_main(
                                                     now,
                                                 );
                                             } else {
+                                                // As the region start's: a
+                                                // let-go start leaves the run
+                                                // queue under the pin's own rule
+                                                // (`PhloxExecutionScheduler.cs`
+                                                // 1417) without becoming paused,
+                                                // which the lifecycle report
+                                                // reads as `IsParcelPaused`
+                                                // (949-954).
                                                 schedule_held(
                                                     &mut region_host,
                                                     held_id,
-                                                    paused,
+                                                    paused || !driven,
                                                     &held.state,
                                                     now,
                                                     false,
@@ -16556,6 +16618,147 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(
             runtime.let_go_marks().is_empty(),
             "the set is empty once the queued start's end has run"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// Q841's review FIX 3 at the document door. The rule is the region start's
+    /// and the flag is the same one: a marked item leaves the run queue before
+    /// it executes (`PhloxExecutionScheduler.DoTimeslices`,
+    /// `PhloxExecutionScheduler.cs` 1417 at Pin10 `7dbaf74dd6`), so a load the
+    /// queue took up after the object left is loaded and held and runs nothing.
+    ///
+    /// The document this posts is empty, which the reader refuses and the start
+    /// falls back to the fresh default state — the documented behaviour of an
+    /// unreadable document, and the same `driven` flag the planned open takes.
+    /// The witness is the sink: the source says one line from its `state_entry`
+    /// and this run reads nothing, while
+    /// `the_same_document_load_speaks_where_nothing_was_let_go` reads the line
+    /// from the same helper with nothing let go, so the silence is the mark's
+    /// doing and not a sink nobody read.
+    ///
+    /// No frame posts a document start yet — `region_start_document` has no
+    /// caller outside this crate's own tests — so the door is witnessed here
+    /// rather than from the region's replay, and the race it witnesses is the
+    /// one the region's queued-load pair witnesses for the ordinary start.
+    #[test]
+    fn a_document_load_taken_up_after_the_object_left_runs_no_slice() {
+        let id = 0x841_0412u128;
+        let item_id = item(id);
+        let mut thread = ScriptThread::start().unwrap();
+        let runtime = thread.shared_runtime();
+        let source = b"default { state_entry() { llSay(0, \"after exit\"); } }";
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread
+            .hold_worker(entered_tx, release_rx)
+            .expect("the hold is admitted on the mailbox, not the command queue");
+        entered_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the worker reaches the park");
+
+        let (sink, notes) = channel_sink();
+        let (done_tx, done_rx) = mpsc::channel();
+        thread
+            .region_start_document_async(
+                item_id,
+                asset(id),
+                source,
+                b"",
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done_tx.send(result.map(|_| ()));
+                }),
+            )
+            .expect("the load is posted while the queue has room");
+
+        // The object leaves while the load waits. The posting is what keeps the
+        // end, as `SharedRuntime::let_go` reads it (Q841's review FIX 2).
+        runtime.let_go(item_id);
+        assert!(
+            runtime.has_let_go(item_id),
+            "the departure kept nothing for the load still queued behind it"
+        );
+
+        release_tx.send(()).expect("the worker is released");
+        match done_rx.recv_timeout(NOTE_WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("the document load was refused: {error:?}"),
+            Err(error) => panic!("the document load's completion never ran: {error}"),
+        }
+        assert!(
+            thread.session_state(item_id).unwrap().is_some(),
+            "the load is admitted and held into an end already owed"
+        );
+        // The reads behind the completion are barriers and not waits: the sink
+        // runs on this thread inside the start's own command, ahead of the
+        // completion, and `session_state` is a command behind both.
+        assert!(
+            notes.try_recv().is_err(),
+            "a script the region let go spoke from its queued document load"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The control for the run above: the same helper, the same source and the
+    /// same park, with no departure between the post and the worker taking the
+    /// load up. The line goes over the sink, so the silence above is the mark's
+    /// doing and not a source that never said it.
+    #[test]
+    fn the_same_document_load_speaks_where_nothing_was_let_go() {
+        let id = 0x841_0413u128;
+        let item_id = item(id);
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default { state_entry() { llSay(0, \"after exit\"); } }";
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread
+            .hold_worker(entered_tx, release_rx)
+            .expect("the hold is admitted on the mailbox, not the command queue");
+        entered_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the worker reaches the park");
+
+        let (sink, notes) = channel_sink();
+        let (done_tx, done_rx) = mpsc::channel();
+        thread
+            .region_start_document_async(
+                item_id,
+                asset(id),
+                source,
+                b"",
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done_tx.send(result.map(|_| ()));
+                }),
+            )
+            .expect("the load is posted while the queue has room");
+
+        release_tx.send(()).expect("the worker is released");
+        match done_rx.recv_timeout(NOTE_WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("the document load was refused: {error:?}"),
+            Err(error) => panic!("the document load's completion never ran: {error}"),
+        }
+        let says = collect_says(&notes, 1);
+        assert!(
+            says.iter()
+                .any(|say| say.message.as_slice() == b"after exit"),
+            "the control's script said nothing, so the run above proves nothing: {says:?}"
         );
         thread.stop().unwrap();
     }
