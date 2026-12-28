@@ -110,6 +110,13 @@ impl AuthStore {
         }
     }
 
+    /// The pin's `Store`: update the row this principal has, insert one if it has
+    /// none. The HTTP handler reads the row and refuses a principal it cannot
+    /// read, then writes only the columns its request named
+    /// ([`AuthStore::set_info_fields`]), so this whole-row path is the tests'
+    /// seeding and not a production one; a new row comes from
+    /// [`AuthStore::set_password`], which inserts what its update did not find.
+    #[allow(dead_code)]
     pub(crate) async fn store(&self, row: &AuthRow) -> Result<bool, StoreError> {
         if self.get(row.principal_id).await?.is_some() {
             self.update(row).await
