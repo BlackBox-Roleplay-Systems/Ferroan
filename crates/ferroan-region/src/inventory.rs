@@ -555,6 +555,17 @@ impl InventoryClient {
         // `fixtures/inventory-move-reply`'s `getitem-truncated-chunked` records
         // beside `move-truncated-chunked`'s refusal.
         //
+        // The pin reads the same header in a second requester and not only this
+        // one: `SynchronousRestFormsRequester.MakeRequest` reads a body only
+        // when its `Content-Length` is non-zero (`WebUtil.cs` 1280-1284, and
+        // 1369, 1519 and 1613 carry the check through the other helpers), which
+        // [docs/found/Q725.md](../../../docs/found/Q725.md) records against the
+        // estate's own posts. Ferroan carries it in both places and the two are
+        // not each other's caller: `post_form_with_client_text` in
+        // `crates/ferroan-http/src/client.rs` answers the empty string for a
+        // reply that declares no length, and this answers the empty map for the
+        // same reply.
+        //
         // Nothing is read here, so there is nothing to bound: the reply the
         // connector would discard is the reply that never reaches
         // [`read_limited`], and a service that streams an unbounded body at a
