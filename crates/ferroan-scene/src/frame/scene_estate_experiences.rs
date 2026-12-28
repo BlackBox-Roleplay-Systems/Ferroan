@@ -170,11 +170,11 @@ impl ExperienceList {
 ///
 /// Four thousand ninety-six, the count `region.experience-permission-cache`
 /// keeps for the region's distinct agents and the figure `estate.list-rows`
-/// gives one stored id list. A region's agents are a hundred by default
-/// (`RegionInfo.cs` 698, the `MaxAgents` the region config replaces) and one
-/// agent holds a second entry only by replacing its session inside one burst, so
-/// no region reaches this and a hit on it reads as a frame that is not answering
-/// rather than as a busy one.
+/// gives one stored id list. A region's agents are a hundred by default —
+/// `RegionInfo.cs` 698, `AgentCapacity = config.GetInt("MaxAgents", 100)` — and
+/// one agent holds a second entry only by replacing its session inside one
+/// burst, so no region reaches this and a hit on it reads as a frame that is not
+/// answering rather than as a busy one.
 ///
 /// The entry past the bound is refused and not evicted: every entry the list
 /// holds is a live owed reply and none is expired or stale, and the clients
@@ -240,7 +240,10 @@ pub(super) struct ExperienceBatch {
     /// reaches the driver. So **4096 is the figure these three lists inherit**
     /// and the one this copy is bounded by, enforced in that module and not
     /// here: the retained triple is three lists' worth of at most 4096 ids, and
-    /// nothing else in the tree writes these fields.
+    /// the only writers of the live model's three lists are `Default` (empty,
+    /// `crates/ferroan-scene/src/region_info.rs` 545-549), `EstateInfo::from_stored`
+    /// (the store's own row, `:589`, bounded on load) and the three add branches
+    /// above.
     ///
     /// One batch holds **one** such triple — this field is an `Option` assigned
     /// and never appended, so a changed delta refreshes it and drops the one it

@@ -1834,11 +1834,12 @@ pub const ESTATE_EXPERIENCE_INFLIGHT: &str = "estate.experience-inflight";
 /// ninety-six, the count `region.experience-permission-cache` keeps for the
 /// region's distinct agents and the figure `estate.list-rows` gives one stored
 /// id list: a region's agents are a hundred by default (`RegionInfo.cs` 698,
-/// the `MaxAgents` the region config replaces), so no region reaches this and a
-/// hit on it reads as a frame that is not answering. The entry past the bound is
-/// refused and reported here, route `estate`, the observed value the count the
-/// list would have reached; the clients already listed are still answered at the
-/// flush, so the refusal costs the newest viewer its reply and not the run's.
+/// `AgentCapacity = config.GetInt("MaxAgents", 100)`), so no region reaches
+/// this and a hit on it reads as a frame that is not answering. The entry past
+/// the bound is refused and reported here, route `estate`, the observed value
+/// the count the list would have reached; the clients already listed are still
+/// answered at the flush, so the refusal costs the newest viewer its reply and
+/// not the run's.
 /// The kind is hard because the reply is refused, as `estate.max-experiences` is
 /// hard for a refused add, and it counts **entries** and not requests: a client
 /// already listed overwrites its own invoice and raises nothing.
