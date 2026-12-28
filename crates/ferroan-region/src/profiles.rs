@@ -525,13 +525,10 @@ impl ProfilesClient {
 
     /// [`Self::from_config`]'s whole composition with the trust anchors a test owns.
     ///
-    /// Production passes none, which leaves `webpki-roots` in place. A test that
-    /// stands up a secure source of its own passes that source's certificate, and
-    /// nothing else about the client differs: the timeout, the redirect policy and
-    /// the transport are the ones a real region gets, so a mutation of the policy
-    /// is red in `a_secure_redirect_down_to_cleartext_reaches_nothing` below and not
-    /// only in the rule's own unit test. It is `#[cfg(test)]` and private, so no
-    /// production caller can reach it.
+    /// Production passes none, which leaves `webpki-roots` in place; a test that
+    /// stands up a secure source of its own passes that source's certificate and
+    /// nothing else differs, [`profile_client`] stating why that matters. It is
+    /// `#[cfg(test)]` and private, so no production caller can reach it.
     #[cfg(test)]
     fn from_config_with_roots(
         config: &Config,
@@ -1331,8 +1328,8 @@ mod tests {
     /// the client differs between it and the one `from_config` builds, so the
     /// policy exercised here is the policy a region runs, and the source is
     /// `https` on loopback under a certificate generated for the test and handed
-    /// to that same client. Three assertions keep it from passing for the wrong
-    /// reason: the secure source must have been asked exactly once, so a client
+    /// to that same client. Three of the six assertions keep it from passing for
+    /// the wrong reason: the secure source must have been asked exactly once, so a client
     /// that never completed the handshake is not green; the cleartext destination
     /// must have received nothing, which is the FIX's ask; and the refusal must
     /// have left its readout, which is what tells a stopped hop apart from a
@@ -1341,8 +1338,11 @@ mod tests {
     /// and hands the 307 back rather than erroring, and 307 is not a success.
     ///
     /// Under `Policy::limited(PROFILE_REDIRECTS)` the destination answers the
-    /// envelope [`CANNED`] holds and all four go red: the call succeeds, the
-    /// destination's counter is one, and no scheme readout is left.
+    /// envelope [`CANNED`] holds and the call succeeds. Measured, the test stops
+    /// at the destination's counter with `left: 1 / right: 0`, and the readout and
+    /// the transport answer behind it would fail too; the source's counter, the
+    /// endpoint and the two liveness assertions stay green, which is what makes the
+    /// failure this test's and not the harness's.
     #[tokio::test]
     async fn a_secure_redirect_down_to_cleartext_reaches_nothing() {
         let stood = secure_redirect().await;
