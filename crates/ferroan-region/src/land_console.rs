@@ -357,14 +357,14 @@ fn parcel_flags_name(flags: u32) -> String {
         (flags::DENY_AGE_UNVERIFIED, "DenyAgeUnverified"),
     ];
 
-    // INFALLIBLE: `wrapping_neg` and `&` of a nonzero `u32` isolate its lowest
-    // set bit, which is nonzero, so `rest` loses one bit every pass and the walk
-    // ends. No bound comes from outside: `flags` is a `u32` and 32 passes is the
-    // most it can take.
     let mut parts: Vec<&str> = Vec::new();
     let mut rest = flags;
+    // INFALLIBLE: `isolate_lowest_one` answers a nonzero `u32`'s lowest set bit
+    // and zero for zero, so `rest ^= bit` loses one bit every pass and the walk
+    // ends. No bound comes from outside: `flags` is a `u32` and `u32::MAX` takes
+    // the 32 passes, which is the most there are.
     while rest != 0 {
-        let bit = rest & rest.wrapping_neg();
+        let bit = rest.isolate_lowest_one();
         rest ^= bit;
         match NAMED.iter().find(|(named, _)| *named == bit) {
             Some(&(.., name)) => parts.push(name),
@@ -461,7 +461,11 @@ fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> 
     use std::fmt::Write;
 
     // 2772: `report.AppendFormat("Land information for {0}\n", m_scene.Name)`.
-    let _ = write!(report, "Land information for {}\n", console.region);
+    // Every newline this file writes is the pin's and not Rust's: 2772's here,
+    // `GetFormatString`'s `Append('\n')` (120) for the table's header row and
+    // each row, and `ConsoleDisplayList`'s (99) for the detail list's. `writeln!`
+    // is how Rust writes one.
+    let _ = writeln!(report, "Land information for {}", console.region);
 
     // 2774-2781: the `ConsoleDisplayTable`'s seven columns. Ferroan omits Starts
     // and Ends (2778-2779) because they are bitmap-derived and Q656 owns them.
@@ -482,10 +486,10 @@ fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> 
     let parcels = read_parcels(console);
 
     // Build the header row.
-    let _ = write!(
+    let _ = writeln!(
         report,
         "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<USER_NAME_SIZE$}  \
-         {:<FAKE_ID_WIDTH$}\n",
+         {:<FAKE_ID_WIDTH$}",
         "Parcel Name", "ID", "Area", "Owner", "fakeID"
     );
 
@@ -494,10 +498,10 @@ fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> 
         let owner_name = owner_name_for_parcel(console, parcel);
         let fake_id = fake_id_for_parcel(console, parcel);
 
-        let _ = write!(
+        let _ = writeln!(
             report,
             "{:<PARCEL_NAME_SIZE$}  {:<ID_WIDTH$}  {:<AREA_WIDTH$}  {:<USER_NAME_SIZE$}  \
-             {:<FAKE_ID_WIDTH$}\n",
+             {:<FAKE_ID_WIDTH$}",
             parcel.name, parcel.local_id, parcel.area, owner_name, fake_id
         );
     }
@@ -581,7 +585,7 @@ fn append_parcel_report(
     ];
 
     for (key, value) in rows {
-        let _ = write!(report, "{:<KEY_WIDTH$} : {}\n", key, value);
+        let _ = writeln!(report, "{:<KEY_WIDTH$} : {}", key, value);
     }
 
     Ok(())
