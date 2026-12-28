@@ -1879,6 +1879,34 @@ mod tests {
         );
     }
 
+    /// A refusal the service *answers* is the other road, and it is not the one
+    /// above. At the pin `XInventoryService.DeleteFolders` (598-617) answers
+    /// false on one condition only, `!m_AllowDelete`, and answers true for every
+    /// id the walk admits however many it skips; `Scene.RemoveInventoryFolder`
+    /// (1874) discards the answer either way, so a refusal tells no one and
+    /// stops nothing. The items behind a refused folder delete are therefore
+    /// still attempted, which is what `folder_answer` injects and what a worker
+    /// that returned on `Ok(false)` would skip.
+    #[tokio::test]
+    async fn a_folder_delete_the_service_refuses_still_reaches_the_items() {
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        *lock(&mock.folder_answer) = false;
+        perform_remove(
+            &removal(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "the refusal deletes what the walk admits and is told to no one, and the job carries on to the items"
+        );
+    }
+
     /// No nil check sits on the item ids, and this is where that is held:
     /// `DeleteItems` (`XInventoryService.cs` 724-753) has no guard on an id —
     /// its one branch is `m_AllowDelete`, which narrows what is deleted and not
@@ -1951,6 +1979,12 @@ mod tests {
     /// `crates/ferroan-scene/src/inventory_transfer.rs`.
     #[tokio::test]
     async fn every_recorded_removal_replays() {
+        // The replay carries the nil-folder case, so it reports the same
+        // process-global counter as the tests above, which read it before and
+        // after their own call under this lock. The replay takes the lock in
+        // turn with them, or one of those reads can land between a `before` and
+        // an `after` and take this replay's increment for its own.
+        let _serial = NIL_SERIAL.lock().await;
         let cases = every_recorded_removal();
         // The recording's exact case set and not a floor, for the reason the
         // scene's move replay states: a dropped or renamed case must redden the

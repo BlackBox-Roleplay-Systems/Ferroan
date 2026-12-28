@@ -85136,6 +85136,13 @@ mod tests {
         );
     }
 
+    /// The `region.inventory-op-jobs` refusal counter is process-global, and the
+    /// move's bound test and the removal's below both read it before and after
+    /// their own call, so both take this one lock in turn. A static inside
+    /// either test would be a lock nobody else holds — two function-local
+    /// statics are two locks, and the counter would race between them.
+    static INVENTORY_OP_JOBS_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
     /// admitted onto the region's inventory worker as one job carrying the
     /// circuit's agent, the worker's read-backs seated on the mover's own queue
@@ -85157,10 +85164,7 @@ mod tests {
     /// agent id alone and the sink is the whole of the witness.
     #[test]
     fn an_inventory_move_travels_from_the_queue_to_the_movers_viewer() {
-        // The refusal counter is process-global, so this test takes the lock in
-        // turn, as the script-rez queue bound test does.
-        static MOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = MOVE_METRICS.lock().unwrap();
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
 
         let mover = Uuid::from_u128(0x854_0001);
         let stranger = Uuid::from_u128(0x854_0002);
@@ -85442,10 +85446,7 @@ mod tests {
     /// reddens when any of them is deleted.
     #[test]
     fn an_inventory_removal_travels_from_the_queue_under_the_moves_bound() {
-        // The refusal counter is process-global, so this test takes the lock in
-        // turn, as the move's above does.
-        static REMOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = REMOVE_METRICS.lock().unwrap();
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
 
         let remover = Uuid::from_u128(0x855_0001);
         let stranger = Uuid::from_u128(0x855_0002);
