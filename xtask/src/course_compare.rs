@@ -391,6 +391,198 @@ a contact {other} did not make"
     }
 }
 
+/// A contact both sides made inside the window, and the samples it was read at.
+#[derive(Clone, Copy)]
+struct Anchor {
+    /// The sample of the first recording the transition is read at.
+    first: usize,
+    /// The sample of the second recording the same transition is read at.
+    second: usize,
+    /// How many samples apart, inside the window by construction.
+    gap: usize,
+    /// What both sides changed to, which is what names the contact.
+    to: Face,
+}
+
+/// Which sample of the second recording lines up with a given sample of the
+/// first.
+///
+/// Two recordings read by index alone pair a sample one side has already left
+/// with a sample the other side has not reached, and the plane and position
+/// checks then fail a pair that is not a disagreement about the world at all.
+/// The table's row for a step and a landing puts the sample at which the
+/// transition happens either side by one heartbeat, so the two sides may make
+/// the same contact one sample apart, and every sample from there to the next
+/// contact is then out of step by that one.
+///
+/// The index is therefore the pairing, and a contact both sides made inside the
+/// window is the one exception to it: from that contact the samples are read
+/// against the other side's by the event and not by the index, and the reading
+/// ends at the next contact both sides made, whatever the gap there, because
+/// from that contact the two recordings are read at their own samples again and
+/// a disagreement about it is the contact moment's to report. A contact one side
+/// made alone is not an exception, because there is no contact on the other side
+/// to pair it with, and a contact the two sides made further apart than the
+/// window is not one either, because there the table's own row says the two
+/// transition samples differ and that is a failure and not a reading to be
+/// adjusted around.
+///
+/// A contact the two sides took in opposite orders is not an exception either:
+/// each one moves the samples of the first recording against the second's
+/// forward, so one that would move the second backwards would read one side's
+/// first contact against the other's second.
+struct Alignment {
+    /// `to[index]` is the index in the second recording that lines up with
+    /// `index` of the first, or `None` where no sample of the second does.
+    to: Vec<Option<usize>>,
+    /// The contacts the exception was read off, in the order they fall in the
+    /// first recording.
+    anchors: Vec<Anchor>,
+}
+
+impl Alignment {
+    /// The contacts both sides made inside the window, and the pairing they put
+    /// the samples from them onward in.
+    fn of(
+        pairs: &[Pair],
+        moments_a: &[Moment],
+        moments_b: &[Moment],
+        lengths: (usize, usize),
+    ) -> Alignment {
+        let (a_len, b_len) = lengths;
+        // The window is the table's own, read as samples of the recording.
+        let window = usize::try_from(MOMENT_SAMPLES).unwrap_or(usize::MAX);
+        let mut anchors: Vec<Anchor> = pairs
+            .iter()
+            .filter_map(|(left, right)| {
+                let (Some(left), Some(right)) = (*left, *right) else {
+                    return None;
+                };
+                let (left, right) = (&moments_a[left], &moments_b[right]);
+                let gap = left.at.max(right.at) - left.at.min(right.at);
+                (gap != 0 && gap <= window).then_some(Anchor {
+                    first: left.at,
+                    second: right.at,
+                    gap,
+                    to: left.to,
+                })
+            })
+            .collect();
+        anchors.sort_by_key(|anchor| anchor.first);
+        // Every contact both sides made, and where an exception ends: from there
+        // the two recordings are read at their own samples again.
+        let mut bounds: Vec<usize> = pairs
+            .iter()
+            .filter_map(|(left, right)| {
+                let (Some(left), Some(_)) = (*left, *right) else {
+                    return None;
+                };
+                Some(moments_a[left].at)
+            })
+            .collect();
+        bounds.sort_unstable();
+        // Each anchor moves the samples of the first recording against the
+        // second's forward, so an anchor that would move the second backwards -
+        // two contacts the sides took in opposite orders - is not one, and the
+        // samples it would have moved are left at their own indices.
+        let mut kept: Vec<Anchor> = Vec::with_capacity(anchors.len());
+        let mut last = 0usize;
+        for anchor in anchors {
+            if anchor.second > last {
+                last = anchor.second;
+                kept.push(anchor);
+            }
+        }
+        // Until an anchor says otherwise the two recordings line up at their own
+        // indices, and a sample past the end of the second has no pair.
+        let mut to: Vec<Option<usize>> = (0..a_len)
+            .map(|index| (index < b_len).then_some(index))
+            .collect();
+        for anchor in &kept {
+            let stop = bounds
+                .iter()
+                .find(|&&at| at > anchor.first)
+                .copied()
+                .unwrap_or(a_len);
+            // The shift is the same for every sample of the run, and a sample it
+            // would carry off the end of the second recording has no pair rather
+            // than a wrapped one.
+            for (offset, slot) in to[anchor.first..stop].iter_mut().enumerate() {
+                let index = anchor.first + offset;
+                *slot = if anchor.second > anchor.first {
+                    index
+                        .checked_add(anchor.second - anchor.first)
+                        .filter(|partner| *partner < b_len)
+                } else {
+                    index.checked_sub(anchor.first - anchor.second)
+                };
+            }
+        }
+        Alignment { to, anchors: kept }
+    }
+
+    /// The sample of the second recording that lines up with `index` of the
+    /// first, or `None` where no sample of the second does.
+    fn partner(&self, index: usize) -> Option<usize> {
+        self.to.get(index).copied().flatten()
+    }
+
+    /// What a line calls a sample of the first recording: its own number, and
+    /// the other side's beside it wherever the pairing moved it, because a reader
+    /// told only "sample 9" cannot see which sample of the second recording the
+    /// line read against.
+    fn label(&self, index: usize, side_b: &str) -> String {
+        match self.partner(index) {
+            Some(partner) if partner != index => {
+                format!("{} - {side_b} at {}", index + 1, partner + 1)
+            }
+            _ => (index + 1).to_string(),
+        }
+    }
+
+    /// One line naming the contacts the pairing was read off, pushed ahead of
+    /// the measures it changes: a reader meeting "sample 9 - b (csharp) at 10"
+    /// in a line below has to be able to see why that sample was read against
+    /// that one.
+    fn note(&self, report: &mut Report, a: &Recording, b: &Recording) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        let (side_a, side_b) = labels(a, b);
+        // Borrowed and not owned: one report names each side in several lines,
+        // and a `String` would move out of itself the first time one of them
+        // read it.
+        let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+        let listed = self
+            .anchors
+            .iter()
+            .map(|anchor| {
+                format!(
+                    "{side_a} and {side_b} both changed to {} at sample {} and sample {}, {} \
+sample(s) apart",
+                    anchor.to.name(),
+                    anchor.first + 1,
+                    anchor.second + 1,
+                    anchor.gap
+                )
+            })
+            .collect::<Vec<String>>()
+            .join("; ");
+        report.push(
+            Verdict::Print,
+            "alignment",
+            format!(
+                "{} contact(s) inside the one-heartbeat window that the two sides made at samples \
+that are not the same index: {listed}. From each of them the samples are read against the other \
+side's by the event and not by the index, to the next contact both sides made, so a line below \
+names the sample of the second recording it read against; against \"obstacle collision / a step \
+and a landing\": the sample at which the transition happens either side by one heartbeat",
+                self.anchors.len()
+            ),
+        );
+    }
+}
+
 /// What kind of change a moment is.
 ///
 /// A recording carries no case label and no step verdict, so the kind is read off
@@ -530,9 +722,24 @@ has no pair and the sample is not judged",
     }
 
     arrival(&mut report, &a, &b);
-    planes(&mut report, &a, &b);
-    positions(&mut report, &a, &b);
-    contacts(&mut report, &a, &b);
+    // The contact moments are read once here and not again inside `contacts`:
+    // the offset a matched contact puts between the two recordings is what
+    // `planes` and `positions` have to read their samples through, and a second
+    // scan of both files to find the same moments out would only be a chance for
+    // the two reads to disagree.
+    let moments_a = moments(&a.samples);
+    let moments_b = moments(&b.samples);
+    let pairs = pair_moments(&moments_a, &moments_b);
+    let alignment = Alignment::of(
+        &pairs,
+        &moments_a,
+        &moments_b,
+        (a.samples.len(), b.samples.len()),
+    );
+    alignment.note(&mut report, &a, &b);
+    planes(&mut report, &a, &b, &alignment);
+    positions(&mut report, &a, &b, &alignment);
+    contacts(&mut report, &a, &b, &moments_a, &moments_b, &pairs);
     coverage(&mut report, &a, &b);
 
     report.note(String::new());
@@ -642,14 +849,21 @@ fn leading_run(recording: &Recording) -> usize {
 
 /// The collision plane, on every paired sample: the normal within one degree,
 /// the depth within a millimetre and the walkable verdict exact.
-fn planes(report: &mut Report, a: &Recording, b: &Recording) {
+///
+/// The pairing is the `Alignment`'s and not the two recordings' own
+/// indices, so a contact one side made inside the window is not read against a
+/// sample the other side had not reached yet.
+fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignment) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
     // `String` would move out of itself the first time one of them read it.
     let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
-    for index in 0..a.samples.len().min(b.samples.len()) {
-        let (left, right) = (&a.samples[index], &b.samples[index]);
-        let sample = index + 1;
+    for (index, left) in a.samples.iter().enumerate() {
+        let Some(partner) = alignment.partner(index) else {
+            continue;
+        };
+        let right = &b.samples[partner];
+        let sample = alignment.label(index, side_b);
         match (left.plane.measured(), right.plane.measured()) {
             (None, None) => {}
             (Some((normal_a, height_a)), Some((normal_b, height_b))) => {
@@ -658,7 +872,7 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording) {
                 // height term, compared here, and the position, which `positions`
                 // judges under the walking row.
                 if is_forced_landing(&left.plane) || is_forced_landing(&right.plane) {
-                    forced_landing(report, a, b, index, height_a, height_b);
+                    forced_landing(report, a, b, index, alignment, height_a, height_b);
                     continue;
                 }
                 let degrees = normal_degrees(normal_a, normal_b);
@@ -804,6 +1018,7 @@ fn forced_landing(
     a: &Recording,
     b: &Recording,
     index: usize,
+    alignment: &Alignment,
     height_a: f32,
     height_b: f32,
 ) {
@@ -811,8 +1026,13 @@ fn forced_landing(
     // Borrowed and not owned: one report names each side in several lines, and a
     // `String` would move out of itself the first time one of them read it.
     let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
-    let sample = index + 1;
-    let (left, right) = (&a.samples[index], &b.samples[index]);
+    // The caller only reaches this on a sample that has a partner, and the
+    // pairing is the alignment's, so the two sides are not read at one index.
+    let Some(partner) = alignment.partner(index) else {
+        return;
+    };
+    let sample = alignment.label(index, side_b);
+    let (left, right) = (&a.samples[index], &b.samples[partner]);
     let (forced_a, forced_b) = (
         is_forced_landing(&left.plane),
         is_forced_landing(&right.plane),
@@ -876,14 +1096,20 @@ fn direction_word(normal: [f32; 3]) -> &'static str {
 
 /// Position with Z, on every paired sample, against the row the sample's own
 /// face puts it in.
-fn positions(report: &mut Report, a: &Recording, b: &Recording) {
+///
+/// The pairing is the `Alignment`'s and not the two recordings' own
+/// indices, for the reason `planes` gives.
+fn positions(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignment) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
     // `String` would move out of itself the first time one of them read it.
     let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
-    for index in 1..a.samples.len().min(b.samples.len()) {
-        let (left, right) = (&a.samples[index], &b.samples[index]);
-        let sample = index + 1;
+    for (index, left) in a.samples.iter().enumerate().skip(1) {
+        let Some(partner) = alignment.partner(index) else {
+            continue;
+        };
+        let right = &b.samples[partner];
+        let sample = alignment.label(index, side_b);
         let off = distance(&left.position, &right.position);
         let (face_a, face_b) = (left.face(), right.face());
         // The arrival is judged exactly above, and sample 1 is the first one the
@@ -1015,12 +1241,22 @@ plane / all six\"",
 
 /// The moment of each contact: every change of state inside one recording, paired
 /// like for like between the two, and the ones a side made alone said by side.
-fn contacts(report: &mut Report, a: &Recording, b: &Recording) {
+///
+/// The moments and their pairing are read in `compare` and passed in, because the
+/// offset a matched contact puts between the two recordings is also what `planes`
+/// and `positions` read their samples through.
+fn contacts(
+    report: &mut Report,
+    a: &Recording,
+    b: &Recording,
+    moments_a: &[Moment],
+    moments_b: &[Moment],
+    pairs: &[Pair],
+) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
     // `String` would move out of itself the first time one of them read it.
     let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
-    let (moments_a, moments_b) = (moments(&a.samples), moments(&b.samples));
     // The contact each recording opens on. On this course that is the arrival's
     // own ground, which is what the table calls standing, and the table has no
     // contact-moment row for it: Q830's first gap.
@@ -1038,7 +1274,7 @@ has no envelope, so it is printed and never judged",
             ),
         );
     }
-    for (left, right) in pair_moments(&moments_a, &moments_b) {
+    for &(left, right) in pairs {
         match (
             left.map(|index| &moments_a[index]),
             right.map(|index| &moments_b[index]),
@@ -2616,6 +2852,57 @@ reported",
                 "one line paired a flat landing with a ramp contact:\n{text}"
             );
         }
+        dir.assert_removed();
+    }
+
+    /// **A landing inside the allowed window still fails.**
+    ///
+    /// Two recordings with identical positions and the same airborne-to-ground
+    /// transition one sample (91 ms) apart printed "inside the one-heartbeat
+    /// window" and exited 1 anyway, because the plane-presence check compared side
+    /// a's already-landed sample with side b's still-airborne one at the same
+    /// index: the transition is one sample late, so every sample from it onward is
+    /// one sample out of step, and the measures read that offset as a disagreement
+    /// about whether a plane was computed at all.
+    ///
+    /// The window is the table's own, read as one sample of the recording
+    /// (`docs/found/Q834.md` 22 and its first reading), so a landing at the
+    /// permitted boundary has to pass: the before and after states of a matched
+    /// transition are aligned before the plane and position checks run.
+    ///
+    /// Source of the expectation: the table row as `docs/found/Q834.md` 22 carries
+    /// it, and the positions and plane bytes from [`CSHARP_ROWS`]' captured C#
+    /// rows, which this pair extends identically on both sides.
+    #[test]
+    fn an_identical_landing_one_sample_apart_is_inside_the_window_and_passes() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-aligned");
+        let airborne = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let landing = format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let side_a = format!("{airborne}{landing}");
+        let side_b = format!("{airborne}4968 130.4236 128.0953 26.1987 {AIRBORNE}\n{landing}");
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing at the permitted boundary failed:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "FAIL", "collision plane").is_empty(),
+            "the plane-presence failure survived the alignment:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            selected(&report, "PRINT", "contact moment")
+                .iter()
+                .any(|line| line.contains("inside the one-heartbeat window")),
+            "the moment was not judged inside the window:\n{}",
+            transcript(&report)
+        );
         dir.assert_removed();
     }
 }
