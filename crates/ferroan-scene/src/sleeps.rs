@@ -46,6 +46,15 @@
 //! assignment on the path taken is the wake the recording reads, and a delay
 //! of zero or less leaves the script alone (243). Every number here is that
 //! assignment, and `0` is the pin's no-sleep.
+//!
+//! Two of the three are witnessed by a run: `frame/tests/sleeps_run.rs` drives
+//! the recording's `moves` section whole and the `owner-say` pair of its `say`
+//! section on the frame's injected clock. The third has no run, its section
+//! needing a receiver's queue at sixty-three of the scheduler's sixty-four,
+//! which `docs/found/Q275.md` lists as a proposed split. The test at the foot
+//! of this file holds the number's arithmetic until that run lands: it reads
+//! the section's own two drives off `sleeps.txt` rather than off a literal,
+//! and walks the threshold's edges, the cap and the walk's one sleep per call.
 
 /// `ChatSleep` (`LSLSystemAPI.cs` 257-261 at Pin10): the 15 ms `ScriptSleep`
 /// a chat call runs under `[InWorldz.Phlox] ChatThrottle`. The pin's own words
@@ -118,4 +127,106 @@ pub fn link_back_pressure_sleep(mut queued: impl Iterator<Item = Option<usize>>)
     queued
         .any(|depth| event_queue_free_space(depth) <= LINK_LOW_SPACE_THRESHOLD)
         .then_some(LINK_BACK_PRESSURE_SLEEP_MS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LINK_BACK_PRESSURE_SLEEP_MS, MAX_EVENT_QUEUE_SIZE, link_back_pressure_sleep};
+
+    /// The recording the row's numbers come from: the same file
+    /// `crates/ferroan-scripting/src/sleeps.rs` reads against the row and
+    /// `frame/tests/sleeps_run.rs` drives.
+    const SLEEPS_TXT: &str = include_str!("../../../fixtures/script-oracle/sleeps.txt");
+
+    /// The recording's `link` section, line by line and in the file's order.
+    fn link_lines() -> Vec<&'static str> {
+        let mut inside = false;
+        let mut out: Vec<&'static str> = Vec::new();
+        for line in SLEEPS_TXT.lines() {
+            match line.strip_prefix("section ") {
+                Some(name) => inside = name == "link",
+                None if inside => out.push(line),
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// What a line of the section carries after its own prefix.
+    fn recorded(lines: &[&'static str], prefix: &str) -> &'static str {
+        lines
+            .iter()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("the section carries no line starting {prefix:?}"))
+            .trim()
+    }
+
+    /// One drive's recorded wake: `none`, or the milliseconds beside it.
+    fn wake(lines: &[&'static str], prefix: &str) -> Option<u32> {
+        match recorded(lines, prefix) {
+            "none" => None,
+            figure => Some(figure.parse().unwrap_or_else(|error| {
+                panic!("the recording's wake is not a count of milliseconds: {error}")
+            })),
+        }
+    }
+
+    /// The walk answers the recording's two drives: the control before the
+    /// section queues anything, and the drive beside the sixty-three it queues
+    /// after. Both figures are the recording's, read off the file.
+    #[test]
+    fn the_back_pressure_answers_the_recording_s_two_drives() {
+        let lines = link_lines();
+        let queued = recorded(&lines, "receiver-queue ")
+            .parse()
+            .unwrap_or_else(|error| panic!("the section's depth is not a count: {error}"));
+
+        // The control is the reading for a receiver the engine publishes no
+        // depth of, which is what an empty one answers, and the pressed drive
+        // is the depth the section leaves that receiver with.
+        assert_eq!(
+            link_back_pressure_sleep([None].into_iter()),
+            wake(&lines, "drive 1 wake ")
+        );
+        assert_eq!(
+            link_back_pressure_sleep([Some(queued)].into_iter()),
+            wake(&lines, "drive 2 wake ")
+        );
+        // The two drives are not the same answer, or the control witnesses
+        // nothing.
+        assert_ne!(
+            link_back_pressure_sleep([None].into_iter()),
+            link_back_pressure_sleep([Some(queued)].into_iter())
+        );
+    }
+
+    /// The threshold's edges, the cap and the walk's one sleep per call. The
+    /// pin compares the free space with `<=` and returns at the first receiver
+    /// that is low (`LSLSystemAPI.cs` 317-318 at Pin10), and the crossing is
+    /// `64 * (1 - 0.2) = 51.2` queued: 51 is the depth above the threshold and
+    /// 52 the first at or below it, while a depth at or past the cap has no
+    /// free space at all and answers the sleep.
+    #[test]
+    fn the_back_pressure_walks_the_threshold_and_leaves_one_sleep() {
+        assert_eq!(link_back_pressure_sleep([Some(0)].into_iter()), None);
+        assert_eq!(link_back_pressure_sleep([Some(51)].into_iter()), None);
+        assert_eq!(
+            link_back_pressure_sleep([Some(52)].into_iter()),
+            Some(LINK_BACK_PRESSURE_SLEEP_MS)
+        );
+        assert_eq!(
+            link_back_pressure_sleep([Some(MAX_EVENT_QUEUE_SIZE)].into_iter()),
+            Some(LINK_BACK_PRESSURE_SLEEP_MS)
+        );
+        assert_eq!(
+            link_back_pressure_sleep([Some(usize::MAX)].into_iter()),
+            Some(LINK_BACK_PRESSURE_SLEEP_MS)
+        );
+        // Two low receivers leave the pin's one sleep and not two, its `return`
+        // inside the loop ending the walk at the first.
+        assert_eq!(
+            link_back_pressure_sleep([Some(63), Some(63)].into_iter()),
+            Some(LINK_BACK_PRESSURE_SLEEP_MS)
+        );
+    }
 }
