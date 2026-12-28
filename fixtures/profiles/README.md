@@ -423,7 +423,11 @@ requires the handler's two settings, the rule's answer to be the recording's
 nothing with no failure to explain it, and every followed one to have received
 the verb and body its status turns.
 `the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at` requires both
-chains at eleven requests with the caller handed the 307. No Rust test can
-produce the refusal itself: the workspace carries no certificate generator and no
-committed key, so nothing here can stand up a secure source, and mutating
-`leaves_tls` to `false` leaves both redirect integration tests green.
+chains at eleven requests with the caller handed the 307. Two mutations and
+what each reddens: `leaves_tls` to `false` leaves both redirect integration tests
+green and reddens only the recorded-downgrade test, which asks the predicate
+directly; the composed policy at `profile_client` to
+`Policy::limited(PROFILE_REDIRECTS)` reddens neither of those three and only
+`a_secure_redirect_down_to_cleartext_reaches_nothing`, which stands up a secure
+source under a certificate generated at run time with `rcgen` and never
+committed, and requires the cleartext destination to have received nothing.

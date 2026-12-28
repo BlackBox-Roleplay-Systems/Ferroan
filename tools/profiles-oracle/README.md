@@ -391,11 +391,14 @@ hops alone would.
 The ports are ephemeral, nothing in the recorded text carries one, and the file
 was installed only after two runs were shown to agree byte for byte.
 `crates/ferroan-region/src/profiles.rs` reads it through `include_str!` in two
-tests. What neither of them can do is stand up a secure source from Rust: the
-workspace carries no certificate generator and no committed key, so no test in
-this repository can make a real HTTPS request, and the refusal is witnessed by
-this recording and by the rule over its five recorded pairs rather than by a
-request.
+tests, and what neither of them can do is show the rule being *reached*: the
+predicate is still the predicate and the recording still says what the pin said.
+A third test there does, `a_secure_redirect_down_to_cleartext_reaches_nothing`,
+by standing up a secure source of its own — a self-signed certificate generated
+at run time with `rcgen` and never committed — and counting what reaches the
+cleartext destination the 307 points at. This recording is still the only witness
+for what the .NET runtime does; that test is the witness for what Ferroan's
+configured client does with the rule the recording names.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.

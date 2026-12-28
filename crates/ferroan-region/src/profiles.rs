@@ -224,6 +224,28 @@ fn profile_redirects(attempt: reqwest::redirect::Attempt) -> reqwest::redirect::
     reqwest::redirect::Policy::limited(PROFILE_REDIRECTS).redirect(attempt)
 }
 
+/// The client every profile call goes through, composed here and nowhere else so
+/// that a test can hand **this** client a trust anchor and not a copy of it.
+/// `roots` is empty in production, which leaves `webpki-roots` in place; a test
+/// that stands up a secure source of its own passes that source's certificate.
+/// Nothing else differs between the two — the timeout, the redirect policy and the
+/// transport are the ones a real region gets — so the policy composed here is the
+/// one `a_secure_redirect_down_to_cleartext_reaches_nothing` exercises, and a
+/// mutation of it is red there and not only in [`profile_redirects`]'s own unit
+/// test. A root does not replace the built-in store: `reqwest` 0.12.28
+/// `src/async_impl/client.rs` 686-694 empties a store, adds the roots it was
+/// given and then extends it with `webpki-roots`, so a production call with no
+/// roots is untouched.
+fn profile_client(roots: &[reqwest::Certificate]) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(PROFILE_RPC_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(profile_redirects));
+    for root in roots {
+        builder = builder.add_root_certificate(root.clone());
+    }
+    builder.build()
+}
+
 /// `CanonicalizeResults`' two bare-word bodies (`WebUtil.cs` 717-725): the
 /// service may answer the literal text `true` or `false` instead of a JSON map,
 /// and both are compared case-insensitively.
@@ -498,6 +520,29 @@ impl ProfilesClient {
     /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
     /// it is not read here either.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
+        Self::build(config, &[])
+    }
+
+    /// [`Self::from_config`]'s whole composition with the trust anchors a test owns.
+    ///
+    /// Production passes none, which leaves `webpki-roots` in place. A test that
+    /// stands up a secure source of its own passes that source's certificate, and
+    /// nothing else about the client differs: the timeout, the redirect policy and
+    /// the transport are the ones a real region gets, so a mutation of the policy
+    /// is red in `a_secure_redirect_down_to_cleartext_reaches_nothing` below and not
+    /// only in the rule's own unit test. It is `#[cfg(test)]` and private, so no
+    /// production caller can reach it.
+    #[cfg(test)]
+    fn from_config_with_roots(
+        config: &Config,
+        roots: &[reqwest::Certificate],
+    ) -> Result<Self, RegionConfigError> {
+        Self::build(config, roots)
+    }
+
+    /// The body of [`Self::from_config`], with the trust anchors [`profile_client`]
+    /// is given.
+    fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
         if !config.section_names().any(|name| name == "UserProfiles") {
             return Ok(Self::default());
         }
@@ -531,17 +576,13 @@ impl ProfilesClient {
                 "expected an HTTP service URI",
             ));
         };
-        let http = reqwest::Client::builder()
-            .timeout(PROFILE_RPC_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(profile_redirects))
-            .build()
-            .map_err(|_| {
-                value(
-                    "UserProfiles",
-                    "ProfileServiceURL",
-                    "could not open HTTP client",
-                )
-            })?;
+        let http = profile_client(roots).map_err(|_| {
+            value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not open HTTP client",
+            )
+        })?;
         Ok(Self {
             source: Some(Source {
                 endpoint: parsed.as_str().to_owned(),
@@ -1141,6 +1182,222 @@ mod tests {
         );
     }
 
+    /// Reads a request head to its blank line, and answers `None` if the peer went
+    /// away first or sent more head than any request carries, so a counter below
+    /// counts a request and not a connection that was opened and abandoned.
+    async fn read_head<T>(mut stream: T) -> Option<()>
+    where
+        T: tokio::io::AsyncRead + Unpin,
+    {
+        use tokio::io::AsyncReadExt;
+        let mut head = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            let read = stream.read(&mut buf).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            head.extend_from_slice(&buf[..read]);
+            if head.windows(4).any(|window| window == b"\r\n\r\n") {
+                return Some(());
+            }
+            if head.len() > 16 * 1024 {
+                return None;
+            }
+        }
+    }
+
+    /// What [`a_secure_redirect_down_to_cleartext_reaches_nothing`] stood up: a
+    /// secure source answering a 307 whose `Location` is a cleartext destination
+    /// the test also owns, the two addresses, the counter each keeps, and the
+    /// certificate the client has to trust to reach the source at all.
+    struct SecureRedirect {
+        source: std::net::SocketAddr,
+        destination: std::net::SocketAddr,
+        source_requests: Arc<AtomicU64>,
+        destination_requests: Arc<AtomicU64>,
+        root: reqwest::Certificate,
+        servers: Vec<Server>,
+    }
+
+    /// The two listeners, the certificate and the two serving tasks.
+    ///
+    /// The certificate is generated here and not committed: the workspace carries
+    /// no certificate generator and no key, and a key committed for one test is a
+    /// key in the repository's history. `rcgen` 0.13's `KeyPair::generate` answers
+    /// an ECDSA P-256 pair in PKCS#8, which is what `rustls`' server config takes
+    /// and what the client verifies the certificate against; the server config is
+    /// the crate's own `rustls` edge, already carried for the outbound mail
+    /// transport, and `tokio-rustls` accepts it.
+    async fn secure_redirect() -> SecureRedirect {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("the key pair and its certificate");
+        let root = reqwest::Certificate::from_pem(certified.cert.pem().as_bytes())
+            .expect("the PEM the generator wrote");
+        let key = rustls::pki_types::PrivateKeyDer::try_from(certified.key_pair.serialize_der())
+            .expect("the PKCS#8 the generator wrote");
+        let tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certified.cert.der().clone()], key)
+            .expect("the server config");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+
+        let source_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the secure listener");
+        let source = source_listener.local_addr().expect("the secure address");
+        let destination_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the cleartext listener");
+        let destination = destination_listener
+            .local_addr()
+            .expect("the cleartext address");
+
+        let source_requests = Arc::new(AtomicU64::new(0));
+        let destination_requests = Arc::new(AtomicU64::new(0));
+        let location = format!("http://{destination}/");
+
+        let source_counts = source_requests.clone();
+        let secure = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            loop {
+                let Ok((stream, _peer)) = source_listener.accept().await else {
+                    break;
+                };
+                let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                if read_head(&mut tls_stream).await.is_none() {
+                    continue;
+                }
+                source_counts.fetch_add(1, Ordering::SeqCst);
+                let response = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\n\
+                     content-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = tls_stream.write_all(response.as_bytes()).await;
+                let _ = tls_stream.flush().await;
+            }
+        });
+
+        let destination_counts = destination_requests.clone();
+        let cleartext = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            loop {
+                let Ok((mut stream, _peer)) = destination_listener.accept().await else {
+                    break;
+                };
+                if read_head(&mut stream).await.is_none() {
+                    continue;
+                }
+                destination_counts.fetch_add(1, Ordering::SeqCst);
+                // The envelope [`stub`] answers, so a client that reached this
+                // destination got a call that succeeded and the probe is red on
+                // four assertions and not on a timeout.
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{CANNED}",
+                    CANNED.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        SecureRedirect {
+            source,
+            destination,
+            source_requests,
+            destination_requests,
+            root,
+            servers: vec![Server(secure), Server(cleartext)],
+        }
+    }
+
+    /// The FIX's ask, and the one witness the recording cannot be: the configured
+    /// client, a secure source, and a cleartext destination that received nothing.
+    ///
+    /// `the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed`
+    /// asks [`leaves_tls`] of each recorded pair and requires the recording's
+    /// `received_by_destination: 0` for the refused one. That is a rule checked
+    /// against a recording, and it stays green if the rule is never reached: put
+    /// `Policy::limited(PROFILE_REDIRECTS)` back at the composition and the
+    /// predicate is still the predicate, the recording still says what the pin
+    /// said, and every assertion in that test still holds. The two integration
+    /// tests above drive the real client through the composed policy but neither
+    /// can reach a secure source, so neither can show a downgrade being stopped.
+    ///
+    /// This one can. [`profile_client`] composes the policy and nothing else about
+    /// the client differs between it and the one `from_config` builds, so the
+    /// policy exercised here is the policy a region runs, and the source is
+    /// `https` on loopback under a certificate generated for the test and handed
+    /// to that same client. Three assertions keep it from passing for the wrong
+    /// reason: the secure source must have been asked exactly once, so a client
+    /// that never completed the handshake is not green; the cleartext destination
+    /// must have received nothing, which is the FIX's ask; and the refusal must
+    /// have left its readout, which is what tells a stopped hop apart from a
+    /// service that was never called. The call itself answers
+    /// [`ProfileError::Transport`], because `profile_redirects` **stops** the hop
+    /// and hands the 307 back rather than erroring, and 307 is not a success.
+    ///
+    /// Under `Policy::limited(PROFILE_REDIRECTS)` the destination answers the
+    /// envelope [`CANNED`] holds and all four go red: the call succeeds, the
+    /// destination's counter is one, and no scheme readout is left.
+    #[tokio::test]
+    async fn a_secure_redirect_down_to_cleartext_reaches_nothing() {
+        let stood = secure_redirect().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=https://localhost:{}/\n",
+            stood.source.port()
+        ))
+        .expect("the ini");
+        let client =
+            ProfilesClient::from_config_with_roots(&config, std::slice::from_ref(&stood.root))
+                .expect("the connector");
+        assert_eq!(
+            client.server_uri(),
+            format!("https://localhost:{}/", stood.source.port()),
+            "the endpoint is the configured text and not a rewrite of it"
+        );
+        assert_ne!(
+            stood.source, stood.destination,
+            "the two listeners must be different ports, or the destination's zero is \
+             the source's own count and proves nothing"
+        );
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME);
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &Osd::map(), "fixed-id")
+            .await;
+        assert!(
+            stood.servers.iter().all(|server| !server.0.is_finished()),
+            "a serving task had finished, so what its listener received is not the \
+             policy's answer"
+        );
+        assert_eq!(
+            stood.source_requests.load(Ordering::SeqCst),
+            1,
+            "the secure source was not asked once, so this probe never reached the \
+             hop it is about"
+        );
+        assert_eq!(
+            stood.destination_requests.load(Ordering::SeqCst),
+            0,
+            "a hop out of HTTPS for cleartext still reached its destination, which \
+             is the leak [region.profile-redirect-scheme](../../../docs/limits/\
+             region.profile-redirect-scheme.md) exists to close"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME),
+            before + 1,
+            "the refusal left no readout"
+        );
+        assert!(
+            matches!(answer, Err(ProfileError::Transport)),
+            "the 307 the policy stopped on answered {answer:?}"
+        );
+    }
+
     /// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json):
     /// what the pin's own handler did to each hop, recorded by
     /// `tools/profiles-oracle redirects` driving `WebUtil.PostToService` at Pin10 on
@@ -1162,13 +1419,19 @@ mod tests {
     /// before the policy is called — so a first hop is judged against the configured
     /// URL, and [`check_uri`] has already answered that is `http` or `https`.
     ///
-    /// **This is the whole of the Rust witness for the refusal.** The two integration
-    /// tests above drive the real client through the composed policy, but neither can
-    /// reach a secure source: the workspace has no certificate generator and no
-    /// committed key, and generating one here would mean a dependency the crate does
-    /// not carry. So the arm that reads out and stops is witnessed by the recording —
-    /// `received_by_destination: 0` with `destination_failures: 0` — and by the rule
-    /// below, and not by a request this crate made.
+    /// **This is the rule's witness and not the refusal's.** It asks [`leaves_tls`]
+    /// of each recorded pair and requires the recording's own
+    /// `received_by_destination: 0` with `destination_failures: 0` for the refused
+    /// one, which is a fact about the .NET runtime and the only witness there is for
+    /// what the pin does. What no test here can show is that the rule is *reached*:
+    /// the predicate is still the predicate and the recording still says what the pin
+    /// said, so replacing the composed policy at [`profile_client`] with
+    /// `Policy::limited(PROFILE_REDIRECTS)` — the ten hops `WebUtil.cs` 214 allows
+    /// and no scheme rule at all — leaves this test, the redirected-call test and the
+    /// ceiling test green. Measured, it reddens exactly one test in the library, and
+    /// that is `a_secure_redirect_down_to_cleartext_reaches_nothing` below, which
+    /// stands up a secure source of its own and counts what reaches the cleartext
+    /// destination.
     #[test]
     fn the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed() {
         let recording = redirects_recording();
