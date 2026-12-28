@@ -640,19 +640,34 @@ mod tests {
         body: String,
     }
 
-    /// A stub of the profiles service's one route: it answers one canned envelope
+    /// The envelope [`stub`] answers: one classified, the shape the service's own
+    /// `avatarclassifiedsrequest` answers (`crates/ferroan-services/src/profiles/
+    /// service.rs` 113), whose id the read below reaches as text and not as an
+    /// `Osd::Uuid`.
+    const CANNED: &str = r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#;
+
+    /// A stub of the profiles service's one route: it answers the canned envelope
     /// and hands the request it was sent back to the test. It is routed on the
     /// path the real service routes, so a client whose endpoint drifts is answered
     /// 404 rather than the canned body on a path nothing serves.
     async fn stub() -> (std::net::SocketAddr, UnboundedReceiver<Captured>) {
+        stub_with(CANNED.to_owned()).await
+    }
+
+    /// The stub with a body the test's own, for the probe that needs a reply past
+    /// [`MAX_PROFILE_REPLY`]. The handler clones the body into the future rather
+    /// than moving it out of the closure, so the closure stays `Fn` and axum's
+    /// `Handler` bound holds; the request body it extracts is `sent`.
+    async fn stub_with(body: String) -> (std::net::SocketAddr, UnboundedReceiver<Captured>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Captured>();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/",
-                axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+                axum::routing::post(move |headers: axum::http::HeaderMap, sent: String| {
                     let tx = tx.clone();
+                    let body = body.clone();
                     async move {
                         let _ = tx.send(Captured {
                             headers: headers
@@ -664,12 +679,12 @@ mod tests {
                                     )
                                 })
                                 .collect(),
-                            body,
+                            body: sent,
                         });
                         (
                             axum::http::StatusCode::OK,
                             [(axum::http::header::CONTENT_TYPE, "application/json")],
-                            r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#,
+                            body,
                         )
                     }
                 }),
@@ -677,6 +692,36 @@ mod tests {
             axum::serve(listener, app).await.unwrap()
         });
         (addr, rx)
+    }
+
+    /// How many times a limit id has refused in this process, read out of
+    /// `ferroan_diag::metrics()`. The shape `crates/ferroan-region/src/groups.rs`
+    /// 5451-5463 gives, which itself names the services groups tests as its other
+    /// source; every probe below reads it as a *delta*, because the tests of one
+    /// binary share the counter and run at the same time.
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One entry holding `rows` classifieds, for the cache probes. The charge is
+    /// [`entry_charge`]'s and nothing else: sixteen bytes an id and the names'
+    /// UTF-8 lengths.
+    fn entry(rows: usize) -> ProfileCacheEntry {
+        ProfileCacheEntry {
+            classifieds_lists: Some(
+                (0..rows as u128)
+                    .map(|index| (Uuid::from_u128(index + 1), format!("ad {index}")))
+                    .collect(),
+            ),
+            ..ProfileCacheEntry::default()
+        }
     }
 
     /// The request the pin's `ServiceOSDRequest` (584-696) sends: the four-member
@@ -765,6 +810,193 @@ mod tests {
         assert!(
             numbers.windows(2).all(|pair| pair[1] > pair[0]),
             "the counter moves forward: {numbers:?}"
+        );
+    }
+
+    /// `PROFILE_CACHE_CAP` is Ferroan's and not the pin's — `m_profilesCache`
+    /// (`UserProfileModule.cs` 59) is an unbounded `ExpiringCacheOS` — so the
+    /// thousand-and-first *key* must be refused rather than land. Nothing is cached
+    /// for it, the count stays at the cap, the entries already held are untouched,
+    /// and the readout carries the two numbers
+    /// [docs/limits/region.profile-cache.md](../../../docs/limits/region.profile-cache.md)
+    /// states. An existing key is not refused at the cap: `refusal` counts only the
+    /// keys that would be new, which is why the last insert below replaces one.
+    #[test]
+    fn a_cache_at_its_cap_refuses_the_next_avatar_and_caches_nothing() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        for index in 0..PROFILE_CACHE_CAP {
+            cache.insert(Uuid::from_u128(index as u128 + 1), entry(2), now);
+        }
+        assert_eq!(
+            cache.len(),
+            PROFILE_CACHE_CAP,
+            "the cap is reached and not exceeded"
+        );
+
+        let overflow = Uuid::from_u128(PROFILE_CACHE_CAP as u128 + 1);
+        let refused = entry(1);
+        assert_eq!(
+            cache.refusal(&overflow, entry_charge(&refused)),
+            Some((PROFILE_CACHE_CAP as u64, (PROFILE_CACHE_CAP + 1) as u64)),
+            "the pair the readout takes is the cap and one past it"
+        );
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_CACHE);
+        cache.insert(overflow, refused, now);
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_CACHE) > before,
+            "and the readout was written"
+        );
+        assert_eq!(cache.len(), PROFILE_CACHE_CAP);
+        assert!(
+            cache.get(overflow, now).is_none(),
+            "the refused key cached nothing"
+        );
+
+        let last = Uuid::from_u128(PROFILE_CACHE_CAP as u128);
+        assert!(
+            cache.refusal(&last, entry_charge(&entry(3))).is_none(),
+            "a key the cache already holds is not refused at the cap"
+        );
+        cache.insert(last, entry(3), now);
+        assert_eq!(cache.len(), PROFILE_CACHE_CAP);
+        assert_eq!(
+            cache
+                .get(last, now)
+                .and_then(|held| held.classifieds_lists)
+                .map(|rows| rows.len()),
+            Some(3),
+            "and it replaced the entry the key held"
+        );
+    }
+
+    /// [`PROFILE_CACHE_TEXT_CAP`]'s own branch: the entry cap bounds the key count
+    /// and not what each key holds, and one entry carrying more than sixteen
+    /// mebibytes of text is refused on its own, caches nothing and leaves the
+    /// running total at zero. The charge `refusal` tests is the charge `insert`
+    /// commits, so a decision and its commit cannot disagree.
+    #[test]
+    fn one_entry_past_the_text_cap_is_refused_on_its_own() {
+        let mut cache = ProfileCache::default();
+        let huge = ProfileCacheEntry {
+            classifieds_lists: Some(vec![(
+                Uuid::from_u128(1),
+                "x".repeat(PROFILE_CACHE_TEXT_CAP as usize + 1),
+            )]),
+            ..ProfileCacheEntry::default()
+        };
+        assert!(
+            entry_charge(&huge) > PROFILE_CACHE_TEXT_CAP,
+            "the entry is past the bound with the cache empty"
+        );
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_CACHE);
+        cache.insert(Uuid::from_u128(1), huge, Instant::now());
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_CACHE) > before,
+            "and the readout was written"
+        );
+        assert_eq!(cache.len(), 0, "a refused insert caches nothing");
+        assert_eq!(cache.text_bytes, 0, "and charges nothing");
+    }
+
+    /// `Purge` (`ExpiringCacheOS.cs` 101-144) at the lazy tick, on the two intervals
+    /// the pin sets: the sixty seconds `new ExpiringCacheOS<UUID,
+    /// UserProfileCacheEntry>(60000)` (59) arms `CheckTimer` with, and the three
+    /// hundred `PROFILECACHEEXPIRE` (48) gives an entry. The observable difference
+    /// is the charge the held entries make, which is what
+    /// [`PROFILE_CACHE_TEXT_CAP`] tests, and the disposal when the cache empties.
+    #[test]
+    fn a_sweep_at_the_tick_drops_what_expired_and_frees_its_charge() {
+        let mut cache = ProfileCache::default();
+        let start = Instant::now();
+        let key = Uuid::from_u128(7);
+        let held = entry(4);
+        let charge = entry_charge(&held);
+        cache.insert(key, held, start);
+        assert_eq!(cache.text_bytes, charge);
+        assert_eq!(
+            cache.purge_at,
+            Some(start + PROFILE_CACHE_PURGE),
+            "the timer is armed by the first insert"
+        );
+
+        // Forty seconds on, before the tick: the entry is there and nothing ran.
+        let early = start + Duration::from_secs(40);
+        assert!(cache.get(key, early).is_some());
+        assert_eq!(cache.purge_at, Some(start + PROFILE_CACHE_PURGE));
+
+        // Sixty-one and two hundred ninety-nine seconds on: the tick runs twice,
+        // the entry is not yet expired, and the timer re-arms each time.
+        let ticked = start + Duration::from_secs(61);
+        assert!(cache.get(key, ticked).is_some());
+        assert_eq!(
+            cache.purge_at,
+            Some(ticked + PROFILE_CACHE_PURGE),
+            "the timer re-arms while entries remain"
+        );
+        let before_expiry = start + Duration::from_secs(299);
+        assert!(cache.get(key, before_expiry).is_some());
+
+        // Three hundred twenty seconds on: past the expiry, and the sweep does not
+        // run because the timer has not come round. `TryGetValue`
+        // (`ExpiringCacheOS.cs` 286-294) never tests the expiry either, so the entry
+        // answers — the one difference the module doc records, and the pin's too.
+        let past_expiry = start + Duration::from_secs(320);
+        assert!(
+            cache.get(key, past_expiry).is_some(),
+            "an entry a sweep has not reached still answers"
+        );
+        assert_eq!(cache.purge_at, Some(before_expiry + PROFILE_CACHE_PURGE));
+
+        // Three hundred sixty seconds on: the tick runs, the entry is past its
+        // expiry, its charge is freed, and with the cache empty the timer disposes.
+        let swept = start + Duration::from_secs(360);
+        assert!(cache.get(key, swept).is_none());
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.text_bytes, 0, "the freed charge comes off the total");
+        assert!(cache.purge_at.is_none(), "and the timer disposes");
+    }
+
+    /// `region.profile-reply-bytes`: the read stops at the bound and the call
+    /// answers [`ProfileError::Body`], which all four handlers turn into their empty
+    /// reply. The stub answers a body past the bound in one write, so the observed
+    /// count is the running total at the chunk that crossed it — the bound plus
+    /// whatever else had arrived by then — and not necessarily the body's whole
+    /// length, which is what
+    /// [docs/limits/region.profile-reply-bytes.md](../../../docs/limits/region.profile-reply-bytes.md)
+    /// says the figure is.
+    #[tokio::test]
+    async fn a_reply_past_the_bound_is_refused_and_answers_body() {
+        let payload = format!(r#"{{"result":"{}"}}"#, "x".repeat(MAX_PROFILE_REPLY + 4096));
+        let total = payload.len();
+        let (addr, _captured) = stub_with(payload).await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REPLY_BYTES);
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &Osd::map(), "id")
+            .await;
+        let observed = match answer {
+            Err(ProfileError::Body(bytes)) => bytes,
+            Err(other) => panic!("a body past the bound answered {other}"),
+            Ok(_) => panic!("a body past the bound was answered"),
+        };
+        assert!(
+            observed > MAX_PROFILE_REPLY as u64,
+            "the bound was crossed, at {observed}"
+        );
+        assert!(
+            observed <= total as u64,
+            "the observed count is the running total at the chunk that crossed the \
+             bound and not the body's whole length: {observed} of {total}"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REPLY_BYTES) > before,
+            "and the readout was written"
         );
     }
 }

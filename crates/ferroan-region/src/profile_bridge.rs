@@ -591,20 +591,26 @@ mod tests {
         );
     }
 
-    /// The pin's eight classifieds exits and its seven picks exits, of which only
-    /// the argument gate answers nothing: every failure past it sends the reply
-    /// with the empty list the module built and never filled.
+    /// The connector an unregistered region holds: `Initialise` (275-315) leaves the
+    /// module off with no `[UserProfiles]` section, and so does a section whose
+    /// `ProfileServiceURL` is empty or absent (284 and 293). `generic_message`
+    /// refuses on it before any handler runs, which is the pin's
+    /// `m_genericPacketHandlers.Count == 0` return (`LLClientView.cs` 8985-8986) and
+    /// the same condition as each handler's own blank-endpoint exit (551, 913, 1050
+    /// and 1412) one step later.
+    ///
+    /// This is **not** the empty-list path, and the two probes below are what cover
+    /// it: they hold a connector that *is* registered.
     #[test]
-    fn a_failed_call_answers_the_empty_list_and_not_nothing() {
-        // No `[UserProfiles]` section, so the connector is unregistered and
-        // `generic_message` refuses before any handler runs — which is the same
-        // condition as the blank-endpoint exit inside one.
+    fn an_unregistered_region_answers_nothing_for_every_method() {
         let profiles = ProfilesClient::default();
         assert!(!profiles.registered());
         assert!(profiles.is_local());
         assert_eq!(profiles.server_uri(), "");
         let agent = Uuid::from_u128(9);
-        let target = "11111111-1111-0000-0000-000100bba000".to_owned();
+        // Not `MR_OPEN_SIM`, so nothing here can be mistaken for the library-owner
+        // branch either list handler has (510-514 and 886-890).
+        let target = Uuid::from_u128(0x22).to_string();
         for method in [
             "avatarclassifiedsrequest",
             "avatarnotesrequest",
@@ -622,5 +628,149 @@ mod tests {
                 "{method} answered something other than nothing with no connector"
             );
         }
+    }
+
+    /// The profiles service's one route, answering the status and body a test names.
+    /// `crates/ferroan-region/src/profiles.rs` has the same shape for its
+    /// request-envelope probes and the two share nothing but the route. The handler
+    /// clones the body into the future rather than moving it out of the closure, so
+    /// the closure stays `Fn` and axum's `Handler` bound holds.
+    async fn stub(status: axum::http::StatusCode, body: String) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the bind");
+        let addr = listener.local_addr().expect("the address");
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move || {
+                    let body = body.clone();
+                    async move {
+                        (
+                            status,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            body,
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.expect("the serve");
+        });
+        addr
+    }
+
+    /// A connector with the section `Initialise` (275-315) needs, pointing at a stub:
+    /// the registered half of what the probe above refuses.
+    fn registered(addr: std::net::SocketAddr) -> ProfilesClient {
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        ProfilesClient::from_config(&config).expect("the connector")
+    }
+
+    /// Every exit past the argument gate that answers the pin's empty list, for both
+    /// list methods and against a connector that **is** registered: a `result` that
+    /// is not an array (570-574 and 931-935), an `error` member
+    /// (`JsonRpcRequestManager.cs` 106-111 and 174-180), the service's bare `false`
+    /// (`WebUtil.cs` 717-725, which leaves `_Result` the empty map), and a call the
+    /// service refused (`EnsureSuccessStatusCode`, `WebUtil.cs` 652). All four reach
+    /// `Rows::Empty` and all four still send the reply: the (42) and the (178) carry
+    /// the empty list the module built and never filled, which is the difference
+    /// between them and `pickinforequest`, whose failed call answers nothing
+    /// (1060-1063).
+    ///
+    /// The blank endpoint (551 and 913) is not here and cannot be: it is the
+    /// unregistered connector `an_unregistered_region_answers_nothing_for_every_method`
+    /// refuses one step earlier.
+    #[tokio::test]
+    async fn every_exit_past_the_argument_gate_still_sends_the_list_reply() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let args = [target.to_string(), target.to_string()];
+        let cases: [(axum::http::StatusCode, String); 4] = [
+            (
+                axum::http::StatusCode::OK,
+                r#"{"result":"not an array"}"#.to_owned(),
+            ),
+            (
+                axum::http::StatusCode::OK,
+                r#"{"error":{"code":-32601,"message":"no such method"}}"#.to_owned(),
+            ),
+            (axum::http::StatusCode::OK, "false".to_owned()),
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new()),
+        ];
+        for (status, body) in cases {
+            let addr = stub(status, body.clone()).await;
+            let profiles = registered(addr);
+            let answer = generic_message(
+                profiles.clone(),
+                Uuid::from_u128(9),
+                "avatarclassifiedsrequest",
+                &args,
+            )
+            .reply()
+            .await
+            .expect("the answer");
+            assert!(
+                matches!(
+                    answer,
+                    SceneReply::Classifieds {
+                        target: asked,
+                        classifieds
+                    } if asked == target && classifieds.is_empty()
+                ),
+                "{body} did not answer the (42) with the empty list"
+            );
+            let answer = generic_message(profiles, Uuid::from_u128(9), "avatarpicksrequest", &args)
+                .reply()
+                .await
+                .expect("the answer");
+            assert!(
+                matches!(
+                    answer,
+                    SceneReply::Picks {
+                        target: asked,
+                        picks
+                    } if asked == target && picks.is_empty()
+                ),
+                "{body} did not answer the (178) with the empty list"
+            );
+        }
+    }
+
+    /// The control for the four cases above: the same route answering rows, so that
+    /// `Rows::Empty` is a reading of *this* stub and not of a stub nothing answers.
+    /// The row's id arrives as text and not as an `Osd::Uuid`, which is the form the
+    /// service's own writer does not use and `row_uuid` accepts either way.
+    #[tokio::test]
+    async fn the_same_route_answering_rows_fills_the_reply() {
+        let addr = stub(
+            axum::http::StatusCode::OK,
+            r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#
+                .to_owned(),
+        )
+        .await;
+        let profiles = registered(addr);
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let answer = generic_message(
+            profiles,
+            Uuid::from_u128(9),
+            "avatarclassifiedsrequest",
+            &[target.to_string(), target.to_string()],
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        assert!(
+            matches!(
+                answer,
+                SceneReply::Classifieds {
+                    target: asked,
+                    classifieds
+                } if asked == target
+                    && classifieds == [(Uuid::from_u128(0x0a), "East Ad".to_owned())]
+            ),
+            "the rows the service answered did not reach the (42)"
+        );
     }
 }
