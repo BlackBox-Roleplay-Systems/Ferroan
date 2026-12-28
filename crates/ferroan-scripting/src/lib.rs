@@ -261,9 +261,10 @@ pub use ossl_gate::{
     parse_openmetaverse_uuid,
 };
 pub use routing::{
-    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
-    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
-    refuse_yengine_only_if, resolve_engine, yengine_only,
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, SaveTarget, StartRouting,
+    YENGINE_ONLY_ROUTE, apply_save_target, choice_from_flags, header_engine, parse_save_target,
+    refuse_yengine_only, refuse_yengine_only_if, resolve_engine, save_target_here,
+    with_save_target, yengine_only,
 };
 pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
