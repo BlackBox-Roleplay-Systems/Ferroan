@@ -848,8 +848,9 @@ impl GroupChat {
         // 298: every member of the group, asked with the zero principal as
         // 296-297's comment records V2 does.
         let members = self.members(group).await;
-        // 300: the cut list's count. The pin's is the store's whole one and its
-        // only reader is the debug line at 423-426, which is not ported.
+        // 300: the cut list's count. The pin's is the store's whole one, and its
+        // only reader is the debug line at 423-426, ported below without its
+        // elapsed figure and with this count in place of the store's.
         let member_count = members.len();
         // 301-319: the online ones. 303-304 records that V2 has no other mode,
         // and 306-308 what the cache costs a member who comes online.
@@ -946,9 +947,9 @@ impl GroupChat {
             }
             self.from_group_session(&line).await;
         }
-        // 423-426: the debug line, without its elapsed figure. The two counts it
-        // names are the members the store answered and the ones the presence
-        // filter left.
+        // 423-426: the debug line, without its elapsed figure. Its two counts are
+        // the cut list's — the store's own unless `MAX_FANOUT` cut it — and the
+        // ones the presence filter left.
         if self.debug() {
             tracing::debug!(
                 "ferroan-region: [Groups.Messaging]: SendMessageToGroup for group {group} with {member_count} members, {} delivered",
