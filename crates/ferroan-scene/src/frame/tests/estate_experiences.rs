@@ -1203,6 +1203,155 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
     assert_eq!(packets[0].agent_data.agent_id, OWNER, "6569");
 }
 
+/// **A peer reload inside the idle interval** (Q720's first fix): the two
+/// accepted adds above, and a reloaded estate landing between them and the
+/// flush. The pin's `changed` dictionary holds the settings object the branches
+/// edited (1433, 1486) and its flush stores **that object** (1339), so a reload
+/// replacing `Scene.RegionInfo.EstateSettings` (`Scene.cs` 6327) inside the
+/// interval cannot take the accepted edit out of what is stored. Ferroan builds
+/// its row from the live model at admit time, so the run retains the three lists
+/// and the flush stores those.
+///
+/// The reply is the other half of the pin's split and is asserted the same way:
+/// `SendEstateExperienceLists` reads `Scene.RegionInfo.EstateSettings` **at send
+/// time** (1307), so after a reload the viewer is answered with the reloaded
+/// lists while the store carries the edits. Both halves are the pin's, and the
+/// test reddens if either moves.
+#[test]
+fn a_reload_inside_the_idle_interval_leaves_the_accepted_edits_in_the_store() {
+    let frame = TerrainFrame::start_without_map().expect("the frame starts");
+    let mut inbox = frame
+        .estate_write_inbox()
+        .expect("the frame owns one estate queue");
+    let row = crate::estate_store::default_stored(120);
+    frame
+        .set_estate_base(Some(row.clone()))
+        .expect("the base posts")
+        .blocking_wait()
+        .expect("the base installs");
+    frame
+        .set_region_info_model(crate::region_info::RegionInfoModel {
+            estate: EstateInfo::from_stored(&row),
+            ..Default::default()
+        })
+        .expect("the model posts")
+        .blocking_wait()
+        .expect("the model installs");
+    let (_, feed, _) = attach(&frame, OWNER);
+
+    let first = Uuid::from_u128(0x77);
+    let second = Uuid::from_u128(0x78);
+    let added = seeded_experience(3);
+    frame
+        .estate_experience_delta(
+            OWNER,
+            send(
+                Some(EstateExperienceListDelta {
+                    invoice: first,
+                    ..delta(true, false, ADDED)
+                }),
+                None,
+                None,
+            ),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the key add ran");
+    frame
+        .estate_experience_delta(
+            OWNER,
+            send(
+                None,
+                Some(EstateExperienceListDelta {
+                    invoice: second,
+                    ..delta(true, false, added)
+                }),
+                None,
+            ),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the allowed add ran");
+
+    // The reload, and every one of its columns this can see is unlike the first:
+    // the three lists carry ids of their own, so a flush that read the live model
+    // instead of what the run retained stores these three and loses both edits.
+    let mut reloaded = crate::estate_store::default_stored(120);
+    reloaded.name = " Reloaded Estate ".to_owned();
+    reloaded.allowed_experiences = vec![Uuid::from_u128(15)];
+    reloaded.key_experiences = vec![Uuid::from_u128(16)];
+    reloaded.blocked_experiences = vec![Uuid::from_u128(18)];
+    frame
+        .swap_estate(EstateInfo::from_stored(&reloaded), Some(reloaded.clone()))
+        .expect("the reload posts")
+        .blocking_wait()
+        .expect("the reload runs");
+
+    frame
+        .experience_flush()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the flush ran");
+
+    let job = inbox.try_recv().expect("one row for the one estate");
+    assert_eq!(job.row.estate_id, 120);
+    assert_eq!(
+        job.row.key_experiences,
+        vec![ADDED],
+        "the first request's edit, from what the run retained (1433 stored at 1339)"
+    );
+    assert_eq!(
+        job.row.allowed_experiences,
+        vec![added],
+        "the second request's edit (1486 stored at 1339)"
+    );
+    assert!(
+        job.row.blocked_experiences.is_empty(),
+        "the run never touched the blocked list, so it retains the empty one and not the reload's (1516-1547)"
+    );
+    // The divergence the retention does not close, asserted rather than hidden:
+    // the pin's retained object carries its own name too, so a reload's other
+    // columns would not reach the store there and do here, because
+    // `estate_row_for_write` overlays every column the live model carries. Only
+    // the three lists this worker owns have a Ferroan counterpart to retain.
+    assert_eq!(
+        job.row.name, " Reloaded Estate ",
+        "the recorded divergence: a column the run does not own follows the reload"
+    );
+    assert!(inbox.try_recv().is_err(), "one estate stores once");
+
+    let queued = feed.take_avatar_packets(usize::MAX);
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(
+        alerts.is_empty(),
+        "the reload raises nothing, as 6327 does not"
+    );
+    assert_eq!(replies.len(), 1, "the flush answers once (1344-1345)");
+    assert_eq!(replies[0].estate, 120, "block 0 is the estate id (1372)");
+    // The reply reads the live model **at send time** (1307), which the reload
+    // replaced, so the viewer is answered with the reloaded lists while the row
+    // stored above carries the edits (1339). The split is the pin's own and not
+    // Ferroan's: `SendEstateExperienceLists` takes
+    // `Scene.RegionInfo.EstateSettings` at 1307 and the flush stores the object
+    // the `changed` dictionary held at 1339, and a reload between the two moves
+    // the first and not the second.
+    assert_eq!(
+        replies[0].blocked,
+        run_bytes(&[Uuid::from_u128(18)]),
+        "the reloaded blocked list, read at send time"
+    );
+    assert_eq!(
+        replies[0].key,
+        run_bytes(&[Uuid::from_u128(16)]),
+        "the reloaded key list, and not the accepted add"
+    );
+    assert_eq!(
+        replies[0].allowed,
+        run_bytes(&[Uuid::from_u128(15)]),
+        "the reloaded allowed list, and not the accepted add"
+    );
+}
+
 /// **The tick's own deadline**, and the one case here that can see it. Every
 /// other case that reads a reply or a stored row drives the flush through
 /// [`TerrainFrame::experience_flush`], which posts onto the frame's own request
@@ -1483,8 +1632,12 @@ const DOOR_SENTENCE: &str = "the door's own sentence";
 struct SpyDoor {
     active: bool,
     rights: Option<&'static str>,
+    /// 1376's `isadmin`, read at consumption and asked apart from the recheck
+    /// because the fan-out filter needs the two apart (Q720).
+    admin: std::sync::atomic::AtomicBool,
     settled: std::sync::atomic::AtomicUsize,
     asked: std::sync::atomic::AtomicUsize,
+    asked_admin: std::sync::atomic::AtomicUsize,
 }
 
 impl SpyDoor {
@@ -1492,8 +1645,10 @@ impl SpyDoor {
         Arc::new(SpyDoor {
             active,
             rights,
+            admin: std::sync::atomic::AtomicBool::new(true),
             settled: std::sync::atomic::AtomicUsize::new(0),
             asked: std::sync::atomic::AtomicUsize::new(0),
+            asked_admin: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -1506,6 +1661,17 @@ impl SpyDoor {
     fn asked_rights(&self) -> usize {
         self.asked.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// The requester has lost the administrator flag and still manages the
+    /// estate, so the recheck at 1376–1382 passes and the flag at 1376 does not.
+    fn demote(&self) {
+        self.admin.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many times the frame asked the administrator question.
+    fn asked_admin(&self) -> usize {
+        self.asked_admin.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl crate::estate::EstateExperienceDoor for SpyDoor {
@@ -1516,6 +1682,12 @@ impl crate::estate::EstateExperienceDoor for SpyDoor {
     fn lost_rights_alert(&self, _agent: Uuid) -> Option<&'static str> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.rights
+    }
+
+    fn is_administrator(&self, _agent: Uuid) -> bool {
+        self.asked_admin
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.admin.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn request_settled(&self) {
@@ -1687,6 +1859,109 @@ fn a_request_that_passes_the_gate_still_gives_its_place_back() {
         spy.settled(),
         1,
         "every path out of the arm gives the place back"
+    );
+}
+
+/// **The administrator flag is re-read at consumption** (Q720's third fix). The
+/// fan-out facts the gate built where the packet was answered carry `is_admin`,
+/// the verdict copies them and the region's worker filters every estate it walks
+/// with the copy — `estate_fanout.rs`'s `walk_eligible`, which is 1400's
+/// `if (!isadmin && !estateSettings.IsEstateManagerOrOwner(agentID)) continue;`.
+/// The pin does not carry an ingress flag into its walk: it reads the flag at its
+/// dequeue (1376) and filters with the value it read there. So a requester who
+/// lost the flag inside the idle interval but still manages this estate — the
+/// recheck at 1376–1382 passes on `IsEstateManager` — stops walking as an
+/// administrator, and without the re-read it edits other estates of the owner's
+/// it does not manage.
+#[test]
+fn a_demoted_requester_stops_walking_as_an_administrator() {
+    let door = Door::new(&[OWNER]);
+    let spy = SpyDoor::new(true, None);
+    install_spy(&door.frame, &spy);
+    // The recheck answers yes — `SpyDoor` carries no alert — and 1376 answers no.
+    spy.demote();
+
+    let send = EstateExperienceDeltaSend {
+        fan_out: Some(crate::estate::EstateFanOut {
+            agent: OWNER,
+            target: ADDED,
+            // What the gate computed at ingress, before the demotion.
+            is_admin: true,
+            manager_add: false,
+            manager_remove: false,
+        }),
+        ..key_send(true, false, ADDED)
+    };
+    let (verdict, _, _) = door.run(OWNER, experience_estate(), &send);
+    assert!(verdict.key_add, "the recheck passed, so the branch ran");
+    let facts = verdict.fan_out.expect("the request carried the two bits");
+    assert!(
+        !facts.is_admin,
+        "1376 re-read at consumption, and 1400's filter reads it off the verdict"
+    );
+    assert_eq!(
+        spy.asked_admin(),
+        1,
+        "asked once, where the verdict is built and not where the packet arrived"
+    );
+}
+
+/// The complement, without which the re-read above could be a blanket `false`:
+/// a requester who still holds the flag keeps it, and the walk stays owner-wide.
+#[test]
+fn an_administrator_keeps_the_flag_the_walk_filters_with() {
+    let door = Door::new(&[OWNER]);
+    let spy = SpyDoor::new(true, None);
+    install_spy(&door.frame, &spy);
+
+    let send = EstateExperienceDeltaSend {
+        fan_out: Some(crate::estate::EstateFanOut {
+            agent: OWNER,
+            target: ADDED,
+            is_admin: true,
+            manager_add: false,
+            manager_remove: false,
+        }),
+        ..key_send(true, false, ADDED)
+    };
+    let (verdict, _, _) = door.run(OWNER, experience_estate(), &send);
+    assert!(verdict.key_add, "the branch ran");
+    assert!(
+        verdict
+            .fan_out
+            .expect("the request carried the two bits")
+            .is_admin,
+        "1376 answered yes at consumption, as it did at ingress"
+    );
+    assert_eq!(spy.asked_admin(), 1, "and it was the frame that asked");
+}
+
+/// A frame with **no door installed** asks nobody and keeps the flag the gate
+/// computed, which is the pre-Q720 shape `EstateExperienceDoor`'s own document
+/// names: the bare scene's branch tests and the recorded-row replay run without a
+/// door, and a re-read that defaulted to `false` there would narrow every
+/// owner-wide row's walk against the recording.
+#[test]
+fn a_frame_with_no_door_keeps_the_ingress_administrator_flag() {
+    let mut scene = experience_scene();
+    let send = EstateExperienceDeltaSend {
+        fan_out: Some(crate::estate::EstateFanOut {
+            agent: OWNER,
+            target: ADDED,
+            is_admin: true,
+            manager_add: false,
+            manager_remove: false,
+        }),
+        ..key_send(true, false, ADDED)
+    };
+    let verdict = scene.estate_experience_delta(OWNER, &send);
+    assert!(verdict.key_add, "the branch ran");
+    assert!(
+        verdict
+            .fan_out
+            .expect("the request carried the two bits")
+            .is_admin,
+        "nothing re-read it, so the ingress flag stands"
     );
 }
 

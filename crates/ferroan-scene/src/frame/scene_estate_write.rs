@@ -99,12 +99,64 @@ impl Scene {
     /// refused write raises nothing — as the pin's does not, its exception
     /// leaving the flush before 1341.
     pub(super) fn admit_estate_write(&mut self, notify: bool) {
-        let Some(row) = self.estate_base_row() else {
-            // No estate row for this region: the fresh-grid case, and the pin
-            // stores an `EstateID` 0 nothing matches. Nothing to admit and
-            // nothing to report — a region with no estate is not a bound hit.
+        // `None` is the fresh-grid case and the only one: the region loaded no
+        // estate row, there is nothing to overlay onto, and the pin's store of an
+        // `EstateID` 0 matches nothing on two of the three backends. Nothing to
+        // admit and nothing to report — a region with no estate is not a bound
+        // hit — so the queue is not touched and `estate.write-queue` stays quiet.
+        if let Some(row) = self.estate_base_row() {
+            self.push_estate_row(row, notify);
+        }
+    }
+
+    /// Admit one estate write carrying the three Experience lists a queued delta
+    /// **retained**, instead of the ones the live model holds now (Q720).
+    ///
+    /// The pin's flush stores the settings object its `changed` dictionary holds,
+    /// and each branch gave that dictionary the live object
+    /// (`EstateManagementModule.cs` 1433, 1454, 1486, 1507, 1542, 1563 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the flush stores it at
+    /// 1339. What is stored is therefore the object the delta edited, and not
+    /// whatever `Scene.RegionInfo.EstateSettings` points at when the flush runs:
+    /// an incoming estate update replaces that model, and with it the object the
+    /// scene holds, while the dictionary keeps the one it was given. Ferroan
+    /// builds its row from the live model at admit time, so without the retained
+    /// lists a reload landing between an accepted delta and the flush stores the
+    /// reloaded row and the accepted edit is gone where the pin keeps it.
+    ///
+    /// Only the three lists this worker owns are retained. Every other column,
+    /// and the three the model does not carry at all, keep coming from the live
+    /// model and the base row, because the pin's one retained object has no
+    /// Ferroan counterpart: `EstateInfo` and [`StoredEstate`] are two shapes and
+    /// the row is an overlay of both, as [`estate_row_for_write`]'s own document
+    /// says. A reload that moves a column this worker never touches therefore
+    /// still reaches the store here where the pin's would not, and that is
+    /// recorded in the entry rather than fixed.
+    ///
+    /// `retained` is `(key, allowed, blocked)`. Each list is bounded by the list
+    /// it was copied from: the add branches refuse past
+    /// [`ESTATE_EXPERIENCE_LIMIT`](crate::estate::ESTATE_EXPERIENCE_LIMIT) (the
+    /// pin's 1409, 1462, 1518), so one run's own additions cannot grow them, and
+    /// a model loaded from the store is already the size the store holds.
+    pub(super) fn admit_estate_experience_write(
+        &mut self,
+        notify: bool,
+        retained: (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>),
+    ) {
+        let Some(mut row) = self.estate_base_row() else {
+            // The same fresh-grid case as `admit_estate_write`, and the same
+            // answer: there is no row to carry the retained lists onto.
             return;
         };
+        row.key_experiences = retained.0;
+        row.allowed_experiences = retained.1;
+        row.blocked_experiences = retained.2;
+        self.push_estate_row(row, notify);
+    }
+
+    /// The one queue: report a refusal under `estate.write-queue` when it is
+    /// full, and hand the row to the region's writer when it is not.
+    fn push_estate_row(&mut self, row: StoredEstate, notify: bool) {
         let job = EstateWriteJob { row, notify };
         match self.estate_write_tx.try_send(job) {
             Ok(()) => {}

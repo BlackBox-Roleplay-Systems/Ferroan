@@ -878,6 +878,35 @@ impl StaffGate {
             || self.is_scene_estate_manager(agent, &identities)
     }
 
+    /// The administrator half of [`Self::holds_estate_rights`], asked alone and
+    /// at **consumption** (Q720).
+    ///
+    /// The pin reads `isadmin` once at its dequeue (1376) and then filters every
+    /// estate its owner-wide walk reaches with that one value (1400), so a
+    /// requester who is an administrator walks every estate the owner holds and
+    /// one who is not walks only the ones they manage or own. The recheck folds
+    /// the two halves into one Boolean and cannot answer the walk's filter: it
+    /// says *may act at all*, and the filter needs *as an administrator*. A
+    /// requester who lost the administrator flag inside the idle interval but
+    /// still manages this estate passes the recheck and must not pass the filter
+    /// as an administrator, or it edits other estates of the owner's it does not
+    /// manage.
+    ///
+    /// It is **not** [`Self::is_scene_administrator`], although both answer
+    /// `IsAdministrator`. This is the same predicate [`Self::estate_experience_delta`]
+    /// asked at ingress to build the fan-out facts and [`Self::holds_estate_rights`]
+    /// folds, so the two reads differ only in when they were asked and not in
+    /// what they ask; `is_scene_administrator` runs the permissions module's own
+    /// handler under `StaffPermissions::Bypass`, whereas this returns the bypass
+    /// value before any other rule (`PermissionsModule.cs` 640–643, recorded at
+    /// [`Self::ban_target_is_administrator`]). A filter that switched predicate at
+    /// consumption would narrow the walk against the ingress read it is meant to
+    /// refresh, in the one world where the two disagree.
+    pub fn holds_administrator_rights(&self, agent: Uuid) -> bool {
+        let identities = self.lock_identities();
+        self.ban_target_is_administrator(agent, &identities)
+    }
+
     /// The ban branch's target read and the fan-out's requester read:
     /// `Scene.Permissions.IsAdministrator(user)` at 1068 and
     /// `IsAdministrator(agentID)` at 927 — the `isadmin` Q719's

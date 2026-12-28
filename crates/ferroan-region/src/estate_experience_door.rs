@@ -207,6 +207,24 @@ impl ferroan_scene::EstateExperienceDoor for ExperienceDoor {
         (!self.staff.holds_estate_rights(agent)).then_some(PERMISSIONS_ALERT)
     }
 
+    /// `bool isadmin = Scene.Permissions.IsAdministrator(agentID);` (1376), read
+    /// at consumption and not only at ingress (Q720).
+    ///
+    /// The gate computes this once, where the packet is answered, and freezes it
+    /// into the fan-out facts; the frame copies those into its verdict and the
+    /// region's worker filters every estate it walks with the copy
+    /// (`estate_fanout.rs`'s `walk_eligible`, which is 1400's
+    /// `if (!isadmin && !estateSettings.IsEstateManagerOrOwner(agentID)) continue;`).
+    /// The pin does not do that: it reads the flag at dequeue and filters with
+    /// the value it read there, so a request that waited long enough to meet a
+    /// demotion stops walking as an administrator. This is the read that refreshes
+    /// the copy, and it is the same predicate the ingress asked
+    /// (`StaffGate::holds_administrator_rights`), so the two differ only in when
+    /// they were asked.
+    fn is_administrator(&self, agent: Uuid) -> bool {
+        self.staff.holds_administrator_rights(agent)
+    }
+
     /// One posted request has been consumed, whatever it became. The frame
     /// calls this on every path out of its arm, the two discards included.
     fn request_settled(&self) {
@@ -255,7 +273,19 @@ mod tests {
     /// The estate staff gate the door reads its recheck off, with `managers`
     /// stored as a row would carry them.
     fn gate(owner: Uuid, managers: &[Uuid]) -> StaffGate {
-        let config = enforced(owner);
+        gate_with(owner, managers, false)
+    }
+
+    /// The same gate, with `region_owner_is_god` set or not. The flag is the
+    /// administrator rung `is_administrator_snapshot` reads (`PermissionsModule.cs`
+    /// 636–638's owner rule), and a fixture that can turn it is the only way to
+    /// hold an administrator who is also the estate owner beside a manager who is
+    /// not one: [`ExperienceDoor::is_administrator`] and
+    /// [`ExperienceDoor::lost_rights_alert`] have to differ somewhere or the test
+    /// that tells them apart proves nothing.
+    fn gate_with(owner: Uuid, managers: &[Uuid], owner_is_god: bool) -> StaffGate {
+        let mut config = enforced(owner);
+        config.region_owner_is_god = owner_is_god;
         assert_eq!(
             config.staff_permissions,
             StaffPermissions::Enforce,
@@ -379,6 +409,66 @@ mod tests {
             installed.lost_rights_alert(STRANGER),
             Some(PERMISSIONS_ALERT),
             "a stranger is neither, and 1380 sends this sentence before the continue"
+        );
+    }
+
+    /// The administrator flag read at consumption, and the reason it is a third
+    /// question and not a second look at the recheck (Q720). The pin reads
+    /// `isadmin` at 1376 and filters every estate its owner-wide walk reaches with
+    /// that one value at 1400, while the recheck at 1376–1382 folds the two rights
+    /// into one Boolean. A door that answered `holds_estate_rights` here would let
+    /// a manager who is not an administrator walk every estate the owner holds and
+    /// edit ones it does not manage; a door that answered `false` always would
+    /// take the administrator's owner-wide edit away. Both directions are
+    /// witnessed below, the owner as the administrator the fixture's
+    /// `region_owner_is_god` makes him and the stored manager as the one who is
+    /// not, so the two reads have to differ somewhere for the test to prove
+    /// anything.
+    #[test]
+    fn the_door_answers_the_administrator_half_and_not_the_folded_recheck() {
+        let door = ExperienceDoor::new(gate_with(OWNER, &[MANAGER], true), simulation());
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            installed.is_administrator(OWNER),
+            "the estate owner is a grid god under the fixture's flag, so 1376 answers yes and 1400 walks every estate the owner holds"
+        );
+        assert!(
+            !installed.is_administrator(MANAGER),
+            "a stored manager is not an administrator, which is the demotion the re-read exists for"
+        );
+        assert_eq!(
+            installed.lost_rights_alert(MANAGER),
+            None,
+            "and the recheck at 1376-1382 still passes him, so the two answers differ for the same agent"
+        );
+        assert!(
+            !installed.is_administrator(STRANGER),
+            "a stranger holds neither"
+        );
+        assert_eq!(
+            installed.lost_rights_alert(STRANGER),
+            Some(PERMISSIONS_ALERT),
+            "and the recheck refuses him"
+        );
+    }
+
+    /// The same read with the flag off: the owner is then a manager-or-owner and
+    /// nothing more, which is the shape the recheck alone answers and the one a
+    /// fan-out filter must not read as an administrator.
+    #[test]
+    fn an_owner_who_is_not_a_god_is_not_an_administrator() {
+        let door = door(OWNER, &[MANAGER]);
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert_eq!(
+            installed.lost_rights_alert(OWNER),
+            None,
+            "the recheck passes on `IsEstateManagerOrOwner`"
+        );
+        assert!(
+            !installed.is_administrator(OWNER),
+            "and 1376 still answers no, so the walk is not owner-wide"
         );
     }
 }

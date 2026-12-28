@@ -187,6 +187,22 @@ pub(super) struct ExperienceBatch {
     /// it. The pin stores one settings object per key and Ferroan admits one row
     /// per flag, which is the same count.
     store_pending: bool,
+    /// The three Experience lists `(key, allowed, blocked)` as they stood when
+    /// this batch last marked the estate changed, and what the flush stores —
+    /// not what the live model holds when the flush runs (Q720). The pin's
+    /// `changed` dictionary is given the settings object the branches edited
+    /// (1433, 1454, 1486, 1507, 1542, 1563) and stores that object (1339), so an
+    /// incoming estate update replacing `Scene.RegionInfo.EstateSettings` between
+    /// the last delta and the flush cannot take the accepted edit out of what is
+    /// stored. Ferroan holds no object, so it holds the three lists the branches
+    /// edited. `None` is a batch that marked nothing.
+    ///
+    /// Each list is bounded by the list it was copied from: the add branches
+    /// refuse past `ESTATE_EXPERIENCE_LIMIT` (the pin's 1409, 1462, 1518), so one
+    /// run's own additions cannot grow them, and a model loaded from the store is
+    /// already the size the store holds. One batch holds one such triple, so the
+    /// retained bytes are three lists' worth and not one per request.
+    retained: Option<(Vec<Uuid>, Vec<Uuid>, Vec<Uuid>)>,
     /// The pin's `sendExperienceLists` dictionary (1319): the invoice each
     /// client last named, in the order the clients first asked. The pin's entry
     /// is overwritten and never appended (1436, 1457, 1489, 1510, 1545, 1566),
@@ -404,6 +420,23 @@ impl Scene {
         if let Some(invoice) = queued.then_some(invoice).flatten() {
             self.experience_batch.queue_reply(agent, invoice);
         }
+        // Q720: the fan-out facts carry the administrator flag the gate computed
+        // where the circuit answered the packet, and the region's worker filters
+        // every estate it walks with that copy — `estate_fanout.rs`'s
+        // `walk_eligible`, which is 1400's condition. The pin reads the flag at
+        // dequeue (1376) and filters with the value it read there, so the flag is
+        // re-asked here, at consumption, and the copy overwritten before the
+        // verdict takes it. A requester who lost the flag inside the idle
+        // interval but still manages this estate then walks only the estates they
+        // manage or own, and not every estate the owner holds. A frame with no
+        // door installed never asks and keeps the ingress flag, as
+        // [`crate::estate::EstateExperienceDoor`]'s document names.
+        let mut fan_out = send.fan_out.clone();
+        if let Some(door) = self.experience_door.as_ref() {
+            if let Some(facts) = fan_out.as_mut() {
+                facts.is_admin = door.is_administrator(agent);
+            }
+        }
         // The verdict: the pin reads this estate's id and owner before its loops
         // (1372, 1387) and walks the owner's other estates from the store, so
         // the worker re-reads nothing the frame holds. The estate reads come
@@ -412,7 +445,7 @@ impl Scene {
         // Experience list holds ids and no timestamps, so unlike the access
         // verdict this carries no `now`.
         let verdict = crate::estate::EstateExperienceVerdict {
-            fan_out: send.fan_out.clone(),
+            fan_out,
             key_add,
             key_remove,
             allowed_add,
@@ -432,6 +465,20 @@ impl Scene {
         // (`EstateModule.cs` 206-214 through `EstateConnector.cs` 109-128).
         if estate_changed {
             self.experience_batch.store_pending = true;
+            // Q720: the pin's dictionary is given the object the branches edited
+            // (1433, 1454, 1486, 1507, 1542, 1563) and stores **that object** at
+            // 1339, so an incoming estate update replacing the model between this
+            // delta and the flush cannot take the accepted edit out of what is
+            // stored. Ferroan holds no object, so it holds the three lists the
+            // branches left on the model. Refreshed at every changed delta of the
+            // run, which is the same accumulation a reference to the live object
+            // gives: the last one wins.
+            let estate = &self.region_info.estate;
+            self.experience_batch.retained = Some((
+                estate.key_experiences.clone(),
+                estate.allowed_experiences.clone(),
+                estate.blocked_experiences.clone(),
+            ));
         }
         // The pin's wait restarts on every request the branches ran (1328–1329),
         // whether or not that request left anything owed: a cap refusal sets no
@@ -479,14 +526,24 @@ impl Scene {
         }
         let ExperienceBatch {
             store_pending,
+            retained,
             replies,
             ..
         } = std::mem::take(&mut self.experience_batch);
         if store_pending {
-            // 1338–1339: the pin stores every changed settings object. One
-            // estate here is one admission, and the raiser rides the job
-            // (1341, Q720).
-            self.admit_estate_write(true);
+            // 1338–1339: the pin stores every changed settings object, and what
+            // it stores is the object the branches edited (Q720) — so the flush
+            // admits the three lists this run retained and not the ones the live
+            // model holds now, which a reload landing inside the idle interval
+            // may have replaced. `retained` is written wherever `store_pending`
+            // is, in the one `if` in [`Self::estate_experience_delta`], so the
+            // `None` arm is the shape's own guard and stores the live model as
+            // every other estate write does. One estate here is one admission,
+            // and the raiser rides the job (1341, Q720).
+            match retained {
+                Some(lists) => self.admit_estate_experience_write(true, lists),
+                None => self.admit_estate_write(true),
+            }
         }
         for (agent, invoice) in replies {
             // 1344–1345, through `SendEstateExperienceLists` 1305–1310.

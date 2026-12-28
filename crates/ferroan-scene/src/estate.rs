@@ -962,17 +962,19 @@ impl EstateExperienceDeltaSend {
 /// and asked when the frame **consumes** the request and not when the circuit
 /// posted it.
 ///
-/// The pin's worker asks two of these at dequeue (`EstateManagementModule.cs`
-/// 1359–1360 and 1376–1382) and Ferroan's frame now asks them too, because the
-/// frame's request queue is a queue of its own and a request can wait behind
-/// frame work long enough for both answers to move. The third is Ferroan's own,
-/// with no counterpart on the pin: the place a posted request holds under the
-/// region's ingress bound, which the pin needs no equivalent of because its
-/// `BlockingCollection` (1279) grows without limit.
+/// The pin's worker asks three of these at dequeue (`EstateManagementModule.cs`
+/// 1359–1360 for the session, then 1376 and 1376–1382 for the two rights reads)
+/// and Ferroan's frame now asks them too, because the frame's request queue is a
+/// queue of its own and a request can wait behind frame work long enough for all
+/// three answers to move. The fourth is Ferroan's own, with no counterpart on the
+/// pin: the place a posted request holds under the region's ingress bound, which
+/// the pin needs no equivalent of because its `BlockingCollection` (1279) grows
+/// without limit.
 ///
 /// A frame with no door installed runs the pre-Q720 shape — every request read
-/// as active and entitled, and no place bounded. The region installs one; a
-/// test frame that wants the two pin checks installs a spy.
+/// as active, as entitled, and as holding the standing it arrived with, and no
+/// place bounded. The region installs one; a test frame that wants the three pin
+/// checks installs a spy.
 pub trait EstateExperienceDoor: Send + Sync + 'static {
     /// The pin's `remote_client.IsActive` skip (1359–1360): `false` when the
     /// requesting session has gone. The frame then discards the request
@@ -991,6 +993,24 @@ pub trait EstateExperienceDoor: Send + Sync + 'static {
     /// sentence there, so a request that failed both would send it twice where
     /// the pin sends it once.
     fn lost_rights_alert(&self, agent: Uuid) -> Option<&'static str>;
+
+    /// `bool isadmin = Scene.Permissions.IsAdministrator(agentID);` (1376), read
+    /// at consumption and not only at ingress (Q720).
+    ///
+    /// [`EstateFanOut::is_admin`] is computed once, where the circuit answers the
+    /// packet, and the verdict copies it and the region's worker filters every
+    /// estate it walks with the copy — the pin's 1400. The pin does not do that:
+    /// it reads the flag at dequeue and filters with the value it read there, so
+    /// a requester who lost the flag inside the idle interval but still manages
+    /// this estate stops walking as an administrator and walks only the estates
+    /// they manage or own. The frame re-asks here and writes the answer over the
+    /// copy before it builds the verdict.
+    ///
+    /// It is the same predicate the gate asked at ingress and not a second one,
+    /// so the two reads differ only in when they were asked. A frame with no door
+    /// installed never asks and keeps the flag the gate computed, which is the
+    /// pre-Q720 shape this trait's document names.
+    fn is_administrator(&self, agent: Uuid) -> bool;
 
     /// One posted request has been answered, whatever the answer was, and the
     /// region may spend another place on the next packet. The frame calls this
