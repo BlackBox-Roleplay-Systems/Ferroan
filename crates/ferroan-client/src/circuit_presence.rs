@@ -73,6 +73,14 @@ impl State {
     /// third is the handler's own exception, which `HandleGenericMessage`'s catch
     /// (9008-9012) swallows after logging; this port's answer for it is the
     /// region's refused post, which is the same nothing from the viewer's side.
+    ///
+    /// The guard on the one method is the first of those two. A region whose
+    /// `[Modules]` section says `Setup_PresenceModule = disabled` never loads
+    /// `PresenceModule` (`RegionModulesControllerPlugin.cs` 104 and 259-266), so
+    /// `OnNewClient` (111-114) never runs and the method is not in the table:
+    /// the packet builds nothing, the presence service is not asked and nothing
+    /// is sent. Ferroan holds one method and one module, so the guard is the
+    /// whole of the table's membership and the `_` arm is both misses.
     pub(super) fn request_generic(
         &mut self,
         expect: &CircuitExpect,
@@ -81,8 +89,11 @@ impl State {
         let method = field_to_string(&message.method_data.method);
         let method = method.to_lowercase();
         let method = method.trim();
+        // Read beside the match and not in its guard, so the arm body's `&mut
+        // self` is not behind a borrow of the same field.
+        let loaded = self.presence_module;
         match method {
-            REQUEST_ONLINE_NOTIFICATION => {
+            REQUEST_ONLINE_NOTIFICATION if loaded => {
                 // `Util.FieldToString` drops the terminator the viewer wrote and
                 // hex-dumps a field with any byte outside printable ASCII, tab,
                 // CR, LF or NUL (`Util.cs` 1680-1740), so a raw sixteen-byte uuid
@@ -102,11 +113,12 @@ impl State {
     /// `PresenceModule.OnRequestOnlineNotification` (116-146): one post for the
     /// whole parameter list, because the handler asks the presence service for
     /// every id in one `getagents` call (124) and answers with both lists at
-    /// once. An empty list posts too: the pin still calls the service, whose
-    /// query string carries no `uuid[]=` term for an empty list
-    /// (`ServerUtils.cs` 365-375), and whatever comes back decides both lists —
-    /// a row answered for no requested id lands in `online` and sends a (322),
-    /// and no row leaves the two guards at 142-145 holding both packets back.
+    /// once. An empty list posts too and stops in the region: the connector the
+    /// scene registers as its `IPresenceService`
+    /// (`BasePresenceServiceConnector.cs` 64) answers an empty request with an
+    /// empty array at 124-125, before it delegates to the service that would
+    /// have made the call, so nothing is asked and both lists stay empty and the
+    /// two guards at 142-145 hold both packets back.
     pub(super) fn request_online_notification(
         &mut self,
         expect: &CircuitExpect,
@@ -142,18 +154,29 @@ impl State {
         Ok(())
     }
 
-    /// [`State::request_group`] in `circuit_groups.rs`, on the same
-    /// slot-and-task shape and counting against [`MAX_GENERIC_REQUESTS`] instead
-    /// of its own bound.
+    /// [`State::request_group`] in `circuit_groups.rs` on the same bound and the
+    /// same count, and not on the same shape: that one starts a task per request
+    /// and these are queued. `JobEngine.QueueJob` (`JobEngine.cs` 182-216) puts
+    /// the work on the client's own queue and its single worker (71 and 75) runs
+    /// one action to completion (246) before it takes the next, so two requests
+    /// for the same agent finish in the order the viewer posted them and a slow
+    /// first lookup cannot land after a newer one and overwrite it.
+    ///
+    /// The circuit's own task does not wait, which is the half of the shape that
+    /// keeps pings, resends, ACKs and `AgentUpdate`s moving while the presence
+    /// service is asked: it raises the count, queues the job and returns. The
+    /// count is what [`MAX_GENERIC_REQUESTS`] reads and what the replay's wait
+    /// settles on, so the worker lowers it as its last instruction and a job that
+    /// was never admitted never raised it.
     fn request_generic_bridge(
         &mut self,
         expect: &CircuitExpect,
         call: SceneCall,
         answer: impl FnOnce(SceneResult) -> Option<GenericAnswer> + Send + 'static,
     ) -> Result<(), CircuitError> {
-        let Some(scene) = self.login_scene.clone() else {
-            return Ok(());
-        };
+        // The worker and its queue are created together with the login scene, so
+        // a circuit without one has no bridges and no count, and this is the
+        // whole of the test for both.
         let Some(generic) = self.generic_requests.clone() else {
             return Ok(());
         };
@@ -169,30 +192,34 @@ impl State {
             );
             return Ok(());
         }
-        let agent = expect.agent_id;
-        tokio::spawn(async move {
-            // A closed circuit is not answered for; its serve loop has gone.
-            if !generic.tx.is_closed()
-                && let Some(answer) = answer(scene(agent, call).reply().await)
-            {
-                match generic.tx.try_send(answer) {
-                    Ok(()) => {}
-                    // The serve loop has stopped draining the channel.
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_GENERIC_REQUESTS,
-                            Kind::Hard,
-                            MAX_GENERIC_REQUESTS as u64,
-                            MAX_GENERIC_REQUESTS as u64 + 1,
-                            "presence",
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
-                }
+        let job = GenericJob {
+            agent: expect.agent_id,
+            call,
+            answer: Box::new(answer),
+        };
+        match generic.jobs.try_send(job) {
+            Ok(()) => Ok(()),
+            // The worker is gone, which is the circuit's: its serve loop has
+            // dropped the answer channel and nothing is answered for.
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                generic.inflight.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
             }
-            generic.inflight.fetch_sub(1, Ordering::AcqRel);
-        });
-        Ok(())
+            // Unreachable while the count holds: every admitted job occupies a
+            // slot of the same depth until the worker finishes it. Reported
+            // rather than swallowed, as the answer channel's own full arm is.
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                generic.inflight.fetch_sub(1, Ordering::AcqRel);
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_GENERIC_REQUESTS,
+                    Kind::Hard,
+                    MAX_GENERIC_REQUESTS as u64,
+                    MAX_GENERIC_REQUESTS as u64 + 1,
+                    "presence",
+                );
+                Ok(())
+            }
+        }
     }
 
     /// `LLClientView.SendAgentOnline` (3446-3462): one (322) carrying every id
@@ -248,7 +275,10 @@ impl State {
     /// arrive the same. `docs/found/Q862.md` records it, and records that the
     /// split itself cannot be witnessed through the recording, because
     /// `TestLLUDPServer.SendPacket`'s override (62-67) records the packet and
-    /// never calls the base that would split it.
+    /// never calls the base that would split it. The split itself is not built
+    /// here: Q884 puts one shared splitter on the circuit's send path for every
+    /// message and adds its own row, and `docs/found/Q862.md` records that a
+    /// list too long for one datagram waits for it.
     fn enqueue_agent_notification<M: Msg>(&mut self, message: &M) -> Result<(), CircuitError> {
         if let Err(error) = self.enqueue_task(message)
             && !matches!(error, CircuitError::TooLarge)
@@ -257,4 +287,52 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// Start the circuit's one presence worker and hand back the channel its
+/// finished answers arrive on, for the serve loop's select arm.
+///
+/// One worker and not a task per request, because the pin's client queue is
+/// built with the single-worker default (`JobEngine.cs` 71 and 75) and runs each
+/// action to completion (246) before it takes the next: the order the requests
+/// arrived is the order the lookups finish in, and a slow first lookup cannot
+/// overwrite a newer answer for the same agent. The worker ends when the circuit
+/// drops its sender, and a closed answer channel ends nothing early — the serve
+/// loop may still be draining it — so that is checked per job and not waited on.
+pub(super) fn start_generic_worker(
+    state: &mut State,
+    scene: LoginScene,
+) -> Option<mpsc::Receiver<GenericAnswer>> {
+    let (tx, rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
+    let (jobs, mut queued) = mpsc::channel(MAX_GENERIC_REQUESTS);
+    let inflight = Arc::new(AtomicUsize::new(0));
+    state.generic_requests = Some(GenericRequests {
+        jobs,
+        inflight: Arc::clone(&inflight),
+    });
+    tokio::spawn(async move {
+        while let Some(job) = queued.recv().await {
+            // A closed circuit is not answered for; its serve loop has gone.
+            if !tx.is_closed()
+                && let Some(answer) = (job.answer)(scene(job.agent, job.call).reply().await)
+            {
+                match tx.try_send(answer) {
+                    Ok(()) => {}
+                    // The serve loop has stopped draining the channel.
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_GENERIC_REQUESTS,
+                            Kind::Hard,
+                            MAX_GENERIC_REQUESTS as u64,
+                            MAX_GENERIC_REQUESTS as u64 + 1,
+                            "presence",
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+            inflight.fetch_sub(1, Ordering::AcqRel);
+        }
+    });
+    Some(rx)
 }

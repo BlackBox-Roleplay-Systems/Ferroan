@@ -1664,13 +1664,32 @@ enum GroupRequest {
 }
 
 /// One circuit's `GenericMessage` bridges (Q862): the methods a viewer posts
-/// through packet 261, on the same slot-and-task shape as [`GroupRequests`] and
-/// counting against [`MAX_GENERIC_REQUESTS`] rather than
+/// through packet 261, counting against [`MAX_GENERIC_REQUESTS`] rather than
 /// [`MAX_GROUP_REQUESTS`]. Created with the login scene in the serve loop.
+///
+/// `jobs` is a queue and not a task per request. The pin queues each method
+/// (`LLClientView.cs` 786, `m_asyncPacketProcess.QueueJob`) onto the client's
+/// own `JobEngine` (555), which is built with the single-worker default
+/// (`JobEngine.cs` 71 and 75) and runs one action to completion (246) before it
+/// takes the next, so two requests for the same agent finish in the order they
+/// arrived and a slow first lookup cannot land after a newer one. One worker
+/// task per circuit drains this channel and carries each finished answer to the
+/// serve loop's channel arm, which `circuit_presence::start_generic_worker`
+/// hands back; `inflight` counts the jobs admitted and not yet finished against
+/// the bound.
 #[derive(Clone)]
 struct GenericRequests {
-    tx: mpsc::Sender<GenericAnswer>,
+    jobs: mpsc::Sender<GenericJob>,
     inflight: Arc<AtomicUsize>,
+}
+
+/// One queued presence lookup (Q862): the call the worker makes and the way its
+/// answer becomes a channel message. The worker owns the job, so a method that
+/// answers nothing drops it here rather than on the circuit's own task.
+struct GenericJob {
+    agent: Uuid,
+    call: SceneCall,
+    answer: Box<dyn FnOnce(SceneResult) -> Option<GenericAnswer> + Send>,
 }
 
 /// One finished `GenericMessage` method's answer, on the channel the serve loop
@@ -2032,6 +2051,14 @@ struct State {
     /// circuit the region has not armed, as the shipped unregistered module
     /// is.
     groups_module: bool,
+    /// Whether the region loaded `PresenceModule`, the shared module that
+    /// registers `requestonlinenotification` (`PresenceModule.cs` 113). False
+    /// only when `[Modules] Setup_PresenceModule` says `disabled`
+    /// (`RegionModulesControllerPlugin.cs` 259-266), which leaves the method
+    /// unregistered and `HandleGenericMessage` returning at 8985-8986 before it
+    /// reads the packet: no service call and no notice. True on a circuit the
+    /// region has not armed, as the pin's stock region is.
+    presence_module: bool,
     /// The region's caps registry, which holds every served agent's event
     /// queue: the `AgentGroupDataUpdate` event the membership rows leave as
     /// (`LLClientView.cs` 4221-4225) when the viewing agent's queue is open.
@@ -2214,6 +2241,7 @@ impl State {
             return_slot,
             login_scene: None,
             groups_module: false,
+            presence_module: true,
             caps: None,
             group: None,
             group_requests: None,
@@ -7507,6 +7535,10 @@ struct CircuitInner {
     /// is dropped without one. The region installs it at startup; false until
     /// then, as an unregistered module is.
     groups_module: AtomicBool,
+    /// Whether the region loaded `PresenceModule`, which registers
+    /// `requestonlinenotification`. True until the region installs
+    /// `Setup_PresenceModule = disabled`, as the pin's stock region is.
+    presence_module: AtomicBool,
     /// The region's caps registry, holding every served agent's event queue.
     /// Empty until the region installs it; a circuit without one sends the
     /// membership rows as the 389, the pin's path for a null `IEventQueue`
@@ -7922,6 +7954,7 @@ impl CircuitServer {
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
                 groups_module: AtomicBool::new(false),
+                presence_module: AtomicBool::new(true),
                 caps: Mutex::new(None),
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
@@ -7958,6 +7991,25 @@ impl CircuitServer {
     /// is the same `Acquire` the serve path takes and changes nothing.
     pub fn groups_module(&self) -> bool {
         self.inner.groups_module.load(Ordering::Acquire)
+    }
+
+    /// Whether the region loaded `PresenceModule`. `OnNewClient`
+    /// (`PresenceModule.cs` 111-114) registers `requestonlinenotification`
+    /// only from a loaded module, and `HandleGenericMessage`
+    /// (`LLClientView.cs` 8983-8986) returns before it reads the packet when no
+    /// handler was registered, so a region whose `[Modules]` section says
+    /// `Setup_PresenceModule = disabled` (`RegionModulesControllerPlugin.cs`
+    /// 259-266) asks the presence service nothing and sends nothing. The region
+    /// installs it from the parsed config at startup; the shipped default is
+    /// true, as the pin's stock region — which names no such key — loads the
+    /// module.
+    pub fn set_presence_module(&self, loaded: bool) {
+        self.inner.presence_module.store(loaded, Ordering::Release);
+    }
+
+    /// Read the loaded flag back, on the serve path's own `Acquire`.
+    pub fn presence_module(&self) -> bool {
+        self.inner.presence_module.load(Ordering::Acquire)
     }
 
     /// Install the region's caps registry, which holds every served agent's
@@ -8506,6 +8558,7 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let groups_module = self.inner.groups_module.load(Ordering::Acquire);
+        let presence_module = self.inner.presence_module.load(Ordering::Acquire);
         let caps = self
             .inner
             .caps
@@ -8555,6 +8608,7 @@ impl CircuitServer {
                 names,
                 world_map,
                 groups_module,
+                presence_module,
                 caps,
                 teleport_hub,
                 home,
@@ -8583,6 +8637,10 @@ struct ServeExtra<'a> {
     /// Whether the region has a groups module registered: the 207 deed
     /// packet is dropped without one.
     groups_module: bool,
+    /// Whether the region loaded `PresenceModule`, which registers
+    /// `requestonlinenotification`. True unless the region's config says
+    /// `disabled`.
+    presence_module: bool,
     /// The region's caps registry, holding the served agents' event queues
     /// (Q758). Absent in tests and on a circuit the region has not armed.
     caps: Option<CapsRegistry>,
@@ -8639,6 +8697,7 @@ async fn serve_socket(
             names: None,
             world_map: None,
             groups_module: false,
+            presence_module: true,
             caps: None,
             teleport_hub: None,
             home: None,
@@ -8693,6 +8752,7 @@ async fn serve_socket_reporting(
     state.login_scene = extra.login_scene;
     state.peers = extra.peers;
     state.groups_module = extra.groups_module;
+    state.presence_module = extra.presence_module;
     state.caps = extra.caps;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
@@ -8720,15 +8780,12 @@ async fn serve_socket_reporting(
     }
     // Q862's `GenericMessage` methods bridge the same way, on a third channel
     // and a third in-flight count: 261 is registered async at `LLClientView.cs`
-    // 8536, and its bound is its own id rather than Q758's.
+    // 8536, and its bound is its own id rather than Q758's. One worker drains
+    // the queue rather than a task per request, as the pin's client job engine
+    // does (`JobEngine.cs` 71, 75 and 246).
     let mut generic_rx = None;
-    if state.login_scene.is_some() {
-        let (tx, rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
-        state.generic_requests = Some(GenericRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
-        generic_rx = Some(rx);
+    if let Some(scene) = state.login_scene.clone() {
+        generic_rx = circuit_presence::start_generic_worker(&mut state, scene);
     }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
@@ -9401,6 +9458,7 @@ impl SeatedSend {
                     names: None,
                     world_map: None,
                     groups_module: false,
+                    presence_module: true,
                     caps: None,
                     teleport_hub: None,
                     home: None,
