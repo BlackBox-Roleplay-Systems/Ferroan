@@ -240,7 +240,7 @@ fn seat_viewer_with_groups(
             groups,
             ..DeleteRights::default()
         },
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(
