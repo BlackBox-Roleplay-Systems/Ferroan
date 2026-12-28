@@ -487,11 +487,12 @@ impl ProfilesClient {
     /// region not started. A configured profile service whose host does not
     /// resolve therefore does not start a region here either.
     ///
-    /// Only this half can refuse. The pin logs one of two lines at 299 — "Could
+    /// Only this half can refuse. The pin logs one of two lines at 300 — "Could
     /// not resolve ProfileServiceURL" when the text parsed and the host did not
-    /// resolve, and "ProfileServiceURL is a invalid host" when it did not — and
-    /// [`Self::from_config`] already answers the second, so the reason this
-    /// carries is the first line's.
+    /// resolve, and "ProfileServiceURL is a invalid host" when the text did not
+    /// parse — and [`Self::from_config`] already answers the second, so the
+    /// reason this carries is the first line's, in the case this crate's config
+    /// refusals use.
     ///
     /// The resolver is [`ferroan_services::grid::SystemDns`], which is
     /// `Util.GetHostFromDNS`, so the answers are the pin's own: an address literal
@@ -1346,12 +1347,21 @@ mod tests {
     }
 
     /// Q860: a mistyped service host stops the start. `UserProfileModule.cs`
-    /// 297 resolves inside `new OSHTTPURI(ProfileServiceURL, true)`, 299 logs
-    /// "Could not resolve ProfileServiceURL" and 301 throws `UserProfileModule
-    /// init error`, and the loader calls `Initialise` outside the catch around
-    /// `CreateInstance` (`RegionModulesControllerPlugin.cs` 173-184), so the
-    /// region is not started. A region that started anyway would serve four
-    /// reads that cannot answer, which is what this did until Q860's review.
+    /// 297 resolves inside `new OSHTTPURI(ProfileServiceURL, true)`, 300 logs
+    /// "Could not resolve ProfileServiceURL" — the arm of that ternary for a URI
+    /// whose host is valid and has no record; the other arm, "ProfileServiceURL
+    /// is a invalid host", is a URI `from_config` refuses at `check_uri` before
+    /// `Initialise` is reached at all — and 301 throws `UserProfileModule init
+    /// error`, which the loader reaches outside the catch around `CreateInstance`
+    /// (`RegionModulesControllerPlugin.cs` 173-184), so the region is not
+    /// started. A region that started anyway would serve four reads that cannot
+    /// answer, which is what this did until Q860's review.
+    ///
+    /// What this asserts is the crate's own refusal and not the pin's sentence: a
+    /// `RegionConfigError::Value` reads `[{section}] {key}: {reason}`, every other
+    /// reason in the crate is lowercase, and what the pin makes observable is that
+    /// `Initialise` throws and the start ends — the case of a log line no viewer
+    /// reads is not a behaviour to reproduce.
     #[tokio::test]
     async fn a_profile_service_host_that_does_not_resolve_stops_the_start() {
         let config =
@@ -1364,11 +1374,22 @@ mod tests {
             .settle(&dns)
             .await
             .expect_err("a host with no record cannot be posted to");
-        assert!(
-            error
-                .to_string()
-                .contains("Could not resolve ProfileServiceURL"),
-            "the refusal carries the pin's own line at 299, not {error:?}"
+        let RegionConfigError::Value {
+            section,
+            key,
+            reason,
+        } = &error
+        else {
+            panic!("the refusal names a configured value, not {error:?}");
+        };
+        assert_eq!(
+            (section.as_str(), *key, *reason),
+            (
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not resolve ProfileServiceURL"
+            ),
+            "and it names the section, the key and the line 300 reports"
         );
         assert_eq!(
             dns.asked(),

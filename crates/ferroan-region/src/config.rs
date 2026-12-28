@@ -792,7 +792,7 @@ impl RegionConfig {
     /// the start. The pin resolves inside `UserProfileModule.Initialise` and
     /// throws on the failure (`UserProfileModule.cs` 294-302: 297 is the
     /// `new OSHTTPURI(ProfileServiceURL, true)` whose constructor calls
-    /// `Util.GetHostFromDNS` and `IsResolvedHost`, 299 logs "Could not resolve
+    /// `Util.GetHostFromDNS` and `IsResolvedHost`, 300 logs "Could not resolve
     /// ProfileServiceURL", 301 throws), and the module loader calls `Initialise`
     /// outside the catch that wraps only `CreateInstance`
     /// (`RegionModulesControllerPlugin.cs` 173-184), so the throw leaves the
