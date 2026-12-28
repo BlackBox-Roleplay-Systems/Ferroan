@@ -11,7 +11,8 @@
 //! `UrlModule.HttpRequestHandler` carries (806), the three caps that refuse one
 //! before it queues, the silent drop of a post whose item is gone, and where
 //! the post waits once it is admitted — in arrival order among the session's
-//! own events, and behind the minimum handler delay's deadline.
+//! own events, behind the minimum handler delay's deadline, and with a head
+//! the state has no handler for costing the deadline behind it nothing (Q844a).
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
@@ -42,9 +43,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, RanEvent, RegionDelay,
-    RegionNote, RegionSink, RunState, ScheduleError, ScriptThread, SessionState, StartRouting,
-    UrlHost, UrlRequestAnswer,
+    CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, HttpResponsePost, RanEvent,
+    RegionDelay, RegionNote, RegionSink, RunState, ScheduleError, ScriptThread, SessionState,
+    StartRouting, UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
 
@@ -1535,6 +1536,340 @@ fn two_requests_queued_during_a_sleep_wait_out_the_floor() {
         names,
         ["STATE_ENTRY", "HTTP_REQUEST", "HTTP_REQUEST"],
         "the trace is not the three handlers that ran"
+    );
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+}
+
+/// A handlerless head keeps the wake's release for the handler behind it
+/// (Q844a). The review's repro: a one-second floor, the first inbound request
+/// running at the frozen zero and arming 1,000 ms with its own start, then an
+/// outbound `http_response` this state has no handler for and a second inbound
+/// request behind it. The wake releases the pair at 1,000 ms, and the pin's
+/// `DeliverNextQueuedEvent` loops past a head `FindEventHandler` finds no
+/// handler for (`PhloxExecutionScheduler.cs` 2196-2204 at Pin10
+/// `7dbaf74dd6`): it arms nothing until it starts a handler, and the event it
+/// starts is the request behind the drop, run through `DoEvent` and not
+/// `StartEvent` (3138-3147). Ferroan spent the wake's release mark on the
+/// dropped head instead, so the request's own start armed 2,000 ms and the
+/// third request, posted at the 1,000 ms reading the clock still holds, waited
+/// out a window the pin's `MinDelayHolds` does not hold — it reads
+/// `Clock.Now < NextEventAllowedOn` (3157-3159), false at the deadline.
+///
+/// The pin never queues the handlerless event at all: its admission discards
+/// it at `FindEventHandler`'s null (1811-1813). The posted queue carrying it
+/// here is Ferroan's own split from the pin's one queue (P4.6), and the
+/// deadline both readings leave is the same one.
+///
+/// The deadline is read off the trace's length and not off the says: the say
+/// leaves inside the drive and the floor folds after it, so a test that read
+/// the delay readout on the say would race the fold that moves it.
+#[test]
+fn a_handlerless_head_keeps_the_wake_release_for_the_next_handler() {
+    let source = r#"default {
+        state_entry() { llMinEventDelay(1.0); }
+        http_request(key id, string method, string body) { llSay(0, "http " + body); }
+    }"#;
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00CC);
+    let (sink, notes) = channel_sink();
+    thread
+        .set_region_clock(Some(0))
+        .expect("the clock is frozen at zero");
+    thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00AC),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .expect("the start is admitted");
+
+    // The floor the script left and no deadline: `state_entry`'s own handler
+    // start found the floor at zero, so it armed nothing.
+    let delay = wait_delay(&thread, item, |delay| delay.floor_ms == 1_000);
+    assert_eq!(
+        delay.next_allowed_on, 0,
+        "the floor was armed before any handler start ran under it"
+    );
+
+    // The first request runs at the frozen zero and arms the deadline its own
+    // start left behind.
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000A".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"one".to_vec(),
+            },
+        )
+        .expect("the first request is under every cap");
+    let delay = wait_delay(&thread, item, |delay| delay.next_allowed_on == 1_000);
+    assert_eq!(
+        delay.wakes, 0,
+        "delivering the first request armed a wake with nothing held"
+    );
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http one",
+        "the first request did not run at the frozen clock"
+    );
+
+    // The reply this state has no handler for, then the second request behind
+    // it. Both wait for the deadline the first armed, on the session's one
+    // queue and under the one wake the floor carries.
+    thread
+        .post_http_response(
+            item,
+            HttpResponsePost {
+                request_id: b"37333733-0000-4000-8000-00000000000B".to_vec(),
+                status: 200,
+                body: b"reply".to_vec(),
+            },
+        )
+        .expect("the reply is under every cap");
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000C".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"two".to_vec(),
+            },
+        )
+        .expect("the second request is under every cap");
+    let state = wait_session(&thread, item, |state| state.queue.len() == 2);
+    assert_eq!(
+        state.queue,
+        ["HTTP_RESPONSE", "HTTP_REQUEST"],
+        "the reply and the request behind it are not on the session's queue in arrival order"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.wakes == 1);
+    assert_eq!(
+        delay.next_allowed_on, 1_000,
+        "the two queued events moved the deadline they are waiting for"
+    );
+
+    // The wake at 1,000 ms drops the reply with no handler and delivers the
+    // request behind it as the wake's own release, so that start arms nothing
+    // and the deadline stays where the first request's start left it. The
+    // trace's third line is what says the drop drive and its delivery have
+    // both folded.
+    thread.set_region_clock(Some(1_000)).expect("the pump runs");
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http two",
+        "the wake did not deliver the request behind the handlerless head at its deadline"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.events.len() == 3);
+    assert_eq!(
+        delay.next_allowed_on, 1_000,
+        "the handlerless head spent the wake's release and armed a deadline past it"
+    );
+    assert_eq!(
+        delay.wakes, 0,
+        "the delivery behind the dropped head armed a wake with nothing held"
+    );
+    let state = thread
+        .session_state(item)
+        .expect("the readout")
+        .expect("the session is held");
+    assert_eq!(
+        state.queue,
+        Vec::<&str>::new(),
+        "the delivered request stayed queued"
+    );
+
+    // The third request, posted at the reading the clock still holds, runs at
+    // once: a floor does not hold a start at its own deadline.
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000D".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"three".to_vec(),
+            },
+        )
+        .expect("the third request is under every cap");
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http three",
+        "the third request waited out a window the handlerless head's drop cost it"
+    );
+    // What that request's own start arms is the observation the review asked
+    // for in place of the deadline the divergent delivery required.
+    let delay = wait_delay(&thread, item, |delay| delay.next_allowed_on == 2_000);
+    assert_eq!(
+        delay.wakes, 0,
+        "the third request's start armed a wake with nothing held"
+    );
+    let names: Vec<&str> = delay
+        .events
+        .iter()
+        .map(|(name, ran)| {
+            assert!(*ran, "the trace carries a dropped entry");
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "STATE_ENTRY",
+            "HTTP_REQUEST",
+            "HTTP_REQUEST",
+            "HTTP_REQUEST"
+        ],
+        "the trace is not the start and the three requests that ran"
+    );
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+}
+
+/// A handlerless head with nothing behind it releases the wake's mark
+/// (Q844a). The pin's `DeliverNextQueuedEvent` returns on an empty queue and
+/// arms nothing (`PhloxExecutionScheduler.cs` 2196-2198 at Pin10
+/// `7dbaf74dd6`), so the request that arrives after the drop meets the
+/// deadline the first request armed and its own start arms the next window, as
+/// `StartEvent` does (3138-3147). A mark left standing over an empty queue
+/// would exempt that start instead — the orphan `clear_session_queues` retires
+/// with the queues — so the mark's life ends with the head it was set for,
+/// whether that head was delivered or dropped.
+#[test]
+fn a_handlerless_head_with_nothing_behind_it_arms_the_next_start() {
+    let source = r#"default {
+        state_entry() { llMinEventDelay(1.0); }
+        http_request(key id, string method, string body) { llSay(0, "http " + body); }
+    }"#;
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00CD);
+    let (sink, notes) = channel_sink();
+    thread
+        .set_region_clock(Some(0))
+        .expect("the clock is frozen at zero");
+    thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00AD),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .expect("the start is admitted");
+
+    let delay = wait_delay(&thread, item, |delay| delay.floor_ms == 1_000);
+    assert_eq!(
+        delay.next_allowed_on, 0,
+        "the floor was armed before any handler start ran under it"
+    );
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000A".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"one".to_vec(),
+            },
+        )
+        .expect("the first request is under every cap");
+    let delay = wait_delay(&thread, item, |delay| delay.next_allowed_on == 1_000);
+    assert_eq!(
+        delay.wakes, 0,
+        "delivering the first request armed a wake with nothing held"
+    );
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http one",
+        "the first request did not run at the frozen clock"
+    );
+
+    // The reply alone: nothing waits behind it, so the wake at the deadline
+    // drops it into an empty queue.
+    thread
+        .post_http_response(
+            item,
+            HttpResponsePost {
+                request_id: b"37333733-0000-4000-8000-00000000000B".to_vec(),
+                status: 200,
+                body: b"reply".to_vec(),
+            },
+        )
+        .expect("the reply is under every cap");
+    let state = wait_session(&thread, item, |state| state.queue.len() == 1);
+    assert_eq!(
+        state.queue,
+        ["HTTP_RESPONSE"],
+        "the reply is not the one event the session is holding"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.wakes == 1);
+    assert_eq!(
+        delay.next_allowed_on, 1_000,
+        "the queued reply moved the deadline it is waiting for"
+    );
+
+    // The wake at 1,000 ms drops the reply into an empty queue. The trace's
+    // two lines — the start and the request that ran before it — are what say
+    // that drive has folded, and no handler ran under the deadline it left.
+    thread.set_region_clock(Some(1_000)).expect("the pump runs");
+    let delay = wait_delay(&thread, item, |delay| delay.events.len() == 2);
+    assert_eq!(
+        delay.next_allowed_on, 1_000,
+        "the dropped reply moved the deadline it was dropped under"
+    );
+    assert_eq!(
+        delay.wakes, 0,
+        "the dropped reply left a wake on the heap with nothing held"
+    );
+    let state = wait_session(&thread, item, |state| state.queue.is_empty());
+    assert!(
+        state.queue.is_empty(),
+        "the dropped reply stayed queued: {:?}",
+        state.queue
+    );
+
+    // The request that arrives after the drop meets that deadline and arms the
+    // window its own start owes, as `StartEvent` does: the release went with
+    // the head it was set for.
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-00000000000C".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"two".to_vec(),
+            },
+        )
+        .expect("the request is under every cap");
+    let says = says_then_settle(&notes, 1);
+    assert_eq!(
+        &says[0].message, b"http two",
+        "the request after the drop did not run at the reading the clock holds"
+    );
+    let delay = wait_delay(&thread, item, |delay| delay.next_allowed_on == 2_000);
+    assert_eq!(
+        delay.wakes, 0,
+        "the request after the drop armed a wake with nothing held"
+    );
+    let names: Vec<&str> = delay
+        .events
+        .iter()
+        .map(|(name, ran)| {
+            assert!(*ran, "the trace carries a dropped entry");
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["STATE_ENTRY", "HTTP_REQUEST", "HTTP_REQUEST"],
+        "the trace is not the start and the two requests that ran"
     );
     wait_finished(&mut thread, item);
     thread.stop().expect("the thread stops");
