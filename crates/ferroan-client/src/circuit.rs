@@ -256,12 +256,15 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// section 6; the pin has no counterpart, and the entry is
 /// `docs/limits/client.group-names.md`.
 const MAX_GROUP_NAMES: usize = 64;
-/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
-/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
-/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
-/// dropped past that (`JobEngine.cs` 66, 182-216). The one bridge this row spawns
+/// The `GenericMessage` (261) jobs one circuit may have admitted and not yet
+/// finished (Q862). C# registers 261 async (`LLClientView.cs` 8536) and runs
+/// every method on the client's `m_asyncPacketProcess` job queue, bounded at
+/// 5000 jobs per client and dropped past that (`JobEngine.cs` 66, 182-216). One
+/// worker task per circuit drains them and carries each finished answer back
+/// (`GenericRequests`, `circuit_presence::start_generic_worker`), running one to
+/// completion before it takes the next, and the one job this row admits today
 /// holds a presence-service `getagents` call with a 30 s timeout and a 1 MiB
-/// reply bound, so the per-circuit cap is much tighter, and it counts its own
+/// reply bound, so the per-circuit cap is much tighter and it counts its own
 /// queue: `client.group-requests` and `client.group-updates` are Q758's and
 /// Q745's and the three are never added together.
 const MAX_GENERIC_REQUESTS: usize = 8;
