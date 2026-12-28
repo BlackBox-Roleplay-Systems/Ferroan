@@ -13470,8 +13470,8 @@ static bool run_session_reset(RegionSession &session, DriveOutcome &out, char *e
     // call was made in, so the park flag describes a continuation no
     // instance holds. The pin's `ResetNow` (PhloxExecutionScheduler.cs
     // 841-902) has no arm for a script waiting in a service call either:
-    // it resets (857), drops what was posted and not yet taken into the
-    // queue (874-885) and puts the script back on the run queue (890-898)
+    // it resets (859), drops what was posted and not yet taken into the
+    // queue (874-885) and puts the script back on the run queue (892-900)
     // without asking whether it was parked, the answer's own guard dropping
     // it when it comes (`ProcessSyscallReturns` 3041-3050). Both fields are
     // the host's bookkeeping of that park, so they go with the rest of the

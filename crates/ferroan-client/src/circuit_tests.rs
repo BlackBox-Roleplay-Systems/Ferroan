@@ -1077,6 +1077,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ChangeEstateCovenant(_)
             | SceneCall::EstateCovenantRequest
             | SceneCall::RequestRegionInfo
+            // Q858's god toggle is a post with no answer too: the pin's
+            // delegate returns void and the viewer's reply is the (258)
+            // the frame puts on this client's feed.
+            | SceneCall::RequestGodlikePowers { .. }
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
@@ -2855,7 +2859,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
-        viewer_god: false,
+        god: ferroan_scene::GodController::default(),
     };
     let local_id = frame
         .attach(expect.agent_id, link)
@@ -3085,7 +3089,7 @@ async fn the_money_answers_match_the_captured_datagrams() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
-        viewer_god: false,
+        god: ferroan_scene::GodController::default(),
     };
     frame
         .attach(expect.agent_id, link)
@@ -3327,7 +3331,7 @@ async fn the_pay_price_answers_match_the_captured_datagrams() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
-        viewer_god: false,
+        god: ferroan_scene::GodController::default(),
     };
     frame
         .attach(expect.agent_id, link)
@@ -6374,7 +6378,7 @@ async fn the_dwell_reply_matches_the_captured_datagram() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
-        viewer_god: false,
+        god: ferroan_scene::GodController::default(),
     };
     frame
         .attach(expect.agent_id, link)
@@ -7187,6 +7191,189 @@ async fn the_god_parcel_packets_forward() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the mark mismatch posted nothing");
+}
+
+// ---- Q858: the viewer's own god-mode toggle ----
+
+/// Q858 (P5.105): the pin library's own datagram for
+/// `RequestGodlikePowers`, `fixtures/oracle/packet/RequestGodlikePowers.bin`,
+/// generated from the libopenmetaverse revision REFERENCES.md names as the
+/// OpenMetaverse build Tranquillity ships (NuGet `UtopiaSkye.OpenMetaverse`
+/// 1.2.9). Its 49-byte body is the template's two blocks read by hand from
+/// `message_template.msg` 5709-5720 — AgentID and SessionID as the generator's
+/// UUID fill, `Godlike` as the `true` byte its BOOL row fills with, and the
+/// token the viewer packs as null — and the circuit posts the one bool the
+/// packet carries, which is what `LLClientView.HandleRequestGodlikePowers`
+/// (11368-11378) hands `GodsModule.RequestGodlikePowers` (157-171).
+///
+/// The mismatched session below is the templated encoder's rather than a
+/// second datagram, because the gate it exercises is Ferroan's own: the
+/// `IdCheck{agent: 0, session: 16}` the template gives the message, which the
+/// pin's handler relies on before it reads the packet at all
+/// (`LLClientView.cs` 11372).
+#[tokio::test]
+async fn the_pinned_god_powers_request_datagram_posts_the_toggle() {
+    use ferroan_protocol::msgs::RequestGodlikePowers;
+
+    let (mut state, seen) = recording_state();
+    let expect = fill_expect();
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/RequestGodlikePowers.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        RequestGodlikePowers::ID,
+        "the fixture carries the number the template declares"
+    );
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    // The body by hand: two UUIDs at 0 and 16, the bool at 32, the token at
+    // 33, inside the template's 49 body bytes. What this row pins is that
+    // layout and the `Godlike` byte. It does not pin that a field read from
+    // the wrong slot would post a different call: the generator fills all
+    // three UUID slots with the same value, so a wrong slot would post the
+    // same one.
+    assert_eq!(packet.body.len(), 49, "the template's 49 body bytes");
+    for offset in [0usize, 16, 33] {
+        let mut fill = [0u8; 16];
+        fill.copy_from_slice(&packet.body[offset..offset + 16]);
+        assert_eq!(
+            Uuid::from_bytes(fill),
+            ORACLE_FILL_UUID,
+            "the UUID at body byte {offset}"
+        );
+    }
+    assert_eq!(
+        packet.body[32], 0x01,
+        "Godlike is the generator's true byte"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the datagram posts once");
+        match &calls[0] {
+            SceneCall::RequestGodlikePowers { godlike } => {
+                assert!(*godlike, "the packet's Godlike byte is true");
+            }
+            other => panic!("expected a god powers post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops it at the generic check, so the scene is
+    // never reached and the frame's own session comparison has nothing left
+    // to do (`docs/found/Q858.md` records that as the one divergence).
+    let mut foreign = RequestGodlikePowers::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.request_block.godlike = true;
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the session mismatch posted nothing");
+}
+
+/// Q858's answer out through the real circuit, against the pin library's own
+/// (258): `fixtures/oracle/packet/GrantGodlikePowers.bin`. The circuit opens
+/// for real through `UseCircuitCode`, so the ids it stamps are the ones the
+/// generator filled and the AgentData half of the body compares byte for byte
+/// with the fixture. Two fields differ and both are the row's own:
+///
+/// * the level byte is 200, the rights level the controller settled on, where
+///   the fixture carries `0x2A` — the table `docs/PROTOCOL.md` keeps for a u8
+///   and not a level any region answers;
+/// * the token is nil, which `GodController.cs` 219's
+///   `SendAdminResponse(UUID.Zero, …)` asks for and `circuit.rs` stamps, where
+///   the fixture carries the generator's fill because
+///   `GodsModule.cs` 167 passes the packet's own token to
+///   `ScenePresence.GrantGodlikePowers` (5122-5131), which never reads it.
+///
+/// The fixture re-encodes byte for byte from its own decode through
+/// Ferroan's writer, so the template's layout is the pin's serializer's.
+#[tokio::test]
+async fn the_god_powers_answer_matches_the_pinned_datagram() {
+    use ferroan_protocol::{PacketFlags, msgs::GrantGodlikePowers};
+
+    let pinned = include_bytes!("../../../fixtures/oracle/packet/GrantGodlikePowers.bin");
+    reencodes::<GrantGodlikePowers>(pinned, "grant");
+
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    // The generator's fill for both ids, so the circuit's own stamp is the
+    // fixture's and the two bodies can be compared.
+    let expect = fill_expect();
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::GrantGodlikePowers(
+            ferroan_scene::god_mode::GOD_LEVEL,
+        ));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == GrantGodlikePowers::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one GrantGodlikePowers on the wire");
+    let got = parse_packet(found[0]).unwrap();
+    let want = parse_packet(pinned).unwrap();
+    assert_eq!(got.id, want.id, "the (258) number");
+    assert_eq!(
+        got.flags & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        want.flags & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        "the flag bits: reliable and not zerocoded, as the template says"
+    );
+    assert_eq!(got.body.len(), want.body.len(), "the body's length");
+    assert_eq!(
+        got.body[..32],
+        want.body[..32],
+        "the AgentData the circuit stamps is the fixture's"
+    );
+    assert_eq!(got.body[32], 200, "the level the region answers");
+    assert_eq!(want.body[32], 0x2A, "the generator's u8 fill");
+    assert!(
+        got.body[33..].iter().all(|byte| *byte == 0),
+        "the nil token `GodController.cs` 219 asks for"
+    );
+    assert_eq!(
+        &want.body[33..],
+        &ORACLE_FILL_UUID.as_bytes()[..],
+        "the fixture's token is the generator's fill"
+    );
 }
 
 // ---- Q658a: the parcel freeze and the eject ----
@@ -19089,7 +19276,7 @@ impl UploadWalk {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         let mut state = State::new(captured_config(), ArrivalConfig::default());
@@ -19344,7 +19531,7 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
-        viewer_god: false,
+        god: ferroan_scene::GodController::default(),
     };
     frame.attach(agent, link).unwrap().wait().await.unwrap();
 
