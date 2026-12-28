@@ -335,8 +335,10 @@ pub struct SceneCall {
 
 /// What the bridge answered: a value, a value with the pause or the shout
 /// the pin's body runs inside the call, a refusal whose text stops the
-/// script the way the pin's kill stops it, or a refusal with the shout the
-/// pin spoke inside the call before it threw.
+/// script the way the pin's kill stops it, a refusal with the shout the
+/// pin spoke inside the call before it threw, and — where one call speaks
+/// more than once — either of the last two carrying every shout it spoke,
+/// in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
@@ -372,6 +374,30 @@ pub enum SceneAnswer {
         /// prefixes it; `None` runs no shout.
         shout: Option<String>,
     },
+    /// The frame's answer with every shout the pin's bodies ran inside the
+    /// call, in the order it spoke them: `value` the call returns, `sleep_ms`
+    /// the milliseconds the pin's `ScriptSleep` leaves on the script — 0
+    /// leaves it alone — and `shouts` the DEBUG_CHANNEL texts the pin's
+    /// `ShoutError` ran, each cut to the chat's 1024 bytes and prefixed the
+    /// way [`Self::ValueDelayed`]'s one is. The shim speaks them all, in this
+    /// order, before it pushes `value`, because one call can speak more than
+    /// once: the pin's `SetPrimParams` lets `ShoutError` speak each miss and
+    /// the walk run on (`LSLSystemAPI.cs` 7801-7854 at Pin10), so a list
+    /// whose two collision-sound names miss speaks twice inside the call and
+    /// neither may wait for the command loop a posted repeat rides — a say the
+    /// script runs after the call must not precede either (Q504's review
+    /// FIX). An answer with no shout rides [`Self::Value`]; one that speaks
+    /// once may ride either, and [`Self::ValueDelayed`] is the shape the rows
+    /// that speak once keep.
+    ValueSpoken {
+        /// The frame's answer.
+        value: SceneValue,
+        /// The milliseconds the call leaves asleep; 0 leaves the script alone.
+        sleep_ms: u32,
+        /// Every shout the call runs, in the order the pin spoke them; empty
+        /// when the call runs none.
+        shouts: Vec<String>,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
     /// The frame refused the call after the pin had already spoken inside it:
@@ -387,6 +413,24 @@ pub enum SceneAnswer {
         /// The shout the call ran before the refusal, cut and prefixed as the
         /// pin cuts and prefixes it.
         shout: String,
+        /// The refusal's text, which stops the script the way [`Self::Failed`]'s
+        /// does.
+        message: Cow<'static, str>,
+    },
+    /// The frame refused the call after the pin had already spoken inside it,
+    /// and spoke more than once: `shouts` every DEBUG_CHANNEL text the pin ran
+    /// before the exception left the syscall, in the order it ran them and cut
+    /// and prefixed the way [`Self::FailedShouted`]'s is, and `message` the
+    /// refusal's text. The shim speaks them all and then raises the kill, so a
+    /// list whose rules missed twice and whose `case PRIM_TYPE` then threw
+    /// (`LSLSystemAPI.cs` 8398 at Pin10) carries both diagnostics ahead of the
+    /// termination that follows them (Q504's review FIX). A refusal that spoke
+    /// once rides [`Self::FailedShouted`] and one that spoke nothing rides
+    /// [`Self::Failed`].
+    FailedSpoken {
+        /// Every shout the call ran before the refusal, in the order the pin
+        /// spoke them; empty when it ran none.
+        shouts: Vec<String>,
         /// The refusal's text, which stops the script the way [`Self::Failed`]'s
         /// does.
         message: Cow<'static, str>,

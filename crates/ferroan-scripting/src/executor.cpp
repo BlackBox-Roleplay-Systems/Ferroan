@@ -2390,6 +2390,16 @@ static_assert(offsetof(FerroanSceneArgs, list_slots) == 208, "list_slots sits wh
 static_assert(offsetof(FerroanSceneArgs, list_tops) == 224, "list_tops sits where the Rust mirror does");
 static_assert(offsetof(FerroanSceneArgs, list_count) == 240, "list_count sits where the Rust mirror does");
 
+/// One shout a scene answer runs inside the call, mirroring
+/// `FerroanSceneShout` in executor.rs: the bytes and the capacity
+/// `ferroan_scene_free_result` rebuilds a `Vec` from, the way the list
+/// block's elements and strings ride.
+struct FerroanSceneShout {
+    const uint8_t *text;
+    size_t text_len;
+    size_t text_cap;
+};
+
 /// The result slot `ferroan_scene_call` writes, mirroring
 /// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
 /// call returns says which fields carry the answer.
@@ -2405,12 +2415,19 @@ struct FerroanSceneResult {
     /// The milliseconds a value answer leaves the script asleep (Q375); 0
     /// leaves it alone.
     int32_t sleep_ms;
-    /// The shout a value answer runs inside the call (Q375), cut and prefixed
-    /// as the pin's `ShoutError` cuts and prefixes it; null when the answer
-    /// carries none. `ferroan_scene_free_result` frees it after the shim
-    /// spoke it, the way the text block rides.
-    uint8_t *shout;
-    size_t shout_len;
+    /// The shouts a value answer runs inside the call (Q375), cut and
+    /// prefixed as the pin's `ShoutError` cuts and prefixes it, in the order
+    /// the pin spoke them; `shout_count` of them and no array at all when the
+    /// answer carries none. One call can speak more than one: the pin's
+    /// `ShoutError` speaks each miss inside the rule and the walk runs on
+    /// (`SetPrimParams` 7801-7854 at Pin10), so a `llSetPrimitiveParams`
+    /// list whose two collision-sound names miss speaks twice before the say
+    /// the script runs after the call, and the array is what carries both
+    /// inside the call rather than after its slice (Q504's review FIX).
+    /// `ferroan_scene_free_result` frees the array and every block it holds
+    /// after the shim spoke them all, the way the list block rides.
+    FerroanSceneShout *shouts;
+    size_t shout_count;
     size_t shout_cap;
 };
 
@@ -3367,50 +3384,66 @@ int scene_push_entry(lua_State *L) {
 thread_local std::string t_scene_kill;
 
 // The pause a value answer carries (Q375, P4.F3.11's notecard reads): the
-// shout the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
-// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first, protected the way the
-// result push is, and then the sleep `ScriptSleep` (241-252) leaves, set the
-// way `format_invoke`'s answer sets it: the pin's `ScriptSleep` replaces
-// `NextWakeup`, so this writes the sleep without the add. The pin's order is
-// the shout's, then the sleep's, then the return; the stack is left as this
-// function found it, and an environment without an `ll.Say` (the quanta print
-// record) drops the shout the way `say_on_debug_channel` drops it. A refused
-// shout — the call frame is the VM's allocation, and a memory refusal at the
-// script's limit is a longjmp — frees the answer's blocks, restores the
-// stack, drains the list arena and re-raises the VM's own error, as the
-// result push's refusal does, so the script dies as the engine's memory error
-// kills it and not as a new failure of the shim's.
-void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
-    if (result->shout != nullptr) {
+// shouts the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
+// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first and in the order the pin
+// spoke them, protected the way the result push is, and then the sleep
+// `ScriptSleep` (241-252) leaves, set the way `format_invoke`'s answer sets
+// it: the pin's `ScriptSleep` replaces `NextWakeup`, so this writes the sleep
+// without the add. The pin's order is the shouts', then the sleep's, then the
+// return; the stack is left as this function found it, and an environment
+// without an `ll.Say` (the quanta print record) drops them the way
+// `say_on_debug_channel` drops one. One protected call runs the whole pause,
+// so a refusal anywhere inside it — the global read, the field read, the
+// channel push, the text build and the say — frees the answer's blocks,
+// restores the stack, drains the list arena and re-raises the VM's own error,
+// as the result push's refusal does, so the script dies as the engine's memory
+// error kills it and not as a new failure of the shim's. More than one rides
+// the answer where the pin's own rule speaks more than one inside the call:
+// `SetPrimParams` (7801-7854 at Pin10) lets `ShoutError` speak each miss and
+// the walk run on, so a list whose two collision-sound names miss speaks twice
+// before the line the script runs after the call, and neither may wait for the
+// command loop the frame's own posted repeats ride (Q504's review FIX).
+//
+// The whole pause is one protected call's body, and the entry below is it.
+// `scene_invoke` pushes that entry's closure before the Rust call and so
+// before any block exists, which is the order this file's own rule for a
+// closure push asks for: pushing one takes the VM's heap, and a refusal there
+// is the VM's own longjmp, which no C++ catch sees. An entry pushed once the
+// answer had arrived would have to be protected by the very allocation it
+// protects, and the one refusal it could not catch — its own push — would walk
+// past the free and leak the array and every message buffer with it.
+//
+// The answer's blocks are what the entry reads, and the context carrying them
+// is `scene_answer_pause`'s own stack local: the protected call finishes
+// before that frame goes, so the pointer is valid for every shout it speaks.
+struct ScenePauseCtx {
+    FerroanSceneResult *result;
+};
+
+// Speaks every shout the answer carries on DEBUG_CHANNEL through this
+// environment's own `ll.Say` — the steps `say_on_debug_channel` runs and the
+// pin's `ShoutError` runs (LSLSystemAPI.cs 657-662 at Pin10) — in the order
+// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-252)
+// writes. The say is a plain `lua_call`, as `say_on_debug_channel`'s is: an
+// error it raises reaches the one handler in `scene_answer_pause` rather than
+// being caught here and re-raised a second time, so the pause has a single
+// error path and not two. Every step below allocates or can refuse, and all of
+// them run under that handler's protection. The stack is left as this entry
+// found it: each shout's global and its field are popped, the say's two
+// arguments go with its call frame, and no value is returned.
+int scene_pause_entry(lua_State *L) {
+    const auto *ctx = static_cast<const ScenePauseCtx *>(lua_touserdata(L, 1));
+    FerroanSceneResult *result = ctx->result;
+    for (size_t index = 0; index < result->shout_count; index++) {
+        const FerroanSceneShout *shout = result->shouts + index;
         lua_getglobal(L, "ll");
         if (lua_istable(L, -1)) {
             lua_rawgetfield(L, -1, "Say");
             if (lua_isfunction(L, -1)) {
                 luaSL_pushnativeinteger(L, kDebugChannel);
-                lua_pushlstring(L, reinterpret_cast<const char *>(result->shout),
-                                result->shout_len);
-                int shouted = lua_pcall(L, 2, 0, 0);
-                if (shouted != 0) {
-                    // The refusal left the VM's error object on the stack.
-                    // Read its text, drop it and the closure with the stack
-                    // restore, free the blocks the longjmp would skip, drain
-                    // the arena and re-raise — the push refusal below's shape.
-                    char msg[512];
-                    msg[0] = '\0';
-                    size_t msg_len = 0;
-                    if (lua_type(L, -1) == LUA_TSTRING) {
-                        const char *text = lua_tolstring(L, -1, &msg_len);
-                        if (text != nullptr) {
-                            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
-                            std::memcpy(msg, text, n);
-                            msg[n] = '\0';
-                        }
-                    }
-                    lua_settop(L, top);
-                    ferroan_scene_free_result(result);
-                    scene_arena_drain();
-                    luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene shout failed");
-                }
+                lua_pushlstring(L, reinterpret_cast<const char *>(shout->text),
+                                shout->text_len);
+                lua_call(L, 2, 0);
             } else {
                 lua_pop(L, 1);
             }
@@ -3425,6 +3458,58 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
             mark_host_sleep(script);
         }
     }
+    return 0;
+}
+
+// Starts the pause's protected call. The entry's closure is already on the
+// stack — `scene_invoke` pushed it before the Rust call, above any block — so
+// this pushes only the context, a light user data that allocates nothing, and
+// the protected call takes the closure and the context off together. The stack
+// is therefore where this function found it on the pause's way out, and the
+// result-push closure beneath it stays for `scene_invoke`'s arms.
+void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
+    // An answer that spoke nothing and sleeps nothing carries no pause, and
+    // that is most of them: the protected call costs a call frame on every
+    // scene call, so the empty answer returns here instead and pays nothing.
+    // The test is the two the body makes — the loop's count and the sleep's —
+    // and not a flag of its own, so an answer that carries one of the two
+    // still takes the call.
+    //
+    // The early exit takes the entry's closure off the stack with it, and the
+    // other exit's protected call takes it off as its argument: either way
+    // this leaves the stack as `scene_invoke` did, with the result entry on
+    // top. Leaving it here would not be a leak but a mis-call — the value
+    // arms push their block over whatever is on top and hand that to
+    // `lua_pcall`, so an answer carrying no pause would push its result
+    // through the pause entry and read the block as a context.
+    if (result->shout_count == 0 && result->sleep_ms <= 0) {
+        lua_pop(L, 1);
+        return;
+    }
+    ScenePauseCtx ctx{result};
+    lua_pushlightuserdata(L, &ctx);
+    int paused = lua_pcall(L, 1, 0, 0);
+    if (paused != 0) {
+        // The refusal left the VM's error object on the stack. Read its text,
+        // drop it, the context and both closures with the stack restore, free
+        // the blocks the longjmp would skip, drain the arena and re-raise —
+        // the result push's refusal below's shape.
+        char msg[512];
+        msg[0] = '\0';
+        size_t msg_len = 0;
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            const char *text = lua_tolstring(L, -1, &msg_len);
+            if (text != nullptr) {
+                size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                std::memcpy(msg, text, n);
+                msg[n] = '\0';
+            }
+        }
+        lua_settop(L, top);
+        ferroan_scene_free_result(result);
+        scene_arena_drain();
+        luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene pause failed");
+    }
 }
 
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
@@ -3437,15 +3522,19 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
-    // The closure goes on before the Rust call, as `pure_invoke`'s does. A
-    // refused closure push is a longjmp that crosses a list argument's
+    // Both closures go on before the Rust call, as `pure_invoke`'s closure
+    // does. A refused closure push is a longjmp that crosses a list argument's
     // arena, and the arena cannot be drained here: the Rust call below reads
     // its buffer. The registry is what makes this safe — the arena is
     // heap-owned, so it outlives the dead frame, and the next list call's
-    // `scene_arena_new` frees it. Nothing else Rust-owned exists when the
-    // push fires: the block is not allocated until the answer arrives.
+    // `scene_arena_new` frees it. Nothing else Rust-owned exists when a push
+    // fires: the block is not allocated until the answer arrives. The pause
+    // entry is pushed here for the same reason and not from
+    // `scene_answer_pause`, whose protected call has to be in place before the
+    // blocks it releases exist.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
+    lua_pushcfunction(L, scene_pause_entry, "scene_pause_entry");
     // The live VM memory sample the accounting codes read (Q772), taken at
     // the call the way the pin's `ScriptTotal` reads `MemInfo.MemoryUsed`
     // at the call it answers: the frame's four answers cross the boundary
@@ -3463,25 +3552,47 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     if (status >= FERROAN_SCENE_VOID && status <= FERROAN_SCENE_LIST) {
         scene_answer_pause(L, top, &result);
     }
+    // Every arm below releases the slot before it returns or raises, so the
+    // pause the Rust entry transferred into it — the shout array and every
+    // message buffer it names, both `ManuallyDrop`ed at the write in
+    // `write_scene_pause` — is released exactly once on every path, and a
+    // status that carries no block finds the null slots the free is a no-op
+    // on. The five arms that push a scalar or a fixed array free ahead of the
+    // push: `ferroan_scene_free_result` releases the text block, the shout
+    // field and the list box and never touches `integer`, `number`, `vector`
+    // or `quaternion`, so the value the push reads is the one the call wrote,
+    // and a push the VM refuses cannot leave the pause behind either. The
+    // text, key and list arms cannot free early — their push copies the bytes
+    // out of the slot — and free after it, as they have.
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
-        // found.
+        // found. A void answer still carries the pause where the pin spoke
+        // inside the call and answered nothing — `SetPrimParams`' collision
+        // sound misses are the shape (Q504's review FIX) — and this arm used
+        // to return without releasing what `scene_answer_pause` had spoken,
+        // so every such call left its shout array and its message buffers
+        // behind and a script that repeated the call grew the process.
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         return 0;
     case FERROAN_SCENE_INT:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         return luaSL_pushnativeinteger(L, result.integer);
     case FERROAN_SCENE_FLOAT:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         luaSL_pushfloat(L, result.number);
         return 1;
     case FERROAN_SCENE_VECTOR:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         lua_pushvector(L, result.vector[0], result.vector[1], result.vector[2]);
         return 1;
     case FERROAN_SCENE_ROTATION:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         luaSL_pushquaternion(L, result.quaternion[0], result.quaternion[1],
                              result.quaternion[2], result.quaternion[3]);
         return 1;
