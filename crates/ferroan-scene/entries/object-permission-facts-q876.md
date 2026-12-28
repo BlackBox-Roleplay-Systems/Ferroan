@@ -34,7 +34,8 @@ keep their own read: the attach request's pre-check
 (`src/frame/scene_attachments.rs` 547–566), which owes the pin's alert and so
 cannot take a refusal that answers silently; `allows_permission_change`, whose
 predicate `CanEditObjectPerms` (1362–1388) never reaches `GetObjectPermissions`
-and so carries neither the attachment refusal nor the friends' grant; and
+and so carries neither the attachment refusal nor the friends' grant, and which
+is the only reader of the `mode` and `group_powers` accessors; and
 `object_media_write`, whose part outlives the check and which resolves its own
 target for the same reason. The attach pre-check above is the thirteenth read of
 the facts and not one of the twelve gates; a fourteenth read is neither a gate
@@ -99,17 +100,19 @@ closures this replaced compared the grantee against the root's own UUID and the
 owner against the root's own owner, which are always the two arguments TB96's
 presence arm passes (1275, 1986), so neither comparison ever decided anything.
 
-The evidence is `src/frame/tests/permission_facts.rs`, eight cases over hand
+The evidence is `src/frame/tests/permission_facts.rs`, nine cases over hand
 built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and the
 `Request::Attach` post, with no frame thread running, so one post is one gate
 call — each of which turns red when the fact it names reverts to the one the
-handlers had: the region's mode switching the object gates off, the service
-copy answering the rez gate and not the login map, the copy dying with its
+handlers had: the region's mode switching the object gates off and the twelfth
+gate reading that same mode, the service
+copy answering the rez gate and not the login map, a deeded group's manipulate
+in that copy opening the twelfth gate, the copy dying with its
 viewer, a copy past its age still answering and reporting once, the friends'
-grant on the addressed part answering the by-id delete, and a worn object
+grant on the addressed part answering the by-id delete, a worn object
 refusing a stranger before the group rights, and the client's membership cache
 answering the duplicate gate where the group service's copy does not.
-The eighth replays eleven cases of
+The ninth replays eleven cases of
 [fixtures/permissions/objects.json](../../../fixtures/permissions/objects.json)
 — the table [P2.7a](../../../TASKS.md) opened and the
 [permissions oracle](../../../tools/permissions-oracle/README.md) has kept, whose
@@ -125,11 +128,11 @@ regression the copy's own guard exists for: without the attach stamp every
 production check would read no service answer at all. One case lives beside the
 code rather than in the test file, `the_group_powers_age_is_the_pins_own_cache_life`
 in `scene_permission_facts.rs`, pinning the constant to sixty seconds so the two
-drift apart nowhere. Each of thirteen was driven red in turn by reverting the fact it
+drift apart nowhere. Each of fifteen was driven red in turn by reverting the fact it
 names, one mutation at a time, each restored before the next ran and the tree
 read back clean after the last, and the
-eighth — the matrix — reddened in seven of those thirteen and stayed green in the
-other six, for the two reasons the table records; the table of sites and verdicts
+ninth — the matrix — reddened in seven of those fifteen and stayed green in the
+other eight, for the three reasons the table records; the table of sites and verdicts
 is in [docs/found/Q876.md](../../../docs/found/Q876.md).
 
 No viewer has run against this branch and the two-server compare stays pending,
