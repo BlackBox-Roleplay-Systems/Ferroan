@@ -14,6 +14,9 @@
 //! carries no copy of a number that has a home of its own:
 //!
 //! - `say` — 15 ms under `ChatThrottle`, none with it off: [`CHAT_SLEEP_MS`].
+//!   Carried on the five calls the scene answers. `llSay`, the sixth the switch
+//!   names, is the one not carried, so the section's `say` pair has no run and
+//!   the row's own pass is not met: `docs/found/Q275.md` records both.
 //! - `moves` — 200 ms after each of the three pose writes: [`MOVE_SLEEP_MS`].
 //! - `link` — 50 ms when a receiver's event queue is 80% or more full:
 //!   [`LINK_BACK_PRESSURE_SLEEP_MS`].
