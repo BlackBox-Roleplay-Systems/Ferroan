@@ -105,6 +105,7 @@ use ferroan_services::login::response::LIBRARY_OWNER_ID;
 use ferroan_services::parse_uuid;
 use ferroan_services::profiles::wire::Osd;
 use ferroan_services::profiles::{UserProfileNotes, UserProfilePick};
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// `Constants.m_MrOpenSimID` (`Constants.cs` 84-85), the id the classifieds and
@@ -460,7 +461,8 @@ async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &
     let Osd::Array(items) = envelope.get("result") else {
         return Rows::Empty;
     };
-    let mut rows: Vec<(Uuid, String)> = Vec::with_capacity(items.len());
+    let mut rows: Vec<(Uuid, String)> = Vec::new();
+    let mut places: HashMap<Uuid, usize> = HashMap::new();
     for item in items {
         // 579-580 and 940-941: `(OSDMap)map` throws on anything that is not a
         // map, and the throw lands in `HandleGenericMessage`'s catch
@@ -471,7 +473,12 @@ async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &
         if !matches!(item, Osd::Map(_)) {
             return Rows::Abort;
         }
-        push_row(&mut rows, row_uuid(item, key), row_name(item, "name"));
+        push_row(
+            &mut rows,
+            &mut places,
+            row_uuid(item, key),
+            row_name(item, "name"),
+        );
     }
     Rows::Read(rows)
 }
@@ -526,10 +533,37 @@ fn row_name(row: &Osd, key: &str) -> String {
 /// `picks[cid] = name` (943): a repeated id keeps the place the first one took
 /// and the later name, and the reply enumerates in that order. Pushing both rows
 /// would send a (42) or a (178) with a duplicate the viewer cannot read back.
-fn push_row(rows: &mut Vec<(Uuid, String)>, id: Uuid, name: String) {
-    match rows.iter_mut().find(|(seen, _)| *seen == id) {
-        Some(slot) => slot.1 = name,
-        None => rows.push((id, name)),
+///
+/// `places` is the dictionary's own half, the id's place in `rows`, and the pin
+/// has it because .NET's dictionary is a hash table: the lookup costs one probe
+/// and not a walk of everything read before it. That matters because of what
+/// bounds the array. `list_rows` reads a `result` whose length nothing bounds
+/// but the reply body's bytes — 1 MiB, `MAX_PROFILE_REPLY`, reported under
+/// `region.profile-reply-bytes` — and a 1 MiB body holds about twenty thousand
+/// rows at the shortest text a *distinct* id can be written in,
+/// `{"pickuuid":"…"}` and no name. A scan per row over that many is quadratic in
+/// a count the service chose: measured over twenty thousand distinct-id rows the
+/// scan took 0.236 s against 0.004 s for this one, answering the same rows in
+/// the same order.
+///
+/// Neither buffer is sized from `items.len()`, because that count is the one
+/// number in a reply no bound limits, and the one shape that spends all of it on
+/// nothing is an array of empty maps: every one collapses onto the zero key, so
+/// 349,525 of them answer a single row and the old reservation asked for
+/// 13,981,000 bytes to hold it. Both now grow with what the reply answers, which
+/// is what the pin's dictionary does.
+fn push_row(
+    rows: &mut Vec<(Uuid, String)>,
+    places: &mut HashMap<Uuid, usize>,
+    id: Uuid,
+    name: String,
+) {
+    match places.get(&id) {
+        Some(at) => rows[*at].1 = name,
+        None => {
+            places.insert(id, rows.len());
+            rows.push((id, name));
+        }
     }
 }
 
@@ -669,13 +703,68 @@ mod tests {
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
         let mut rows = Vec::new();
-        push_row(&mut rows, first, "one".to_owned());
-        push_row(&mut rows, second, "two".to_owned());
-        push_row(&mut rows, first, "three".to_owned());
+        let mut places = HashMap::new();
+        push_row(&mut rows, &mut places, first, "one".to_owned());
+        push_row(&mut rows, &mut places, second, "two".to_owned());
+        push_row(&mut rows, &mut places, first, "three".to_owned());
         assert_eq!(
             rows,
             [(first, "three".to_owned()), (second, "two".to_owned()),]
         );
+    }
+
+    /// An array of empty maps, read through [`list_rows`] and not through a stub's
+    /// reply packet, so what is measured is the row list itself. Every empty map
+    /// collapses onto the zero key — the pin's `AsUUID` over a member the row does
+    /// not hold, which the `ids` array of
+    /// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json)
+    /// measured — so five hundred of them and four thousand answer the same one row.
+    ///
+    /// The two lengths must reserve the same room for it. That is the whole of the
+    /// assertion and it is not decoration: the rule this replaces took the
+    /// reservation from `items.len()`, the one number in a reply that is not
+    /// bounded, so 500 empty maps reserved room for 500 rows and 4000 for 4000 and
+    /// a body of a third of a million items would have reserved 13,981,000 bytes
+    /// for a list holding one. Under that rule the two capacities differ and this
+    /// test is red; under this one both are the single row the reply answered.
+    #[tokio::test]
+    async fn the_row_list_is_sized_by_what_a_reply_answers_and_not_by_what_it_offers() {
+        let small = rows_of_empty_maps(500).await;
+        let large = rows_of_empty_maps(4000).await;
+        assert_eq!(
+            small.len(),
+            1,
+            "every empty map collapses onto the zero key"
+        );
+        assert_eq!(
+            large.len(),
+            small.len(),
+            "and so does four thousand times that"
+        );
+        assert_eq!(small[0].0, Uuid::nil());
+        assert_eq!(small[0].1, "", "a row with no name keeps its place");
+        assert_eq!(
+            small.capacity(),
+            large.capacity(),
+            "the reservation follows what the reply answers and not what it offers: \
+             4000 empty maps reserved room for 4000 rows of a list holding one, and \
+             500 reserved room for 500"
+        );
+    }
+
+    /// The rows one array of `offered` empty maps reads as, over a stub that
+    /// answers it and a connector registered against it.
+    async fn rows_of_empty_maps(offered: usize) -> Vec<(Uuid, String)> {
+        let body = format!(r#"{{"result":[{}]}}"#, vec!["{}"; offered].join(","));
+        let (addr, _server) = stub(axum::http::StatusCode::OK, body).await;
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        match list_rows(&registered(addr), "avatarpicksrequest", target, "pickuuid").await {
+            Rows::Read(rows) => rows,
+            _ => panic!(
+                "an array of {offered} empty maps answered the empty list or an \
+                 abort, but every one of them is a map and the rows are read"
+            ),
+        }
     }
 
     /// The connector an unregistered region holds: `Initialise` (275-315) leaves the
