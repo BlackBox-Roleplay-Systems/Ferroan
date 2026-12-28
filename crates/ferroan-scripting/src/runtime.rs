@@ -339,13 +339,44 @@ pub struct SharedRuntime {
     /// refused post puts the batch back rather than posting it twice.
     ///
     /// The set carries no bound of its own and adds no limit id, because
-    /// [`Self::let_go`] keeps an id only where [`Self::marks`] holds the item's
-    /// admission: it can never hold more ids than the thread holds sessions,
-    /// and those are what `script.region-held` and `script.rezzed` bound
-    /// (docs/LIMITS.md). A departure whose item was never admitted costs one
-    /// read here and no entry, so a queue that refuses every post cannot grow
-    /// it — which is the growth Q841's review FIX names.
+    /// [`Self::let_go`] keeps an id only where the item is admitted or posted
+    /// for admission ([`Self::posted`]): it can never hold more ids than the
+    /// thread holds sessions or has loads outstanding for, and those are what
+    /// `script.region-held` and the command queue bound (docs/LIMITS.md). A
+    /// departure whose item was never admitted costs one read here and no
+    /// entry, so a queue that refuses every post cannot grow it — which is the
+    /// growth Q841's review FIX names — and a load the queue refuses takes its
+    /// entry back through [`Self::forget`], which is the second half of the
+    /// same bound (Q841's review FIX 1).
     retired: Mutex<HashSet<Uuid>>,
+    /// How many loads each item has posted and the script thread has not taken
+    /// up yet (Q841's review FIX 1 and FIX 2), keyed by the item's UUID.
+    ///
+    /// [`PostedAdmission`] is the poster's end of this: it counts one in
+    /// [`Self::admit_posted`] before the command queue takes the load and
+    /// counts it out where the load's completion runs, so the count is the
+    /// number of postings whose record is still to be settled. Two of the three
+    /// readers need it. [`Self::let_go`] keeps an id here as well as under
+    /// [`Self::marks`], because a posted load for an item the thread already
+    /// holds takes no mark of its own and would otherwise be let go with
+    /// nothing owed to end it once the held session's cleanup retired the mark
+    /// (FIX 2). [`Self::forget`] reclaims the retirement entry only where this
+    /// count reaches zero, so a refused or failed load takes its record back
+    /// without retiring an id another pending start still stands behind
+    /// (FIX 1).
+    ///
+    /// The count is a count and not a set because two posters can stand behind
+    /// one item — a re-rez racing the previous start's refusal — and the first
+    /// to drop must not read the second's absence as its own.
+    ///
+    /// It carries no bound of its own and adds no limit id: an entry stands
+    /// only between a poster's admission and that load's completion, and a
+    /// completion runs where the worker takes the command up or where the
+    /// queue drops the command and its guard with it, so the map never holds
+    /// more items than the command queue and the mailbox hold commands
+    /// (`COMMAND_QUEUE`, `MAILBOX` — `script.command-queue` and
+    /// `script.thread-mailbox` in docs/LIMITS.md).
+    posted: Mutex<HashMap<Uuid, usize>>,
 }
 
 /// The handoff a running damage event publishes (Q474): which of the two
@@ -375,6 +406,7 @@ impl SharedRuntime {
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashSet::new()),
+            posted: Mutex::new(HashMap::new()),
         })
     }
 
@@ -428,34 +460,99 @@ impl SharedRuntime {
     ///
     /// `false` therefore means the item was already admitted, and the caller
     /// leaves the record alone.
-    pub(crate) fn admit_posted(&self, id: SessionId, start_ms: u64) -> bool {
+    ///
+    /// The posting is counted either way, and counted here rather than by the
+    /// caller: a poster whose item the thread already holds still has a load
+    /// the queue has not taken up, and that load is what
+    /// [`Self::let_go`] and [`Self::forget`] have to see across (Q841's review
+    /// FIX 2). The two cells are taken one at a time and not together, in the
+    /// order the rest of the cell here reads them — [`Self::marks`] before
+    /// [`Self::posted`] — so nothing inverts [`Self::forget`]'s; a departure
+    /// landing between the two still finds the mark this call has just put,
+    /// which is the answer the second read would have given.
+    pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) -> bool {
+        let id = SessionId::Item(item);
         let mut marks = self.lock_marks();
-        if marks.contains_key(&id) {
-            return false;
+        let recorded = if marks.contains_key(&id) {
+            false
+        } else {
+            marks.insert(
+                id,
+                // The same fresh record [`Self::mark`] publishes, the two Q509b
+                // profiler figures at their fresh-session zero: a posted admission
+                // is a session that has not run, so it neither profiles nor has a
+                // peak, and the thread's own publication replaces all six fields
+                // when it takes the load up.
+                RuntimeMark {
+                    start_ms,
+                    other_s: 0.0,
+                    exec_ms: 0.0,
+                    memory_used: 0,
+                    profiling: false,
+                    peak_memory: 0,
+                },
+            );
+            true
+        };
+        drop(marks);
+        let mut posted = self.lock_posted();
+        *posted.entry(item).or_insert(0) += 1;
+        drop(posted);
+        recorded
+    }
+
+    /// Take one posting's count out of [`Self::posted`] (Q841's review FIX 1
+    /// and FIX 2), where its load's completion runs or its queued command is
+    /// dropped.
+    ///
+    /// `recorded` is what [`Self::admit_posted`] answered for this posting:
+    /// whether it put the mark in. Where it did and no other posting for the
+    /// item stands, [`Self::forget`] runs and takes the retirement entry with
+    /// it, which is the bound the review names — a load the queue refuses
+    /// leaves no session and no pending load, and the id the frame let go for
+    /// it must not stay in the set its sweep copies (FIX 1). Where another
+    /// posting for the same item still stands, nothing is taken back: that
+    /// posting may be the one the mark now belongs to, and the id may have
+    /// been let go behind it while the item was held (FIX 2).
+    pub(crate) fn un_admit_posted(&self, item: Uuid, recorded: bool) {
+        let last = {
+            let mut posted = self.lock_posted();
+            match posted.get_mut(&item) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    posted.remove(&item);
+                    true
+                }
+                // A count that is already gone is not this posting's to take
+                // back, and forgetting on its account would retire an id
+                // another posting still stands behind.
+                None => false,
+            }
+        };
+        if !last || !recorded {
+            return;
         }
-        marks.insert(
-            id,
-            // The same fresh record [`Self::mark`] publishes, the two Q509b
-            // profiler figures at their fresh-session zero: a posted admission
-            // is a session that has not run, so it neither profiles nor has a
-            // peak, and the thread's own publication replaces all six fields
-            // when it takes the load up.
-            RuntimeMark {
-                start_ms,
-                other_s: 0.0,
-                exec_ms: 0.0,
-                memory_used: 0,
-                profiling: false,
-                peak_memory: 0,
-            },
-        );
-        true
+        self.forget(SessionId::Item(item));
     }
 
     /// Retire a session's mark, where the thread retires the session
     /// itself. An id with no mark is not an error: the retire runs beside
     /// the session's own removal, and a refusal that never admitted the
     /// session has nothing to retire.
+    ///
+    /// An item's let-go record goes with it (Q841's review FIX 1), unless a
+    /// load for that item is still posted and not taken up: the record is the
+    /// pin's own (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874 at Pin10
+    /// `7dbaf74dd6`) and it names an object that left, so the session going is
+    /// what retires it — but a replacement start posted behind the session's
+    /// cleanup is the object's next life, not the life that left, and the
+    /// record has to survive that cleanup for it (FIX 2). The posted-load count
+    /// is what tells the two apart. The four session records above go
+    /// first and their guards are released before this cell is read, in the
+    /// order the rest of the cell here takes them.
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
@@ -468,6 +565,17 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
+        drop(marks);
+        drop(depths);
+        // A rezzed session has no let-go record: the region's doors let an
+        // item go, and a rez is not an item in a prim's contents.
+        let SessionId::Item(item) = id else {
+            return;
+        };
+        if self.lock_posted().contains_key(&item) {
+            return;
+        }
+        self.lock_retired().remove(&item);
     }
 
     /// Mark `item` as let go: the region has ended its scripts and its unload
@@ -483,7 +591,8 @@ impl SharedRuntime {
     /// (the field's own note), so the set's membership is the whole answer and
     /// [`Self::let_go_unloaded`] clears it once.
     ///
-    /// An item with no admission is not kept (Q841's review FIX A). The pin
+    /// An item with no admission and no posted load is not kept (Q841's review
+    /// FIX A). The pin
     /// marks every row it raises `RemoveScript` for, whether or not the engine
     /// held an interpreter, and this set is the pin's own record; but the
     /// record is also what the frame's retirement sweep reads, and an id kept
@@ -494,6 +603,15 @@ impl SharedRuntime {
     /// to guard and no end to owe, so the frame's two releases — the part's own
     /// state and its listens — still run for it above, and only the record is
     /// skipped.
+    ///
+    /// A posted load counts as an admission even where the thread already holds
+    /// the item and the poster therefore recorded no mark (Q841's review FIX
+    /// 2). The pin marks the row before it posts the unload
+    /// (`PhloxEngine.OnRemoveScript` 855 at Pin10 `7dbaf74dd6`), so the row is
+    /// let go whether or not an interpreter stands; here the replacement start
+    /// posted behind that session has no mark of its own to be seen by, and a
+    /// read of the marks alone would let the object go with the start
+    /// still on the queue and then admit it with nothing owed to end it.
     pub fn let_go(&self, item: Uuid) {
         // The admission record is read first and released before `retired` is
         // taken, which is the order `clear` takes the two in, so no path here
@@ -506,7 +624,8 @@ impl SharedRuntime {
         // mean anything — would carry that later load's admission into this
         // departure's record and shut a door on a session that was never ended.
         let admitted = self.lock_marks().contains_key(&SessionId::Item(item));
-        if !admitted {
+        let posted = self.lock_posted().contains_key(&item);
+        if !admitted && !posted {
             return;
         }
         self.lock_retired().insert(item);
@@ -657,6 +776,11 @@ impl SharedRuntime {
         // Q841's let-go marks go with the sessions: a thread that has stopped
         // runs no timeslice and answers no call, so nothing reads them again,
         // and the frame's own drain takes `StatsError::Closed` on a post to one.
+        // The posted-load counts go with them for the same reason, and ahead of
+        // the marks they are read behind: a poster whose load the closed queue
+        // dropped has already taken its own count back, and the rest name a
+        // thread that no longer runs.
+        self.lock_posted().clear();
         self.lock_retired().clear();
     }
 
@@ -913,6 +1037,12 @@ impl SharedRuntime {
 
     fn lock_retired(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
         self.retired
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_posted(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, usize>> {
+        self.posted
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
