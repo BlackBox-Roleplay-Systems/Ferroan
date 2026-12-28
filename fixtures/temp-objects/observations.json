@@ -1,0 +1,533 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "expired-unseated-deletes",
+        "objects": [
+          {
+            "tag": "expired",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": null
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "expired",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "expired",
+                "inScene": false,
+                "deleted": true,
+                "temporary": true,
+                "expired": true,
+                "sitting": 0
+              }
+            ],
+            "removed": [
+              "00000000-0000-4000-8000-000000000061|00000000-0000-0000-0000-000000000000"
+            ],
+            "kills": [
+              {
+                "agent": "watcher",
+                "kind": "delayed",
+                "tag": "expired",
+                "detail": "Kill"
+              },
+              {
+                "agent": "watcher",
+                "kind": "immediate",
+                "tag": "expired",
+                "detail": "720001"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "fresh-stays",
+        "objects": [
+          {
+            "tag": "fresh",
+            "temporary": true,
+            "expiresMinutes": 1,
+            "sitter": null
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "fresh",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "fresh",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": false,
+                "sitting": 0
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "add-flag-stamps-a-minute",
+        "objects": [
+          {
+            "tag": "stamped",
+            "temporary": true,
+            "expiresMinutes": null,
+            "sitter": null
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "stamped",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "stamped",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": false,
+                "sitting": 0
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "user-sitter-stays",
+        "objects": [
+          {
+            "tag": "sitterbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": "user"
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "sitterbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "sitterbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": true,
+                "sitting": 1
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "npc-sitter-stays",
+        "objects": [
+          {
+            "tag": "npcbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": "npc"
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "npcbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "npcbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": true,
+                "sitting": 1
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "sitter-stands-then-goes",
+        "objects": [
+          {
+            "tag": "sitterbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": "user"
+          }
+        ],
+        "before": null,
+        "between": "stand",
+        "sweeps": 2
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "sitterbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "sitterbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": true,
+                "sitting": 1
+              }
+            ],
+            "removed": [],
+            "kills": []
+          },
+          {
+            "boxes": [
+              {
+                "tag": "sitterbox",
+                "inScene": false,
+                "deleted": true,
+                "temporary": true,
+                "expired": true,
+                "sitting": 0
+              }
+            ],
+            "removed": [
+              "00000000-0000-4000-8000-000000000064|00000000-0000-0000-0000-000000000000"
+            ],
+            "kills": [
+              {
+                "agent": "user",
+                "kind": "delayed",
+                "tag": "sitterbox",
+                "detail": "Kill"
+              },
+              {
+                "agent": "user",
+                "kind": "immediate",
+                "tag": "sitterbox",
+                "detail": "720001"
+              },
+              {
+                "agent": "watcher",
+                "kind": "delayed",
+                "tag": "sitterbox",
+                "detail": "Kill"
+              },
+              {
+                "agent": "watcher",
+                "kind": "immediate",
+                "tag": "sitterbox",
+                "detail": "720001"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "permanent-stays-with-unstamped-expiry",
+        "objects": [
+          {
+            "tag": "plain",
+            "temporary": false,
+            "expiresMinutes": null,
+            "sitter": null
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "plain",
+                "inScene": true,
+                "deleted": false,
+                "temporary": false,
+                "expired": true,
+                "sitting": 0
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "rem-flag-leaves-the-stale-expiry",
+        "objects": [
+          {
+            "tag": "offbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": null
+          }
+        ],
+        "before": "rem",
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "offbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "offbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": false,
+                "expired": true,
+                "sitting": 0
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "rem-then-add-flag-restamps",
+        "objects": [
+          {
+            "tag": "offbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": null
+          }
+        ],
+        "before": "rem-then-add",
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "offbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "offbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": false,
+                "sitting": 0
+              }
+            ],
+            "removed": [],
+            "kills": []
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "mixed-scene-one-pass",
+        "objects": [
+          {
+            "tag": "plain",
+            "temporary": false,
+            "expiresMinutes": -1,
+            "sitter": null
+          },
+          {
+            "tag": "fresh",
+            "temporary": true,
+            "expiresMinutes": 1,
+            "sitter": null
+          },
+          {
+            "tag": "sitterbox",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": "user"
+          },
+          {
+            "tag": "expired",
+            "temporary": true,
+            "expiresMinutes": -1,
+            "sitter": null
+          }
+        ],
+        "before": null,
+        "between": null,
+        "sweeps": 1
+      },
+      "expected": {
+        "deadlines": [
+          {
+            "tag": "expired",
+            "sixtySeconds": true
+          },
+          {
+            "tag": "fresh",
+            "sixtySeconds": true
+          },
+          {
+            "tag": "sitterbox",
+            "sixtySeconds": true
+          }
+        ],
+        "sweeps": [
+          {
+            "boxes": [
+              {
+                "tag": "expired",
+                "inScene": false,
+                "deleted": true,
+                "temporary": true,
+                "expired": true,
+                "sitting": 0
+              },
+              {
+                "tag": "fresh",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": false,
+                "sitting": 0
+              },
+              {
+                "tag": "plain",
+                "inScene": true,
+                "deleted": false,
+                "temporary": false,
+                "expired": true,
+                "sitting": 0
+              },
+              {
+                "tag": "sitterbox",
+                "inScene": true,
+                "deleted": false,
+                "temporary": true,
+                "expired": true,
+                "sitting": 1
+              }
+            ],
+            "removed": [
+              "00000000-0000-4000-8000-000000000061|00000000-0000-0000-0000-000000000000"
+            ],
+            "kills": [
+              {
+                "agent": "user",
+                "kind": "delayed",
+                "tag": "expired",
+                "detail": "Kill"
+              },
+              {
+                "agent": "user",
+                "kind": "immediate",
+                "tag": "expired",
+                "detail": "720005"
+              },
+              {
+                "agent": "watcher",
+                "kind": "delayed",
+                "tag": "expired",
+                "detail": "Kill"
+              },
+              {
+                "agent": "watcher",
+                "kind": "immediate",
+                "tag": "expired",
+                "detail": "720005"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
