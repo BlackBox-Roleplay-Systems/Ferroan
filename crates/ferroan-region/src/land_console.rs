@@ -347,20 +347,31 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
 /// ids is the region's parcel count, which the pin walks the same way and bounds by
 /// nothing either.
 ///
-/// That is the pin's own arithmetic and not a departure from it. `m_userCacheByID`
-/// answers a resident the report has already resolved
+/// That is the pin's own arithmetic on both legs and not a departure from it, and
+/// the two legs get it from two different places. The resident leg is
+/// `m_userCacheByID`, which answers a resident the report has already resolved
 /// (`UserManagementModule.cs` 1003-1007: a cached record with `HasGridUserTried`
 /// set returns at 1006 without reading the account, and the cache is an
-/// `ExpiringCacheOS` of 120000 ms at 65), so a report over many parcels of a few
-/// owners spends one call per distinct owner there. [`ResolvedNames`] spends the
-/// same one here and no more, and the difference that remains is its length: the
-/// pin's entry outlives the report and can stale for up to its 120 s, and
-/// Ferroan's dies with the report it served. [`OwnerNameReach`] holds the two ids
-/// `UserManagementModule.Init` (1346-1347) seeds permanently, because those two
-/// answer with no service behind them and never stale, and holds no *expiring*
-/// cache because the path it was built for is one call per send and an expiring
-/// entry would stale a name for that path on a question this one does not ask.
-/// docs/found/Q703.md records the difference and its arithmetic.
+/// `ExpiringCacheOS` of 120000 ms at 65). The group leg caches nothing in the
+/// module, which calls `m_groupManager.GetGroupRecord` once per group-owned row
+/// (2791 and 2822), but the connector behind it caches the record, and the pin
+/// carries two groups stacks that both do it: XmlRpcGroups for 30 s
+/// (`XmlRpcGroupsServicesConnectorModule.cs` 125-126, read at 956, cleared by any
+/// other call at 939-943 and disabled by `GroupsCacheTimeout` 0 at 183-191), and
+/// the Addons stack for 60 s per entry (`RemoteConnectorCacheWrapper.cs` 49 applied
+/// at 83, keyed at 188-192, read at 200 and written at 223), forgotten at once when
+/// Robust pushes a change (131 and 137, wired at
+/// `GroupsServiceRemoteConnectorModule.cs` 135). So a report over many parcels of a
+/// few groups spends one request per distinct group on both legs. [`ResolvedNames`]
+/// spends the same one here and no more, and the difference that remains is
+/// retention: the pin's resident entry outlives the report and can stale for up to
+/// its 120 s, its group entry for up to its 30 or 60 s or not at all once a change
+/// arrives, while Ferroan's die with the report they served. [`OwnerNameReach`] holds
+/// the two ids `UserManagementModule.Init` (1346-1347) seeds permanently, because
+/// those two answer with no service behind them and never stale, and holds no
+/// *expiring* cache because the path it was built for is one call per send and an
+/// expiring entry would stale a name for that path on a question this one does not
+/// ask. docs/found/Q703.md records the difference and its arithmetic.
 pub fn name_seams(
     reach: OwnerNameReach,
     scope: Uuid,

@@ -163,7 +163,7 @@ Two ids are not misses, which is the review's FIX of 28 December 2026 and the re
 `Constants.m_MrOpenSimID` (`Constants.cs` 84-85) as `Mr Opensim` through
 `AddSystemUser` (1135-1148), each with `HasGridUserTried` set (1143) and each added
 under `NOEXPIRE` (`int.MinValue`, 47), so `GetUser`'s cache test at 1003-1006 takes
-the `return true` at 1005 **before** 1024 reads the account service and neither entry
+the `return true` at 1006 **before** 1024 reads the account service and neither entry
 ever expires or is replaced. `Init` runs from `Initialise` (95-104), whose guard at
 97-98 compares the `[Modules] UserManagementModule` string against the module's own
 `Name` — `BasicUserManagementModule` for this class (111-114) — and the `GetString`
@@ -193,11 +193,21 @@ answers a resident `GetUser` resolved once at 1006 without reading the account a
 so a report over many parcels of a few owners spends one call per distinct owner there.
 A report here spends the same one and not one per row: `land_console::ResolvedNames`
 holds one entry per distinct owner and group id the report meets, and both builders
-resolve the Owner cell through it. What still differs is the length of the retention —
-the pin's entry outlives the command and can stale for up to its 120 s, and Ferroan's
-dies with the report it served, so no name here is ever a second old. One entry per
-distinct id among a report's rows is at most `region.parcels`' 65,536 and never more
-than the `Vec` of rows beside it already holds one per parcel, so the map adds no bound
+resolve the Owner cell through it. The group id's repeat comes from a different place
+in the pin: the module caches nothing and calls `m_groupManager.GetGroupRecord` once
+per group-owned row (2791 and 2822), but the connector behind it caches the record,
+and the pin carries two groups stacks that both do it — XmlRpcGroups for 30 s
+(`XmlRpcGroupsServicesConnectorModule.cs` 125-126, built at 197, read at 956, cleared
+by any other call at 939-943 and disabled by `GroupsCacheTimeout` 0 at 183-191), and
+the Addons stack (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 778-781) for 60 s
+per entry through `RemoteConnectorCacheWrapper` (49 applied at 83, keyed at 188-192,
+read at 200 and written at 223, and forgotten at once on a change Robust pushes: 131
+and 137). What still differs is the length of the retention — the pin's resident
+entry outlives the command and can stale for up to its 120 s, its group entry for up
+to its 30 or 60 s or not at all once a change arrives, and Ferroan's die with the
+report they served, so no name here is ever a second old. One entry per distinct id
+among a report's rows is at most `region.parcels`' 65,536 and never more than the
+`Vec` of rows beside it already holds one per parcel, so the map adds no bound
 of its own and carries no second [`docs/LIMITS.md`](../../../docs/LIMITS.md) row: the
 argument `ParcelMap::parcel_endpoints` makes at `crates/ferroan-scene/src/parcels.rs`
 587-592 for the endpoint pass the same function calls in the same report. The two

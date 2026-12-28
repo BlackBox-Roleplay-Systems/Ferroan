@@ -144,7 +144,7 @@ pub(crate) const MR_OPEN_SIM: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_
 ///
 /// Both entries are permanent. `AddSystemUser` sets `HasGridUserTried` (1143) and
 /// adds with `NOEXPIRE` (`int.MinValue`, 47), so `GetUser`'s cache test at
-/// 1003-1006 takes the `return true` at 1005 **before** 1024 reads the account
+/// 1003-1006 takes the `return true` at 1006 **before** 1024 reads the account
 /// service, and nothing expires or replaces an entry. `GetUserName` (399-404)
 /// joins the pair with one space, which is the text both reports print and the
 /// text box's last name.
@@ -421,12 +421,14 @@ impl OwnerNameReach {
     /// This is [`OwnerNames::owner_name`]'s individual leg and **not** that
     /// method. 2796 and 2827 reach it from the `else` of `ld.IsGroupOwned`, a
     /// `LandData` field, so the `owner == group` test at 6977 is not in front of
-    /// it here: a parcel that is neither group owned nor owned by anybody reads
-    /// the account for the nil key, as `GetUserName` does. What runs is `GetUser`
-    /// in the pin's order — its permanent cache entries at 1003-1006, then the
-    /// account at 1024, then the grid user at 1040-1077 behind that account's
-    /// miss — and nothing else. `UserManagementModule.GetUserName` (399-404)
-    /// joins the pair with one space and answers `"UnknownUMM2 " + uuid` where
+    /// it here: a parcel that is neither group owned nor owned by anybody reaches
+    /// this leg for the nil key, and the pin calls `GetUserName` there at 2796 and
+    /// 2827 — but the nil key is one of the two ids `Init` seeds at 1346, so 1003-1006
+    /// answers it and 1024 is never read for it; only an id no entry holds reaches the
+    /// account. What runs is `GetUser` in the pin's order — its permanent cache entries
+    /// at 1003-1006, then the account at 1024, then the grid user at 1040-1077 behind
+    /// that account's miss — and nothing else. `UserManagementModule.GetUserName`
+    /// (399-404) joins the pair with one space and answers `"UnknownUMM2 " + uuid` where
     /// this answers `None`; the join is the caller's, because this answers the
     /// pair [`OwnerNames::owner_name`] answers and the two callers print it
     /// differently.
@@ -437,7 +439,7 @@ impl OwnerNameReach {
     ) -> OwnerNameFuture<'_, Option<(String, String)>> {
         Box::pin(async move {
             // 1003-1006: `m_userCacheByID` is read first and a record with
-            // `HasGridUserTried` returns at 1005, so the two ids `Init`
+            // `HasGridUserTried` returns at 1006, so the two ids `Init`
             // (1346-1347) seeds answer here and 1024's account service is never
             // read for them — which is also why a region with no account service
             // has a defined answer for these two and not for any other (Q703).
@@ -1015,7 +1017,7 @@ mod tests {
 
     /// The two permanent entries answer a reach holding **no** leg, which is the
     /// shape that makes them worth having in the lookup and not in the console:
-    /// 1003-1006 returns at 1005 before 1024's unguarded account read, so the
+    /// 1003-1006 returns at 1006 before 1024's unguarded account read, so the
     /// pin has an answer for these two ids on a region whose account service is
     /// null (TB426) and has none for any other. `installed` is false here, so a
     /// fix that lived behind a service gate would read as a miss.
