@@ -754,7 +754,9 @@ const RACE_PRINCIPAL: &str = OTHER;
 #[tokio::test]
 async fn sqlite_setauthinfo_post_racing_a_consume_keeps_the_key_spent() {
     let (path, dir) = scratch_auth();
-    let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"]).await.unwrap();
+    let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"])
+        .await
+        .unwrap();
     let connections = pool.sqlite().unwrap().clone();
     let closer = connections.clone();
     let id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
