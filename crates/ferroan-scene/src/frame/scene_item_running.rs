@@ -31,7 +31,10 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/PhloxEngine.cs
-//     (SetItemRunningFlag 1000-1008, the whole body in this file's order)
+//     (SetItemRunningFlag 1000-1008. This file is the frame's entry to it:
+//     the local-id keying at 1000-1002 and the return for a session with no
+//     part. The body, 1003-1007, is ported in StoredScene::set_item_running,
+//     whose file header carries the grant below.)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
