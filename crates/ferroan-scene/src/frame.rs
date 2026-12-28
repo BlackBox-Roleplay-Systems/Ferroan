@@ -40531,6 +40531,10 @@ mod tests {
     mod ground_edits_replay;
     mod ground_replay;
     mod health_damage;
+    // Q878's frame-level witness of the loaded-and-held start (P4.G12.12a1):
+    // the session the region's walk cannot read back, because the handle is
+    // crate-private and the walk is in another crate.
+    mod held_region_start;
     mod http_flag_grammar;
     mod http_post_bound;
     mod http_post_fanout;
