@@ -951,13 +951,44 @@ mod tests {
         }
     }
 
+    /// The serialization lock over this crate's reads of the process-global
+    /// diagnostics registry, the lock the region binary's own tests hold and for
+    /// the reason theirs states: two tests here fire `estate.max-experiences` —
+    /// the cap's silent skips and the experience walk's — and libtest runs their
+    /// bodies in parallel against one registry, so the delta the walk snapshots
+    /// around its own walk can be filled by a skip landing inside that window.
+    /// Every test in this module that snapshots a count around the call it
+    /// measures holds this mutex. The queue bound's own test needs no lock and
+    /// does not take one: `estate.fanout-jobs` is fired by the queued path alone
+    /// and neither of these two goes through it.
+    ///
+    /// `std`'s mutex and not `tokio`'s, as the region binary's is: the cap's
+    /// test is a synchronous `#[test]` body and cannot await a `tokio` guard.
+    /// The walk is async and holds this guard across its awaits, which is the
+    /// hazard a `std` guard across an await point records and not one that
+    /// reaches here — the walk waits on a database pool whose tasks run on the
+    /// test's own runtime, none of them asks for this lock, so the only thread a
+    /// holder can block is one still waiting to become a holder.
+    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
+        DIAG_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     // 1425-1426, 1478-1479 and 1534-1535: each list's own cap skips silently
     // and never marks the estate, so the flush stores nothing for it. The
     // blocked arm re-tests the *allowed* limit against the blocked count (1534,
     // as `EstateSettings.AddBlockedExperience` does at 526-529), which is the
     // same 8, and the three removes have no cap at all (1442, 1495, 1551).
+    //
+    // Under the lock above, because each of these skips reports under
+    // `estate.max-experiences` and the experience walk reads that same counter
+    // for a delta of its own.
     #[test]
     fn the_experience_adds_at_the_cap_are_silent_and_the_removes_have_no_cap() {
+        let _serial = lock_diag_serial();
         let target = agent(9);
         let facts = facts(agent(2), target);
         for list in ["key", "allowed", "blocked"] {
@@ -1188,8 +1219,12 @@ mod tests {
     /// the access walk above, so the eligibility filter (1400) cannot answer for
     /// the walk's scope: 1387-1388 reads `EstateSettings.EstateOwner` with no
     /// regard to who acts.
+    ///
+    /// Under [`lock_diag_serial`] from its first statement, because the counter
+    /// the delta below reads is the one the cap's test reports under too.
     #[tokio::test]
     async fn the_experience_walk_changes_the_owner_s_touched_estates_and_nothing_else() {
+        let _serial = lock_diag_serial();
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-experience-walk");
         let path = dir.path().join("EstateStore.db");
         std::fs::copy(
@@ -1241,8 +1276,9 @@ mod tests {
         verdict.estate_id = own;
         verdict.owner = owner;
         // The walk's one cap refusal, counted before it runs: the full estate at
-        // `made[2]` is the only one of the four the cap can reach, so the delta
-        // below is this test's and not another's.
+        // `made[2]` is the only one of the four the cap can reach, and the lock
+        // held from this test's first statement keeps the cap's own skips out of
+        // the window, so the delta below is this test's and not another's.
         let refusals_before = limit_hits(ESTATE_MAX_EXPERIENCES);
         fan_out_experiences(&verdict, &pool).await;
 
@@ -1299,8 +1335,10 @@ mod tests {
     /// `ferroan_diag::metrics()` — the same helper the region's other bound
     /// tests take (`crates/ferroan-region/src/groups.rs`), and process-global
     /// for the same reason: within this crate only the queue bound's own test
-    /// fires `estate.fanout-jobs` and only the experience walk's fires
-    /// `estate.max-experiences`, so each count below is that test's.
+    /// fires `estate.fanout-jobs`, so its count is that test's alone. Two tests
+    /// fire `estate.max-experiences`, the cap's silent skips and the experience
+    /// walk's, so that count is exact only under [`lock_diag_serial`], which
+    /// both of them hold for the length of their bodies.
     fn limit_hits(id: &str) -> u64 {
         ferroan_diag::metrics()
             .lines()
