@@ -256,6 +256,48 @@ against the seat Q629's row already stores and clears, the touch against a
 rezzed linkset whose child names a scripted root, the chat bound at the door and
 the character-border cut the instant message runs.
 
+`bot-anim-profile.txt` is Q637's: thirty-three scenarios that run the pinned
+`BotManager`'s four animation and profile doors — `StartBotAnimation`
+(1515–1524), `StopBotAnimation` (1526–1535), `SetBotProfile` (1541–1563) and
+`GetBotProfile` (1565–1588) — over the Q636 doubles, extended with a doubled
+`ScenePresenceAnimator` that records the add and the remove each door hands it,
+in call order, with the pair of arguments the add carried, and with the doubled
+`NPCAvatar` the pinned `NPCModule.GetNPC` (406–415) hands back so that the
+module's record and the NPC's two fields are the pin's own objects. Every stage
+records the four gate flags first, as the eight earlier fixtures do; then the
+animator's call counts, the record's four fields and the NPC's two beside them,
+and the read's four outs against both stores. `all-four-over-one-bot` runs all
+four doors over one bot in one world, as Q636's does for five.
+
+The give is **not** in this fixture and cannot be. `IBotManager.cs` declares no
+give door, nothing in the tree calls `NPCAvatar.GiveMoney` (163–166) and
+`NPCAvatar.cs` is not compiled here, so there is no pinned method to run and no
+recording to write; Ferroan's `bot_give_money` door gates where the pin has
+nothing to gate, and `the_bot_give_raises_the_transfer_the_avatar_would_raise`
+holds its five arguments against 165 and the gate against 276–282 instead.
+Nothing in a stock region delivers the transfer either way — the pin's chain runs
+to `EventManager.TriggerMoneyTransfer` (1468) and the only subscriber the tree
+ships, `SampleMoneyModule.MoneyTransferAction` (736–739), is empty — so the money
+server is Q38b's and is left open. Two more of the row's numbers are cited and
+not recorded, each for the same reason that the avatar is a double here. The
+sequence number a bot's animation carries is `NPCAvatar.NextAnimationSequenceNumber`'s
+(654–658), which answers the literal 1 and whose setter does nothing, so
+`check_animation_held` asserts 1 on every animation the set holds and a test
+contrasts it with the climbing counter a scripted add spends. The about text's
+cut to the first 255 code units is `NPCAvatar.profileAbout`'s setter (101–111),
+and the double's property has no setter body, so the door's pass-through is what
+`profile-about-past-255-is-passed-whole` and `profile-about-non-ascii-past-255`
+record — `profile_about_length`, `npc_about_length` and `data_about_length`
+reading 300 and 600 where Ferroan's module record holds 255 — and the comparison
+holds that divergence from both sides, naming the five keys it moves, rather than
+comparing two answers that differ. `bot_anim_profile_matches_the_bot_anim_profile_oracle`
+in `crates/ferroan-scene/src/frame.rs` runs the thirty-three through the Ferroan
+doors and compares every recorded verdict that has a counterpart; the tests
+beside it carry the give, the sequence number, the stop's reset of the default
+rather than no default, the cut over ASCII, multibyte and astral text, the
+profile bound at the door with its readout, and the read's missing gate against
+the write's.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -331,5 +373,6 @@ these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
 [docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
 [docs/found/Q634.md](../../docs/found/Q634.md),
-[docs/found/Q635.md](../../docs/found/Q635.md) and
-[docs/found/Q636.md](../../docs/found/Q636.md).
+[docs/found/Q635.md](../../docs/found/Q635.md),
+[docs/found/Q636.md](../../docs/found/Q636.md) and
+[docs/found/Q637.md](../../docs/found/Q637.md).
