@@ -2828,8 +2828,12 @@ fn the_taken_item_id_leaves_the_removal_committed() {
     incoming.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
     let result = frame.objects.add_task_item(local, incoming);
     assert!(
-        matches!(result, crate::stored_scene::TaskItemAdd::Silent),
-        "the taken id did not answer the pin's silent no-add"
+        matches!(
+            result,
+            crate::stored_scene::TaskItemAdd::Silent(Some(id))
+                if id == Uuid::from_u128(0x4520_0031)
+        ),
+        "the taken id did not answer the pin's silent no-add carrying the id the exclusive removal took (Q799)"
     );
     let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
     assert!(
@@ -2866,8 +2870,8 @@ fn the_taken_item_id_leaves_the_removal_committed() {
     texture.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
     let landed = frame.objects.add_task_item(local, texture);
     assert!(
-        matches!(landed, crate::stored_scene::TaskItemAdd::Added),
-        "the non-script add did not land"
+        matches!(landed, crate::stored_scene::TaskItemAdd::Added(None)),
+        "the non-script add did not land, and it carried no removal: the destination held no item of its name"
     );
     let after = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
     assert_eq!(

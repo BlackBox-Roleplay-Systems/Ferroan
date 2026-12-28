@@ -139,6 +139,16 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). Every Ferroan bridge holds one
+/// presence-service call with a 30 s timeout, so the per-circuit cap is much
+/// tighter, and it counts a different queue from `client.group-requests` and from
+/// `client.group-updates`: the two are never added together. A request past the
+/// cap is dropped with a readout and that message gets no reply, which is what
+/// the pin's 5000-job drop looks like from the viewer.
+pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -778,6 +788,20 @@ pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 /// never duplicate the text, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+/// The sim-wide prim count one parcel's land allows
+/// (`region.simwide-prims`, Q851). The bound is
+/// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at Pin10):
+/// the parcel's `SimwideArea` over the region's area, times
+/// `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`, then clamped
+/// to the region capacity. `PrimLimitsModule.DoCommonChecks` (197-198) refuses
+/// a ground rez whose part count plus the parcel owner's sim-wide tally is
+/// greater than it, while `PrimLimitsModule` is listed in the region's
+/// `permissionmodules` (56-68, 74-86). The pin sends this same number as the
+/// `SimWideMaxPrims` element (`LLClientView.cs` 6830) and Ferroan already
+/// computes it in `ParcelMap::parcel_properties`; this is the second reader,
+/// and a refusal here reports the capacity as configured and the wanted count
+/// as observed.
+pub const REGION_SIMWIDE_PRIMS: &str = "region.simwide-prims";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
