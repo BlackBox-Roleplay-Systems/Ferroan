@@ -4,7 +4,9 @@ The region side of one LLUDP circuit, the seed capability and the event queue, o
 
 ## Circuit
 
-One LLUDP circuit on tokio: `UseCircuitCode`, `RegionHandshake`, the viewer's reply, movement, throttle and window, pings, and `LogoutReply`.
+One LLUDP circuit on tokio: `UseCircuitCode`, `RegionHandshake`, the viewer's reply, movement, throttle and window, pings, `TeleportLureRequest` (71), and `LogoutReply`.
+
+`TeleportLureRequest` (71) is decoded here and posted for the circuit's own agent whatever the packet's `Info` block holds (Q863), because the pin compares a packet's embedded ids only `if (packet.NeedValidateIDs)` (`LLUDPServer.cs` 1327-1331 at Pin10 `7dbaf74dd6`) and `TeleportLureRequestPacket`'s constructor leaves that false (`OpenMetaverse/_Packets_.cs` 10682, at the 1.2.9 library [docs/REFERENCES.md](../../docs/REFERENCES.md) 14 names): `LLClientView.HandleTeleportLureRequest` (12280-12287) raises `OnTeleportLureRequest` with the client it already holds. The viewer sends the packet on the circuit it is already on (`OpenMetaverse/AgentManager.cs` 2993), not to the region it is heading for, so the region that reaches it is the one that offered the lure and the one whose scene initiates the move; the gate, the parse and the spec behind the post are [ferroan-scene's](../ferroan-scene/entries/lure-arrival-q863.md).
 
 The region starts at a 1000 ms retransmission timeout, samples ping round trips using C#'s filter, and retains unacked packets until ACK or circuit inactivity. Defaults are 60 seconds of silence, or 300 seconds while paused; active traffic can keep a circuit alive indefinitely.
 

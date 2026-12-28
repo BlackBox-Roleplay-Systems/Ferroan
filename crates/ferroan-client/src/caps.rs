@@ -72,6 +72,49 @@ const SEED_MIME: &str = "text/html;charset=UTF-8";
 /// `region.cap-body-bytes`.
 const CAP_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
+/// A saved-item uploader path, granted by `UploaderRoutes::grant_save` (Q857).
+///
+/// The pin puts this limit on the handler rather than on the transport:
+/// `SimpleBinaryHandler.Handle` takes the whole `InputStream` and answers a
+/// bare 413 when its length is past `MaxDataSize`
+/// (`SimpleBinaryHandler.cs` 103-107), which `UpdateItemAsset.cs` 131 sets to
+/// 10000000 for both agent-inventory savers. The transport therefore has to
+/// hand the handler a body **past** its own limit for the handler to be the one
+/// that refuses it, so this backstop sits above the limit the cap answers and
+/// above the 16 MiB the region's asset service accepts, which is where a saved
+/// item's bytes go. A body past this is `region.save-body-bytes`; the cap's own
+/// refusal at 10000000 is `region.save-upload-bytes`.
+const SAVE_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The transport bound one granted path carries, and so the limit id a refusal
+/// over it reports. The two bounds refuse at different points, so a readout has
+/// to name the one that fired rather than one id for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyBound {
+    /// [`CAP_BODY_LIMIT`], reported as `region.cap-body-bytes`. Every granted
+    /// path but a saved item's, and the JSON-RPC POST at `/`.
+    Cap,
+    /// [`SAVE_BODY_LIMIT`], reported as `region.save-body-bytes`, on the
+    /// uploader paths `UploaderRoutes::grant_save` opens.
+    Save,
+}
+
+impl BodyBound {
+    fn limit(self) -> usize {
+        match self {
+            BodyBound::Cap => CAP_BODY_LIMIT,
+            BodyBound::Save => SAVE_BODY_LIMIT,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            BodyBound::Cap => ferroan_diag::REGION_CAP_BODY_BYTES,
+            BodyBound::Save => ferroan_diag::REGION_SAVE_BODY_BYTES,
+        }
+    }
+}
+
 /// Where a granted capability is answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapTarget {
@@ -178,6 +221,11 @@ struct GrantedCap {
     name: String,
     url: String,
     path: Option<String>,
+    /// How many bytes the transport reads for this path before it refuses, and
+    /// so which limit id that refusal reports. The pin carries the limit on the
+    /// handler instead, so a path whose cap answers its own bound reads past
+    /// `CAP_BODY_LIMIT` (`BodyBound::Save`).
+    body_bound: BodyBound,
 }
 
 #[derive(Clone)]
@@ -344,6 +392,7 @@ impl CapsRegistry {
                         name: name.to_owned(),
                         url: format!("{}{path}", self.base_url),
                         path: Some(path),
+                        body_bound: BodyBound::Cap,
                     });
                 }
                 CapTarget::External(url) => {
@@ -354,6 +403,7 @@ impl CapsRegistry {
                         name: name.to_owned(),
                         url: url.clone(),
                         path: None,
+                        body_bound: BodyBound::Cap,
                     });
                 }
             }
@@ -561,6 +611,10 @@ impl CapsRegistry {
 /// An inventory completion is a granted cap with an empty name and a bare
 /// UUID path. A baked-texture body is `UploadBakedTextureBody` on
 /// `/{uuid}-BK`. A path another cap already uses is refused.
+///
+/// The transport reads a body up to the bound the path was granted with, which
+/// is [`BodyBound::Cap`] for every kind but a saved item's, whose cap answers
+/// its own bound and so has to be handed the body past it ([`BodyBound::Save`]).
 #[derive(Clone, Default)]
 pub struct UploaderRoutes {
     active: Option<Arc<Mutex<Vec<RegisteredCaps>>>>,
@@ -576,7 +630,17 @@ impl UploaderRoutes {
         if !is_uuid_path(path) {
             return false;
         }
-        self.grant_named(agent_id, path, String::new())
+        self.grant_named(agent_id, path, String::new(), BodyBound::Cap)
+    }
+
+    /// A saved-item uploader: `UpdateNotecardAgentInventory` or `UpdateScriptAgent`
+    /// handing its bytes to `UpdateItemAsset.cs` 129-131, whose handler carries
+    /// `MaxDataSize` 10000000 and answers a bare 413 above it.
+    pub fn grant_save(&self, agent_id: Uuid, path: &str) -> bool {
+        if !is_uuid_path(path) {
+            return false;
+        }
+        self.grant_named(agent_id, path, String::new(), BodyBound::Save)
     }
 
     /// Second stage of `UploadBakedTexture`. `path` is `/{uuid}-BK`.
@@ -587,7 +651,7 @@ impl UploaderRoutes {
         if !is_uuid_path(bare) {
             return false;
         }
-        self.grant_named(agent_id, path, BAKED_BODY.to_owned())
+        self.grant_named(agent_id, path, BAKED_BODY.to_owned(), BodyBound::Cap)
     }
 
     pub fn revoke(&self, agent_id: Uuid, path: &str) {
@@ -598,7 +662,7 @@ impl UploaderRoutes {
         self.revoke_named(agent_id, path, BAKED_BODY);
     }
 
-    fn grant_named(&self, agent_id: Uuid, path: &str, name: String) -> bool {
+    fn grant_named(&self, agent_id: Uuid, path: &str, name: String, body_bound: BodyBound) -> bool {
         let Some(active) = &self.active else {
             return false;
         };
@@ -633,6 +697,7 @@ impl UploaderRoutes {
             name,
             url: format!("{}{path}", self.base_url),
             path: Some(path.to_owned()),
+            body_bound,
         });
         true
     }
@@ -699,12 +764,15 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
         if path == active.seed_path {
             return seed(State(active.state.clone()), request).await;
         }
-        let named = active
+        let granted = active
             .state
             .granted
             .iter()
-            .find(|cap| cap.path.as_deref() == Some(path.as_str()))
-            .map(|cap| cap.name.clone());
+            .find(|cap| cap.path.as_deref() == Some(path.as_str()));
+        let named = granted.map(|cap| cap.name.clone());
+        // A path nobody granted reads the ordinary cap bound, which is also the
+        // bound of the one agent's bare UUID path below.
+        let body_bound = granted.map_or(BodyBound::Cap, |cap| cap.body_bound);
         if (named.is_some() || (alone && is_uuid_path(&path)))
             && let Some(service) = service
         {
@@ -712,6 +780,7 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
                 service,
                 active.state.agent_id,
                 named.unwrap_or_default(),
+                body_bound,
                 request,
             )
             .await;
@@ -748,7 +817,7 @@ async fn root(request: Request) -> Response {
     {
         return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
     }
-    let bytes = match read_cap_body(request.into_body(), "json-rpc").await {
+    let bytes = match read_cap_body(request.into_body(), "json-rpc", BodyBound::Cap).await {
         Ok(bytes) => bytes,
         Err(error) => return error.into_response(),
     };
@@ -961,23 +1030,26 @@ fn is_uuid_path(path: &str) -> bool {
     }) && parts.next().is_none()
 }
 
-/// A capability body, or a JSON-RPC body at `/`, read up to
-/// `CAP_BODY_LIMIT`. A larger body is `region.cap-body-bytes` for `route`.
+/// A capability body, or a JSON-RPC body at `/`, read up to `bound`'s limit. A
+/// larger body is `bound`'s own id for `route`: `region.cap-body-bytes` on
+/// every path but a saved item's uploader, `region.save-body-bytes` on that.
 async fn read_cap_body(
     body: axum::body::Body,
     route: &str,
+    bound: BodyBound,
 ) -> Result<axum::body::Bytes, ferroan_http::HttpError> {
-    match read_body(body, CAP_BODY_LIMIT).await {
+    let limit = bound.limit();
+    match read_body(body, limit).await {
         Ok(bytes) => Ok(bytes),
         Err(error) => {
             if let ferroan_http::HttpError::Limit { .. } = &error {
                 // `read_body` reports the bound plus one. It does not know the
                 // full length once the read has stopped.
                 ferroan_diag::refuse(
-                    ferroan_diag::REGION_CAP_BODY_BYTES,
+                    bound.id(),
                     ferroan_diag::Kind::Hard,
-                    CAP_BODY_LIMIT as u64,
-                    (CAP_BODY_LIMIT as u64).saturating_add(1),
+                    limit as u64,
+                    (limit as u64).saturating_add(1),
                     route,
                 );
             }
@@ -1013,7 +1085,13 @@ async fn read_seed_body(
     }
 }
 
-async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Request) -> Response {
+async fn call_cap(
+    service: CapService,
+    agent_id: Uuid,
+    name: String,
+    body_bound: BodyBound,
+    request: Request,
+) -> Response {
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or("").to_owned();
@@ -1032,7 +1110,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
     } else {
         name.as_str()
     };
-    let bytes = match read_cap_body(request.into_body(), route).await {
+    let bytes = match read_cap_body(request.into_body(), route, body_bound).await {
         Ok(bytes) => bytes,
         Err(error) => return error.into_response(),
     };
@@ -2020,20 +2098,32 @@ mod tests {
         assert!(routes.grant(other, &uploader_path(90)));
     }
 
-    fn cap_body_refuses() -> u64 {
+    /// The refuse counter `ferroan_diag` carries for one limit id, and 0 before
+    /// the first hit of it.
+    fn limit_refuses(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
         ferroan_diag::metrics()
             .lines()
-            .find_map(|line| {
-                let rest = line.strip_prefix(
-                    "ferroan_limit_hits_total{limit=\"region.cap-body-bytes\",action=\"refuse\"} ",
-                )?;
-                rest.trim().parse().ok()
-            })
+            .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The serial guard on the two body-bound reporting sites. Both counters are
+    /// process-wide and libtest runs these tests in parallel, so every test that
+    /// drives a refusal of either — reading its delta or not — takes this guard:
+    /// a mover left unguarded reddens the measuring test on one run and greens on
+    /// the next. The guard is tokio's because these tests await under it, and a
+    /// std guard held across an await is the lint the workspace turns into an
+    /// error.
+    static BODY_BOUND_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn body_bound_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        BODY_BOUND_GUARD.lock().await
     }
 
     #[tokio::test]
     async fn a_capability_body_past_8_mib_is_refused() {
+        let _guard = body_bound_guard().await;
         let service: CapService = Arc::new(|exchange| {
             Box::pin(async move {
                 CapAnswer {
@@ -2045,15 +2135,25 @@ mod tests {
                 }
             })
         });
-        let before = cap_body_refuses();
+        let before = limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES);
         let over = Request::builder()
             .method(Method::POST)
             .uri("/00000000-0000-4000-8000-000000000001")
             .body(axum::body::Body::from(vec![b'x'; CAP_BODY_LIMIT + 1]))
             .unwrap();
-        let refused = call_cap(Arc::clone(&service), Uuid::nil(), String::new(), over).await;
+        let refused = call_cap(
+            Arc::clone(&service),
+            Uuid::nil(),
+            String::new(),
+            BodyBound::Cap,
+            over,
+        )
+        .await;
         assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(cap_body_refuses(), before + 1);
+        assert_eq!(
+            limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES),
+            before + 1
+        );
         let exact = Request::builder()
             .method(Method::POST)
             .uri("/00000000-0000-4000-8000-000000000001")
@@ -2063,10 +2163,122 @@ mod tests {
             service,
             Uuid::nil(),
             "NewFileAgentInventory".to_owned(),
+            BodyBound::Cap,
             exact,
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::OK);
-        assert_eq!(cap_body_refuses(), before + 1);
+        assert_eq!(
+            limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES),
+            before + 1
+        );
+    }
+
+    /// A body past the saved item's own transport bound reports that bound's id
+    /// and not `region.cap-body-bytes`: the two refuse at different points — the
+    /// transport here, the cap's `MaxDataSize` inside the handler — and a readout
+    /// has to name the one that fired.
+    #[tokio::test]
+    async fn a_saved_item_body_past_its_own_bound_reports_its_own_id() {
+        let _guard = body_bound_guard().await;
+        let service: CapService = Arc::new(|exchange| {
+            Box::pin(async move {
+                CapAnswer {
+                    handled: true,
+                    status: StatusCode::OK,
+                    content_type: SEED_MIME.to_owned(),
+                    body: exchange.body,
+                    content_range: None,
+                }
+            })
+        });
+        let save_before = limit_refuses(ferroan_diag::REGION_SAVE_BODY_BYTES);
+        let cap_before = limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES);
+        let over = Request::builder()
+            .method(Method::POST)
+            .uri("/00000000-0000-4000-8000-000000000002")
+            .body(axum::body::Body::from(vec![b'x'; SAVE_BODY_LIMIT + 1]))
+            .unwrap();
+        let refused = call_cap(service, Uuid::nil(), String::new(), BodyBound::Save, over).await;
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            limit_refuses(ferroan_diag::REGION_SAVE_BODY_BYTES),
+            save_before + 1
+        );
+        assert_eq!(
+            limit_refuses(ferroan_diag::REGION_CAP_BODY_BYTES),
+            cap_before,
+            "the ordinary cap bound is not the one that fired"
+        );
+    }
+
+    /// A saved-item uploader path reads past `CAP_BODY_LIMIT`, because the pin
+    /// carries `MaxDataSize` on the handler rather than on the transport and the
+    /// handler has to be handed the body past its own limit to refuse it
+    /// (`SimpleBinaryHandler.cs` 103-107, `UpdateItemAsset.cs` 131). Every other
+    /// granted path keeps the ordinary bound, which D67 settled for the
+    /// new-file offer.
+    #[tokio::test]
+    async fn a_saved_item_uploader_reads_past_the_ordinary_cap_bound() {
+        let _guard = body_bound_guard().await;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let service: CapService = Arc::new(move |exchange| {
+            let record = Arc::clone(&record);
+            Box::pin(async move {
+                let length = exchange.body.len();
+                record.lock().unwrap().push(length);
+                CapAnswer {
+                    handled: true,
+                    status: StatusCode::OK,
+                    content_type: SEED_MIME.to_owned(),
+                    body: Vec::new(),
+                    content_range: None,
+                }
+            })
+        });
+        let registry =
+            CapsRegistry::with_grants(&base, CapGrantSet::default(), Some(service)).unwrap();
+        let routes = registry.uploader_routes();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let agent = Uuid::from_u128(1);
+        registry
+            .register_agent(&format!("/CAPS/{}0000/", Uuid::from_u128(10)), agent)
+            .unwrap();
+        let save_path = format!("/{}", Uuid::new_v4());
+        let offer_path = format!("/{}", Uuid::new_v4());
+        assert!(routes.grant_save(agent, &save_path));
+        assert!(routes.grant(agent, &offer_path));
+        let root = base.trim_end_matches('/');
+        let between = vec![b'x'; CAP_BODY_LIMIT + 1];
+        assert_eq!(
+            post(
+                &format!("{root}{save_path}"),
+                "application/octet-stream",
+                between.clone()
+            )
+            .await
+            .0,
+            200,
+            "a saved item's uploader reads past the ordinary bound"
+        );
+        assert_eq!(
+            post(
+                &format!("{root}{offer_path}"),
+                "application/octet-stream",
+                between
+            )
+            .await
+            .0,
+            413,
+            "every other granted path keeps it"
+        );
+        assert_eq!(*seen.lock().unwrap(), vec![CAP_BODY_LIMIT + 1]);
+        serving.abort();
     }
 }

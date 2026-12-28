@@ -93,6 +93,7 @@ mod tests {
             "http_oracle.rs",
             "live.rs",
             "oracle.rs",
+            "proxy_bypass.rs",
             "schema.rs",
             "yengine_tokens.rs",
         ] {

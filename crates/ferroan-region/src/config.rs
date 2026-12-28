@@ -250,6 +250,23 @@ pub struct RegionConfig {
     /// `RegionServerDefaults.ini` 2969-2971 carries the section with
     /// `DwellModule = DefaultDwellModule`, so a stock region answers.
     pub dwell_module: bool,
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its `RegionLoaded`
+    /// leg (74-96): the `[Messaging]` section's `LureModule` key, and whether
+    /// a message transfer module is there to carry the lure's grid IM. Without
+    /// the section the module keeps its `m_Enabled` field initializer false
+    /// (46) and subscribes no client. With it the key reads through
+    /// `GetString("LureModule", "LureModule")`, so an absent or equal key
+    /// selects the local module and `HGLureModule` — what `GridHypergrid.ini`
+    /// 82 ships — or any other value does not. The selection alone is not
+    /// enough: `RegionLoaded` clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what happens once `MessageTransferModule` names a module
+    /// other than the two that register the interface
+    /// (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+    /// 65-77). The shipped `RegionServerDefaults.ini` 1052-1063 carries the
+    /// section and neither key, so a stock region answers. The hypergrid
+    /// handler is Q37e's.
+    pub lure_module: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -289,6 +306,31 @@ pub struct RegionConfig {
     /// `implicit_gods` branch suppresses `automatic_gods`' viewer level, so
     /// this reads false for the viewer-god flag. Code default is false.
     pub implicit_gods: bool,
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule` reads at 177-178 and `CanEditScript` applies at
+    /// 1426: who may save a script, which overrides the item's own
+    /// permissions. Code default is `All` (102). A value the pin cannot parse
+    /// keeps that default behind a log line (600-605) instead of refusing the
+    /// start, so [`ScriptEditors::read`] fails on nothing either.
+    pub script_editors: ScriptEditors,
+    /// `[Startup] ScriptEngineChoice` (Q857): whether this region keeps an
+    /// engine choice for a script at all. The pin reads it in its scene
+    /// constructor (`Scene.cs` 858, the key at 1079) into `m_scriptEngineChoice`,
+    /// whose field default is `true` (433), and `Scene.SaveTargetHere`
+    /// (`Scene.Inventory.cs` 314-315) then answers no target for an "engine:"
+    /// save on a region that keeps none, so the flags the save writes carry no
+    /// choice and a second inventory write follows only when the target changed
+    /// something else. The shipped region sets the key `true`
+    /// (`RegionServerDefaults.ini` 336; the resolved fixture at
+    /// `fixtures/config/region-shipped/resolved.txt` 568), so a stock region
+    /// keeps choices. The sibling `ScriptEngineChoiceNoMod` (1080, default
+    /// `false` at 434) belongs to the prim-inventory arm
+    /// (`Scene.Inventory.cs` 550-559), which Ferroan does not serve, and is read
+    /// nowhere here. A value that is neither `true` nor `false` stops startup,
+    /// as Nini's `GetBoolean` throwing out of the constructor does, where
+    /// Ferroan refuses the region — the same answer [`boolean_or`] gives the
+    /// other ini booleans here.
+    pub script_engine_choice: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
@@ -547,18 +589,25 @@ pub struct RegionConfig {
     /// (RegionModulesControllerPlugin.cs 400–403), so the pin aborts scene
     /// construction where Ferroan refuses the region.
     pub attachments: ferroan_scene::attachments::AttachmentsModuleConfig,
-    /// The attachments gate's input (Q571b): `[Modules]
-    /// InventoryAccessModule` equals `BasicInventoryAccessModule` exactly,
-    /// the comparison that module's own `Initialise`
-    /// (InventoryAccessModule.cs 76–91) makes to decide whether its
-    /// `AddRegion` (107–117) registers `IInventoryAccessModule` — the
-    /// interface `AttachmentsModule.RegionLoaded`
-    /// (111–121) requires before it keeps the attachments module. The shipped
-    /// `Standalone.ini` sets the key quoted (22) and the master does not set
-    /// it, so a stock standalone region passes the gate and a master-only
-    /// region does not (docs/found/Q571b.md records the divergence: Ferroan
-    /// has no Hypergrid inventory connector, so a config naming that module
-    /// reads as absent here exactly as a config naming nothing does).
+    /// The inventory-access gate's input (Q571b, Q857): `[Modules]
+    /// InventoryAccessModule` names either of the two modules the pin ships,
+    /// `BasicInventoryAccessModule` or `HGInventoryAccessModule`. Each compares
+    /// the key to its own `Name` exactly — `Initialise`
+    /// (InventoryAccessModule.cs 76–91, the comparison at 82, and
+    /// HGInventoryAccessModule.cs 81–118, at 87) — to decide whether its
+    /// `AddRegion` (107–117, and HG's 120–125 which delegates to it) registers
+    /// `IInventoryAccessModule` at 115,
+    /// the interface `AttachmentsModule.RegionLoaded` (111–121) requires before
+    /// it keeps the attachments module and the one
+    /// `Scene.CapsUpdateItemAsset` (Scene.Inventory.cs 753–754) asks the scene
+    /// for before a save reaches the module. The Hypergrid module derives from
+    /// the basic one (43) and its own save (289–291) calls the base first, so a
+    /// local resident's save runs on either name and the gate admits both. The
+    /// shipped `Standalone.ini` sets the key quoted (22) and the master does not
+    /// set it, so a stock standalone region passes the gate and a master-only
+    /// region does not (docs/found/Q571b.md records the divergence). Ferroan has
+    /// no foreign-inventory connector: on the Hypergrid name the gate admits the
+    /// local save and the transfer of a foreign inventory stays a separate row.
     pub inventory_access: bool,
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
     /// world map module registers `IWorldMapModule` on the scene, which the
@@ -1010,6 +1059,7 @@ impl RegionConfig {
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
+        let lure_module = lure_module_enabled(server);
         let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1045,6 +1095,8 @@ impl RegionConfig {
             permission_flag(server, "automatic_gods", false)?,
             permission_flag(server, "implicit_gods", false)?,
         );
+        let script_editors = ScriptEditors::read(server);
+        let script_engine_choice = boolean_or(server, "Startup", "ScriptEngineChoice", true)?;
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         // The pin's base connector throws on a missing section or on an absent
@@ -1092,6 +1144,7 @@ impl RegionConfig {
             estate_ignore_anonymous,
             allow_region_restart_from_client,
             dwell_module,
+            lure_module,
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
@@ -1100,6 +1153,8 @@ impl RegionConfig {
             region_manager_is_god,
             automatic_gods,
             implicit_gods,
+            script_editors,
+            script_engine_choice,
             user_account_server_uri,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
@@ -1168,8 +1223,15 @@ impl RegionConfig {
             npc: npc_config(server)?,
             email: email_settings(server),
             attachments: attachments_config(server)?,
-            inventory_access: server.get("Modules", "InventoryAccessModule")
-                == Some("BasicInventoryAccessModule"),
+            // Both of the pin's inventory modules enable themselves only on
+            // their own name (InventoryAccessModule.cs 82,
+            // HGInventoryAccessModule.cs 87), and the Hypergrid one derives from
+            // the basic one and runs its save through it (291), so the gate a
+            // save reads admits either (Q857).
+            inventory_access: matches!(
+                server.get("Modules", "InventoryAccessModule"),
+                Some("BasicInventoryAccessModule") | Some("HGInventoryAccessModule")
+            ),
             world_map_module: world_map_module(server),
             land_management: land_management_config(server)?,
             ban_lines: ban_lines(server)?,
@@ -2975,6 +3037,124 @@ impl StaffPermissions {
     }
 }
 
+/// Who may save a script: `PermissionsModule.UserSet` (70-74), the two values
+/// `allowed_script_editors` names, and all the region needs of it, because
+/// `CanEditScript` (1426) tests nothing but `== UserSet.Administrators`. The
+/// shipped `[Permissions]` block carries the key commented out with `all` as
+/// its documented default (`RegionServerDefaults.ini` 599-603), so `All` is
+/// what a stock region answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScriptEditors {
+    All,
+    Administrators,
+}
+
+impl ScriptEditors {
+    /// `ParseUserSetConfigSetting` (`PermissionsModule.cs` 583-610) for
+    /// `allowed_script_editors`: the sections 587-588 names, read by
+    /// `Util.GetConfigVarFromSections`, which documents the latter as
+    /// overwriting the former (`Util.cs` 2140-2174), so `[Permissions]` over
+    /// `[Startup]`; the default spelled as its own name; `gods` folded into
+    /// `Administrators` before the match (592-593); the parse at 598, which is
+    /// `Enum.Parse` over the enum at 70-74 and answers what
+    /// [`parses_as_administrators`] records; and anything it throws on left at
+    /// the default behind the pin's error log (600-605). A value the pin cannot
+    /// parse therefore does not stop the region here either, which is why this
+    /// reads no `Result` where [`permission_flag`] does.
+    ///
+    /// The value is carried **verbatim**, and so is the walk. A section that
+    /// holds the key answers it whatever it holds, an empty value included, and
+    /// a section that does not hold it is skipped — which is what Nini 0.9.2.16
+    /// does, measured over the pinned package: `Configs["Permissions"]
+    /// .GetString(key, carried)` answers the stored value, `""` for `key =` in a
+    /// file and for `Set(key, "")`, and the default only when the key is absent.
+    /// Two reads of that rule decide an answer here, and [`nonempty`] gets both
+    /// wrong. It trims, so it would hand 592-593 a padded `gods` where the fold
+    /// compares the whole setting exactly and a padded one does not fold; and it
+    /// filters the blank, so it would read `key =` in `[Permissions]` as no key
+    /// at all and let `[Startup]` answer underneath — the opposite of 588's
+    /// overwrite, and `Administrators` where the pin answers `All`. The trim
+    /// belongs to the parse, which [`parses_as_administrators`] applies to the
+    /// parts and not to the setting.
+    pub(crate) fn read(config: &Config) -> Self {
+        let raw = config
+            .get("Permissions", "allowed_script_editors")
+            .or_else(|| config.get("Startup", "allowed_script_editors"))
+            .unwrap_or("All");
+        if parses_as_administrators(raw) {
+            Self::Administrators
+        } else {
+            Self::All
+        }
+    }
+}
+
+/// Whether `Enum.Parse(typeof(UserSet), rawSetting, true)` at
+/// `PermissionsModule.cs` 598 answers `Administrators`, reduced to the one bit
+/// the region reads: 1426 tests nothing but `== UserSet.Administrators`, so
+/// every other outcome — `All`, a number that names no member such as `2` or
+/// `-1`, and the default a thrown parse leaves behind at 600-605 — is the
+/// permissive `All`. The enum carries the two values at 70-74, and the fold at
+/// 592-593 turns any case of `gods` into the name `Administrators` before the
+/// parse sees it, on the whole setting and not on a part of it: a padded `gods`
+/// does not fold, and neither does `gods,All`.
+///
+/// The grammar is the pinned runtime's own, measured on the `net10.0` the pin
+/// builds against (`Directory.Build.props` 3) with the pin's fold and parse and
+/// recorded value by value in the `user_set_parse` section of
+/// `fixtures/viewer-bakes/cases.json`:
+///
+/// * the parse trims the whitespace around the value and around every part of a
+///   list, so `Administrators`, ` administrators ` and a leading tab all reach
+///   it. That trim is the parse's and not the read's: the fold above sees the
+///   setting exactly as the walk carried it, padded and blank included, which is
+///   why ` gods ` and `GODS\n` are recorded as `All` while ` administrators ` is
+///   recorded as `Administrators`;
+/// * a single value is a name in any case, or a signed decimal naming a value by
+///   its number — `1`, `01`, `+1` and any number of leading zeros reach
+///   `Administrators`, while `0`, `-0`, `2`, `-1` and `2147483647` reach `All`
+///   and `2147483648` overflows the enum's signed 32-bit underlying type;
+/// * a comma-separated list is names only and the parse combines them, so it
+///   answers `Administrators` when every part is a name and any part is that
+///   one: `All,Administrators`, `Administrators,All`, `all,administrators` and
+///   `All , Administrators` all do, while `All,All` and `All,all` do not.
+///
+/// Everything else throws and leaves the default: a number among the parts of a
+/// list (`1,1`, `Administrators,1`, `1,Administrators`), a part that is no name
+/// at all (`YEngine,All`, `one,All`), an empty part (`,`, `All,`, `,All`,
+/// `All,,Administrators`), a form that is neither a name nor a decimal (`0x1`,
+/// `1_0`, `1.0`, `1e0`, `one`, `true`, `false`, `null`), a digit run past the
+/// signed 32-bit range, and a non-ASCII digit or letter.
+fn parses_as_administrators(raw: &str) -> bool {
+    let folded = if raw.eq_ignore_ascii_case("gods") {
+        "Administrators"
+    } else {
+        raw
+    };
+    // `split` always yields at least one part, so this is the whole value when
+    // there is no comma and the parts of a list when there is.
+    let parts: Vec<&str> = folded.split(',').map(str::trim).collect();
+    if let [only] = parts.as_slice() {
+        return is_administrator_name(only)
+            // A single value may also be a number, and the enum's underlying
+            // type is the signed 32-bit one, so only 1 among them answers.
+            || only.parse::<i32>().is_ok_and(|value| value == 1);
+    }
+    // A list is names only and the parse combines them.
+    parts.iter().all(|part| is_enum_name(part))
+        && parts.iter().any(|part| is_administrator_name(part))
+}
+
+/// Whether `part` is one of the two names the enum declares (70-74), compared
+/// without regard to case as the parse at 598 does.
+fn is_enum_name(part: &str) -> bool {
+    part.eq_ignore_ascii_case("All") || is_administrator_name(part)
+}
+
+fn is_administrator_name(part: &str) -> bool {
+    part.eq_ignore_ascii_case("Administrators")
+}
+
 /// The two `[EstateManagement]` ignore keys, as
 /// `EstateManagementModule.Initialise` reads them (EstateManagementModule.cs
 /// 88-97): with the section present each key defaults to true, and without it
@@ -3053,6 +3233,44 @@ fn dwell_module_enabled(config: &Config) -> bool {
     match config.get("Dwell", "DwellModule") {
         None => true,
         Some(text) => text == "DefaultDwellModule",
+    }
+}
+
+/// `[Messaging] MessageTransferModule`'s two selecting values: the `Name` of
+/// each module that implements `IMessageTransferModule`, read by their own
+/// `Initialise` and each disabling itself when the key names the other or a
+/// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
+/// gate, which is narrower — it needs the grid send, not merely a registered
+/// interface — so the two are not shared.
+const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] LureModule`'s selecting value for the local module:
+/// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
+/// same key with an empty default, so the two never select together.
+const LURE_MODULE: &str = "LureModule";
+
+/// The `[Messaging]` section's two keys, as `LureModule` reads them: the
+/// section must exist, `LureModule` must be absent or `LureModule`
+/// (`LureModule.cs` 50-56, whose `GetString` default is the module's own
+/// name), and `MessageTransferModule` must be absent or name one of the two
+/// modules that register `IMessageTransferModule`, because `RegionLoaded`
+/// (74-96) disables the lure module and unsubscribes it (89-93) when the
+/// request at 82 answers null. All three comparisons are strings, so no key
+/// value can fail the parse. The section is read under its own name only, as
+/// the pin's `config.Configs["Messaging"]` does.
+fn lure_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return false;
+    }
+    if !matches!(
+        config.get("Messaging", "LureModule"),
+        None | Some(LURE_MODULE)
+    ) {
+        return false;
+    }
+    match config.get("Messaging", "MessageTransferModule") {
+        None => true,
+        Some(text) => TRANSFER_MODULES.contains(&text),
     }
 }
 
@@ -4742,6 +4960,78 @@ mod tests {
         assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
     }
 
+    /// Q863: the `[Messaging]` verdict `LureModule` reaches — off without the
+    /// section, on with it and the key `LureModule` or absent
+    /// (`LureModule.cs` 48-58, whose `GetString` default is the module's own
+    /// name at 125-128), and off with `HGLureModule` or any other value — and
+    /// then off a second way when `[Messaging] MessageTransferModule` names a
+    /// module neither transfer module accepts, because `RegionLoaded` (74-96)
+    /// clears `m_Enabled` (89) and unsubscribes (91-93) when the request at 82
+    /// answers null. Both comparisons are string ones, so no key value stops
+    /// startup, as a module's own `Initialise` cannot.
+    #[test]
+    fn the_lure_module_follows_the_messaging_section() {
+        let read = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .lure_module
+        };
+        // No section: the module's field initializer, false (LureModule.cs 46).
+        assert!(!read(""));
+        // The shipped `RegionServerDefaults.ini` 1052-1063 carries the section
+        // with `InstantMessageModule` set and neither lure key, so a stock
+        // region answers.
+        assert!(read(
+            "[Messaging]\n    InstantMessageModule = InstantMessageModule\n"
+        ));
+        // The section with the key absent reads the `GetString` default.
+        assert!(read("[Messaging]\n"));
+        assert!(read("[Messaging]\n    ;; nothing set\n"));
+        // The key present and equal selects the local module.
+        assert!(read("[Messaging]\n    LureModule = LureModule\n"));
+        // `GridHypergrid.ini` 81-82 selects the hypergrid handler, whose ids
+        // are pending invitations; Q37e owns that one.
+        assert!(!read("[Messaging]\n    LureModule = HGLureModule\n"));
+        // An empty value is the empty string, not the `GetString` default.
+        assert!(!read("[Messaging]\n    LureModule =\n"));
+        // Any other value selects neither handler.
+        assert!(!read("[Messaging]\n    LureModule = SampleLureModule\n"));
+        // Either transfer module registers `IMessageTransferModule` and keeps
+        // the selection alive (`MessageTransferModule.cs` 74-77,
+        // `HGMessageTransferModule.cs` 65-77).
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = HGMessageTransferModule\n"
+        ));
+        // A third module leaves the request at `LureModule.cs` 82 answering
+        // null, so the module disables itself and unsubscribes even though the
+        // selection above is the local one.
+        assert!(!read(
+            "[Messaging]\n    MessageTransferModule = SampleTransferModule\n"
+        ));
+        assert!(!read(
+            "[Messaging]\n    LureModule = LureModule\n\
+             MessageTransferModule = SampleTransferModule\n"
+        ));
+        // Both keys live in their own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for them, as `config.Configs["Messaging"]` reads.
+        assert!(!read("[Startup]\n    LureModule = LureModule\n"));
+        assert!(!read("[Modules]\n    LureModule = LureModule\n"));
+        assert!(!read(
+            "[Startup]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+    }
+
     /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
     /// (`PrimLimitsModule.cs` 56-68 at Pin10) reaches, over the controller's own
     /// gate — on when the list names the module and `[Modules]` has not disabled
@@ -5932,12 +6222,41 @@ mod tests {
                 .unwrap();
             }
             let config = RegionConfig::from_configs(&cfg, &regions()).unwrap();
+            // The gate's input is the comparison each of the two shipped modules
+            // makes to its own name (`InventoryAccessModule.cs` 82,
+            // `HGInventoryAccessModule.cs` 87), so the expectation states the
+            // rule rather than the one name this fixture happens to carry: a row
+            // the oracle adds for the hypergrid spelling has to reach the same
+            // verdict here or the test is comparing against a transcription.
             assert_eq!(
                 config.inventory_access,
-                value == "BasicInventoryAccessModule",
+                matches!(
+                    value.as_str(),
+                    "BasicInventoryAccessModule" | "HGInventoryAccessModule"
+                ),
                 "{variant}: the gate's input"
             );
         }
+        // The hypergrid spelling, whose module derives from the first and whose
+        // `AddRegion` (120-125) reaches the registration through `base.AddRegion`
+        // at 125 before the `HasHGConfig` guard at 126-130 can disable it, so a
+        // region configured with it registers the interface too. Its own save
+        // (289-291) runs the base first, which is why
+        // `a-local-resident-saves-on-the-hypergrid-configuration` in
+        // `fixtures/viewer-bakes/cases.json` records the same completion.
+        let mut hypergrid = server();
+        hypergrid
+            .merge(
+                &Config::parse("[Modules]\nInventoryAccessModule = HGInventoryAccessModule\n")
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            RegionConfig::from_configs(&hypergrid, &regions())
+                .unwrap()
+                .inventory_access,
+            "the hypergrid module registers the interface too"
+        );
         // The quoted spelling the file carries reaches the same verdict.
         let mut quoted = server();
         quoted
@@ -6934,6 +7253,268 @@ mod tests {
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule.Initialise` (143–239) reads through
+    /// `ParseUserSetConfigSetting` (583–610): `[Permissions]` overwrites
+    /// `[Startup]` (`Util.cs` 2140–2174), the default is spelled as its own
+    /// name, `gods` folds into `Administrators` before the match (592–593), the
+    /// compare reads no case (598), and a value the pin cannot parse leaves the
+    /// default behind the pin's own error log (600–605). That last is not an
+    /// error here either: `ScriptEditors::read` reads no `Result` where
+    /// `permission_flag` does, because the pin carries on past its log line and
+    /// `config.rs` holds no logger to write one to.
+    #[test]
+    fn the_script_editor_set_reads_permissions_then_startup() {
+        let editors = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_editors
+        };
+        // No key anywhere: the shipped `[Permissions]` block carries it
+        // commented out with `all` as its documented default
+        // (`RegionServerDefaults.ini` 599–603).
+        let mut configured = server();
+        assert_eq!(editors(&configured), ScriptEditors::All);
+        // Both spellings of the restricted set, and no regard for case. The
+        // number the enum declares `Administrators` as (70–74) is the same
+        // setting: an operator who writes the value rather than its name gets
+        // the restricted set, which is what `Enum.Parse` at 598 answers for it.
+        // A list of names is combined by the same parse, so it answers when any
+        // part does, and the whitespace it trims is trimmed here too.
+        for value in [
+            "administrators",
+            "Administrators",
+            "ADMInistrators",
+            "gods",
+            "Gods",
+            "GODS",
+            "1",
+            "01",
+            "+1",
+            " 1 ",
+            " administrators ",
+            "All,Administrators",
+            "Administrators,All",
+            "all,administrators",
+            "All , Administrators",
+            "Administrators,Administrators",
+        ] {
+            configured.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(
+                editors(&configured),
+                ScriptEditors::Administrators,
+                "{value}"
+            );
+        }
+        // `[Permissions]` overwrites `[Startup]`, and the overwrite is the whole
+        // key's value rather than the part of it that is not blank. Nini
+        // 0.9.2.16 keeps an empty value as the section's own —
+        // `Configs["Permissions"].GetString("allowed_script_editors", "All")`
+        // answers `""` for both `key =` in a file and `Set(key, "")` — so the
+        // walk at `Util.cs` 2156-2172 carries it into the parse at 598, which
+        // throws on it and leaves the default. [`ScriptEditors::read`] carries
+        // the value verbatim for the same reason, so a blank in `[Permissions]`
+        // answers `All` and does not fall through to `[Startup]`. The fixture's
+        // `user_set_parse` section carries both pairs
+        // (`("gods", "")` and `("gods", "   ")`, each answered `All` by the pin),
+        // and `the_script_editor_grammar_is_the_recorded_one` holds every row.
+        configured.set("Permissions", "allowed_script_editors", "all");
+        configured.set("Startup", "allowed_script_editors", "gods");
+        assert_eq!(editors(&configured), ScriptEditors::All);
+        for blank in ["", "   "] {
+            configured.set("Permissions", "allowed_script_editors", blank);
+            assert_eq!(
+                editors(&configured),
+                ScriptEditors::All,
+                "{blank:?} is a value the walk carries, not a missing key"
+            );
+        }
+        // The fold at 592-593 compares the whole setting to `gods` exactly, so a
+        // padded one does not fold and the parse at 598 then trims `gods` and
+        // finds no member to name. The trim is the parse's and not the read's,
+        // and the three rows are the fixture's own.
+        configured.set("Startup", "allowed_script_editors", "");
+        for (value, expected) in [
+            ("gods", ScriptEditors::Administrators),
+            (" gods ", ScriptEditors::All),
+            ("GODS\n", ScriptEditors::All),
+        ] {
+            configured.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(editors(&configured), expected, "{value:?}");
+        }
+        // `[Startup]` alone answers, which needs `[Permissions]` to hold no such
+        // key: the walk skips a section that does not hold it rather than
+        // carrying an empty over it, and so does the read.
+        let mut startup_only = server();
+        startup_only.set("Startup", "allowed_script_editors", "gods");
+        assert_eq!(editors(&startup_only), ScriptEditors::Administrators);
+        // A value the pin cannot parse leaves the default and does not stop the
+        // region: `ParseUserSetConfigSetting` logs and carries on (600–605).
+        for value in ["perhaps", "admin", "Administratorss", "0", "true"] {
+            let mut unparseable = server();
+            unparseable.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(editors(&unparseable), ScriptEditors::All, "{value}");
+        }
+    }
+
+    /// The whole grammar held to the rows the pin recorded of itself
+    /// (`fixtures/viewer-bakes/cases.json`, `user_set_parse`): every value read
+    /// in `[Permissions]` with nothing underneath it, and every section pair
+    /// `Util.GetConfigVarFromSections` walks. [`parses_as_administrators`] states
+    /// the rule and [`ScriptEditors::read`] states the value the rule is applied
+    /// to; this test says whether the two together are the answer the pin gives,
+    /// on all eighty rows and not on a sample of them.
+    #[test]
+    fn the_script_editor_grammar_is_the_recorded_one() {
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/viewer-bakes/cases.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let recorded = &document["user_set_parse"];
+        assert_eq!(recorded["setting"].as_str(), Some("allowed_script_editors"));
+        assert_eq!(recorded["enum"].as_str(), Some("UserSet"));
+        let editors = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_editors
+        };
+        let verdict = |row: &serde_json::Value| {
+            if row["administrators"].as_bool().unwrap() {
+                ScriptEditors::Administrators
+            } else {
+                ScriptEditors::All
+            }
+        };
+        // The values. [`server`] holds no `[Startup]` section, so the walk has one
+        // section to carry, which is the read the oracle made. The two blank rows
+        // are worth their place — the parse throwing on them is the reason the
+        // default survives — but this loop on its own cannot tell a read that
+        // filtered a blank from one that carried it, there being nothing
+        // underneath to fall through to. The section pairs below can.
+        let values = recorded["values"].as_array().unwrap();
+        assert!(values.len() >= 60, "{} values recorded", values.len());
+        for row in values {
+            let raw = row["permissions"].as_str().unwrap();
+            let mut server = server();
+            server.set("Permissions", "allowed_script_editors", raw);
+            assert_eq!(
+                editors(&server),
+                verdict(row),
+                "{raw:?} in [Permissions], which the pin parsed as {:?} and read as {}",
+                row["parsed"].as_str().unwrap(),
+                if row["administrators"].as_bool().unwrap() {
+                    "Administrators"
+                } else {
+                    "All"
+                }
+            );
+        }
+
+        // The section pairs. A null side is a section the source does not hold,
+        // which is what `Configs[name]` answers `null` for at 2157-2159 and what
+        // makes the walk skip it, so the key is left out rather than set. Two of
+        // the sixteen — `("gods", "")` and `("gods", "   ")` — are the pair a
+        // read that filtered the blank would answer differently on: it would fall
+        // through to `[Startup]` and answer `Administrators`, the one direction
+        // that costs an operator a save the pin admits. The verbatim read answers
+        // the recorded `All` on both, as it does on the other fourteen.
+        let sections = recorded["sections"].as_array().unwrap();
+        assert!(
+            sections.len() >= 16,
+            "{} section pairs recorded",
+            sections.len()
+        );
+        let mut blank_over_value = 0;
+        for row in sections {
+            let mut server = server();
+            if let Some(raw) = row["permissions"].as_str() {
+                server.set("Permissions", "allowed_script_editors", raw);
+            }
+            if let Some(raw) = row["startup"].as_str() {
+                server.set("Startup", "allowed_script_editors", raw);
+            }
+            blank_over_value += usize::from(
+                row["permissions"]
+                    .as_str()
+                    .is_some_and(|raw| raw.trim().is_empty())
+                    && row["startup"]
+                        .as_str()
+                        .is_some_and(|raw| !raw.trim().is_empty()),
+            );
+            assert_eq!(
+                editors(&server),
+                verdict(row),
+                "[Permissions] {:?} over [Startup] {:?}",
+                row["permissions"].as_str(),
+                row["startup"].as_str()
+            );
+        }
+        // The count keeps a row the fixture loses from turning this into a test
+        // of nothing, and says which pair the verbatim value decided.
+        assert_eq!(
+            blank_over_value, 2,
+            "section pairs a blank overwrites a value with"
+        );
+    }
+
+    /// `[Startup] ScriptEngineChoice`, the key that decides whether a save offers
+    /// a compile target at all. `Scene.cs` reads it once, at 1079, through
+    /// `startupConfig.GetBoolean` over the field's own default of `true` (433) —
+    /// the shipped answer (`RegionServerDefaults.ini` 336) — and `startupConfig`
+    /// is `m_config.Configs["Startup"]` (972). So the key is read under `[Startup]`
+    /// alone and never through `GetConfigVarFromSections`: no `[Permissions]`
+    /// section is consulted and no value falls through one into the other. Nini
+    /// 0.9.2.16's `GetBoolean`, measured over the pinned package, answers `true`
+    /// or `false` case-insensitively, answers the default when the key is absent,
+    /// and throws `ArgumentException` on an empty value and on `1`, `0`, `yes`,
+    /// `no` and `perhaps` alike, so a region whose ini carries anything else does
+    /// not start. [`boolean_or`] makes the same refusal an error rather than a
+    /// default and reads the same one section, which is an agreement here and not
+    /// the divergence the paired reads above part on.
+    #[test]
+    fn the_engine_choice_reads_startup_alone() {
+        let choice = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_engine_choice
+        };
+        // No key anywhere: the field's own default, which is the shipped answer.
+        let mut configured = server();
+        assert!(choice(&configured));
+        // The two spellings, in either case, as `GetBoolean` answers them.
+        for (value, expected) in [
+            ("true", true),
+            ("false", false),
+            ("TRUE", true),
+            ("False", false),
+        ] {
+            configured.set("Startup", "ScriptEngineChoice", value);
+            assert_eq!(choice(&configured), expected, "{value:?}");
+        }
+        // A value the pin's `GetBoolean` throws on stops the region here rather
+        // than leaving the default behind: an empty value and a number are both
+        // errors, not a `false`.
+        for value in ["", "   ", "1", "0", "yes", "no", "perhaps"] {
+            configured.set("Startup", "ScriptEngineChoice", value);
+            assert!(
+                RegionConfig::from_configs(&configured, &regions()).is_err(),
+                "{value:?} is not a value the pin's read survives"
+            );
+        }
+        // The pin reads `[Startup]` alone (972, 1079), so a `[Permissions]` key of
+        // the same name — the section every other permissions read consults — is
+        // not consulted here either.
+        let mut only_permissions = server();
+        only_permissions.set("Permissions", "ScriptEngineChoice", "false");
+        assert!(choice(&only_permissions));
+        only_permissions.set("Permissions", "ScriptEngineChoice", "not a value");
+        assert!(choice(&only_permissions));
+    }
+
     /// Whether a copy widens the item's permissions to its next owner is the
     /// region's `PropagatePermissions()` answer. With no permissions module no
     /// handler answers and the region propagates (`Scene.Permissions.cs`
@@ -6954,8 +7535,24 @@ mod tests {
         let mut server = server();
         // No key anywhere: the code default is true.
         assert!(propagate(&server));
-        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
-        // value: it falls through as `GetConfigVarFromSections` does.
+        // `[Permissions]` overwrites `[Startup]`, and an empty value falls
+        // through here as it does for every [`nonempty`] read. The pin does not
+        // fall through. Nini 0.9.2.16's `GetBoolean` was measured over the
+        // pinned package: it answers `true` or `false` case-insensitively,
+        // answers the default when the key is absent, and **throws**
+        // `ArgumentException` on an empty value and on `1`, `0`, `yes`, `no` and
+        // `perhaps` alike. The walk at `Util.cs` 2156-2172 therefore carries the
+        // empty into `cnf.GetBoolean` at `PermissionsModule.cs` 159, where
+        // nothing catches it and the region does not start. [`boolean_or`]
+        // refuses the same values it refuses, so the two part on the blank
+        // alone: an uncaught exception against a fall-through to `[Startup]`.
+        // That divergence is this key's alone. `allowed_script_editors` went
+        // through the same walk and met the same blank, but the pin reads it with
+        // `Enum.Parse` inside a `try` that logs and carries on (598-605), so
+        // carrying the blank verbatim costs nothing there and
+        // [`ScriptEditors::read`] does carry it; this key is read with
+        // `GetBoolean` and nothing catches it. `docs/found/Q857.md` records what
+        // the blank leaves on each.
         server.set("Permissions", "propagate_permissions", "false");
         assert!(!propagate(&server));
         server.set("Permissions", "propagate_permissions", "");
