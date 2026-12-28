@@ -3891,14 +3891,37 @@ mod tests {
         // No store column carries the type, so no dump can hold it: each reader
         // derives it from the saved uuid through the `CollisionSound` property's
         // own rule (`saved_collision_sound_type`, `SceneObjectPart.cs`
-        // 1693-1712). Comparing against the uuid the line above proved equal to
-        // the dump's witnesses that wiring on every backend whose load is
-        // compared here — SQLite in every run, MySQL and PostgreSQL under
-        // `FERROAN_REGIONSTORE_CROSS=1` with a live server answering, which is
-        // the one condition under which they load at all.
+        // 1693-1712). The expectation is the literal the dump's own uuid implies
+        // and not a second call to the function under test — calling that one
+        // would let a derivation that answers wrong pass here, which is what
+        // makes this a witness of the wiring rather than of the rule. A third
+        // uuid means the fixture moved and this comparison owes it a literal
+        // rather than a pass. It witnesses the wiring on every backend whose
+        // load is compared here — SQLite in every run, MySQL and PostgreSQL
+        // under `FERROAN_REGIONSTORE_CROSS=1` with a live server answering,
+        // which is the one condition under which they load at all.
+        let saved_text = match saved_sound.as_str() {
+            Some(text) => text,
+            None => panic!("{label} collision_sound is not a uuid string"),
+        };
+        let saved = match Uuid::parse_str(saved_text) {
+            Ok(uuid) => uuid,
+            Err(error) => panic!("{label} collision_sound: {error}"),
+        };
+        let expected_type = if saved == Uuid::nil() {
+            // The zero uuid answers 0 (SceneObjectPart.cs 1693-1712).
+            0
+        } else if saved == Uuid::from_u128(0xbb) {
+            // The one saved sound the committed store holds, …0000000000bb.
+            1
+        } else {
+            panic!(
+                "{label}: the dump's saved collision sound {saved} is neither the zero \
+                 uuid nor the one this comparison carries a literal for"
+            );
+        };
         assert_eq!(
-            part.collision_sound_type,
-            crate::collision_sounds::saved_collision_sound_type(part.collision_sound),
+            part.collision_sound_type, expected_type,
             "{label} collision_sound_type, saved {saved_sound}"
         );
         let volume = take(&mut obj, "collision_sound_volume").as_f64().unwrap() as f32;
