@@ -48,11 +48,14 @@ use ferroan_scripting::StatsError;
 /// the thread recovers the ends from the record rather than from a second list,
 /// and a departure recorded while the queue refuses costs the store one flag and
 /// not one row per item. That record is the admitted items and not the
-/// departures (Q841's review FIX A): `SharedRuntime::let_go` reads the admission
-/// record and keeps an id only where a session stands, so a row whose script
-/// never ran costs this drain its two releases and nothing else, and the set
-/// never exceeds the sessions the script thread holds, which already carry their
-/// own bound. The pin's own list is
+/// departures (Q841's review FIX A), and FIX 1 and FIX 2 count the two states a
+/// posted load passes through beside it: `SharedRuntime::let_go` reads the
+/// admission record and the posted-load count and keeps an id only where one of
+/// the two stands, so a row whose script never ran and has no load queued behind
+/// it costs this drain its two releases and nothing else, and the set never
+/// exceeds the sessions the script thread holds, which already carry their own
+/// bound, and the loads the command queue and the mailbox can hold outstanding.
+/// The pin's own list is
 /// unbounded, `m_PendingUnloads` taking every `PostUnloadRequest` and never
 /// dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`), so the
 /// bound is Ferroan's and it bounds the work the frame retains and copies, not
