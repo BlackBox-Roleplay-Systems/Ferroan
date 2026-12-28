@@ -661,12 +661,14 @@ pub struct RegionStart {
     /// non-zero `change`) and the state has `changed()`. A region start's
     /// change is `CHANGED_REGION_START`; a rez's is 0 (`ArrivalChange`'s
     /// default for a rez's state source), so a rez posts no changed even
-    /// when the state has the handler.
+    /// when the state has the handler. A held load posts none either
+    /// (Q878): the pin's load branch returns at 405 before the arrival post.
     pub queued_changed: bool,
     /// The load posted `on_rez` (Q450b): the request's `PostOnRez`, which
     /// the pin posts whether or not the state has the handler
     /// (`PhloxExecutionScheduler.cs` 542-549 at Pin10). A region start
-    /// never posts one.
+    /// never posts one, and a held load posts none whatever it asked for
+    /// (Q878, the 405 return before 542-549).
     pub queued_on_rez: bool,
     /// `state_entry` ran to completion.
     pub ran_state_entry: bool,
@@ -1970,6 +1972,18 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
 /// start passes false and 0. `run` false is the parcel-paused start: the
 /// source is compiled and the queued events reported, and nothing runs.
+/// `held_fresh` is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+/// stored Running flag was off, and the pin's load branch returns at
+/// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the
+/// attach post (556-560) and the arrival changed (563-583) — so the script is
+/// owed its `state_entry` alone, which the held-fresh arm posts when the owner
+/// ticks the box (2051-2056). A true `held_fresh` keeps `start_parameter`,
+/// `change` and `post_on_rez` on the session as the load's own facts and
+/// clears the two arrival debts, so [`RegionStart::queued_changed`] and
+/// [`RegionStart::queued_on_rez`] leave false and the first drive after the
+/// tick reports no work left behind the `state_entry`. A parcel-paused start
+/// (`run` false, `held_fresh` false) keeps every post, as the pin posts all of
+/// them before it evaluates the parcel rule (594).
 /// `url` is the region's URL module for the session's four URL calls
 /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer the
 /// pin's no-module returns (`LSLSystemAPI.cs` 15393-15422). The script thread
@@ -1990,6 +2004,7 @@ pub(crate) fn region_open(
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
@@ -2001,6 +2016,7 @@ pub(crate) fn region_open(
         post_on_rez,
         start_parameter,
         run,
+        held_fresh,
         clock,
         url,
     );
@@ -2014,6 +2030,7 @@ fn region_open_inner(
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
@@ -2110,6 +2127,7 @@ fn region_open_inner(
             start_parameter,
             c_int::from(post_on_rez),
             c_int::from(run),
+            c_int::from(held_fresh),
             clock.sim_fps,
             clock.time_dilation,
             says.as_mut_ptr(),
@@ -6214,6 +6232,7 @@ unsafe extern "C" {
         start_parameter: i32,
         post_on_rez: c_int,
         run: c_int,
+        held_fresh: c_int,
         sim_fps: f32,
         time_dilation: f32,
         says: *mut u8,

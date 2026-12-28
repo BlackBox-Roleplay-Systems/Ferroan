@@ -8425,12 +8425,23 @@ fn script_main(
                                     SessionId::Item(item),
                                     Some(item),
                                 );
+                                // `driven` is what the engine runs and `hold`
+                                // is what the load owes nothing of (Q878): the
+                                // pin's load branch returns at
+                                // `PhloxExecutionScheduler.cs` 405, before the
+                                // `on_rez` post (542-549) and the arrival
+                                // changed (563-583), and the held-fresh arm
+                                // posts the `state_entry` alone when the owner
+                                // ticks the box (2051-2056). The two arrival
+                                // debts go with it and the start parameter
+                                // rides on.
                                 executor::region_open(
                                     &source,
                                     change,
                                     post_on_rez,
                                     start_parameter,
                                     driven,
+                                    hold,
                                     clock,
                                     facts,
                                     url,
@@ -8782,9 +8793,13 @@ fn script_main(
                                     // facts, and a refused document's fresh start
                                     // re-runs the pin's default state with no
                                     // on_rez post: the same false and 0 pair the
-                                    // synchronous wrappers pass.
+                                    // synchronous wrappers pass. It carries no
+                                    // held load either — Q878's held start has no
+                                    // document door — so the last false is
+                                    // `held_fresh` and `run` is the whole of the
+                                    // start's shape.
                                     executor::region_open(
-                                        &source, change, false, 0, run, clock, facts, url_fresh,
+                                        &source, change, false, 0, run, false, clock, facts, url_fresh,
                                     )
                                     .map(
                                         |(session, start, drive)| {
@@ -17092,12 +17107,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
             time_dilation: account.region_time_dilation(),
         };
         let held = |general_enable: bool, pending: Option<(bool, u64)>| {
+            // A driven fresh start, not a held one: `true` is `run` and the
+            // `false` after it is `held_fresh` (Q878).
             let (session, state, _drive) = executor::region_open(
                 b"default { state_entry() { llSay(0, \"up\"); } }",
                 executor::CHANGED_REGION_START,
                 false,
                 0,
                 true,
+                false,
                 clock,
                 None,
                 None,
@@ -17163,12 +17181,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
+            // A driven fresh start, not a held one: `true` is `run` and the
+            // `false` after it is `held_fresh` (Q878).
             let (session, state, _drive) = executor::region_open(
                 source,
                 executor::CHANGED_REGION_START,
                 false,
                 0,
                 true,
+                false,
                 clock,
                 None,
                 None,

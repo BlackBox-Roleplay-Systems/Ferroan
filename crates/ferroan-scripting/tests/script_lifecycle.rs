@@ -40,8 +40,8 @@
 //! recorded `parcel-running` beside `parcel-enabled`, a `running()` that conjoined
 //! the pause would pass every test here.
 //!
-//! Q878 (P4.G12.12a1) added three more, over the load's own hold and the stored
-//! flag beside it. [`a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_ticks_the_box`]
+//! Q878 (P4.G12.12a1) added four more, over the load's own hold, the stored flag
+//! beside it and the review's first FIX. [`a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_ticks_the_box`]
 //! holds the item whose flag is off against the capture's `stopped` scenario and
 //! then spends the owed `state_entry` on the owner's tick
 //! (`PhloxExecutionScheduler.cs` 395-405, 2049-2056);
@@ -51,7 +51,11 @@
 //! [`the_kill_writes_the_items_flag_off_and_the_reset_that_answers_it_writes_it_on`]
 //! holds the two acts the capture records a flag figure for — the kill at 3463 and
 //! the crashed reset at 866. The third act, the restore of a stopped row (488), is
-//! the save's and is held in `tests/thread_save.rs`.
+//! the save's and is held in `tests/thread_save.rs`. The fourth is
+//! [`the_first_enable_of_a_held_script_spends_the_state_entry_and_no_arrival_changed`],
+//! over the capture's `stopped-changed`: the held load owes its `state_entry` and
+//! neither arrival post, the load branch returning at 405 before the `on_rez` post
+//! (542-549) and the arrival changed (563-583).
 //!
 //! The kill's own readout is the decision Q799's brief settled: a script the
 //! engine ended keeps its session, so `region_state` still answers it. That
@@ -1307,6 +1311,140 @@ fn a_stored_item_whose_flag_is_off_is_held_and_runs_nothing_until_the_owner_tick
     assert!(
         recorder.writes().is_empty(),
         "a stop or a tick of the held script wrote the item's flag: {:?}",
+        recorder.writes()
+    );
+    thread.stop().unwrap();
+}
+
+/// Q878's review FIX 1: the held load owes its `state_entry` and nothing the
+/// arrival brought. The pin's load branch returns at
+/// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the
+/// attach post (556-560) and the arrival changed (563-583) — and the held-fresh
+/// arm posts the `state_entry` alone when the owner ticks the box (2051-2056).
+///
+/// The `stopped` scenario cannot witness the difference, because its source has
+/// no `changed` handler for a stale post to run through, so the capture grew
+/// `stopped-changed`: `parcel-paused`'s state and handler, held instead of
+/// paused, with the say on channel 0 and marked so a sink can read it. The
+/// witness is the tick and not the load alone. A held start whose arrival
+/// changed was queued and later dropped reads the same from outside as one
+/// whose arrival changed was never queued, until something spends the queue —
+/// and the only thing here that spends it is the tick. The capture's two
+/// figures are the pair: `tick-runs 1`, the owed `state_entry` once, and
+/// `tick-changed-runs 0`, the arrival changed never run. Ferroan before the fix
+/// answered the second with `changed:1024`, `CHANGED_REGION_START` said by the
+/// handler the load's own arrival had queued.
+#[test]
+fn the_first_enable_of_a_held_script_spends_the_state_entry_and_no_arrival_changed() {
+    let recorder = Arc::new(ActBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    let trace = scenario("stopped-changed");
+    let mut run = Side::start_held(&thread, trace.source_text(), 0x0878_0050, HELD_LOCAL);
+    let item = run.item;
+
+    // The hold: the load said nothing, which is the capture's own empty `said`
+    // line, and the reads are the capture's `lifetime`.
+    assert!(run.said.is_empty(), "the held script said {:?}", run.said);
+    let held = run.lifecycle(&thread);
+    assert!(held.loaded, "the held start kept no interpreter");
+    assert_eq!(
+        held.general_enable,
+        lifetime_flag(&trace, "general-enable"),
+        "the held start's owner flag is not the capture's"
+    );
+    assert!(
+        !held.running && !held.terminated && !held.parcel_paused,
+        "the held script answers as running, terminated or paused: {held:?}"
+    );
+    assert_eq!(
+        thread
+            .session_state(item)
+            .unwrap()
+            .expect("the session is held")
+            .runstate
+            .name(),
+        lifetime_word(&trace, "run-state"),
+        "the held script's run state is not the capture's"
+    );
+    assert!(
+        recorder.writes().is_empty(),
+        "the held start wrote the item's flag: {:?}",
+        recorder.writes()
+    );
+
+    // The load's own record: the one post the pin owes, and the two it returns
+    // before it posts.
+    let start = run.state(&thread).expect("the held session answers");
+    assert!(
+        start.queued_state_entry,
+        "the held load owes the state_entry the pin posts at 2054: {start:?}"
+    );
+    assert!(
+        !start.queued_changed,
+        "the held load owes an arrival changed the pin returns before it posts \
+         (405 before 563-583): {start:?}"
+    );
+    assert!(
+        !start.queued_on_rez,
+        "the held load owes an on_rez the pin returns before it posts (405 \
+         before 542-549): {start:?}"
+    );
+
+    // The tick spends the owed `state_entry` and nothing the load left behind.
+    run.set_enabled(&thread, true);
+    assert_eq!(
+        run.said,
+        vec!["entered".to_owned()],
+        "the owner's tick did not spend the held script's owed state_entry once \
+         and nothing else"
+    );
+    assert_eq!(
+        said_count(&run.said, "entered"),
+        pin_count(&trace, "tick-runs"),
+        "the tick did not run the state_entry the capture counts once"
+    );
+    assert_eq!(
+        said_count(&run.said, "changed:"),
+        pin_count(&trace, "tick-changed-runs"),
+        "the tick ran an arrival changed the capture says it never runs"
+    );
+
+    // The two reads the capture records after the tick, and the drive's own ran
+    // list — the same witness from the record's side.
+    let after = run.lifecycle(&thread);
+    assert_eq!(
+        after.running,
+        pin_bool(&trace, "tick-running"),
+        "the tick did not leave the script the capture says it is"
+    );
+    assert_eq!(
+        after.general_enable,
+        pin_flag(&trace, "tick-general-enable"),
+        "the tick did not write the owner's flag the capture says it did"
+    );
+    let driven = run.state(&thread).expect("the session answers after the tick");
+    assert!(
+        driven.ran_state_entry,
+        "the tick ran no state_entry: {driven:?}"
+    );
+    assert!(
+        !driven.ran_changed,
+        "the tick ran a changed the capture never runs: {driven:?}"
+    );
+
+    // The arm's signature and the flag's door: the held-fresh arm raises no
+    // control call, and no act here writes the item's flag (TB454).
+    assert!(
+        recorder.calls().is_empty(),
+        "the held-fresh arm raised a control call: {:?}",
+        recorder.calls()
+    );
+    assert!(
+        recorder.writes().is_empty(),
+        "the tick wrote the item's flag: {:?}",
         recorder.writes()
     );
     thread.stop().unwrap();
