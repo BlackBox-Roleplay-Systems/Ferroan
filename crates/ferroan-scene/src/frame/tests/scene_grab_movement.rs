@@ -380,6 +380,77 @@ fn the_regions_permission_mode_admits_the_strangers_drag() {
     }
 }
 
+/// The same mode behind the ordinary object edit's move leg, which shares
+/// `allows_move`: `frame.rs` 23720 answers `EditDecision::can_move` with it and
+/// `object_change.rs` 318 keeps a group move or turn only on that answer. The
+/// two gates do not move together, because `allows_edit` still reads the literal
+/// `Enforce` — so under `NoModule` and `Bypass` a stranger's edit is refused and
+/// its move admitted, which is `authorize`'s second branch and the one a mode
+/// behind `can_move` reaches, while under `Enforce` both are refused and the
+/// block is dropped whole, as `object_change.rs` 839's own case answers. The pin
+/// agrees on the admitted side: `CanMoveObject` returns true with no handler
+/// installed (`Scene.Permissions.cs` 532–545) and `DefaultPermissionsModule`'s
+/// own takes the bypass branch at 1569–1574.
+///
+/// The parcel carries `ALLOW_A_PRIMITIVE_ENTRY`, so `CanObjectEntry` admits the
+/// destination and an authorized group really moves; were that arm closed the
+/// position would be refused and only the snap-back offered, and all three rows
+/// would read the same and witness nothing. The kind is the viewer's own group
+/// move, 9 — a single prim's kind 1 never asks (`object_change.rs` 107) — and
+/// the child is there because a group of one is not what 4885's caller sends.
+#[test]
+fn the_regions_permission_mode_admits_the_strangers_group_edit() {
+    for (mode, moves) in [
+        (PermissionMode::NoModule, true),
+        (PermissionMode::Bypass, true),
+        (PermissionMode::Enforce, false),
+    ] {
+        let owner = move_agent(MOVE_OWNER);
+        let mut child = move_part(MOVE_CHILD_UUID, MOVE_AT, owner, false, false);
+        child.offset = MOVE_CHILD_OFFSET;
+        let frame = move_frame(
+            owner,
+            vec![
+                move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false),
+                child,
+            ],
+        );
+        let (_owner, stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+        frame
+            .set_edit_permissions(mode)
+            .expect("the mode door took the request")
+            .blocking_wait()
+            .expect("the mode lands");
+        let root = move_local(&frame, MOVE_ROOT_UUID);
+        frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+        frame
+            .object_change(
+                stranger,
+                vec![crate::object_change::PrimEdit {
+                    local_id: root,
+                    kind: crate::object_change::GROUP | crate::object_change::POSITION,
+                    data: MOVE_TO.map(|axis| axis.to_le_bytes()).concat(),
+                }],
+            )
+            .expect("the object change door took the post");
+        wait_frames(&frame, 3);
+
+        let (position, _rotation) = move_pose(&frame, root);
+        if moves {
+            assert_eq!(
+                position, MOVE_TO,
+                "the {mode:?} region refused a group edit its own CanMoveObject admits"
+            );
+        } else {
+            assert_eq!(
+                position, MOVE_AT,
+                "the {mode:?} region admitted a group edit its Enforce masks refuse"
+            );
+        }
+    }
+}
+
 /// `BlockGrab`, refused at `SceneObjectGroup.cs` 4896–4900 before the physics
 /// branch, so the group neither moves nor schedules from the movement. The
 /// handler's own terse update still follows, outside the gate — which is what
