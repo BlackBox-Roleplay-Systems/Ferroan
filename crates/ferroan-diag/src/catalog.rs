@@ -2846,14 +2846,16 @@ pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
 
 /// The largest one profile service reply Ferroan reads
 /// (`region.profile-reply-bytes`, Q860, row P5.107).
-/// `WebUtil.ServiceOSDRequest` (`WebUtil.cs` 654-668 at Pin10) reads the whole
+/// `WebUtil.ServiceOSDRequest` (`WebUtil.cs` 654-664 at Pin10) reads the whole
 /// body through a thirty-second cancellation source and caps nothing, so a
 /// service that answers a megabyte costs the region a megabyte per request. The
 /// bound is the one the profiles service itself puts on a request body
 /// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), which is the size a
 /// well-formed answer to one of its own methods can reach; a body past it is
 /// refused and the caller answers the pin's empty reply for a failed call. The
-/// configured count is the bound and the observed count is the body's length.
+/// configured count is the bound, and the observed count is the running total at
+/// the chunk that crossed it — the read stops there, so that total is the body's
+/// length up to that point and not necessarily its whole length.
 pub const REGION_PROFILE_REPLY_BYTES: &str = "region.profile-reply-bytes";
 
 /// The redirects one profile service call may follow
