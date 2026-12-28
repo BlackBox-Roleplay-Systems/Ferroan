@@ -47,14 +47,16 @@
 //! of zero or less leaves the script alone (243). Every number here is that
 //! assignment, and `0` is the pin's no-sleep.
 //!
-//! Two of the three are witnessed by a run: `frame/tests/sleeps_run.rs` drives
-//! the recording's `moves` section whole and the `owner-say` pair of its `say`
-//! section on the frame's injected clock. The third has no run, its section
-//! needing a receiver's queue at sixty-three of the scheduler's sixty-four,
-//! which `docs/found/Q275.md` lists as a proposed split. The test at the foot
-//! of this file holds the number's arithmetic until that run lands: it reads
-//! the section's own two drives off `sleeps.txt` rather than off a literal,
-//! and walks the threshold's edges, the cap and the walk's one sleep per call.
+//! All three are witnessed. `frame/tests/sleeps_run.rs` drives the recording's
+//! `moves` section whole and the `owner-say` pair of its `say` section on the
+//! frame's injected clock, and wires the back-pressure to the handler's own
+//! depth read on the `link` section's two figures — publishing the section's
+//! sixty-three of the scheduler's sixty-four through the runtime's own seam
+//! from the test side, since filling a real queue with sixty-three posts is the
+//! proposed split `docs/found/Q275.md` lists. The test at the foot of this file
+//! holds the number's arithmetic beside that run: it reads the section's own
+//! two drives off `sleeps.txt` rather than off a literal, and walks the
+//! threshold's edges, the cap and the walk's one sleep per call.
 
 /// `ChatSleep` (`LSLSystemAPI.cs` 257-261 at Pin10): the 15 ms `ScriptSleep`
 /// a chat call runs under `[InWorldz.Phlox] ChatThrottle`. The pin's own words

@@ -55,8 +55,11 @@ impl Scene {
     /// ([`crate::sleeps::LINK_BACK_PRESSURE_SLEEP_MS`]). The depth read is the
     /// script thread's own publication for that item
     /// ([`SharedRuntime::queue_depth`]), the reading Q372's queue-pressure
-    /// sleep takes for the same figure, and `docs/found/Q275.md` records how
-    /// it differs from the pin's live queue.
+    /// sleep takes for the same figure, and `docs/found/Q372.md` records how
+    /// it differs from the pin's live queue — a post made since the receiver's
+    /// last drive began is not counted. The wiring is witnessed on the
+    /// recording's two figures by `frame/tests/sleeps_run.rs`, which publishes
+    /// the section's sixty-three through that seam from the test side.
     pub(super) fn scene_message_linked(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let (Some(str_text), Some(id_text)) = (call.args.texts.first(), call.args.texts.get(1))

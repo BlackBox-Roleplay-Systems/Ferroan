@@ -11,20 +11,22 @@
 //! the fixture's digest and its pin header. No expected figure here is a
 //! literal.
 //!
-//! Two sections run. `moves` is the three pose writes and their 200 ms, all
-//! six of its lines. The `say` section's `owner-say` pair is the 15 ms
-//! `ChatSleep` leaves, the one readout of that section a Ferroan run can match.
+//! Three sections run, the third at the wiring rather than whole. `moves` is
+//! the three pose writes and their 200 ms, all six of its lines. The `say`
+//! section's `owner-say` pair is the 15 ms `ChatSleep` leaves, the one readout
+//! of that section a Ferroan run can match. `link` is the 50 ms back-pressure,
+//! and what runs of it is the handler's own side of its seam: the recording's
+//! two drives, with the section's sixty-three published through the runtime's
+//! public seam from the test side, since filling a receiver's queue with
+//! sixty-three real posts is the proposed split `docs/found/Q275.md` lists.
 //! Three of the recording's other sections are measured by a run beside this
 //! one already — `http-capped` by `http_throttle.rs`, `http-pressure` by
 //! `http_pressure.rs` and `http_queue_pressure.rs`, the eight refusal pauses by
 //! `http_refusal_pauses.rs` — and `crates/ferroan-scripting/src/sleeps.rs`
-//! holds every section's lines. The four left are the proposed split
-//! `docs/found/Q275.md` lists: `email`, `im`, `notecard` and `storm`, whose
-//! numbers landed with their own rows and have no run, and `link`, whose
-//! back-pressure this row lands and whose section needs the receiver's queue
-//! filled by sixty-three real posts to a script the recording's own sleep
-//! holds. `src/sleeps.rs`'s test reads that section's two drives off the file
-//! and walks the arithmetic until such a run lands.
+//! holds every section's lines. The four left, `email`, `im`, `notecard` and
+//! `storm`, are the rest of that split: their numbers landed with their own
+//! rows and have no run. `src/sleeps.rs`'s test reads the link section's two
+//! drives off the file and walks the arithmetic beside the wiring run below.
 //!
 //! The `say` section's own `llSay` pair does not run, and the gap is the
 //! reason. `llSay` is the one chat call the native binding serves rather than
@@ -53,7 +55,7 @@
 //! own last statement rather than the recording's.
 
 use super::*;
-use ferroan_scripting::{RegionNote, RunState, SessionState};
+use ferroan_scripting::{RegionNote, RunState, SceneArgs, SessionState};
 use std::time::Instant;
 
 const SLEEPS_TXT: &str = include_str!("../../../../../fixtures/script-oracle/sleeps.txt");
@@ -82,6 +84,11 @@ const SLEEPS_PART: u128 = 0x275_0001;
 /// Where the script keys start, one per marker in `sleeps.lsl`
 /// ([`sleeps_script_item`]).
 const SLEEPS_ITEM_BASE: u128 = 0x275_0100;
+
+/// The link number `sleeps.lsl`'s sender passes to `llMessageLinked`:
+/// `LINK_SET`, the whole linkset, as the local constant `stored_scene.rs`'s
+/// resolver reads it.
+const SLEEPS_LINK_SET: i32 = -1;
 
 fn sleeps_sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -156,6 +163,35 @@ fn sleeps_readout(section: &str, name: &str) -> (Option<u64>, &'static str) {
         wake.unwrap_or_else(|| panic!("the {section} section carries no {name} wake line")),
         state.unwrap_or_else(|| panic!("the {section} section carries no {name} state line")),
     )
+}
+
+/// A section's own line by the prefix it starts with, and the rest of the line
+/// after it. `sleeps_readout`'s two-field split carries a readout's wake and
+/// state under a name of one word; the link section's two readouts are `drive 1`
+/// and `drive 2`, and its `receiver-queue` figure is neither shape.
+fn sleeps_figure(section: &str, name: &str) -> &'static str {
+    let lines = sleeps_sections()
+        .into_iter()
+        .find(|(found, _)| *found == section)
+        .unwrap_or_else(|| panic!("the recording carries no {section} section"))
+        .1;
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix(name))
+        .unwrap_or_else(|| panic!("the {section} section carries no line starting {name:?}"))
+        .trim()
+}
+
+/// One of the link section's drives' recorded wake: `none`, or the milliseconds
+/// beside it. The section's readouts are `drive 1` and `drive 2`, two words
+/// each, which [`sleeps_readout`]'s two-field split cannot carry.
+fn link_wake(name: &str) -> Option<u64> {
+    match sleeps_figure("link", name) {
+        "none" => None,
+        milliseconds => Some(milliseconds.parse().unwrap_or_else(|error| {
+            panic!("the link section's {name} wake carries {milliseconds:?}: {error}")
+        })),
+    }
 }
 
 /// Each script's source as `sleeps.lsl` carries it: the lines between its
@@ -517,6 +553,270 @@ fn the_chat_throttle_off_leaves_the_owner_say_where_it_was() {
         "the chat throttle off left the script {name}, not the recording's Waiting"
     );
     run.drain();
+}
+
+/// The link wiring run's rig: the recording's one prim holding both of the
+/// section's scripts, the sender first as `Sleeps.cs` rezzes them, the engine's
+/// link switch as the case sets it, and the clock frozen.
+///
+/// The freeze carries more weight here than in the runs above. Those read a
+/// wake the drive they just ran left; this one publishes a depth from the test
+/// side and reads what the handler's own depth read makes of it, so no session
+/// may be driven between the two — the thread republishes at every drive's
+/// start (`crates/ferroan-scripting/src/thread.rs`), and a frozen clock is what
+/// keeps the published figure the one under test.
+struct LinkWiring {
+    frame: TerrainFrame,
+    thread: Arc<ScriptThread>,
+    part: Uuid,
+    sender: Uuid,
+    receiver: Uuid,
+    sender_tx: Sender<RegionNote>,
+    receiver_tx: Sender<RegionNote>,
+    /// The region starts' notes, held for the run's duration as `Sleeps` holds
+    /// its own channel and read by nothing here: the answer is this run's whole
+    /// evidence.
+    _notes: Vec<Receiver<RegionNote>>,
+}
+
+impl LinkWiring {
+    fn open(throttle: bool) -> LinkWiring {
+        let part = Uuid::from_u128(SLEEPS_PART);
+        let mut prim = crate::xml::blank_part();
+        prim.uuid = part;
+        for tag in ["sender", "receiver"] {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = sleeps_script_item(tag);
+            row.inv_type = INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.name = tag.to_owned();
+            row.running = true;
+            prim.items.push(row);
+        }
+        let config = Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nLinkMessageThrottle = {throttle}\n"
+        ))
+        .expect("the region config parses");
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![prim],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            config,
+        )
+        .expect("the frame opens");
+        let thread = frame
+            .script_thread_handle()
+            .expect("the frame's thread handle")
+            .blocking_wait()
+            .expect("the handle answers")
+            .expect("the frame started a script thread");
+        thread
+            .set_region_clock(Some(SLEEPS_T0))
+            .expect("the clock freezes");
+        let (sender_tx, sender_notes) = mpsc::channel();
+        let (receiver_tx, receiver_notes) = mpsc::channel();
+        LinkWiring {
+            part,
+            sender: sleeps_script_item("sender"),
+            receiver: sleeps_script_item("receiver"),
+            frame,
+            thread,
+            sender_tx,
+            receiver_tx,
+            _notes: vec![sender_notes, receiver_notes],
+        }
+    }
+
+    /// The section's two starts, in the order `Sleeps.cs` rezzes them, and then
+    /// the pump that leaves the receiver asleep — the state the pin's own pump
+    /// waits for and whose comment names it: "The receiver stays asleep in its
+    /// llSleep(600) on the frozen clock, so its queue holds every post." The
+    /// wait is what makes the run's publication the last word on the figure:
+    /// the receiver's drive has published its own by then, and under a frozen
+    /// clock nothing drives it again.
+    fn start(&mut self) {
+        for (tag, item, tx) in [
+            ("sender", self.sender, self.sender_tx.clone()),
+            ("receiver", self.receiver, self.receiver_tx.clone()),
+        ] {
+            let record = RegionScriptItem {
+                item_id: item,
+                part_id: self.part,
+                asset_id: Uuid::nil(),
+            };
+            let sink: RegionSink = Box::new(move |note| {
+                let _ = tx.send(note);
+            });
+            let outcome = self
+                .frame
+                .start_region_script(
+                    record,
+                    sleeps_script(tag).as_bytes(),
+                    true,
+                    sink,
+                    shipped_layout(),
+                )
+                .expect("the frame is running")
+                .blocking_wait()
+                .expect("the start answers");
+            assert!(
+                matches!(outcome, RegionScriptOutcome::Started { .. }),
+                "the section's {tag} script did not start: {outcome:?}"
+            );
+        }
+        let deadline = Instant::now() + SLEEPS_WAIT;
+        loop {
+            let report = self
+                .thread
+                .set_region_clock(Some(SLEEPS_T0))
+                .expect("the pump runs");
+            assert!(!report.capped, "the drain hit a cap");
+            let state = self
+                .thread
+                .session_state(self.receiver)
+                .expect("the state reads");
+            if let Some(state) = &state
+                && state.runstate == RunState::Sleeping
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the receiver never slept: {state:?}"
+            );
+            std::thread::sleep(SLEEPS_TICK);
+        }
+    }
+
+    /// One item's depth published through the runtime the region start installs
+    /// — the seam the thread itself publishes through at every drive's start,
+    /// and the one `http_queue_pressure.rs` opens the same way for the same
+    /// figure.
+    fn publish(&self, item: Uuid, depth: usize) {
+        self.thread
+            .shared_runtime()
+            .note_queue_depth(SessionId::Item(item), depth);
+    }
+
+    /// The section's own call on the frame's request channel — the bridge's
+    /// shape, as `http_queue_pressure.rs`'s `park_call` and the link replay's
+    /// `lom_scene_call` carry — from the sender's session with the arguments
+    /// `sleeps.lsl`'s `sender` script passes: `LINK_SET`, 1, "ping" and the
+    /// empty key.
+    fn call(&self) -> SceneAnswer {
+        let (tx, rx) = mpsc::channel();
+        self.frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_MESSAGE_LINKED,
+                    owner: SceneOwner::Part(self.part),
+                    session: SessionId::Item(self.sender),
+                    item: Some(self.sender),
+                    args: SceneArgs {
+                        ints: vec![SLEEPS_LINK_SET, 1],
+                        texts: vec![b"ping".to_vec(), Vec::<u8>::new()],
+                        ..SceneArgs::default()
+                    },
+                },
+                reply: tx,
+            })
+            .expect("the frame is running");
+        rx.recv_timeout(SLEEPS_WAIT)
+            .expect("the frame did not answer")
+    }
+}
+
+/// The link section's wiring: the recording's two drives read through the
+/// handler's own depth read, with the section's sixty-three published from the
+/// test side because filling a receiver's queue with sixty-three real posts is
+/// the proposed split `docs/found/Q275.md` lists. What the run witnesses is the
+/// handler's side of that seam — the switch, the receiver list the pin's
+/// `ScriptItemsIn` builds, and the depth read behind it — so a handler that
+/// dropped any of the three answers the void where the recording says the
+/// sender sleeps. The sender's own item is on that list with nothing published
+/// for it, which is what tells a handler reading the caller's own session from
+/// one walking the receivers.
+///
+/// Both figures are the recording's: `drive 2`'s 50 is the call beside the
+/// sixty-three the section leaves the receiver, and `drive 1`'s `none` is the
+/// call before it, read here as the same call with nothing published — the
+/// reading the thread answers for an item it holds no depth for, and the pin's
+/// 1.0 for a script the engine does not run. The states the section records are
+/// the session's own and not this run's, which reads the answer and drives the
+/// session no further. The switch's off control carries no recorded line, the
+/// recording running every throttle on, and is the pin's own first test:
+/// `LinkMessageBackPressure` returns before the walk without
+/// `LinkMessageThrottle` (`LSLSystemAPI.cs` 312 at Pin10).
+#[test]
+fn the_link_back_pressure_wires_the_published_depth_to_the_answer() {
+    let depth: usize = sleeps_figure("link", "receiver-queue ")
+        .parse()
+        .unwrap_or_else(|error| panic!("the recording's receiver queue is not a count: {error}"));
+    let want_ms =
+        link_wake("drive 2 wake ").expect("the recording names no wake for the pressed drive");
+    assert_eq!(
+        link_wake("drive 1 wake "),
+        None,
+        "the recording's control drive sleeps, so this run's control would witness nothing"
+    );
+
+    // The pressed drive: the section's sixty-three on the receiver, the sender's
+    // own item beside it with nothing published.
+    let mut run = LinkWiring::open(true);
+    run.start();
+    run.publish(run.receiver, depth);
+    match run.call() {
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout: None,
+        } => {
+            assert_eq!(
+                u64::from(sleep_ms),
+                want_ms,
+                "the link call with the receiver at {depth} did not leave the recording's \
+                 {want_ms} ms"
+            );
+            assert!(
+                matches!(value, SceneValue::Void),
+                "the pressed call answered {value:?} beside its sleep"
+            );
+        }
+        other => panic!(
+            "the link call with the receiver at {depth} answered {other:?}, not the \
+             recording's {want_ms} ms of sleep"
+        ),
+    }
+
+    // The control: the same call with nothing published for the receiver, the
+    // recording's `drive 1`.
+    let mut run = LinkWiring::open(true);
+    run.start();
+    assert_eq!(
+        run.call(),
+        SceneAnswer::Value(SceneValue::Void),
+        "the link call before the section queued anything did not answer the void"
+    );
+
+    // The switch's off control: the same sixty-three with the engine's switch
+    // off, where the pin returns before the walk.
+    let mut run = LinkWiring::open(false);
+    run.start();
+    run.publish(run.receiver, depth);
+    assert_eq!(
+        run.call(),
+        SceneAnswer::Value(SceneValue::Void),
+        "the link back-pressure ran with the engine's switch off"
+    );
 }
 
 /// The one-shot rez door serves a sleep instead of refusing the run (Q275).
