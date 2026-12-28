@@ -27,18 +27,38 @@
 // beside the MSIE wrap the pin applies to a text/plain answer
 // (UrlModule.cs 407-415).
 //
-// Lines: pin, engine, script (the SHA-256 of url-respond.lsl), then one
-// section. Inside it the module line, the owner line, the grant's own `said`
-// line, and per request a `request` line naming what the double sent, the
+// Lines: pin, engine, script (the SHA-256 of url-respond.lsl), then the
+// `respond` section. Inside it the module line, the owner line, the grant's own
+// `said` line, and per request a `request` line naming what the double sent, the
 // script's own `said` lines for that request in order, and a `stored` line
 // reading back what the module now holds for it. The random URL code and the
 // http port are tokens, as url.txt's are; every check below ran on the real
-// values before the normalization.
+// values before the normalization. Then `queue` and `runstate`, and then three
+// further sections.
+//
+// Those three are osSetContentType against three `Allow_osSetContentType`
+// lines, each on a harness of its own because the gate caches the line it read
+// per function (OsslGate.cs 137): the shipped `false`
+// (osslDefaultEnable.ini 230), which the gate answers with "osSetContentType
+// disabled in region configuration" and stops the script on - a parseable false
+// leaves the control at zero, so the threat test is never reached
+// (OsslGate.cs 141-152, 206-215); the calling part's own owner key, which the
+// gate accepts because it compares the listing against the part the call comes
+// from (217-219); and a stranger's key, which it refuses (240-241). None of the
+// three registers an IUrlModule, which is the pin's own shape for a region whose
+// URL module is absent - the gate runs first and the body's lookup is optional
+// (LSLSystemAPI.cs 12683-12685) - so what they witness is the gate and the run
+// after it, and the mime each call names is the probe's, so no section can be
+// read as the `respond` section's `ossl` request. Each records the config line
+// the gate read, the part's owner, the script's SHA-256, the asset the stop's
+// shout carries, both says, the status and the queue. url-respond-gate.lsl is
+// that script.
 //
 // url-respond.lsl is the script; url-respond.sha256 is the SHA-256 of
 // url-respond.txt alone, which the tool writes for every set (Q432). The Rust
 // compare in crates/ferroan-region/tests/url_respond.rs replays every request
-// through the region's URL module and the scene's frame.
+// through the region's URL module and the scene's frame, and every gate section
+// through the region's own gate.
 
 using System.Collections.Specialized;
 using System.IO;
@@ -57,7 +77,11 @@ internal static partial class Program
         public override string Record(string revision, bool yengine) => RunUrlRespond(revision, yengine);
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
-            new[] { ("url-respond.lsl", UrlRespondScript) };
+            new[]
+            {
+                ("url-respond.lsl", UrlRespondScript),
+                ("url-respond-gate.lsl", UrlRespondGateScript),
+            };
     }
     // ── The URL answers (P4.33b, P4.F3.10, Q844b) ─────────────────────────────
 
@@ -341,6 +365,9 @@ internal static partial class Program
         sb.Append(body);
         Line(sb, "queue " + tap.Queue().Count);
         Line(sb, "runstate " + h.RunStateOf(item));
+        // The gate's three stances, after the run they gate: each is its own
+        // harness, so nothing above them is read with a different line.
+        sb.Append(UrlRespondGateSections(yengine));
         return sb.ToString();
     }
 
@@ -531,14 +558,158 @@ internal static partial class Program
         public double ArrivalTS { get; set; }
     }
 
+    // ── The gate's three stances ───────────────────────────────────────────────
+
+    /// <summary>The asset the three gate sections rez with, pinned for the
+    /// reason Ossl.cs pins one: the stop's shout carries it, so a random asset
+    /// would make the section reproduce as a different line on every run.</summary>
+    private static readonly UUID UrlRespondGateAsset = new("00000000-0000-0000-0000-000000008444");
+
+    /// <summary>The key the stranger's stance lists: one no part of the run
+    /// holds, so the listing refuses the part the call comes from and not the
+    /// part it names.</summary>
+    private static readonly UUID UrlRespondStrangerOwner = new("00000000-0000-0000-0000-000000008445");
+
+    /// <summary>The key the gate script's call names, the next in this set's own
+    /// block (UrlRespondRequestId). It parses, so the accepted stance reaches
+    /// the body and not the parse refusal at LSLSystemAPI.cs 12684; no
+    /// IUrlModule is registered on these three scenes, so the body's own
+    /// optional lookup finds none and stores nothing, and what a section records
+    /// is the gate and the run after it.</summary>
+    private const string UrlRespondGateKey = "84400000-0000-4000-8000-000000000017";
+
+    /// <summary>One gated call, said before and said after. The pair is the
+    /// witness in both directions: a refusal is a missing second line and a
+    /// stopped script, and the run going on is the accepted stance's only
+    /// observation, since no module is registered for the body to store into.
+    /// The mime is the probe's, so these three and the `respond` section's
+    /// `ossl` request cannot be read as the same call.</summary>
+    private const string UrlRespondGateScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        osSetContentType(\"" + UrlRespondGateKey + "\", \"" + UrlRespondProbeMime + "\");\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
+    /// <summary>One gate stance: the name the recording gives its section, the
+    /// `Allow_osSetContentType` line the gate reads, whether the pin's run stops
+    /// the script, and the gate's own reason when it does.</summary>
+    private sealed record UrlRespondGate(string Name, string Line, bool Refused, string Reason);
+
+    /// <summary>The three stances, each with the OsslGate.cs line that answers
+    /// it. A parseable `false` leaves the control at zero, which is answered
+    /// before the threat test is reached (141-152, 206-215); a UUID listing sets
+    /// OWNERUUID and is accepted only when it holds the *calling part's* owner
+    /// (217-219), which is the read the review's first FIX changed on this side;
+    /// a listing that holds no part of the run ends at the CREATORUUID test
+    /// (240-241). The master switch is on in all three, so none of them can be
+    /// read as the master switch's refusal.</summary>
+    private static UrlRespondGate[] UrlRespondGates() => new[]
+    {
+        new UrlRespondGate("gate-shipped", "false", true,
+            "osSetContentType disabled in region configuration"),
+        new UrlRespondGate("gate-owner-listed", UrlRespondOwner.ToString(), false, null),
+        new UrlRespondGate("gate-stranger", UrlRespondStrangerOwner.ToString(), true,
+            "osSetContentType permission denied"),
+    };
+
+    /// <summary>One gate stance's config: the master switch on and the
+    /// function's own line as the stance names it. Nothing else is needed,
+    /// because no module is registered on these three scenes.</summary>
+    private static Action<IConfigSource> UrlRespondGateConfig(string line) => cfg =>
+    {
+        var ossl = cfg.AddConfig("OSSL");
+        ossl.Set("AllowOSFunctions", "true");
+        ossl.Set("Allow_osSetContentType", line);
+    };
+
+    /// <summary>The three gate sections, each on a harness of its own. The
+    /// harness rez's into a prim of its own whose owner it draws at random, and
+    /// the gate compares the listing against the owner of the part the call
+    /// comes from, so the stance is the owner that prim is made to carry before
+    /// the rez; the asset is pinned for the reason Ossl.cs pins one, and the
+    /// replay starts its own script under that same asset, which is what lets it
+    /// compare the stop's shout byte for byte.</summary>
+    private static string UrlRespondGateSections(bool yengine)
+    {
+        var sb = new StringBuilder();
+        foreach (UrlRespondGate gate in UrlRespondGates())
+        {
+            using var h = new SchedulerHarness(UrlRespondGateConfig(gate.Line), withYEngine: yengine);
+            RequireEngines(h, yengine);
+            RequireUrlRespond(h.Engine.Name == "InWorldz.Phlox", "the run engine is " + h.Engine.Name);
+            h.Prim.OwnerID = UrlRespondOwner;
+
+            UUID item = h.RezScript(UrlRespondGateScript, UrlRespondGateAsset);
+            var tap = new EventTap(h, item);
+            string state = gate.Refused ? "Killed" : "Waiting";
+            // Both says in either stance: the second is the stop shout where the
+            // gate refuses and `after` where it accepts, so the pump ends on the
+            // observation the section is about rather than on the state alone.
+            if (!tap.PumpUntil(() => h.RunStateOf(item) == state && h.SaidOn.Count == 2, Cap))
+                throw new InvalidOperationException(gate.Name + " did not finish: " + h.Diagnose(item));
+            tap.PumpFor(TimeSpan.FromMilliseconds(500));
+            RequireUrlRespond(h.RunStateOf(item) == state,
+                gate.Name + " left the script " + h.RunStateOf(item));
+            RequireUrlRespond(h.SaidOn.Count == 2,
+                gate.Name + " said " + h.SaidOn.Count + " lines, not two");
+            RequireUrlRespond(!h.IsOnRunQueue(item), gate.Name + " left the script on the run queue");
+            RequireUrlRespond(h.SaidOn[0].Channel == 0 && h.SaidOn[0].Message == "before",
+                gate.Name + " first said \"" + h.SaidOn[0].Message + "\" on channel " + h.SaidOn[0].Channel);
+
+            (int channel, string message) second = h.SaidOn[1];
+            if (gate.Refused)
+            {
+                RequireUrlRespond(second.channel == global::Phlox.ScriptEngine.SlConst.DEBUG_CHANNEL,
+                    gate.Name + " stop shout is on channel " + second.channel);
+                RequireUrlRespond(
+                    second.message.Contains(UrlRespondGateAsset.ToString(), StringComparison.Ordinal),
+                    gate.Name + " stop shout does not carry the asset: " + second.message);
+                RequireUrlRespond(
+                    second.message.EndsWith("OSSL Permission Error: " + gate.Reason, StringComparison.Ordinal),
+                    gate.Name + " stop shout ends \"" + second.message + "\"");
+            }
+            else
+            {
+                RequireUrlRespond(second.channel == 0 && second.message == "after",
+                    gate.Name + " second said \"" + second.message + "\" on channel " + second.channel);
+            }
+
+            string status = h.StatusOf(item);
+            if (gate.Refused)
+            {
+                RequireUrlRespond(status.Contains("RunState=Killed", StringComparison.Ordinal)
+                    && status.Contains("GeneralEnable=False", StringComparison.Ordinal)
+                    && status.Contains("terminated=OSSL Permission Error: " + gate.Reason, StringComparison.Ordinal),
+                    gate.Name + " status is " + status);
+            }
+            else
+            {
+                RequireUrlRespond(status.Contains("RunState=Waiting", StringComparison.Ordinal),
+                    gate.Name + " status is " + status);
+            }
+
+            Line(sb, "section " + gate.Name);
+            Line(sb, "config AllowOSFunctions true Allow_osSetContentType " + gate.Line);
+            Line(sb, "part " + UrlRespondOwner);
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(UrlRespondGateScript))));
+            Line(sb, "asset " + UrlRespondGateAsset);
+            foreach (var (sayChannel, message) in h.SaidOn)
+                Line(sb, "said " + sayChannel + " " + message);
+            Line(sb, "status " + status);
+            Line(sb, "on-run-queue false");
+        }
+        return sb.ToString();
+    }
+
     /// <summary>The [Network], [LL-Functions] and [OSSL] sections the run
     /// names: the host localhost, the run's two ports, a total of 1000 URLs, and
-    /// the OSSL master switch on with osSetContentType's own line true. The
-    /// harness does not load the shipped osslDefaultEnable.ini, whose line 230
-    /// sets Allow_osSetContentType = false, so the section says what it means
-    /// rather than inheriting a stance the pin's own default file would refuse;
-    /// docs/found/Q844b.md records that the shipped stance is not witnessed
-    /// here.</summary>
+    /// the OSSL master switch on with osSetContentType's own line true, which
+    /// the `ossl` request needs in order to reach the module. The harness does
+    /// not load the shipped osslDefaultEnable.ini, whose line 230 sets that line
+    /// false, so this section says what it means; the three gate sections below
+    /// carry the shipped line and the two listings, and are what witness the
+    /// refusals the shipped file makes.</summary>
     private static Action<IConfigSource> UrlRespondConfig => cfg =>
     {
         var network = cfg.AddConfig("Network");

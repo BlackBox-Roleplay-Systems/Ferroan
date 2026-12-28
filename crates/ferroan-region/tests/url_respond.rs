@@ -72,6 +72,20 @@
 //! one guard away at a time, sends the request from the owner's own address so
 //! the fifth still passes, and asks the same `llSetContentType(id, 1)` the
 //! recording's passing case asks.
+//!
+//! The fourth covers the gate, which the sixteen requests cannot separate: every
+//! one of them reaches `osSetContentType` on a region whose
+//! `Allow_osSetContentType` line is `true`, so nothing in the run tells the
+//! gate's three answers apart. The recording carries three further sections, one
+//! call against one line each and each on a harness of the pin's own. The
+//! shipped `false` (`osslDefaultEnable.ini` 230) is refused with the pin's
+//! `disabled in region configuration` text and stops the script; the calling
+//! part's own owner key is accepted, because the pin compares the listing
+//! against the owner of the part the call comes from (`OsslGate.cs` 217-219)
+//! and not against a nil host; a stranger's key is refused. None of the three
+//! registers a URL module, so what they witness is the gate and the run after
+//! it, and the mime each call names is the probe's, so no section can be read as
+//! the `ossl` request's.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -87,11 +101,11 @@ use ferroan_region::lsl_http::{
 };
 use ferroan_region::url_host::RegionUrlSource;
 use ferroan_scene::{
-    AvatarLook, DeleteRights, EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup, ObjectPart,
-    PhysicsScaleLimits, Presence, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
-    TerrainFrame, ViewerLink, blank_part,
+    AvatarLook, DeleteRights, EngineLayout, HostSay, INV_TYPE_LSL, InventoryItem, ObjectGroup,
+    ObjectPart, PhysicsScaleLimits, Presence, RegionNote, RegionScriptItem, RegionScriptOutcome,
+    RegionSink, TerrainFrame, ViewerLink, blank_part,
 };
-use ferroan_scripting::START_SAYS;
+use ferroan_scripting::{DEBUG_CHANNEL, START_SAYS};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -101,6 +115,9 @@ use uuid::Uuid;
 const RECORDING: &str = include_str!("../../../fixtures/script-oracle/url-respond.txt");
 const DIGEST: &str = include_str!("../../../fixtures/script-oracle/url-respond.sha256");
 const RECORDED_SCRIPT: &str = include_str!("../../../fixtures/script-oracle/url-respond.lsl");
+/// The script the recording's three gate sections were made with, whose hash
+/// each of them names, and whose source this run drives.
+const GATE_SOURCE: &str = include_str!("../../../fixtures/script-oracle/url-respond-gate.lsl");
 
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 const ENGINE: &str = "InWorldz.Phlox";
@@ -123,6 +140,11 @@ const CODE: Uuid = Uuid::from_u128(0x844b_0001);
 const PRIM: u128 = 0x844b_0010;
 const ITEM: u128 = 0x844b_0011;
 const SEAT: u128 = 0x844b_0003;
+/// The prim and the item the fourth test's gate script runs in. Each of the
+/// three stances gets a frame of its own, so one pair serves all three, and the
+/// ids are past the sixteen the recorded requests walk.
+const GATE_PRIM: u128 = 0x844b_0030;
+const GATE_ITEM: u128 = 0x844b_0031;
 /// The third test's request id and the two user agents its rows compare. Every
 /// row runs on a frame of its own, so one id serves all of them, and
 /// `NON_VIEWER_AGENT` is the mark the pin's third read looks for, absent.
@@ -134,12 +156,14 @@ const NON_VIEWER_AGENT: &str = "Mozilla/4.0 (compatible; MSIE 6.0)";
 /// writes them as tokens for the same reason.
 const HTTP_PORT: u32 = 43733;
 const HTTPS_PORT: u32 = 43734;
-/// The `[OSSL]` stance the recording's harness writes, which is also the stance
-/// a region needs for `osSetContentType` to reach its body: the call is Severe
-/// and the gate's default maximum is VeryLow, so a config with no `Allow_` line
-/// refuses it and the script stops. Neither side reads the shipped
-/// `osslDefaultEnable.ini`, which ships that line as `false`; that divergence is
-/// `docs/found/Q844b.md`'s, not this run's.
+/// The `[OSSL]` stance the recording's `respond` section writes, which is also
+/// the stance a region needs for `osSetContentType` to reach its body: the call
+/// is Severe and the gate's default maximum is VeryLow, so a config with no
+/// `Allow_` line refuses it and the script stops. The shipped
+/// `osslDefaultEnable.ini` is read by neither side, and its `false` for that line
+/// is not this config's business: the recording's three gate sections carry it
+/// and the two listings as stances of their own, and the fourth test runs each
+/// on the ini its own section recorded.
 const CONFIG: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n\
                       Allow_osSetContentType = true\n";
 /// The tick every recorded request is stored under and the clock every poll
@@ -194,6 +218,65 @@ struct Case {
     url: String,
 }
 
+/// One of the recording's three gate sections: one `osSetContentType` call
+/// against one `Allow_osSetContentType` line, and what the pin's gate answered
+/// it. The three differ in nothing but that line and the owner the calling part
+/// carries, which is what makes them three observations and not one repeated.
+#[derive(Default)]
+struct Gate {
+    name: String,
+    /// The `[OSSL]` keys the pin's gate read, in the order the recording writes
+    /// them: the master switch and the function's own line.
+    config: Vec<(String, String)>,
+    /// The owner of the part the call comes from — the key the pin compares the
+    /// listing against, and the one the owner-listed stance names.
+    owner: Uuid,
+    script: String,
+    /// The asset the stop's shout carries. This run starts its own script under
+    /// that same key, which is what lets the shout be compared byte for byte
+    /// rather than as a shape.
+    asset: Uuid,
+    says: Vec<HostSay>,
+    status: String,
+    on_run_queue: String,
+}
+
+impl Gate {
+    /// The ini this run opens a region with: the `[OSSL]` keys the section
+    /// recorded, over the startup lines a region needs either way.
+    fn ini(&self) -> String {
+        let mut text = String::from("[Startup]\nphysics = Jolt\n[OSSL]\n");
+        for (key, value) in &self.config {
+            let _ = writeln!(text, "{key} = {value}");
+        }
+        text
+    }
+
+    /// The reason the pin's gate gave, out of the status's `terminated=` field,
+    /// or `None` where the stance was accepted and the script ran on. The field
+    /// is always there — the pin's status writes `-` for no reason — so this
+    /// reads the recording's own answer and not a Ferroan one.
+    fn refusal(&self) -> Option<String> {
+        let (_, reason) = self
+            .status
+            .split_once("terminated=")
+            .expect("the gate section records no status");
+        if reason == "-" {
+            None
+        } else {
+            Some(reason.to_owned())
+        }
+    }
+
+    /// The `[OSSL]` key the section's stance is.
+    fn line(&self) -> &str {
+        self.config
+            .iter()
+            .find(|(key, _)| key == "Allow_osSetContentType")
+            .map_or("", |(_, value)| value.as_str())
+    }
+}
+
 /// What the recording says about the run it was made on.
 #[derive(Default)]
 struct Recording {
@@ -207,6 +290,7 @@ struct Recording {
     cases: Vec<Case>,
     queue: String,
     runstate: String,
+    gates: Vec<Gate>,
 }
 
 /// Splits one recording line into its whitespace-separated fields. Every value
@@ -249,6 +333,16 @@ fn number(text: &str) -> i32 {
         .unwrap_or_else(|error| panic!("the recording's number {text}: {error}"))
 }
 
+/// The gate section a line belongs to. A gate key outside a gate section fails
+/// here rather than landing on the `respond` section, which carries none of
+/// them: the three sections follow the run they gate, so a key before any of
+/// them is a recording this run would otherwise misread.
+fn gate_section<'a>(gate: &'a mut Option<Gate>, line: &str) -> &'a mut Gate {
+    gate.as_mut().unwrap_or_else(|| {
+        panic!("the recording carries a gate line outside a gate section: {line}")
+    })
+}
+
 /// The recording, read once. A line this run does not know fails here rather
 /// than being skipped, so a set that grows a line cannot quietly stop being
 /// replayed.
@@ -256,6 +350,8 @@ fn recording() -> Recording {
     let mut found = Recording::default();
     let mut cases: Vec<Case> = Vec::new();
     let mut current: Option<Case> = None;
+    let mut gates: Vec<Gate> = Vec::new();
+    let mut gate: Option<Gate> = None;
     for line in RECORDING.lines() {
         let line = line.trim_end();
         if line.is_empty() {
@@ -265,8 +361,28 @@ fn recording() -> Recording {
         match parts.first().map(String::as_str) {
             Some("pin") => found.pin = parts[1].clone(),
             Some("engine") => found.engine = parts[1].clone(),
-            Some("script") => found.script = parts[1].clone(),
-            Some("section") => found.section = parts[1].clone(),
+            Some("script") => match gate.as_mut() {
+                Some(section) => section.script = parts[1].clone(),
+                None => found.script = parts[1].clone(),
+            },
+            Some("section") => {
+                // `found.section` names the section the run itself is, and the
+                // recording opens with it; the three gate sections follow the run
+                // they gate, each on its own harness of the pin's, so a new
+                // section closes the one before it and no gate opens for `respond`.
+                if found.section.is_empty() {
+                    found.section = parts[1].clone();
+                }
+                if let Some(done) = gate.take() {
+                    gates.push(done);
+                }
+                if parts[1] != "respond" {
+                    gate = Some(Gate {
+                        name: parts[1].clone(),
+                        ..Gate::default()
+                    });
+                }
+            }
             Some("module") => assert_eq!(
                 parts,
                 [
@@ -301,18 +417,35 @@ fn recording() -> Recording {
                 found.viewer = parts[4].clone();
             }
             Some("said") => {
-                let text = line
+                let rest = line
                     .strip_prefix("said ")
                     .unwrap_or_else(|| panic!("the recording's say line is malformed: {line}"))
                     .to_owned();
-                match current.as_mut() {
-                    Some(case) => case.says.push(text),
-                    None => {
-                        assert!(
-                            found.granted.is_none() && cases.is_empty(),
-                            "the recording carries a say after its requests began: {line}"
-                        );
-                        found.granted = Some(text);
+                // A gate section's say carries the channel it was said on,
+                // because the pin's stop shout is not on channel 0 while the
+                // accepted stance's second line is and the two have to be told
+                // apart. The `respond` section's carries none, because every
+                // line there is on channel 0.
+                if let Some(section) = gate.as_mut() {
+                    let (channel, text) = rest.split_once(' ').unwrap_or_else(|| {
+                        panic!("the recording's gate say carries no channel: {line}")
+                    });
+                    section.says.push(HostSay {
+                        channel: channel.parse().unwrap_or_else(|error| {
+                            panic!("the recording's gate say channel {channel}: {error}")
+                        }),
+                        message: text.as_bytes().to_vec(),
+                    });
+                } else {
+                    match current.as_mut() {
+                        Some(case) => case.says.push(rest),
+                        None => {
+                            assert!(
+                                found.granted.is_none() && cases.is_empty(),
+                                "the recording carries a say after its requests began: {line}"
+                            );
+                            found.granted = Some(rest);
+                        }
                     }
                 }
             }
@@ -383,6 +516,27 @@ fn recording() -> Recording {
                 );
                 cases.push(case);
             }
+            Some("config") => {
+                let section = gate_section(&mut gate, line);
+                assert!(
+                    parts.len() % 2 == 1,
+                    "the recording's config line is not key value pairs: {line}"
+                );
+                for pair in parts[1..].chunks(2) {
+                    section.config.push((pair[0].clone(), pair[1].clone()));
+                }
+            }
+            Some("part") => gate_section(&mut gate, line).owner = uuid_of(&parts[1]),
+            Some("asset") => gate_section(&mut gate, line).asset = uuid_of(&parts[1]),
+            Some("status") => {
+                // The pin's status carries the gate's own reason, and the reason
+                // holds spaces, so the line is taken whole and not split.
+                gate_section(&mut gate, line).status = line
+                    .strip_prefix("status ")
+                    .unwrap_or_else(|| panic!("the recording's status line is malformed: {line}"))
+                    .to_owned();
+            }
+            Some("on-run-queue") => gate_section(&mut gate, line).on_run_queue = parts[1].clone(),
             Some("queue") => found.queue = parts[1].clone(),
             Some("runstate") => found.runstate = parts[1].clone(),
             other => {
@@ -391,7 +545,11 @@ fn recording() -> Recording {
         }
     }
     assert!(current.is_none(), "the recording ends inside a request");
+    if let Some(open) = gate.take() {
+        gates.push(open);
+    }
     found.cases = cases;
+    found.gates = gates;
     found
 }
 
@@ -571,6 +729,39 @@ fn case_item(index: usize) -> u128 {
     ITEM + index as u128
 }
 
+/// One running LSL item in a prim, as the region's inventory holds a script: the
+/// type and subtype a script item carries, and nothing else the start reads. The
+/// asset is the nil one, because the key the start is handed is the one the
+/// engine loads and the one a stop's shout names.
+fn lsl_item(item_id: u128, index: usize) -> InventoryItem {
+    InventoryItem {
+        item_id: Uuid::from_u128(item_id),
+        parent_part_id: Uuid::nil(),
+        asset_id: Uuid::nil(),
+        parent_id: Uuid::nil(),
+        inv_type: INV_TYPE_LSL,
+        asset_type: 7,
+        name: format!("script{index}"),
+        description: String::new(),
+        creation_date: 0,
+        creator_id: Uuid::nil().to_string(),
+        xml_creator_data: None,
+        owner_id: Uuid::nil(),
+        last_owner_id: Uuid::nil(),
+        group_id: Uuid::nil(),
+        next_permissions: 0,
+        current_permissions: 0,
+        base_permissions: 0,
+        everyone_permissions: 0,
+        group_permissions: 0,
+        flags: 0,
+        experience_id: Uuid::nil(),
+        running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
+    }
+}
+
 /// The stored prim: a blank one carrying the owner, a name and a position, and
 /// `items` running LSL items, one per recorded request.
 fn sender_part(owner: Uuid, items: usize) -> ObjectPart {
@@ -580,40 +771,28 @@ fn sender_part(owner: Uuid, items: usize) -> ObjectPart {
     part.name = PRIM_NAME.to_owned();
     part.group_position = POSITION;
     for index in 0..items {
-        part.items.push(InventoryItem {
-            item_id: Uuid::from_u128(case_item(index)),
-            parent_part_id: Uuid::nil(),
-            asset_id: Uuid::nil(),
-            parent_id: Uuid::nil(),
-            inv_type: INV_TYPE_LSL,
-            asset_type: 7,
-            name: format!("script{index}"),
-            description: String::new(),
-            creation_date: 0,
-            creator_id: Uuid::nil().to_string(),
-            xml_creator_data: None,
-            owner_id: Uuid::nil(),
-            last_owner_id: Uuid::nil(),
-            group_id: Uuid::nil(),
-            next_permissions: 0,
-            current_permissions: 0,
-            base_permissions: 0,
-            everyone_permissions: 0,
-            group_permissions: 0,
-            flags: 0,
-            experience_id: Uuid::nil(),
-            running: true,
-            perms_granter: Uuid::nil(),
-            perms_mask: 0,
-        });
+        part.items.push(lsl_item(case_item(index), index));
     }
     part
 }
 
-/// A running region holding the stored prim with `items` LSL items in it, opened
-/// with the `[OSSL]` stance the recording's harness writes.
-async fn region(owner: Uuid, items: usize) -> Arc<TerrainFrame> {
-    let config = Config::parse(CONFIG).expect("the test's own config parses");
+/// The gate script's prim: one running item, owned by the key the section
+/// recorded. The gate reads the owner of the part the call comes from and
+/// nothing else about it, and no URL module is installed, so the item holds no
+/// URL and no request.
+fn gate_part(owner: Uuid) -> ObjectPart {
+    let mut part = blank_part();
+    part.uuid = Uuid::from_u128(GATE_PRIM);
+    part.owner_id = owner;
+    part.name = PRIM_NAME.to_owned();
+    part.group_position = POSITION;
+    part.items.push(lsl_item(GATE_ITEM, 0));
+    part
+}
+
+/// A running region holding `parts`, opened with `ini`.
+async fn frame_with(parts: Vec<ObjectPart>, ini: &str) -> Arc<TerrainFrame> {
+    let config = Config::parse(ini).expect("the region ini parses");
     Arc::new(
         TerrainFrame::with_object_settings(
             None,
@@ -621,7 +800,7 @@ async fn region(owner: Uuid, items: usize) -> Arc<TerrainFrame> {
             Arc::new(vec![ObjectGroup {
                 from_item_id: Uuid::nil(),
                 rez_parameter: None,
-                parts: vec![sender_part(owner, items)],
+                parts,
             }]),
             None,
             PhysicsScaleLimits::default(),
@@ -632,6 +811,12 @@ async fn region(owner: Uuid, items: usize) -> Arc<TerrainFrame> {
         )
         .expect("the frame opens"),
     )
+}
+
+/// A running region holding the stored prim with `items` LSL items in it, opened
+/// with the `[OSSL]` stance the recording's harness writes.
+async fn region(owner: Uuid, items: usize) -> Arc<TerrainFrame> {
+    frame_with(vec![sender_part(owner, items)], CONFIG).await
 }
 
 /// The login pose an attached agent holds, seated and arrived with alike.
@@ -1263,5 +1448,276 @@ async fn the_owner_viewers_four_refusals_each_keep_the_tables_default() {
             stored, expected,
             "{name}: llSetContentType(id, 1) stored {stored}, and the pin stores {expected}"
         );
+    }
+}
+
+/// The region start of the gate script through the frame, as the production
+/// region start runs it, with every note the sink carried until it went quiet.
+/// The asset is the key the section recorded, so a stop's shout names the key
+/// the pin's run named and the two are compared byte for byte rather than as a
+/// shape. Unlike [`run`], this does not require the start to have answered
+/// `Started`: a refused start is the observation two of the three sections carry.
+async fn gate_start(frame: &TerrainFrame, asset: Uuid) -> (RegionScriptOutcome, Vec<RegionNote>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(GATE_ITEM),
+                part_id: Uuid::from_u128(GATE_PRIM),
+                asset_id: asset,
+            },
+            GATE_SOURCE.as_bytes(),
+            true,
+            sink,
+            EngineLayout::new(ENGINE),
+        )
+        .expect("the region start was accepted")
+        .wait()
+        .await
+        .expect("the region start answered");
+    let mut notes = Vec::new();
+    let mut wait = Duration::from_secs(30);
+    while let Ok(note) = rx.recv_timeout(wait) {
+        notes.push(note);
+        wait = Duration::from_millis(250);
+    }
+    (started, notes)
+}
+
+/// The say lines the sink carried, in order, channel and text. The pin's kill
+/// shout rides here too, as the say it is: one chat message on
+/// `DEBUG_CHANNEL`, which is why this run does not read them through [`collect`],
+/// whose own comparison is that every say in the `respond` section is on channel
+/// 0.
+fn notes_says(notes: &[RegionNote]) -> Vec<HostSay> {
+    notes
+        .iter()
+        .flat_map(|note| match note {
+            RegionNote::Says(says) => says.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+fn say_text(say: &HostSay) -> String {
+    String::from_utf8_lossy(&say.message).into_owned()
+}
+
+/// The recording's three gate sections against the region's own gate: the
+/// shipped `false` refused with the pin's `disabled in region configuration`
+/// text and the script stopped on it, the calling part's own owner key accepted
+/// and the script run on to say `after`, and a stranger's key refused with the
+/// pin's `permission denied`. Each section runs on the ini its own `config` line
+/// recorded, in a prim owned by the key it recorded and under the asset it
+/// recorded, and every observation is compared: both says with their channels,
+/// the start's outcome, the reason the stop carries, and the queue.
+///
+/// The three stances are read apart before any of them is driven, so a recording
+/// that collapsed them into one stance would fail here rather than pass three
+/// times: the shipped section carries the shipped file's own line, the
+/// owner-listed one carries the key of the part it runs in, and the stranger one
+/// carries a key no part holds.
+#[tokio::test]
+async fn the_three_gate_sections_match_the_phlox_recording() {
+    let recording = recording();
+    let gates = &recording.gates;
+    assert_eq!(
+        gates
+            .iter()
+            .map(|gate| gate.name.as_str())
+            .collect::<Vec<_>>(),
+        ["gate-shipped", "gate-owner-listed", "gate-stranger"],
+        "the recording's gate sections are not the three stances this run reads"
+    );
+    let source_hash = sha256_hex(GATE_SOURCE.as_bytes());
+    for gate in gates {
+        assert_eq!(
+            gate.script, source_hash,
+            "the {} section is not the recording of the source this run drives",
+            gate.name
+        );
+        assert_eq!(
+            gate.config,
+            [
+                ("AllowOSFunctions".to_owned(), "true".to_owned()),
+                ("Allow_osSetContentType".to_owned(), gate.line().to_owned()),
+            ],
+            "the {} section's config is not the master switch on and one line: {:?}",
+            gate.name,
+            gate.config
+        );
+        assert_eq!(
+            gate.on_run_queue, "false",
+            "the {} section left the script on the run queue",
+            gate.name
+        );
+        assert_eq!(
+            gate.says.len(),
+            2,
+            "the {} section recorded {} says, not the pair the script makes",
+            gate.name,
+            gate.says.len()
+        );
+        assert_eq!(
+            gate.says[0].channel, 0,
+            "the {} section's first say is off channel 0",
+            gate.name
+        );
+        assert_eq!(
+            say_text(&gate.says[0]),
+            "before",
+            "the {} section's first say is not the line before the call",
+            gate.name
+        );
+    }
+
+    let shipped = &gates[0];
+    assert_eq!(
+        shipped.line(),
+        "false",
+        "the shipped section does not carry the line the shipped file ships"
+    );
+    let shipped_stop = shipped
+        .refusal()
+        .unwrap_or_else(|| panic!("the pin accepted the shipped line: {}", shipped.status));
+    assert!(
+        shipped_stop
+            .ends_with("OSSL Permission Error: osSetContentType disabled in region configuration"),
+        "the pin's refusal of the shipped line is not the gate's: {shipped_stop}"
+    );
+    assert!(
+        shipped.status.contains("RunState=Killed")
+            && shipped.status.contains("GeneralEnable=False"),
+        "the pin's shipped-stance script is not killed: {}",
+        shipped.status
+    );
+    assert_eq!(
+        shipped.says[1].channel, DEBUG_CHANNEL,
+        "the pin's stop shout is not on the debug channel"
+    );
+    assert!(
+        say_text(&shipped.says[1]).contains(&shipped.asset.to_string()),
+        "the pin's stop shout does not carry the asset it recorded"
+    );
+
+    let listed = &gates[1];
+    assert_eq!(
+        listed.line(),
+        listed.owner.to_string(),
+        "the owner-listed section does not name the owner of the part it runs in"
+    );
+    assert_eq!(
+        listed.refusal(),
+        None,
+        "the pin refused the key of the part its own script runs in: {}",
+        listed.status
+    );
+    assert!(
+        listed.status.contains("RunState=Waiting"),
+        "the pin's owner-listed script did not run on: {}",
+        listed.status
+    );
+    assert_eq!(
+        listed.says[1].channel, 0,
+        "the pin's second line is off channel 0"
+    );
+    assert_eq!(
+        say_text(&listed.says[1]),
+        "after",
+        "the pin's accepted stance did not say the line after the call"
+    );
+
+    let stranger = &gates[2];
+    let listed_key = Uuid::parse_str(stranger.line())
+        .unwrap_or_else(|error| panic!("the stranger section's line is not a key: {error}"));
+    assert_ne!(
+        listed_key, stranger.owner,
+        "the stranger section names the owner of the part it runs in"
+    );
+    let stranger_stop = stranger
+        .refusal()
+        .unwrap_or_else(|| panic!("the pin accepted a key no part holds: {}", stranger.status));
+    assert!(
+        stranger_stop.ends_with("OSSL Permission Error: osSetContentType permission denied"),
+        "the pin's refusal of the stranger's key is not the gate's: {stranger_stop}"
+    );
+    assert!(
+        stranger.status.contains("RunState=Killed"),
+        "the pin's stranger-stance script is not killed: {}",
+        stranger.status
+    );
+    assert_eq!(
+        stranger.says[1].channel, DEBUG_CHANNEL,
+        "the pin's stranger-stance stop shout is not on the debug channel"
+    );
+
+    for gate in gates {
+        let frame = frame_with(vec![gate_part(gate.owner)], &gate.ini()).await;
+        let (outcome, notes) = gate_start(&frame, gate.asset).await;
+        let says = notes_says(&notes);
+        assert_eq!(
+            says.len(),
+            gate.says.len(),
+            "the {} section said {} lines, the pin recorded {}",
+            gate.name,
+            says.len(),
+            gate.says.len()
+        );
+        for (index, (got, want)) in says.iter().zip(&gate.says).enumerate() {
+            assert_eq!(
+                got.channel, want.channel,
+                "the {} section's line {index} is on channel {}, the pin recorded {}",
+                gate.name, got.channel, want.channel
+            );
+            assert_eq!(
+                &got.message,
+                &want.message,
+                "the {} section's line {index}: Ferroan says {:?}, the pin recorded {:?}",
+                gate.name,
+                say_text(got),
+                say_text(want)
+            );
+        }
+        match gate.refusal() {
+            Some(reason) => {
+                assert_eq!(
+                    outcome,
+                    RegionScriptOutcome::Refused(reason.clone()),
+                    "the {} section did not stop the script with the gate's text",
+                    gate.name
+                );
+                assert!(
+                    matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == reason),
+                    "the {} section's last note is not the pin's stop: {notes:?}",
+                    gate.name
+                );
+            }
+            None => {
+                assert!(
+                    matches!(
+                        outcome,
+                        RegionScriptOutcome::Started {
+                            ran_state_entry: true,
+                            finished: true,
+                            says_truncated: false,
+                            ..
+                        }
+                    ),
+                    "the {} section's script did not run on: {outcome:?}",
+                    gate.name
+                );
+                assert!(
+                    !notes.iter().any(|note| matches!(
+                        note,
+                        RegionNote::Killed { .. } | RegionNote::Fault(_)
+                    )),
+                    "the {} section stopped a script the pin let run: {notes:?}",
+                    gate.name
+                );
+            }
+        }
     }
 }

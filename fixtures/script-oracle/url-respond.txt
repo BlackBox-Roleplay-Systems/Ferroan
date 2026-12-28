@@ -200,3 +200,30 @@ said answered first
 stored first type "text/plain" code 501 body "body first" sent true done true headers 5 ip "203.0.113.7" path "/first" query "" url http://localhost:<http-port>/lslhttp/<code>
 queue 0
 runstate Waiting
+section gate-shipped
+config AllowOSFunctions true Allow_osSetContentType false
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 2147483647 Script error: Script 00000000-0000-0000-0000-000000008444 encountered a problem and was stopped: OSSL Permission Error: osSetContentType disabled in region configuration
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetContentType disabled in region configuration
+on-run-queue false
+section gate-owner-listed
+config AllowOSFunctions true Allow_osSetContentType 00000000-0000-0000-0000-000000008442
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 0 after
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+section gate-stranger
+config AllowOSFunctions true Allow_osSetContentType 00000000-0000-0000-0000-000000008445
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 2147483647 Script error: Script 00000000-0000-0000-0000-000000008444 encountered a problem and was stopped: OSSL Permission Error: osSetContentType permission denied
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetContentType permission denied
+on-run-queue false
