@@ -1098,12 +1098,13 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         // run's stale removal delete the first's folder while its database was
         // open, and the schema statement then answered `disk I/O error`.
         //
-        // The guard is the case's first local and the closer its second, taken
-        // straight after the connect and before the pool moves into the context
-        // below, so both outlive the body on every path out of it. That is the
-        // ordering `docs/TESTING.md`'s scratch-space section asks for and the
-        // `caught` pattern the auth and account database tests use, and it is
-        // what the failure path needs: an assertion that fails anywhere in the
+        // The guard is declared before the pool and the closer, so it drops
+        // after both, and the closer is taken straight after the connect and
+        // before the pool moves into the context below, so all three outlive
+        // the body on every path out of it. That is the ordering
+        // `docs/TESTING.md`'s scratch-space section asks for and the `caught`
+        // pattern the auth and account database tests use, and it is what the
+        // failure path needs: an assertion that fails anywhere in the
         // body used to skip the awaited close, and the guard's drop then
         // retried the removal for its five seconds against the pool's open
         // handles and gave up. Windows refuses to delete a file a handle still
@@ -1127,11 +1128,12 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         // and the pool moves in.
         let case_owned = (*case).clone();
         let region_owned = region.clone();
-        // Whether the recording wrote a `StoreEstateSettings` line. The census
-        // after the loop counts the two outcomes and the body's own assertions
-        // decide which one this case is, so the choice is read here and the
-        // count added once the body has answered.
-        let stores = recorded_call.is_some();
+        // The body returns which of the two outcomes its own assertions
+        // established, and the census after the loop counts that answer, so
+        // the count records what the body proved, not what the recording's
+        // call list predicted before the body ran. A body that panicked
+        // answers nothing: `finish` re-raises its assertion instead of
+        // returning.
         let outcome = ferroan_testkit::caught(async move {
             {
                 let sqlite = pool.sqlite().expect("a SQLite pool");
@@ -1187,7 +1189,7 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
                 .await
                 .unwrap_or_else(|error| panic!("{label}: {error:?}"))
                 .expect("{label}: the linked estate is stored");
-            match recorded_call {
+            let stored_case = match recorded_call {
                 Some((id, name, owner, stored_public)) => {
                     assert_eq!(id, estate_id, "{label}: the recording's estate id");
                     assert_eq!(name, row.name, "{label}: the recording's estate name");
@@ -1203,14 +1205,16 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
                             .expect("a flag"),
                         "{label}: the recording's two readings of the estate agree"
                     );
+                    true
                 }
                 None => {
                     assert_eq!(
                         row.public_access, public,
                         "{label}: a refusal leaves the stored estate where it stood"
                     );
+                    false
                 }
-            }
+            };
             // `admin` holds an `Arc` clone of the context, so dropping the local
             // drops one reference and leaves the context, and the pool inside it,
             // alive; and a plain drop of a sqlx pool does not wait for its
@@ -1223,6 +1227,7 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
             drop(world);
             drop(admin);
             drop(context);
+            stored_case
         })
         .await;
         // The close is awaited here, after the body has answered and before the
@@ -1231,8 +1236,8 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         // tasks. `finish` then re-raises the body's own assertion once the
         // folder is gone, or reddens the test if the folder survived the close.
         closer.close().await;
-        scratch.finish(outcome);
-        if stores {
+        let stored_case = scratch.finish(outcome);
+        if stored_case {
             stored += 1;
         } else {
             refused += 1;

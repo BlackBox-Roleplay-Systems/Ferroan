@@ -42,9 +42,10 @@ into the context, and the whole body — the schema statements through the last
 assertion — runs under `ferroan_testkit::caught`. The close is awaited before
 `TempDir::finish` drops the guard and re-raises the body's own assertion, so a
 failed case fails with the assertion's message and not with a folder the guard
-could not remove. The case's census moved out of the body to a flag read before
-it, because the body's own assertions decide which of the two counts it is and a
-panic must not half-count.
+could not remove. The case's census counts the answer the body returns rather
+than a flag read before it, because the body's own assertions decide which of
+the two counts it is and a panic must not half-count: `finish` re-raises the
+assertion instead of returning, so the failing path adds no count.
 
 The colon-named-file unit test in `crates/ferroan-scene/src/iar/source.rs` built
 `ferroan-iar-source-unit` and wrote `http:probe.iar` into it, then removed the
@@ -132,3 +133,17 @@ open handles to `estate.sqlite`, against 24 case directories that closed and
 disappeared on the unfaulted tree. The same Linux/Windows asymmetry and the same
 substitute for a vacuous test are recorded for the IAR harnesses in
 [docs/found/Q756.md](../../../docs/found/Q756.md).
+
+## What the self-review of the merged tip found
+
+One finding, in the fix above, and it was a real one to make even though no
+wrong count was producible by it. The census after the loop counted each case
+from `recorded_call.is_some()`, a flag read before the body ran, so what the
+count recorded was the recording's call list and not the body's assertions.
+The two cannot disagree today: the body matches the same moved value, its arms
+carry no guard and no early exit, and `finish` re-raises on a panic so the
+increment runs only where the body completed. That is also the argument against
+the flag — a census whose correctness rests on the body having no other exit
+is a census one refactor away from being wrong. The body now returns which arm
+it took and the census counts that, so it records what the assertions
+established.
