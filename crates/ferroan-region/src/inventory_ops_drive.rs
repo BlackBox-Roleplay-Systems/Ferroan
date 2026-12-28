@@ -1973,7 +1973,12 @@ mod tests {
     /// The two event bits are the packet's own and not read off the lists, so
     /// every job below says which of the three packets it models; the three
     /// wrappers under it name them.
-    fn removal(folders: &[Uuid], items: &[Uuid], folder_event: bool, item_event: bool) -> RemoveJob {
+    fn removal(
+        folders: &[Uuid],
+        items: &[Uuid],
+        folder_event: bool,
+        item_event: bool,
+    ) -> RemoveJob {
         RemoveJob {
             actor: remover(),
             folders: folders.to_vec(),
@@ -2099,7 +2104,11 @@ mod tests {
         let real = Uuid::from_u128(0x855_0010);
         // An admissible packet moves the counter not at all, which is what makes
         // the count below a measurement and not a constant.
-        perform_remove(&removal_objects(&[real], &[Uuid::from_u128(0x855_0040)]), &client).await;
+        perform_remove(
+            &removal_objects(&[real], &[Uuid::from_u128(0x855_0040)]),
+            &client,
+        )
+        .await;
         assert_eq!(
             nil_folder_hits(),
             before,
@@ -2188,7 +2197,11 @@ mod tests {
             "the idless folder request is spent, 10584 raised the event with the empty list, and a refusal does not stop the items"
         );
         let bodies = mock.bodies();
-        assert_eq!(bodies.len(), 2, "one request per event raised, and not one per id");
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one request per event raised, and not one per id"
+        );
         assert!(
             bodies[0].starts_with("METHOD=DELETEFOLDERS"),
             "the folder delete goes first, as 10584 precedes 10589: {}",
@@ -2279,9 +2292,7 @@ mod tests {
                 "the requests the events this packet raises make, and no others"
             );
             assert!(
-                mock.bodies()
-                    .iter()
-                    .all(|body| !body.contains("[]=")),
+                mock.bodies().iter().all(|body| !body.contains("[]=")),
                 "no idless request carries a list term"
             );
         }
