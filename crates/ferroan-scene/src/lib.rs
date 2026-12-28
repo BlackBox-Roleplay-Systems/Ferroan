@@ -108,6 +108,8 @@ pub mod crossing;
 mod culling;
 pub mod descendents;
 pub mod dialog;
+mod dialog_seats;
+mod dialog_wire;
 mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
@@ -167,6 +169,7 @@ mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
@@ -385,6 +388,7 @@ pub use store::{
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
+    plan_bundles_named,
 };
 pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
