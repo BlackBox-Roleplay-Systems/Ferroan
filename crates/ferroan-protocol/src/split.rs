@@ -52,7 +52,8 @@
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs (SendPacket,
 //     MTU, MAXPAYLOAD)
-//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6 (Pin10)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//     (Pin10)
 // This file is a clean rewrite for the MIT relicense (Q406) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
