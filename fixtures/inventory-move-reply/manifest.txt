@@ -8,6 +8,7 @@ move-accepted
 move-no-server-response
 move-truncated-chunked
 move-bare-ampersand
+move-uppercase-hex-ref
 getitem-truncated
 getitem-refused
 getitem-truncated-chunked
