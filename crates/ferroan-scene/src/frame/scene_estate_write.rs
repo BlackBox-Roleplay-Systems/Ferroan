@@ -85,18 +85,27 @@ impl Scene {
     /// has already ended and dropped the receiver, after a drain or an `abort`,
     /// and that arm logs the loss instead.
     ///
+    /// `notify` is the pin's `TriggerEstateInfoChange` (Q720): `true` asks the
+    /// region's writer to raise it once this row is stored, which is what
+    /// `execExpDeltaRequests`'s flush does at `EstateManagementModule.cs` 1341
+    /// and what keeps a second region serving the same estate from holding the
+    /// old lists and writing them back on its next estate edit. `false` is the
+    /// other three admits, whose raiser is the caller's or does not exist yet.
+    ///
     /// The refusal leaves the live model carrying the change and the store
     /// without it, which is the pin's own split seen from the other side: the
     /// pin's object and its row are one, and a `StoreEstateSettings` that throws
-    /// leaves the object changed and the row not. Nothing retries either.
-    pub(super) fn admit_estate_write(&mut self) {
+    /// leaves the object changed and the row not. Nothing retries either, and a
+    /// refused write raises nothing — as the pin's does not, its exception
+    /// leaving the flush before 1341.
+    pub(super) fn admit_estate_write(&mut self, notify: bool) {
         let Some(row) = self.estate_base_row() else {
             // No estate row for this region: the fresh-grid case, and the pin
             // stores an `EstateID` 0 nothing matches. Nothing to admit and
             // nothing to report — a region with no estate is not a bound hit.
             return;
         };
-        let job = EstateWriteJob { row };
+        let job = EstateWriteJob { row, notify };
         match self.estate_write_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {

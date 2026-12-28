@@ -11970,7 +11970,10 @@ fn answer(
             // so moving the admission past them changes no byte a viewer sees
             // and the store is off this thread either way.
             if estate_changed {
-                scene.admit_estate_write();
+                // No raiser on the job: this is the access delta's flush, whose
+                // pin raiser at `EstateManagementModule.cs` 873 belongs to
+                // Q719's row and not to Q720's.
+                scene.admit_estate_write(false);
             }
             let _ = reply.send(verdict);
         }

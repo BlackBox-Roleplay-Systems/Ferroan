@@ -281,7 +281,15 @@ impl Scene {
         // but the store is off this thread either way and a viewer waiting on
         // the reply must not wait on the writer.
         if estate_changed {
-            self.admit_estate_write();
+            // The raiser rides the job (Q720): the pin calls
+            // `TriggerEstateInfoChange` once its flush has stored the changed
+            // settings (1341, after the store loop at 1338-1339), and the
+            // estate's other regions reload their row from that notification
+            // (`EstateModule.cs` 206-214 through `EstateConnector.cs` 109-128).
+            // Without it a second region serving this estate keeps the lists it
+            // loaded and writes them back on its next estate edit, so the
+            // region's writer raises it after the store lands and not here.
+            self.admit_estate_write(true);
         }
         verdict
     }

@@ -83,6 +83,17 @@ pub const ESTATE_WRITE_JOBS: usize = 8;
 pub struct EstateWriteJob {
     /// The row to store, settings and all seven lists.
     pub row: StoredEstate,
+    /// Whether the region's writer raises the pin's `TriggerEstateInfoChange`
+    /// once this row is stored (Q720). The experience delta's flush does
+    /// (`EstateManagementModule.cs` 1341, after the store loop at 1338-1339) and
+    /// no other of this crate's three admits does: the flag write's raiser lives
+    /// on the caller's side, which raises it once the frame has answered
+    /// (`crates/ferroan-region/src/estate_change_info.rs`, the pin's 2275 and
+    /// 2304), and the access delta's flush has no raiser of its own yet (Q719's,
+    /// the pin's 873). A store that throws skips the pin's raiser — the
+    /// exception leaves the loop before 1341 — so the writer raises it only
+    /// where its own store succeeded.
+    pub notify: bool,
 }
 
 /// The queue the region's estate writer drains. Handed out once by
