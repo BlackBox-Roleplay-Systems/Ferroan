@@ -32,6 +32,28 @@ and `src/frame/inbound.rs` (1308, 1314) carries the second stamp, on the
 is `ferroan-region`'s `src/group_powers_drive.rs`. Its tests are
 `src/frame/tests/permission_facts.rs`.
 
+`src/frame.rs` carries one more pair the second review's second finding added:
+the `Request::GroupPowersSeen` variant and its arm, and the `#[doc(hidden)] pub`
+`TerrainFrame::group_powers_seen` that posts it. It is a read and not a post —
+the copy is the scene's own, the permission gates that read it are private and
+no production answer carries it — and it exists because the region's (386)
+handler tests run against a frame that holds no viewer, so
+`Scene::note_group_powers`' viewer guard drops their post and deleting the post
+left all four green. `Scene::group_powers_memberships` is the feature file's
+half of the same door, `pub(super)` because its caller is the frame's `answer`
+and not this file.
+
+The bare line numbers in the paragraph above are measured at `847fa1debd`, the
+tip this branch merged `origin/main` `5f41b0b001` onto, and the merge moved
+every file it names: `frame.rs` +1482 lines, `ferroan-region`'s `main.rs` +1447,
+`frame/scene_state.rs` +157, `frame/scene_open.rs` +24, `frame/inbound.rs` +33
+and `frame/scene_attachments.rs` +9. They are not re-pointed. A bare number
+carries no path and no symbol, so resolving one is a hand job and not a check,
+and the two places this row's record could resolve mechanically — the
+twelve-callers table's gate column in [docs/found/Q876.md](../../../docs/found/Q876.md)
+and the file-qualified cites in the same document and in this one — are
+re-pointed there and named.
+
 The twelve are `can_rez_at`, `allows_edit`, `allows_move`, `allows_sell`,
 `lsl_can_edit`, `object_media_write`, `allows_by_id`, `allows_duplicate`,
 `allows_permission_change`, `may_select`, `can_delete` and `can_take`, and
@@ -116,7 +138,7 @@ never has to choose because its read blocks until its own fetch answers. It also
 asks, which is the fourth of the four refresh triggers and the only one that is
 not a push. The first is the arrival at `Request::Attach` (11569), carrying the
 region's fetch; the second is the `Inbound::DeleteRights` arm
-(`src/frame/inbound.rs` 1308, 1314), the door a role change reaches; the third
+(`src/frame/inbound.rs` 1321, 1327), the door a role change reaches; the third
 is the (386) `AgentDataUpdateRequest`'s own read, which posts the agent's whole
 membership list through `TerrainFrame::group_powers_updated` because the lookup
 `SendDataUpdate` makes fills the pin's own cache entry as a side effect
@@ -160,7 +182,7 @@ The evidence is `src/frame/tests/permission_facts.rs`, eighteen cases over hand
 built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and the
 `Request::Attach` post, with no frame thread running, so one post is one gate
 call — plus one that lives beside the code, `the_group_powers_age_is_the_pins_own_cache_life`
-at `scene_permission_facts.rs` 534, pinning the constant to sixty seconds so the
+at `scene_permission_facts.rs` 560, pinning the constant to sixty seconds so the
 two drift apart nowhere. Seventeen of the eighteen name a fact a mutation
 reverts: the region's mode switching the object gates off and the twelfth gate
 reading that same mode, the service copy answering the rez gate and not the

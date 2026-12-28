@@ -204,6 +204,32 @@ impl Scene {
         }
     }
 
+    /// The memberships one viewer's copy holds, or `None` when it holds none.
+    ///
+    /// The read-out of the four doors above, collected into a `BTreeMap` so an
+    /// answer is ordered and printable rather than hashed. The field stays
+    /// private: this is the only reading of it outside this file, and it goes
+    /// out as a copy and not as a borrow, because the answer crosses the frame
+    /// thread's channel.
+    ///
+    /// It has one caller and that caller is [`super::Request::GroupPowersSeen`],
+    /// which exists to serve it. The copy is the scene's own, the gates that
+    /// read it are private and no production answer carries it, so a region
+    /// test cannot see its own delivery land without a door: `ferroan-region`'s
+    /// (386) handler tests read the post back through
+    /// [`super::TerrainFrame::group_powers_seen`], which is that door's frame
+    /// half.
+    /// [`Self::age_group_powers`] is the in-crate half of the same need and is
+    /// the one that stays behind `cfg(test)`.
+    pub(super) fn group_powers_memberships(&self, agent: Uuid) -> Option<BTreeMap<Uuid, u64>> {
+        self.group_powers.get(&agent).map(|copy| {
+            copy.memberships
+                .iter()
+                .map(|(group, powers)| (*group, *powers))
+                .collect()
+        })
+    }
+
     /// Ask the region to fetch this viewer's memberships again (Q876).
     ///
     /// The pin's read blocks until its fetch answers, so an expired entry

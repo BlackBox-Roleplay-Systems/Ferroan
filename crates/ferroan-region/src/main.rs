@@ -20538,10 +20538,14 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// of the handler needs the frame to hand it to.
     ///
     /// The frame holds no viewer, so `Scene::note_group_powers`' viewer guard
-    /// drops the copy and the post lands nowhere: these four tests drive the
-    /// handler's own two reads, not the frame's half of them. That half is
-    /// witnessed in the scene crate, where the hand-built `Scene` does hold the
-    /// agent it is asked about
+    /// drops the copy and the post lands nowhere: the four tests that take
+    /// nothing but this frame drive the handler's own two reads and not the
+    /// frame's half of them, and deleting the post left all four green. The
+    /// fifth attaches a viewer before it drives the handler and reads the copy
+    /// back — `the_386_read_replaces_the_attached_viewer_s_copy` — which is the
+    /// region's own witness of that delivery. The scene crate witnesses the
+    /// frame's handling of the same post as well, where the hand-built `Scene`
+    /// does hold the agent it is asked about
     /// (`crates/ferroan-scene/src/frame/tests/permission_facts.rs`).
     fn bridge_frame() -> Arc<TerrainFrame> {
         Arc::new(TerrainFrame::start_without_map().expect("a frame"))
@@ -20659,6 +20663,103 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The (386) read's post reaches the copy the frame holds for an attached
+    /// viewer (Q876).
+    ///
+    /// The four above drive the handler against [`bridge_frame`], which holds
+    /// no viewer, so `Scene::note_group_powers`' viewer guard drops the post
+    /// and they witness the handler's own two reads and nothing of the
+    /// delivery: deleting the post left all four green. This one attaches the
+    /// agent first, the way the arrival does, and reads the copy back through
+    /// [`TerrainFrame::group_powers_seen`]. Before the (386) the entry is the
+    /// arrival's own fetch of the login membership map — empty, on a default
+    /// `DeleteRights` — and after it the entry carries the whole membership
+    /// list the handler read, the group and the powers the 387 answers with
+    /// among them. The second reading is the witness: with the post gone the
+    /// entry is still the arrival's and this case is red.
+    ///
+    /// The read is a later request than the post on the frame's FIFO channel,
+    /// so its answer says the post was served first and the case needs no
+    /// wait of its own.
+    #[tokio::test]
+    async fn the_386_read_replaces_the_attached_viewer_s_copy() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let agent = Uuid::from_u128(1);
+        let frame = bridge_frame();
+
+        // The arrival's half: a viewer on an open circuit, as `object_in.rs`'s
+        // `attach_viewer` builds one, with the default rights the region hands
+        // an agent whose login fetch has not landed.
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "First".to_owned(),
+                last_name: "Last".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        // The arrival's own packets are not what this test reads.
+        feed.take_avatar_packets(usize::MAX);
+
+        // The entry exists and is empty: the viewer guard let the arrival's
+        // fetch through, and a default `DeleteRights` carries no groups.
+        assert_eq!(
+            frame
+                .group_powers_seen(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Some(std::collections::BTreeMap::new()),
+            "the arrival did not seed an empty copy for the viewer"
+        );
+
+        let result = agent_data_update(groups.clone(), source, Arc::clone(&frame), agent)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the East member was not answered");
+        };
+
+        let seen = frame
+            .group_powers_seen(agent)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("the viewer's copy is gone"));
+        assert!(
+            !seen.is_empty(),
+            "the (386) read posted nothing: the copy is still the arrival's"
+        );
+        assert!(
+            seen.contains_key(&data.active_group_id),
+            "the posted list does not carry the group the 387 named: {seen:?}"
+        );
+        assert_eq!(
+            seen.get(&data.active_group_id),
+            Some(&data.group_powers),
+            "the copy does not carry the powers the 387 answered with"
+        );
         groups.close().await;
         scratch.assert_removed();
     }

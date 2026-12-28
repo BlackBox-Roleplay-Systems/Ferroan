@@ -3648,6 +3648,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// The memberships one viewer's group-powers copy holds, read back
+    /// (Q876). `None` is no entry for the agent, which for an attached viewer
+    /// means its arrival has not been served. A read and not a post: the copy
+    /// is the scene's own, the permission gates are private, and the region's
+    /// (386) tests need to see their own delivery land. See
+    /// [`TerrainFrame::group_powers_seen`].
+    GroupPowersSeen {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<BTreeMap<Uuid, u64>>>,
+    },
     /// One viewer's group-service answer, fresh or failed (Q876). Two producers
     /// post it and the frame treats both alike, because both are the pin's own
     /// `GetAgentGroupMemberships` answering: the region's (386)
@@ -8356,6 +8366,35 @@ impl TerrainFrame {
         self.request(Request::GroupPowersUpdated { agent, powers })
     }
 
+    /// The memberships the frame's group-powers copy holds for one viewer, or
+    /// `None` when it holds none (Q876). The read-back of
+    /// [`Self::group_powers_updated`], and a test seam: the copy is the scene's
+    /// own and nothing a region reads carries it — `PresenceRow` has no group
+    /// powers and the permission gates are private — so the region's (386)
+    /// handler tests cannot see their own delivery land without it.
+    ///
+    /// Public and not `#[cfg(test)]` because its reader is a test in another
+    /// crate (`crates/ferroan-region/src/main.rs`), which compiles this crate
+    /// as a dependency, so `cfg(test)` would hide the method — the reason
+    /// [`Self::reprioritize_settings`] and `frame/scene_key_value.rs`'s
+    /// `script_session_state` are exported the same way. `#[doc(hidden)]` is
+    /// that export's other half: this is a test seam and not a region input,
+    /// so the generated API does not advertise it.
+    ///
+    /// The frame's channel is FIFO and this is a request like any other, so a
+    /// read made after a post answers after it: the caller's ordering is the
+    /// delivery's, and no wait of its own is needed. Call it off the frame
+    /// thread; [`Pending::blocking_wait`] panics on a tokio worker.
+    #[doc(hidden)]
+    pub fn group_powers_seen(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<BTreeMap<Uuid, u64>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::GroupPowersSeen { agent, reply })?;
+        Ok(answer)
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -12789,6 +12828,12 @@ fn answer(
         }
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
+        }
+        Request::GroupPowersSeen { agent, reply } => {
+            // The memberships the gates read for this viewer. `None` is no
+            // entry, which for an attached viewer means its arrival has not
+            // been served.
+            let _ = reply.send(scene.group_powers_memberships(agent));
         }
         Request::GroupPowersUpdated { agent, powers } => match powers {
             // The pin's cache write: `Put(cacheKey, memberships, …)` at
