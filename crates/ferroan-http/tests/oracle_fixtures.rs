@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use ferroan_http::{
     Field, FieldMap, REFERENCE_TRANQUILLITY_REVISION, build_query_string, build_xml_response,
-    parse_query_string, parse_xml_response,
+    parse_query_string, parse_xml_response, parse_xml_response_stream,
 };
 use serde_json::Value;
 
@@ -96,6 +96,47 @@ fn every_http_fixture_matches_serverutils() {
             "xml-parse" => {
                 let parsed = parse_xml_response(case["input"].as_str().unwrap()).unwrap();
                 assert_eq!(parsed, field_map(&case["parsed"]), "{line}");
+            }
+            "xml-stream-parse" => {
+                // Q854. Both `ServerUtils` overloads over one input, recorded
+                // side by side because they do not answer the same: the `string`
+                // one (509-526) catches at 520 and returns `[]` at 525, while
+                // the `Stream` one (537-545) has no `catch` and raises whatever
+                // `ScanXmlResponse` threw at 477. Ferroan's move decodes through
+                // the second and every other connector reply through the first,
+                // so both readings of each input are compared and the
+                // divergence between them is the thing under test.
+                let input = case["input"].as_str().unwrap();
+                assert_eq!(
+                    parse_xml_response(input).unwrap_or_else(|error| panic!(
+                        "{line} ({input:?}) reads or fails: {error}"
+                    )),
+                    field_map(&case["string_parsed"]),
+                    "{line} ({input:?}) string overload"
+                );
+                match case.get("stream_error") {
+                    Some(error) => {
+                        let error = error.as_str().unwrap_or("an exception it does not name");
+                        assert!(
+                            parse_xml_response_stream(input).is_err(),
+                            "{line} ({input:?}) should fail as {error} does, and answered {stream:?}",
+                            stream = parse_xml_response_stream(input)
+                        );
+                    }
+                    None => {
+                        let stream = match parse_xml_response_stream(input) {
+                            Ok(map) => map,
+                            Err(error) => panic!(
+                                "{line} ({input:?}) reads as the stream overload reads it, and failed: {error}"
+                            ),
+                        };
+                        assert_eq!(
+                            stream,
+                            field_map(&case["stream_parsed"]),
+                            "{line} ({input:?}) stream overload"
+                        );
+                    }
+                }
             }
             other => panic!("{line} kind {other}"),
         }

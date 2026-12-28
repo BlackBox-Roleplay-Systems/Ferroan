@@ -1,0 +1,6 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "<other>a</other>",
+  "string_parsed": {},
+  "stream_parsed": {}
+}
