@@ -193,11 +193,15 @@ async fn perform_move(job: &MoveJob, inventory: &InventoryClient, send: &mut imp
                 pairs.len(),
                 job.actor
             ),
-            // The request never reached the service: the connector's `MoveItems`
-            // (487-514) catches nothing, so the pin's HTTP error leaves
-            // `Scene.MoveInventoryItem` at 1691 and the read-backs at 1694 never
-            // run and nothing is sent. Ferroan's client answers `Err` for the
-            // same transport failure, so the job ends here.
+            // The request never reached the service, or reached it and answered
+            // a document the reader cannot parse: the connector's `MoveItems`
+            // (487-514) catches nothing, so both the pin's HTTP error and the
+            // throw `ServerUtils.ParseXmlResponse(Stream)` (537-545) raises at
+            // 477 leave `Scene.MoveInventoryItem` at 1691, and the read-backs
+            // at 1694 never run and nothing is sent. Ferroan's client answers
+            // `Err` for the transport failure and for the decoding failure
+            // alike — `inventory.rs`'s `Decode::Throwing` — so the job ends
+            // here either way.
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the move of {} inventory items for {} failed: {error}; the pin's connector rethrows here and 1691 exits before any read-back, so this job ends and sends nothing",
@@ -317,6 +321,13 @@ mod tests {
         /// What `MOVEITEMS` answers: the pin's fake returns the case's
         /// `moveRefused` inverted, so a refused move answers `False`.
         move_answer: Arc<Mutex<bool>>,
+        /// The literal `MOVEITEMS` body the test injected, which replaces
+        /// [`result_reply`] under the same status. `fixtures/give`'s recording
+        /// carries no case that answers a malformed document — the pin's fake
+        /// answers a `bool` and never writes bytes — so these are the bytes
+        /// [`MALFORMED_MOVE_REPLY`] names, and `fixtures/inventory-move-reply`
+        /// is where the pin's own connector's answer to them is recorded.
+        move_body: Arc<Mutex<Option<String>>>,
         /// The one read-back the test holds, if it set one. The mock awaits the
         /// answer before serving that id's row, so a test can watch the mover
         /// while a later read-back is outstanding.
@@ -335,6 +346,7 @@ mod tests {
                 item_status: Arc::new(Mutex::new(200)),
                 move_status: Arc::new(Mutex::new(200)),
                 move_answer: Arc::new(Mutex::new(true)),
+                move_body: Arc::new(Mutex::new(None)),
                 hold: Arc::new(Mutex::new(None)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
@@ -399,7 +411,13 @@ mod tests {
                         lock(&mock.timeline).push("METHOD=MOVEITEMS".to_owned());
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.move_status))
                             .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
-                        (status, result_reply(*lock(&mock.move_answer)))
+                        // The injected body under the same status the
+                        // connector accepts, so the road is a well-formed
+                        // answer carrying a document the reader cannot parse
+                        // and not a transport failure.
+                        let injected = lock(&mock.move_body).clone();
+                        let answer = *lock(&mock.move_answer);
+                        (status, injected.unwrap_or_else(|| result_reply(answer)))
                     };
                     (status, reply)
                 }
@@ -422,6 +440,21 @@ mod tests {
             if success { "True" } else { "False" }
         )
     }
+
+    /// The 24 bytes Q854's independent review posted at a healthy `MOVEITEMS`:
+    /// a `ServerResponse` whose `RESULT` is opened and never closed. The
+    /// reviewer's bytes, and the pin's fake answers a `bool` and writes none, so
+    /// `fixtures/inventory-move-reply` is what pins them: that suite injects
+    /// them into the unmodified `XInventoryServicesConnector` and records what
+    /// it threw, and
+    /// [`the_client_answers_what_the_pinned_connector_answered`] compares
+    /// Ferroan's client to that recording. They are the shortest body that
+    /// reaches `ScanXmlResponse` (`ServerUtils.cs` 460-493) and throws there at
+    /// 477, because `ReadElementContentAsString` meets the end of the stream
+    /// where `</RESULT>` should be. `ServerUtils.ParseXmlResponse(Stream)`
+    /// (537-545) has no `catch`, so the throw leaves the connector, which
+    /// rethrows at `Inventory/XInventoryServicesConnector.cs` 847.
+    const MALFORMED_MOVE_REPLY: &str = "<ServerResponse><RESULT>";
 
     /// The percent-decoded form fields of a posted body. A uuid's hex and
     /// hyphens encode to themselves, so only the list term's brackets are
@@ -1081,6 +1114,225 @@ mod tests {
             ["METHOD=MOVEITEMS"],
             "the job ended at 1691, before 1694"
         );
+    }
+
+    /// Q854's independent review, the finding "a malformed move reply still
+    /// produces viewer updates" — the road beside the 503 above and the valid
+    /// `False` in [`a_refused_move_still_reads_the_rows_back`]. `fixtures/give`
+    /// cannot carry it, because the pin's fake answers a `bool` and writes no
+    /// bytes; `fixtures/inventory-move-reply` does, and an assertion below ties
+    /// these bytes to the body that suite injected into the pin's own connector
+    /// and recorded throwing.
+    ///
+    /// `XInventoryServicesConnector.MakeRequest` reads its reply through
+    /// `ServerUtils.ParseXmlResponse(Stream)` (`ServerUtils.cs` 537-545), which
+    /// has no `catch`, so [`MALFORMED_MOVE_REPLY`] throws at 477 inside
+    /// `ScanXmlResponse` and the connector rethrows at 847. `Scene.
+    /// MoveInventoryItem` has nothing around 1691, so the read-backs at 1694
+    /// never run and nothing is sent.
+    ///
+    /// Ferroan's `parse_xml_response` ports the *string* overload (509-526),
+    /// which catches and answers an empty map, and `check_return` reads an
+    /// empty map as `False` — so the worker took the refusal road at 1692 and
+    /// then read both rows back and sent them, telling the mover a move had
+    /// landed for a service that never answered. `move_items` now decodes
+    /// through `parse_xml_response_stream`, and the job ends here as the 503
+    /// road does. The refusal road is the one this must not break: a *valid*
+    /// `False` still reads both rows back, and that test is unchanged.
+    #[tokio::test]
+    async fn a_malformed_move_reply_ends_the_job_before_any_read_back() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-truncated"),
+            MALFORMED_MOVE_REPLY,
+            "the body below is the one the pin's own connector answered; a drift \
+             would leave this test proving bytes no recording names"
+        );
+        let case = recorded_move("move-two-items");
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        // Both rows are in the store, so a worker that went on to read them
+        // back would have delivered two: the assertions below are not passing
+        // on a service that had nothing to give.
+        assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
+        *lock(&mock.move_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the one request the pin also makes, and no read-back after it: {bodies:?}"
+        );
+        assert!(
+            bodies[0].starts_with("METHOD=MOVEITEMS"),
+            "and that request is the move: {}",
+            bodies[0]
+        );
+        assert!(
+            updates.is_empty(),
+            "no row is read back, so nothing is sent to the mover"
+        );
+        assert_eq!(
+            served(&mock),
+            ["METHOD=MOVEITEMS"],
+            "the job ended at 1691, before 1694"
+        );
+    }
+
+    /// Every case `fixtures/inventory-move-reply` recorded, by the name the
+    /// suite gave it and in the manifest's order. `cargo xtask http
+    /// move-reply-generate` runs the unmodified
+    /// `XInventoryServicesConnector` over a loopback responder that injects one
+    /// reply at status 200 and records what the method returned or threw, so
+    /// what each case holds is the pin's own answer and not a restatement of
+    /// one.
+    fn pinned_move_replies() -> Vec<(String, serde_json::Value)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/inventory-move-reply");
+        let manifest = std::fs::read_to_string(root.join("manifest.txt"))
+            .unwrap_or_else(|error| panic!("the move-reply fixture is committed: {error}"));
+        manifest
+            .lines()
+            .filter(|line| {
+                !line.is_empty()
+                    && !line.starts_with("format ")
+                    && !line.starts_with("revision ")
+                    && !line.starts_with("source ")
+            })
+            .map(|name| {
+                let path = root.join(format!("{name}.json"));
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("{name} is committed: {error}"));
+                let case: serde_json::Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|error| panic!("{name} parses: {error}"));
+                (name.to_owned(), case)
+            })
+            .collect()
+    }
+
+    /// The body the responder injected for one named case.
+    fn injected_body(cases: &[(String, serde_json::Value)], name: &str) -> String {
+        cases
+            .iter()
+            .find(|(case, _)| case == name)
+            .unwrap_or_else(|| panic!("the fixture carries no case named {name}"))
+            .1["injected_response"]["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: the case records an injected body"))
+            .to_owned()
+    }
+
+    /// Q854's FIX measured against the pin's own connector and not against the
+    /// review's prose: for every reply `fixtures/inventory-move-reply` records,
+    /// Ferroan's client answers what `XInventoryServicesConnector` answered for
+    /// the same bytes at the same status, and posts the body the pin's posted.
+    ///
+    /// The four `MoveItems` cases are the finding's roads and the one that must
+    /// not be confused with them. A document the reader cannot parse throws out
+    /// of `MoveItems` — 487-514 catches nothing, and the connector rethrows at
+    /// 847 — so Ferroan's `move_items` is an `Err` and the worker stops before
+    /// 1694. A valid `False` is `CheckReturn`'s false: a refusal, and the
+    /// read-backs still run, which is
+    /// [`a_refused_move_still_reads_the_rows_back`]' road. A `True` is an
+    /// acceptance. And a `ServerResponse`-less document reads as an empty map,
+    /// which is also a refusal and not a failure — the two roads the bug took
+    /// for one are told apart here, by the pin's own answers to each.
+    ///
+    /// The two `GetItem` cases are the other half, and they are why the strict
+    /// decode stays off the read-back. `GetItem` (536-561) wraps the same
+    /// request in a `catch` that answers null, so the bytes that throw out of
+    /// the move come back here as nothing at all — and Ferroan's swallowing
+    /// decode reaches that same null without an error, an empty map read as
+    /// `CheckReturn`'s false. A move that fails is not a move that was refused,
+    /// and a read-back that finds nothing is not a read-back that failed.
+    #[tokio::test]
+    async fn the_client_answers_what_the_pinned_connector_answered() {
+        let cases = pinned_move_replies();
+        assert!(!cases.is_empty(), "the fixture carries cases to compare");
+        for (name, case) in &cases {
+            let injected = injected_body(&cases, name);
+            assert_eq!(
+                case["injected_response"]["status"].as_i64(),
+                Some(200),
+                "{name}: the responder answers 200, so the body is the only difference"
+            );
+            let text = |key: &str| {
+                case[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: the case names a {key}"))
+            };
+            let principal = fixture_uuid(text("principal"));
+            let item = fixture_uuid(text("item"));
+            let folder = fixture_uuid(text("folder"));
+            let mock = MockMove::new();
+            if case["call"].as_str() == Some("move") {
+                *lock(&mock.move_body) = Some(injected.to_owned());
+            } else {
+                lock(&mock.items).insert(item, injected.to_owned());
+            }
+            let client = mock_service(mock.clone()).await;
+            let threw = case["outcome"]["threw"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{name}: the outcome says whether it threw"));
+            if case["call"].as_str() == Some("move") {
+                let answer = client.move_items(principal, &[(item, folder)]).await;
+                if threw {
+                    assert!(
+                        answer.is_err(),
+                        "{name}: the pinned MoveItems threw {} on {injected:?} and Ferroan answered {answer:?}",
+                        case["outcome"]["exception"]
+                            .as_str()
+                            .unwrap_or("an exception it does not name")
+                    );
+                } else {
+                    let returned = case["outcome"]["returned"].as_str().unwrap_or_else(|| {
+                        panic!("{name}: a MoveItems that did not throw records what it returned")
+                    });
+                    assert_eq!(
+                        answer.expect("the pinned MoveItems did not throw"),
+                        returned == "true",
+                        "{name}: the pinned MoveItems returned {returned} on {injected:?}"
+                    );
+                }
+            } else {
+                // The read-back's road, and the reason the strict decode is the
+                // move's alone: `GetItem`'s catch at 550-555 is what the move
+                // does not have. A recording that ever said otherwise would mean
+                // the pin changed and the read-back has to follow it.
+                assert!(
+                    !threw,
+                    "{name}: the pinned GetItem threw, which its catch at 550-555 does not allow"
+                );
+                assert_eq!(
+                    case["outcome"]["returned"].as_str().unwrap_or("null"),
+                    "null",
+                    "{name}: a GetItem the pin caught returned a row, and this fixture carries no row"
+                );
+                let answer = client.get_item(principal, item).await;
+                assert!(
+                    matches!(answer, Ok(None)),
+                    "{name}: the pinned GetItem answered null on {injected:?} and Ferroan answered {answer:?}"
+                );
+            }
+            // The other end of the same post, so the comparison is on the wire
+            // and not on Ferroan's own encoder read back by Ferroan's own
+            // decoder: what the pin's connector posted for this call, field for
+            // field and in its own order, against what Ferroan's client posted
+            // for the same call.
+            let posted = mock.bodies();
+            assert_eq!(
+                posted.len(),
+                1,
+                "{name}: one request, the read-back being no part of this comparison"
+            );
+            assert_eq!(
+                posted[0],
+                case["request"]["body"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: the case records what the pin posted")),
+                "{name}: Ferroan did not post what the pinned connector posted"
+            );
+        }
     }
 
     /// Q854's independent review, the finding "the reply order the recording

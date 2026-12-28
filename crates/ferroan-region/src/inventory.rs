@@ -39,7 +39,9 @@
 use std::time::Duration;
 
 use ferroan_diag::{self, INVENTORY_CONTENT_ROWS, INVENTORY_REPLY, Kind};
-use ferroan_http::{Field, FieldMap, build_query_string, parse_xml_response};
+use ferroan_http::{
+    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream,
+};
 use uuid::Uuid;
 
 const MAX_REPLY: usize = 8 * 1024 * 1024;
@@ -453,6 +455,14 @@ impl InventoryClient {
     /// the template gives `MoveInventoryItem.InventoryData` a one-byte block
     /// count, so at most 255. The answer is the service's `RESULT`, which the
     /// pin discards except for the warning at 1692.
+    ///
+    /// The reply goes through [`Decode::Throwing`], because this is the one
+    /// call whose pin site catches nothing: a body the reader cannot parse
+    /// throws inside the connector and reaches `Scene.MoveInventoryItem`, so
+    /// 1691 exits and the read-backs at 1694 never run. An empty map would
+    /// read as `RESULT False` through [`check_return`] and take the refusal
+    /// road instead, sending both rows for a move that never landed (Q854's
+    /// independent review).
     pub async fn move_items(
         &self,
         principal: Uuid,
@@ -470,7 +480,7 @@ impl InventoryClient {
             Field::List(moves.iter().map(|(_, folder)| folder.to_string()).collect()),
         );
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -493,7 +503,21 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// Every call but the move: the reply is decoded as the pin's
+    /// `ParseXmlResponse(string)` decodes it, so a body the reader cannot
+    /// parse answers the empty map and [`check_return`] reads it as a refusal.
+    /// See [`Decode`] for which sites that matches.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
+        self.post(body, Decode::Swallowing).await
+    }
+
+    /// [`move_items`]' own request, which keeps a body the reader cannot parse
+    /// as a failure instead of as a refusal.
+    async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
+        self.post(body, Decode::Throwing).await
+    }
+
+    async fn post(&self, body: &str, decode: Decode) -> Result<FieldMap, InventoryError> {
         let response = self
             .http
             .post(&self.endpoint)
@@ -511,8 +535,36 @@ impl InventoryClient {
         }
         let bytes = read_limited(response).await?;
         let text = std::str::from_utf8(&bytes).map_err(|_| InventoryError::Reply)?;
-        parse_xml_response(text).map_err(|_| InventoryError::Reply)
+        let reply = match decode {
+            Decode::Swallowing => parse_xml_response(text),
+            Decode::Throwing => parse_xml_response_stream(text),
+        };
+        reply.map_err(|_| InventoryError::Reply)
     }
+}
+
+/// Which of `ServerUtils`'s two `ParseXmlResponse` overloads a connector
+/// reply goes through (`ServerUtils.cs` 509-526 and 537-545).
+///
+/// `XInventoryServicesConnector.MakeRequest` reads **every** reply through the
+/// stream overload (841), which has no `catch`, so a body the reader cannot
+/// parse throws and 847 rethrows it. What that throw costs is a fact about the
+/// calling method and not about the bytes: `MoveItems` (487-514) catches
+/// nothing, so it reaches `Scene.MoveInventoryItem` and 1691 exits before the
+/// read-backs at 1694; `GetItem` (536-561) catches and answers null, which is
+/// the same nothing its caller sends for a missing block. Ferroan reproduces
+/// each site's observable, so only the move asks for [`Decode::Throwing`].
+/// The other methods keep the empty map the string overload answers, and a
+/// call site whose pin lets a throw escape has to ask for it here rather than
+/// inherit it.
+#[derive(Clone, Copy)]
+enum Decode {
+    /// `ParseXmlResponse(string)` (509-526): an undecodable document is an
+    /// empty map, logged and not raised.
+    Swallowing,
+    /// `ParseXmlResponse(Stream)` (537-545): an undecodable document is an
+    /// error, because nothing between here and the caller catches it.
+    Throwing,
 }
 
 async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, InventoryError> {
