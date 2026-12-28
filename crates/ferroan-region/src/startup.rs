@@ -1758,12 +1758,17 @@ async fn stage_workers(
                         let scripts_disabled = region_settings
                             .as_deref()
                             .is_some_and(|settings| settings.disable_scripts);
+                        // The chat route the region-start walk opened, shared
+                        // under the mutex with the rez worker, so a remotely
+                        // loaded copy's speech reaches its viewer as a rezzed
+                        // object's `on_rez` says do (Q275's third ruling).
                         remote_load_drive = Some(ferroan_region::remote_load_drive::spawn(
                             Arc::clone(frame),
                             inbox,
                             assets,
                             config.script_engines.clone(),
                             scripts_disabled,
+                            start_chat.clone(),
                         ));
                     }
                     None => tracing::warn!(

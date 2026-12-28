@@ -17,9 +17,9 @@
 //! copy sections — every field of the item the pin's copy lands on the
 //! destination, the posted start the region's remote-load worker takes, and
 //! the start parameter the engine holds for the copy. The copy sections'
-//! "copied" say rides the worker's rez: the test consumes the posted job and
-//! rez's the fixture source itself under the destination's routing, as the
-//! worker does, and the rez answer carries the say.
+//! "copied" say rides the worker's start: the test consumes the posted job and
+//! starts the fixture source itself through the held door the worker posts, as
+//! the worker does (Q275's third ruling), and the first drive answers the say.
 //!
 //! `remote-load.lsl` carries the fifteen sources — the fourteen callers and
 //! the setpin section's setter — each behind its `// == <name> ==` marker,
@@ -45,13 +45,15 @@
 //! the pin rez's a running-off copy loaded-held with its instance kept, and
 //! Ferroan holds no loaded script, so no start is posted for it; the copy's
 //! CreationDate and OldItemID — the recording does not carry them; the
-//! engine's `StatusOf` text — no Ferroan counterpart; and the worker's logged
-//! say — the production rez flow's viewer routing is a later row's.
+//! engine's `StatusOf` text — no Ferroan counterpart; and the worker's own
+//! chat route — the region's chat delivery to the viewer is a later row's, so
+//! the replay hands the copy's start a sink of its own and compares the says
+//! the drive answers with, which is what the recording carries.
 
 use super::*;
 use crate::InventoryItem;
 use crate::remote_load::RemoteLoadRez;
-use ferroan_scripting::{SceneArgs, SessionId};
+use ferroan_scripting::{RegionNote, RegionStart, RunState, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const REMOTE_LOAD_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -832,15 +834,17 @@ fn remote_load_setter_item() -> InventoryItem {
     item
 }
 
-/// The section's scene: the source part at the default scale holding the
-/// loader role's items, and — when the mirror carries one — the destination
-/// part at the guard scale in its own root, as the pin's scene builds both
-/// parts.
-fn remote_load_scene(
+/// The section's stored scene: the source part at the default scale holding
+/// the loader role's items, and — when the mirror carries one — the
+/// destination part at the guard scale in its own root, as the pin's scene
+/// builds both parts. Returned with the groups and the source part's items
+/// exactly as built, so the two frame doors below hand the same store to the
+/// two configs that differ only in the engine's chat switch.
+fn remote_load_stored(
     loader: RemoteLoadLoader,
     dest: Option<RemoteLoadDest>,
     setter: bool,
-) -> RemoteLoadScene {
+) -> (Vec<ObjectGroup>, Vec<InventoryItem>) {
     let mut src = remote_load_part(
         remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
         remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
@@ -893,8 +897,53 @@ fn remote_load_scene(
             parts: vec![dest_part],
         });
     }
+    (groups, src_items)
+}
+
+/// The section's scene: [`remote_load_stored`] on a frame built the way the
+/// fourteen replays build one. `with_objects` takes no config and hands the
+/// scene `default_jolt_config`, which carries `[InWorldz.Phlox]
+/// ChatThrottle = false` — the switch the recordings were taken under, because
+/// the pin's harness serves the sleep its engine writes (`frame.rs`
+/// 15209-15212, and the Q364 sink test's comment on the same constant).
+fn remote_load_scene(
+    loader: RemoteLoadLoader,
+    dest: Option<RemoteLoadDest>,
+    setter: bool,
+) -> RemoteLoadScene {
+    let (groups, src_items) = remote_load_stored(loader, dest, setter);
     let frame = TerrainFrame::with_objects(None, Arc::new(groups), None)
         .expect("the frame builds the section's scene");
+    RemoteLoadScene { frame, src_items }
+}
+
+/// The same stored scene on a frame whose engine chat switch is **on** (Q275's
+/// third ruling): `with_object_settings` and the ini that turns `ChatThrottle`
+/// on, which is what installs `EngineThrottles`' chat switch at the frame's
+/// open (`scene_open.rs` 213) and so makes every chat call park its handler on
+/// the pin's `ChatSleep`. A copy this frame starts speaks one line per pause
+/// and no more, which is what the three runs below measure.
+fn remote_load_throttled_scene(
+    loader: RemoteLoadLoader,
+    dest: Option<RemoteLoadDest>,
+    setter: bool,
+) -> RemoteLoadScene {
+    let (groups, src_items) = remote_load_stored(loader, dest, setter);
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = true\n")
+            .expect("the region config parses");
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(groups),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        config,
+    )
+    .expect("the frame builds the section's scene");
     RemoteLoadScene { frame, src_items }
 }
 
@@ -928,6 +977,47 @@ fn remote_load_start(
         .expect("the frame is running")
         .blocking_wait()
         .expect("the frame answers the start")
+}
+
+/// The copy's start through the door the region's remote-load worker posts
+/// (Q275's third ruling): the held `StartRegionScript` the worker's job names
+/// — the destination part's uuid, the copied item's id, the fetched asset and
+/// the call's parameter — with a sink standing in for the region's chat route
+/// and the parcel gate as `docs/found/Q452.md` records it. The one-shot
+/// `rez_remote_load_script` this replaced kept no session, so a `state_entry`
+/// that speaks more than a few times was answered unfinished; the held door
+/// parks on the script's own sleep and the scheduler drives it on.
+///
+/// The sink's notes channel comes back with the outcome: the replay's
+/// sections read the first drive's says off the outcome alone, and the pause
+/// runs below read the outbox's later lines — the ones the drives after the
+/// first park and resume write — off the notes.
+fn remote_load_copy_start(
+    frame: &TerrainFrame,
+    job: &RemoteLoadRez,
+    source: &str,
+) -> (RegionScriptOutcome, Receiver<RegionNote>) {
+    let (tx, notes) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_remote_load_script(
+            RegionScriptItem {
+                item_id: job.item_id,
+                part_id: job.part,
+                asset_id: job.asset_id,
+            },
+            source.as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+            job.start_param,
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answers the start");
+    (outcome, notes)
 }
 
 /// The starts the inbox carries within the window, up to `count`: the
@@ -1343,7 +1433,8 @@ fn replay_section(name: &str, mirror: RemoteLoadMirror) {
             .local_id_of_uuid(remote_load_uuid(REMOTE_LOAD_DEST_TEXT))
             .expect("the frame holds the destination");
         assert_eq!(
-            job.object, dest_local,
+            job.part,
+            remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
             "the posted start names another part"
         );
         let dest_part = frame
@@ -1364,10 +1455,10 @@ fn replay_section(name: &str, mirror: RemoteLoadMirror) {
             Uuid::from_u128(REMOTE_LOAD_LOADER_ASSET),
             "the posted start fetches another asset"
         );
-        assert_eq!(
-            job.flags, copy.flags,
-            "the posted start routes another item's flags"
-        );
+        // The routing is not a field of the job any more (Q275's third
+        // ruling): the held door re-reads the copy's flags from the stored
+        // item at the admission, and `assert_copy` below compares those
+        // flags against the recording.
         let recorded_copy = section
             .copy
             .as_ref()
@@ -1377,33 +1468,33 @@ fn replay_section(name: &str, mirror: RemoteLoadMirror) {
             "the posted start carries another parameter"
         );
 
-        // The worker's half: the copy runs the section's source under the
-        // destination's routing, and the run's say is the recorded line.
-        let say = frame
-            .rez_remote_load_script(
-                job.id,
-                source.as_bytes(),
-                job.start_param,
-                RezRouting {
-                    object: u64::from(job.object),
-                    flags: job.flags,
-                    layout: shipped_layout(),
-                },
-            )
-            .expect("the frame is running")
-            .blocking_wait()
-            .expect("the frame answers the start")
-            .expect("the copy's run did not run");
-        assert_eq!(
-            say.channel, section.lines[0].0,
-            "the copy's run did not say the pin's recorded channel"
-        );
-        assert_eq!(
-            say.message, section.lines[0].1,
-            "the copy's run did not say the pin's recorded line"
-        );
+        // The worker's half: the copy runs the section's source through the
+        // held door the worker posts, and the first drive's say is the
+        // recorded line. The section's source speaks one line and then sleeps
+        // its three seconds, so no later drive's outbox line is read here.
+        let (outcome, _notes) = remote_load_copy_start(frame, &job, source);
+        match outcome {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert!(
+                    !says.is_empty(),
+                    "the copy's run said nothing, and the pin recorded {:?}",
+                    String::from_utf8_lossy(&section.lines[0].1)
+                );
+                assert_eq!(
+                    says[0].channel, section.lines[0].0,
+                    "the copy's run did not say the pin's recorded channel"
+                );
+                assert_eq!(
+                    says[0].message, section.lines[0].1,
+                    "the copy's run did not say the pin's recorded line"
+                );
+            }
+            other => panic!("the copy did not start: {other:?}"),
+        }
 
-        // The engine's start parameter, through the thread's probe.
+        // The engine's start parameter, through the held session's probe: the
+        // pin's registry read (`m_AllScripts[interp.ItemId]`), which is what
+        // the item id keys.
         let thread = frame
             .script_thread_handle()
             .expect("the frame is running")
@@ -1412,10 +1503,10 @@ fn replay_section(name: &str, mirror: RemoteLoadMirror) {
             .expect("the frame has a script thread");
         assert_eq!(
             thread
-                .rez_start_param(job.id)
+                .region_start_param(job.item_id)
                 .expect("the thread answers the probe"),
             Some(recorded_copy.start),
-            "the counted start does not keep the recording's parameter"
+            "the held start does not keep the recording's parameter"
         );
 
         // Every recorded copy field.
@@ -2002,6 +2093,505 @@ fn a_compact_target_loads_the_script() {
     assert_eq!(jobs[0].start_param, 424242);
 }
 
+// ---- Q275's third ruling: the remotely loaded copy on the held door ----
+
+/// The frozen clock's reading at the copy's first drive. A number the runs
+/// depend on nothing about, as `THROTTLE_T0` is for the throttle runs in
+/// `ferroan-scripting/tests/format_strings.rs`.
+const REMOTE_LOAD_T0: u64 = 4_000;
+
+/// The pause one throttled chat call costs, in milliseconds: the pin's
+/// `ChatSleep` (`LSLSystemAPI.cs` 257-261 at Pin10 `7dbaf74dd6`), the figure
+/// `crate::sleeps::CHAT_SLEEP_MS` carries. A literal and not that constant
+/// read back, because the runs below are the witness for the figure: a run
+/// that asked the constant what the engine wrote would stay green at any
+/// retune, and the literal is what reddens one. `docs/found/Q275.md`'s
+/// self-review bullet names the runs that already take their sleep figures
+/// this way.
+const REMOTE_LOAD_CHAT_PAUSE_MS: u64 = 15;
+
+/// The whispers the review's regression case makes before its `llSay`.
+const REMOTE_LOAD_WHISPERS: usize = 10;
+
+/// The parameter the caller's `llRemoteLoadScriptPin` carries, and the one the
+/// copy has to keep.
+const REMOTE_LOAD_CALL_PARAM: i32 = 777001;
+
+/// The timer interval the copy arms after its `state_entry`, in seconds. The
+/// engine floors a request at `MIN_TIMER_INTERVAL_SECONDS` 0.1
+/// (`ferroan-scripting/src/thread.rs` 2427-2439), so 1.0 is applied as written
+/// and the later event's wake is one second past the arming drive.
+const REMOTE_LOAD_TIMER_SECONDS: u64 = 1;
+
+/// The most clock moves the pause runs give the copy's `state_entry` to run to
+/// its end: eleven pauses and the drive that ends the sequence is twelve. The
+/// bound is four times that, so a run that serves nothing fails on the bound
+/// and names the move it stopped at rather than hanging.
+const REMOTE_LOAD_PAUSE_STEPS: usize = 48;
+
+/// How long a run waits for a count to come up to the figure it asserts. The
+/// scene-chat delivery runs on the frame thread inside the scene call
+/// (`chat.rs` 176-179) and the outbox's notes ride the session's own sink, so
+/// neither is late in practice; the wait is what makes an exact count a
+/// measurement and not a race against the machine.
+const REMOTE_LOAD_HEARD_WAIT: Duration = Duration::from_millis(500);
+
+/// The scene-chat sink the pause runs collect into: every line the frame hands
+/// over, in call order, as the Q364 sink test beside `frame.rs`'s region-start
+/// entry collects its own.
+struct RemoteLoadCollect(Arc<Mutex<Vec<ScriptChat>>>);
+
+impl ScriptChatSink for RemoteLoadCollect {
+    fn deliver(&self, chat: ScriptChat) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(chat);
+    }
+}
+
+/// Q275's third ruling's rig: the throttled two-part scene, a caller script
+/// whose `state_entry` makes `llRemoteLoadScriptPin` on the destination, the
+/// job the pin posts for its copy, and the copy's held start with both channels
+/// its lines ride — the scene-chat sink for the whispers, which are scene
+/// calls, and the outbox's notes for the `llSay`s, which ride the drive
+/// (`frame.rs` 41721-41726: the sink never sees an `llSay`).
+struct RemoteLoadPauseRig {
+    /// Held for its lifetime and read by nothing: the frame's thread owns the
+    /// copy's held session, but the scene owns the frame, and a scene dropped
+    /// while a run below drives the thread would take the stored destination
+    /// part with it. The underscore is the lint's own answer to a field kept
+    /// for a drop order rather than a read.
+    _scene: RemoteLoadScene,
+    item: Uuid,
+    thread: Arc<ScriptThread>,
+    heard: Arc<Mutex<Vec<ScriptChat>>>,
+    notes: Receiver<RegionNote>,
+    clock: u64,
+    steps: usize,
+}
+
+impl RemoteLoadPauseRig {
+    /// Build the throttled scene, freeze the clock, seat the sink, run the
+    /// caller and take the job the pin posted for its copy. The copy is then
+    /// started through the held door the region's worker posts
+    /// ([`remote_load_copy_start`]), and its first drive has run by the time
+    /// this answers: the handler is parked on the pause its first whisper
+    /// wrote, which is the state the runs below measure from.
+    fn new(copy: &str) -> RemoteLoadPauseRig {
+        let scene = remote_load_throttled_scene(
+            RemoteLoadLoader::Script,
+            Some(remote_load_passing_dest()),
+            false,
+        );
+        let frame = &scene.frame;
+        let thread = frame
+            .script_thread_handle()
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the handle answers")
+            .expect("the frame started a script thread");
+        // Frozen before anything starts, so the caller's own three seconds park
+        // far past every move these runs make and no real time enters a
+        // figure below.
+        thread
+            .set_region_clock(Some(REMOTE_LOAD_T0))
+            .expect("the clock freezes");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(RemoteLoadCollect(Arc::clone(&heard)))))
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the frame answers the sink");
+
+        // The caller: a real script on the source part whose `state_entry`
+        // makes the pin's call, as the recording's own callers do, so the LSL
+        // binding, the scene call and the posted job are the production path's
+        // up to the hand-off. The call's own three seconds park the drive the
+        // region start answers, and the job is posted inside the handler before
+        // it, so the window below covers scheduling only.
+        let caller = format!(
+            "default {{ state_entry() {{ llRemoteLoadScriptPin(\"{REMOTE_LOAD_DEST_TEXT}\", \"loader\", 99, 1, {REMOTE_LOAD_CALL_PARAM}); }} }}"
+        );
+        let started = remote_load_start(
+            frame,
+            remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+            Uuid::from_u128(REMOTE_LOAD_LOADER_ITEM),
+            Uuid::from_u128(REMOTE_LOAD_LOADER_ASSET),
+            &caller,
+        );
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the caller did not start: {started:?}"
+        );
+        let jobs = jobs_n(
+            frame
+                .remote_load_inbox()
+                .expect("the frame holds the remote-load inbox"),
+            1,
+            REMOTE_LOAD_JOB_WAIT,
+        );
+        assert_eq!(jobs.len(), 1, "the pin's call posted no start for its copy");
+        let job = jobs.into_iter().next().expect("one posted start");
+        assert_eq!(
+            job.part,
+            remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+            "the posted start names another part"
+        );
+        assert_eq!(
+            job.start_param, REMOTE_LOAD_CALL_PARAM,
+            "the posted start lost the call's parameter"
+        );
+
+        let item = job.item_id;
+        let (outcome, notes) = remote_load_copy_start(frame, &job, copy);
+        match &outcome {
+            RegionScriptOutcome::Started {
+                finished: false, ..
+            } => {}
+            other => {
+                panic!("the copy's first drive ran past its pause or did not start: {other:?}")
+            }
+        }
+        RemoteLoadPauseRig {
+            _scene: scene,
+            item,
+            thread,
+            heard,
+            notes,
+            clock: REMOTE_LOAD_T0,
+            steps: 0,
+        }
+    }
+
+    /// How many whispers the sink has handed over.
+    fn heard_count(&self) -> usize {
+        self.heard
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
+    /// Step the frozen clock one chat pause at a time until the copy's start
+    /// sequence runs to its end, and answer the clock reading its last drive
+    /// ran at.
+    ///
+    /// Each move may hand over at most one more whisper. That is the witness
+    /// for "the pauses were served and not dropped": a run that zeroed them —
+    /// the one-shot door's shape, where `run_asset` zeroes what a handler
+    /// writes before each of its eight windows — would carry all ten in the
+    /// first drive, read `Waiting` before the first move and fail here on the
+    /// bound below, having served no pause at all.
+    fn run_state_entry(&mut self) -> u64 {
+        let mut before = self.heard_count();
+        let mut steps = 0usize;
+        let ended = loop {
+            if remote_load_last_drive(&self.thread, self.item).finished {
+                break self.clock;
+            }
+            assert!(
+                steps < REMOTE_LOAD_PAUSE_STEPS,
+                "the copy's state_entry took {steps} clock moves and never finished"
+            );
+            steps += 1;
+            self.clock += REMOTE_LOAD_CHAT_PAUSE_MS;
+            remote_load_step(&self.thread, self.clock);
+            let heard = self.heard_count();
+            assert!(
+                heard <= before + 1,
+                "the clock move to {} handed over {heard} whispers at once and not the one its pause serves",
+                self.clock
+            );
+            before = heard;
+        };
+        self.steps = steps;
+        ended
+    }
+}
+
+/// The copy's source for the review's regression case: `whispers` whispers,
+/// then the `llSay` the case ends on, then the timer whose event proves the
+/// copy is still alive after its `state_entry`. The `on_rez` handler says a
+/// line of its own, so a copy the door arrived with `post_on_rez` set would
+/// put that line in the outbox and the runs below would hear it.
+fn remote_load_pause_copy(whispers: usize) -> String {
+    let mut source = String::from("default {\n    state_entry() {\n");
+    for index in 1..=whispers {
+        source.push_str(&format!("        llWhisper(0, \"w{index}\");\n"));
+    }
+    source.push_str("        llSay(0, \"done\");\n");
+    source.push_str(&format!(
+        "        llSetTimerEvent({REMOTE_LOAD_TIMER_SECONDS}.0);\n    }}\n"
+    ));
+    source.push_str("    on_rez(integer parameter) {\n        llSay(0, \"onrez\");\n    }\n");
+    source.push_str("    timer() {\n        llSay(0, \"later\");\n    }\n}\n");
+    source
+}
+
+/// Move the frozen clock to `now` and drain the scheduler there, as
+/// `format_strings.rs`'s `step_clock` does: the pump is the only thing that
+/// moves a parked session on, so no drive boundary below rests on how busy the
+/// machine is, and a capped drain would leave the session runnable and the
+/// next readout stale.
+fn remote_load_step(thread: &ScriptThread, now: u64) {
+    let report = thread
+        .set_region_clock(Some(now))
+        .unwrap_or_else(|error| panic!("the clock move to {now} failed: {error}"));
+    assert!(
+        !report.capped,
+        "the drain at {now} stopped at a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+}
+
+/// The held session's run state and its sleep-heap wake: the two figures the
+/// pin's own `run-state` and `wake` lines carry, and the proof that a park is
+/// the chat pause's and not the engine's slowness.
+fn remote_load_parked(thread: &ScriptThread, item: Uuid) -> (RunState, Option<u64>) {
+    let state = thread
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the session state read failed: {error}"))
+        .unwrap_or_else(|| panic!("the item {item} is not held"));
+    (state.runstate, state.wake)
+}
+
+/// The record of the copy's last drive, failing when the session is gone
+/// rather than reading a stale one.
+fn remote_load_last_drive(thread: &ScriptThread, item: Uuid) -> RegionStart {
+    thread
+        .region_state(item)
+        .unwrap_or_else(|error| panic!("the region state read failed: {error}"))
+        .unwrap_or_else(|| panic!("the item {item} is not held"))
+}
+
+/// The whispers the sink has handed over, in call order.
+fn remote_load_whispers(heard: &Mutex<Vec<ScriptChat>>) -> Vec<ScriptChat> {
+    heard
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+/// The outbox's say lines the copy has handed over, in order: the `llSay`s the
+/// drives wrote, which is what the region's chat route would deliver.
+/// `RegionNote::Ran` is the drive's event trace and not a line, and a fault or
+/// a kill closes the session, so either fails here rather than as a count that
+/// cannot say why.
+fn remote_load_outbox(notes: &mut Receiver<RegionNote>) -> Vec<(i32, Vec<u8>)> {
+    let mut out = Vec::new();
+    while let Ok(note) = notes.try_recv() {
+        match note {
+            RegionNote::Says(says) => {
+                out.extend(says.into_iter().map(|say| (say.channel, say.message)))
+            }
+            RegionNote::Ran(_) => {}
+            other => panic!("the copy's session handed {other:?}"),
+        }
+    }
+    out
+}
+
+/// Wait until `count` answers at least `wanted`, or `window` runs out, and
+/// return what it answered.
+fn remote_load_wait_until(
+    wanted: usize,
+    window: Duration,
+    mut count: impl FnMut() -> usize,
+) -> usize {
+    let deadline = Instant::now() + window;
+    loop {
+        let got = count();
+        if got >= wanted || Instant::now() >= deadline {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Q275's third ruling's regression case, through the pin's own call: ten
+/// whispers and then `llSay(0, "done")` with the engine's chat throttle on, run
+/// on a remotely loaded copy and heard in order.
+///
+/// This is the case that would not survive the one-shot door this replaces.
+/// Eleven statements that each write a chat sleep need twelve of the eight
+/// windows `run_asset`'s loop opens, so that door answers
+/// `Exec(Engine("state_entry did not finish"))` — the refusal at
+/// `executor.cpp` 11209 — and the copy is refused before it says anything. The
+/// held door the pin's job is posted to keeps a session, parks on each pause
+/// and has its drives run on by the scheduler, so every pause is served.
+#[test]
+fn the_pin_loaded_copy_serves_every_pause_on_the_clock() {
+    let mut rig = RemoteLoadPauseRig::new(&remote_load_pause_copy(REMOTE_LOAD_WHISPERS));
+
+    // The first drive: the first whisper and nothing after it, the handler
+    // parked on the pause that whisper wrote. The whisper is a scene call, so
+    // the drive's own outbox is empty and the line is on the sink.
+    assert_eq!(
+        rig.heard_count(),
+        1,
+        "the copy's first drive handed over {} whispers",
+        rig.heard_count()
+    );
+    assert!(
+        remote_load_last_drive(&rig.thread, rig.item)
+            .says
+            .is_empty(),
+        "an `llWhisper` rode the drive outbox, and the sink never sees an `llSay`"
+    );
+    assert_eq!(
+        remote_load_parked(&rig.thread, rig.item),
+        (
+            RunState::Sleeping,
+            Some(REMOTE_LOAD_T0 + REMOTE_LOAD_CHAT_PAUSE_MS)
+        ),
+        "the first park is not the chat pause's wake"
+    );
+
+    // Eleven pauses and the drive that ends the sequence: ten for the whispers
+    // and one for the `llSay`, which is a chat call and parks like the rest.
+    let ended = rig.run_state_entry();
+    assert_eq!(
+        rig.steps,
+        REMOTE_LOAD_WHISPERS + 1,
+        "the copy's state_entry served {} pauses, and eleven chat calls serve eleven",
+        rig.steps
+    );
+    assert_eq!(
+        ended,
+        REMOTE_LOAD_T0
+            + u64::try_from(REMOTE_LOAD_WHISPERS + 1).expect("the count fits a u64")
+                * REMOTE_LOAD_CHAT_PAUSE_MS,
+        "the sequence did not end on the far side of the last pause"
+    );
+
+    // All ten whispers heard, in order, each on the whisper kind and the
+    // channel the script spoke, from the part the copy landed on.
+    let heard = remote_load_wait_until(REMOTE_LOAD_WHISPERS, REMOTE_LOAD_HEARD_WAIT, || {
+        rig.heard_count()
+    });
+    assert_eq!(
+        heard, REMOTE_LOAD_WHISPERS,
+        "the copy said {} whispers and the case makes {}",
+        heard, REMOTE_LOAD_WHISPERS
+    );
+    let chats = remote_load_whispers(&rig.heard);
+    for (index, chat) in chats.iter().enumerate() {
+        assert_eq!(
+            chat.kind,
+            ferroan_scripting::CHAT_WHISPER,
+            "whisper {index} was not a whisper"
+        );
+        assert_eq!(chat.channel, 0, "whisper {index} was not on channel 0");
+        assert_eq!(
+            chat.message,
+            format!("w{}", index + 1),
+            "whisper {index} is out of order"
+        );
+        assert_eq!(
+            chat.speaker,
+            remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+            "whisper {index} was not spoken from the destination part"
+        );
+        assert_eq!(
+            chat.name, "Target",
+            "whisper {index} carried another part's name"
+        );
+    }
+
+    // The eleventh line: the `llSay`, on the outbox the region's chat route
+    // sits on and never on the sink.
+    let said = remote_load_outbox(&mut rig.notes);
+    assert_eq!(
+        said,
+        vec![(0, b"done".to_vec())],
+        "the copy's `llSay(0, \"done\")` is not the only outbox line"
+    );
+}
+
+/// The copy is still alive after its `state_entry`: the timer it arms fires and
+/// the handler answers, on the session the held door keeps. A one-shot run has
+/// nothing to answer with — the door that replaces this one kept no session, so
+/// the instance was gone when its windows ran out.
+#[test]
+fn the_pin_loaded_copy_answers_a_later_event_after_its_state_entry() {
+    let mut rig = RemoteLoadPauseRig::new(&remote_load_pause_copy(REMOTE_LOAD_WHISPERS));
+    let ended = rig.run_state_entry();
+
+    // The arming drive is the sequence's last, so the timer is applied there
+    // and fires one second past it (`MIN_TIMER_INTERVAL_SECONDS` floors the
+    // request at 0.1, so 1.0 is applied as written).
+    let later = b"later".to_vec();
+    remote_load_step(&rig.thread, ended + REMOTE_LOAD_TIMER_SECONDS * 1_000);
+    let said = remote_load_outbox(&mut rig.notes);
+    assert!(
+        said.iter().any(|(_, message)| *message == later),
+        "the copy's timer said {:?} and not \"later\"",
+        said.iter()
+            .map(|(_, message)| String::from_utf8_lossy(message))
+            .collect::<Vec<_>>()
+    );
+
+    // The session is still the copy's, and still held: the item id is the key
+    // the held record and the engine's parameter are read by, and a run that
+    // retired the session with its `state_entry` would answer neither.
+    assert!(
+        rig.thread
+            .region_start_param(rig.item)
+            .expect("the parameter reads")
+            .is_some(),
+        "the copy's session was retired with its state_entry"
+    );
+    assert!(
+        remote_load_last_drive(&rig.thread, rig.item)
+            .says
+            .iter()
+            .any(|say| say.message == later),
+        "the timer's drive recorded no line, and the event never reached the copy"
+    );
+}
+
+/// The copy keeps the parameter its `llRemoteLoadScriptPin` carried, and its
+/// `on_rez` does not run: the pin's fresh instance takes `req.StartParam`
+/// (`Scene.Inventory.cs` 2849 at Pin10) with state source 1 `NewRez`
+/// (`IScriptInstance.cs` 37-46), whose `ArrivalChange` answers 0
+/// (`PhloxExecutionScheduler.cs` 619-638), so the arrival is
+/// [`crate::region_start::remote_load_arrival`] and posts no `on_rez`.
+///
+/// The reader is the held session's probe and not `llGetStartParameter`, which
+/// is Q508's and no row has landed: the parameter rides the session's record
+/// (`executor.cpp` 16141) exactly where the pin's registry holds it beside the
+/// item (`PhloxExecutionScheduler.cs` 368, 371-372), and this is the reader
+/// that answers from it.
+#[test]
+fn the_pin_loaded_copy_keeps_its_parameter_and_runs_no_on_rez() {
+    let mut rig = RemoteLoadPauseRig::new(&remote_load_pause_copy(REMOTE_LOAD_WHISPERS));
+    rig.run_state_entry();
+
+    assert_eq!(
+        rig.thread
+            .region_start_param(rig.item)
+            .expect("the parameter reads"),
+        Some(REMOTE_LOAD_CALL_PARAM),
+        "the copy does not keep the parameter its call carried"
+    );
+    assert!(
+        !remote_load_last_drive(&rig.thread, rig.item).ran_on_rez,
+        "the copy ran an on_rez its arrival does not post"
+    );
+    // The `on_rez` handler's own line, which is the witness that the flag
+    // above is not merely unread: the copy's source says it on any arrival
+    // that posts one, and the outbox carries no such line.
+    let onrez = b"onrez".to_vec();
+    let said = remote_load_outbox(&mut rig.notes);
+    assert!(
+        !said.iter().any(|(_, message)| *message == onrez),
+        "the copy's on_rez ran and said {:?}, on an arrival that posts none",
+        said.iter()
+            .map(|(_, message)| String::from_utf8_lossy(message))
+            .collect::<Vec<_>>()
+    );
+}
+
 /// The explicit zero target parses — the parse's refusal is not its answer
 /// — and the lookup finds no part for it: the gone target's refusal (2996).
 #[test]
@@ -2155,14 +2745,17 @@ fn the_copy_takes_distinctive_fields_from_both_sides() {
     assert_eq!(jobs.len(), 1, "the load posted no start");
     assert_eq!(jobs[0].item_id, copy.item_id);
     assert_eq!(jobs[0].asset_id, src_asset);
-    assert_eq!(jobs[0].flags, 32);
     assert_eq!(jobs[0].start_param, 424242);
+    // The routing is not a field of the job any more (Q275's third ruling took
+    // it with the one-shot door): the held door re-reads the copy's own flags
+    // from the stored item at the admission, and `copy.flags` above is the
+    // figure the pin's routing carries. The destination rides the job as its
+    // uuid, which is what the held session is keyed by beside the item, and is
+    // the stronger of the two the local id used to witness.
     assert_eq!(
-        jobs[0].object,
-        frame
-            .objects
-            .local_id_of_uuid(remote_load_uuid(REMOTE_LOAD_DEST_TEXT))
-            .expect("the frame holds the destination")
+        jobs[0].part,
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        "the posted start names another part"
     );
 }
 
@@ -2889,7 +3482,7 @@ fn the_taken_item_id_leaves_the_removal_committed() {
 /// Ferroan's bound the recording cannot carry: the start queue holds
 /// `REMOTE_LOAD_JOBS` starts; the seventeenth's refusal answers the
 /// queue-full code (10) while the copied item stays, and every admitted
-/// start keeps its own surrogate id (docs/found/Q452.md).
+/// start is held under its own item id (docs/found/Q452.md).
 #[test]
 fn the_queue_refuses_a_seventeenth_start() {
     let scene = remote_load_scene(
@@ -2941,13 +3534,16 @@ fn the_queue_refuses_a_seventeenth_start() {
         jobs.len(),
         REMOTE_LOAD_JOBS
     );
-    let mut ids: Vec<u64> = jobs.iter().map(|job| job.id).collect();
-    ids.sort_unstable();
-    ids.dedup();
+    // The item id is what the held session is keyed by (Q275's third ruling
+    // took the surrogate id with the one-shot door), so two loads sharing one
+    // would evict one another's session rather than merely share a log line.
+    let mut item_ids: Vec<Uuid> = jobs.iter().map(|job| job.item_id).collect();
+    item_ids.sort_unstable();
+    item_ids.dedup();
     assert_eq!(
-        ids.len(),
+        item_ids.len(),
         REMOTE_LOAD_JOBS,
-        "two posted starts share a surrogate id"
+        "two posted starts share an item id"
     );
     assert!(
         jobs.iter().all(|job| job.start_param == 424242),
@@ -3134,13 +3730,16 @@ fn the_caller_script_hears_the_queue_full_refusal() {
         REMOTE_LOAD_JOBS,
         "the queue does not hold the admitted loads' starts"
     );
-    let mut ids: Vec<u64> = jobs.iter().map(|job| job.id).collect();
-    ids.sort_unstable();
-    ids.dedup();
+    // The item id is what the held session is keyed by (Q275's third ruling
+    // took the surrogate id with the one-shot door), so two loads sharing one
+    // would evict one another's session rather than merely share a log line.
+    let mut item_ids: Vec<Uuid> = jobs.iter().map(|job| job.item_id).collect();
+    item_ids.sort_unstable();
+    item_ids.dedup();
     assert_eq!(
-        ids.len(),
+        item_ids.len(),
         REMOTE_LOAD_JOBS,
-        "two posted starts share a surrogate id"
+        "two posted starts share an item id"
     );
     assert!(
         jobs.iter().all(|job| job.start_param == 424242),

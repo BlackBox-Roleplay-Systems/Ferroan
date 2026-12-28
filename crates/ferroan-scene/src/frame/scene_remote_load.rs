@@ -195,7 +195,6 @@ impl Scene {
         let item = crate::remote_load::copy_item(src_item, &dest, running);
         let item_id = item.item_id;
         let asset_id = item.asset_id;
-        let flags = item.flags;
         match self.objects.add_task_item(dest_local, item) {
             crate::stored_scene::TaskItemAdd::Cap(removed) => {
                 // 11: Ferroan's own — the part's task inventory is at its
@@ -228,18 +227,19 @@ impl Scene {
             // posted, the divergence docs/found/Q452.md records.
             return SceneAnswer::Value(SceneValue::Int(0));
         }
-        // The start: one job on the region's remote-load worker, keyed by the
-        // frame's next surrogate id — the thread's API carries a `u64` and
-        // not the item UUID, and a part-keyed id would collide when a second
-        // script loads into the same part, which the pin runs both.
-        let id = self.next_remote_load_id;
-        self.next_remote_load_id = self.next_remote_load_id.wrapping_add(1);
+        // The start: one job on the region's remote-load worker, naming the
+        // destination part and the copied item — the two ids the held door
+        // re-reads the stored row by. The worker fetches the asset and posts
+        // the start through the region-start door, which parks on a sleep and
+        // is driven on by the script thread's scheduler exactly as a rezzed
+        // object's start is (Q275's third ruling: the one-shot rez door
+        // refused a start over eleven pauses, and a remotely loaded script
+        // that speaks more than a few times in `state_entry` would have been
+        // refused there).
         let job = crate::remote_load::RemoteLoadRez {
-            id,
-            object: dest_local,
+            part: dest.uuid,
             item_id,
             asset_id,
-            flags,
             start_param,
         };
         match self.remote_load_tx.try_send(job) {
@@ -266,7 +266,7 @@ impl Scene {
                 log::warn!(
                     "ferroan-scene: no remote-load worker; item {} of part {} was copied but not started",
                     job.item_id,
-                    job.object
+                    job.part
                 );
                 SceneAnswer::Value(SceneValue::Int(0))
             }

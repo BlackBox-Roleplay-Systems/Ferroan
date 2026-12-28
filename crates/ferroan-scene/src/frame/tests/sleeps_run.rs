@@ -1169,22 +1169,23 @@ fn the_link_back_pressure_reads_the_receiver_s_live_queue_depth() {
 /// and not the pin's, whose scheduler parks a sleeping script on its sleep heap
 /// and resumes it; `docs/found/Q275.md` records where the two part.
 ///
-/// **One pause and not eleven, and that is the open part of the row rather than
-/// an oversight.** The review's regression case for this door is ten whispers
-/// and then `llSay(0, "done")` with the switch on, all eleven lines heard in
-/// order. Written here it does not pass: the door answers
-/// `Exec(Engine("state_entry did not finish"))`, the refusal at `executor.cpp`
-/// 11199, because each pause costs one of the eight windows the loop at
-/// `executor.cpp` 11127 opens and eleven statements that each write a sleep
-/// need twelve. Serving the sleep the way this run does is what lets the handler
-/// past the statement after it, and it does not make a pause free: the window
-/// that resumes a parked handler is a window. Serving it needs no scheduler
-/// behind the door — `run_asset` keeps none, `executor.rs` 5084 stating the call
-/// keeps no environment — so the two ways open are a bound that counts work
-/// rather than windows, which is a new limit and takes a `docs/LIMITS.md` row
-/// and a `ferroan-diag` catalogue entry beside it, or a session the door keeps
-/// alive across the call and a resume command to drive it. `docs/found/Q275.md`
-/// carries both and the run that witnessed the refusal.
+/// **One pause and not eleven at this door, and the eleven are served at the
+/// held door instead (Q275's third ruling).** The review's regression case for a
+/// remotely loaded script is ten whispers and then `llSay(0, "done")` with the
+/// switch on, all eleven lines heard in order. It no longer reaches this door:
+/// `llRemoteLoadScriptPin` posts a job the region's worker starts through
+/// `TerrainFrame::start_remote_load_script`, the held `StartRegionScript` whose
+/// session parks on each pause and whose drives the script thread's scheduler
+/// runs on, so the eleven lines are served and the copy is still alive after
+/// its `state_entry`. Written at this door it still does not pass — the door
+/// answers `Exec(Engine("state_entry did not finish"))`, the refusal at
+/// `executor.cpp` 11209, because each pause costs one of the eight windows the
+/// loop at `executor.cpp` 11137 opens and eleven statements that each write a
+/// sleep need twelve — and that is the shape a one-shot run has: it keeps no
+/// session, so nothing can resume a handler a pause parked, and serving the
+/// sleep the way this run does is what lets the handler past the statement
+/// after it without making the pause free. The eight-window bound stands for
+/// the test callers this door now has; every production door is a held one.
 #[test]
 fn the_rez_door_serves_a_sleep_and_runs_its_state_entry_to_the_end() {
     // The frame's own part under the recording's `pos` key: the rez takes a

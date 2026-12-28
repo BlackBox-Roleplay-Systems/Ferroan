@@ -937,6 +937,15 @@ enum Command {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
     },
+    /// The start parameter the held session `item` keeps, if it is held: the
+    /// pin's `ScriptState.StartParameter` at the registry's `m_AllScripts`
+    /// entry (`PhloxExecutionScheduler.cs` 368, 371-372 at Pin10), which
+    /// `llGetStartParameter` — Q508's read — answers. The reply runs on this
+    /// thread's command loop, behind any drive in flight.
+    RegionStartParam {
+        item: Uuid,
+        reply: Sender<Option<i32>>,
+    },
     /// Post one event to the region-start session `item` keeps (P4.10): the
     /// pin's delivery decision for a stimulus runs on this thread — queue,
     /// hold behind the floor's wake, or deliver now.
@@ -1342,6 +1351,23 @@ enum Command {
         reply: Sender<bool>,
     },
     /// Run the default script's `state_entry` and keep `id` counted.
+    ///
+    /// Test callers only (Q275's third ruling): every production door that
+    /// starts a script is a held one — [`Self::region_start_async`], which the
+    /// frame's region-start, agent-inventory rez and remote-load doors post —
+    /// and this command's run keeps no session, so a sleep the script writes
+    /// is dropped at the next window rather than parked and resumed. A
+    /// `state_entry` that speaks more than a few times needs more windows than
+    /// the run's eight open, and is answered unfinished.
+    ///
+    /// It carries no start parameter. The pin's fresh instance keeps
+    /// `req.StartParam` as its `StartParameter` (`PhloxExecutionScheduler.cs`
+    /// 368 at Pin10) and its registry holds it beside the session, but a script
+    /// this door runs is not kept, so there is no session to hold it in and no
+    /// reader for the figure; Q275's third ruling took the record out with the
+    /// remote load's move to the held door, where
+    /// [`Self::region_start_param`] answers it from the session the pin's own
+    /// registry answers from (`Scene.Inventory.cs` 2849).
     Rez {
         id: u64,
         source: Receiver<Vec<u8>>,
@@ -1349,21 +1375,8 @@ enum Command {
         /// The object, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: RezRouting,
-        /// The start parameter the rezzed script keeps for its
-        /// [`Self::rez_start_param`]: a successful run records it beside the
-        /// counted `id`, as the pin's engine gives the fresh instance its
-        /// `StartParameter` (`PhloxExecutionScheduler.cs` 368 at Pin10). The
-        /// drive does not read it — `llGetStartParameter` is a later row's —
-        /// and the record retires with the count at `Derez`.
-        start_param: i32,
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
         done: Box<dyn FnOnce(Result<HostSay, RezError>) + Send>,
-    },
-    /// The start parameter a counted rez `id` keeps, if it is counted. The
-    /// reply runs on this thread's command loop, behind any drive in flight.
-    RezStartParam {
-        id: u64,
-        reply: Sender<Option<i32>>,
     },
     /// Stop counting `id`. `done` runs on this worker with whether it was
     /// counted, as [`Command::RegionStart`]'s does: the frame answers its
@@ -2042,6 +2055,17 @@ struct RegionHeld {
     /// The script asset's UUID, the one the pin's kill shout carries
     /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
     asset: Uuid,
+    /// The start parameter the load gave the instance, the pin's
+    /// `ScriptState.StartParameter` (`PhloxExecutionScheduler.cs` 368 at
+    /// Pin10), which `llGetStartParameter` — Q508's read — will answer. A
+    /// fresh start carries what its door passed: the agent-inventory rez
+    /// passes 0 (`InventoryAccessModule.cs` 1114), a remote load carries its
+    /// `llRemoteLoadScriptPin`'s (`Scene.Inventory.cs` 2849) and a region
+    /// start carries none. A restore carries 0, the pin not persisting it
+    /// across a region restart (SVC-2251). [`ScriptThread::region_start_param`]
+    /// answers it, the held session's read of the same figure the pin's
+    /// registry holds at `m_AllScripts[interp.ItemId]` (371-372).
+    start_parameter: i32,
     /// The part the session's script belongs to, the owner its scene calls
     /// name (Q432c). A region's restart carries it for the restored session
     /// (Q802), the pin's restored script keeping its host for its life;
@@ -5957,6 +5981,15 @@ impl ScriptThread {
     /// Rez one default script: run its `state_entry` on this thread, then
     /// keep `id` counted in `ActiveScripts` until [`Self::derez`].
     ///
+    /// Test callers only, as [`Command::Rez`] is (Q275's third ruling): every
+    /// production door that starts a script a region keeps posts the held
+    /// [`Command::RegionStart`], whose session parks on a sleep and is driven
+    /// on by this thread's scheduler. This one runs the source and keeps no
+    /// session, so a sleep the script writes is dropped at the next window
+    /// rather than served. It carries no start parameter either: a script
+    /// nobody keeps has no `StartParameter` to read back, and the door that
+    /// does keep one answers it through [`Self::region_start_param`].
+    ///
     /// The call returns once the command queue has accepted the request and
     /// the source is copied. It does not wait for the script. `deliver` sees
     /// the say on this thread, and `done` receives the result there after it.
@@ -5984,31 +6017,6 @@ impl ScriptThread {
         D: FnOnce(&HostSay) + Send + 'static,
         F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
     {
-        self.rez_script_with_start_param(id, source, lsl, routing, 0, deliver, done)
-    }
-
-    /// [`Self::rez_script`] with the start parameter the rezzed script keeps
-    /// for [`Self::rez_start_param`] (Q452): a remote load's copied item
-    /// rez's with the parameter its `llRemoteLoadScriptPin` carried, as the
-    /// pin's fresh instance takes `req.StartParam`
-    /// (`PhloxExecutionScheduler.cs` 368 at Pin10). The record rides the
-    /// counted `id`: a refused or failed run records nothing, and `Derez`
-    /// retires the record with the count.
-    #[allow(clippy::too_many_arguments)]
-    pub fn rez_script_with_start_param<D, F>(
-        &self,
-        id: u64,
-        source: &[u8],
-        lsl: bool,
-        routing: RezRouting,
-        start_param: i32,
-        deliver: D,
-        done: F,
-    ) -> Result<(), ExecError>
-    where
-        D: FnOnce(&HostSay) + Send + 'static,
-        F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
-    {
         admit_source_len(source.len())?;
         let (body_tx, body_rx) = mpsc::channel();
         self.admit_exec(Command::Rez {
@@ -6016,26 +6024,12 @@ impl ScriptThread {
             source: body_rx,
             lsl,
             routing,
-            start_param,
             deliver: Box::new(deliver),
             done: Box::new(done),
         })?;
         body_tx
             .send(owned_source(source))
             .map_err(|_| ExecError::Open)
-    }
-
-    /// The start parameter the counted rez `id` keeps, if this thread counts
-    /// it (Q452): `Some` for a rezzed script that ran, `None` for an id the
-    /// thread does not count — never rezzed, refused, or retired by
-    /// [`Self::derez`]. The pin's readable is the instance's own
-    /// `ScriptState.StartParameter`; this is Ferroan's record of what the
-    /// rez carried, kept beside the count for the row that reads it back
-    /// (`llGetStartParameter`, Q508).
-    pub fn rez_start_param(&self, id: u64) -> Result<Option<i32>, ScheduleError> {
-        let (reply, rx) = mpsc::channel();
-        self.submit(Command::RezStartParam { id, reply })?;
-        rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
     /// One fresh region start of a loaded prim's LSL item on this thread.
@@ -6391,6 +6385,23 @@ impl ScriptThread {
     pub fn region_state(&self, item: Uuid) -> Result<Option<RegionStart>, ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::RegionState { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// The start parameter the held region-start session `item` keeps, or
+    /// `None` when the item is not held: the pin's
+    /// `ScriptState.StartParameter`, which its instance registry holds beside
+    /// the session (`PhloxExecutionScheduler.cs` 368, 371-372 at Pin10) and
+    /// `llGetStartParameter` — Q508's read — will answer from. This is the
+    /// only reader of the figure on either door: a remote load's copy carries
+    /// its `llRemoteLoadScriptPin`'s parameter here (`Scene.Inventory.cs`
+    /// 2849), and Q275's third ruling moved it off `Command::Rez` and took
+    /// that door's record with it, a script the one-shot run keeps no session
+    /// for the figure to live in. A restored session answers 0, the pin not
+    /// persisting the figure across a region restart (SVC-2251).
+    pub fn region_start_param(&self, item: Uuid) -> Result<Option<i32>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionStartParam { item, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
@@ -8118,11 +8129,6 @@ fn script_main(
     let mut sessions = HashMap::new();
     let mut perms_sessions: HashMap<u64, executor::PermsSession> = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
-    // The start parameter each counted rez keeps (Q452): inserted beside
-    // `rezzed` on a successful run, retired by `Derez` with the count, and
-    // bounded by the same set — every entry's id is counted in `rezzed` while
-    // it lives.
-    let mut rez_starts: HashMap<u64, i32> = HashMap::new();
     let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
     let mut next_held = 1u64;
     // The scene-call bridge the region frame installed at startup (Q432c):
@@ -8482,6 +8488,7 @@ fn script_main(
                                             pending_enable: None,
                                             enable_seq: 0,
                                             asset,
+                                            start_parameter,
                                             owner: Some(owner),
                                             local,
                                             sink,
@@ -8920,6 +8927,7 @@ fn script_main(
                                                 pending_enable: None,
                                                 enable_seq: 0,
                                                 asset,
+                                                start_parameter: 0,
                                                 owner: Some(owner),
                                                 local,
                                                 sink,
@@ -9072,6 +9080,9 @@ fn script_main(
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::RegionStartParam { item, reply } => {
+                let _ = reply.send(started.get(&item).map(|held| held.start_parameter));
             }
             Command::RegionPost { item, event, reply } => {
                 note(&ran);
@@ -9430,6 +9441,7 @@ fn script_main(
                                             pending_enable: None,
                                             enable_seq: 0,
                                             asset,
+                                            start_parameter: 0,
                                             // The routing a region's restart
                                             // carries (Q802): the part the
                                             // item lives in, as the fresh
@@ -10010,7 +10022,6 @@ fn script_main(
                 source,
                 lsl,
                 routing,
-                start_param,
                 deliver,
                 done,
             } => {
@@ -10064,12 +10075,6 @@ fn script_main(
                 match ran_result {
                     Ok(say) => {
                         rezzed.insert(id);
-                        // The start parameter rides the count (Q452): the
-                        // pin's fresh instance keeps `req.StartParam` as its
-                        // `StartParameter` (`PhloxExecutionScheduler.cs` 368),
-                        // and `ScriptThread::rez_start_param` answers what the
-                        // count keeps.
-                        rez_starts.insert(id, start_param);
                         deliver(&say);
                         done(Ok(say));
                     }
@@ -10098,13 +10103,7 @@ fn script_main(
             Command::Derez { id, done } => {
                 note(&ran);
                 let removed = rezzed.remove(&id);
-                // The start parameter retires with the count (Q452); an id
-                // the thread never counted has no record to take.
-                rez_starts.remove(&id);
                 done(removed);
-            }
-            Command::RezStartParam { id, reply } => {
-                let _ = reply.send(rez_starts.get(&id).copied());
             }
             Command::EndFrame {
                 sim_fps,
@@ -16993,6 +16992,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 pending_enable: pending,
                 enable_seq: 0,
                 asset: asset(1),
+                start_parameter: 0,
                 owner: None,
                 local: None,
                 sink: Box::new(|_note| {}),
@@ -17080,6 +17080,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 pending_enable: None,
                 enable_seq: 0,
                 asset: asset(40),
+                start_parameter: 0,
                 owner: None,
                 local: None,
                 sink: slow_sink,
@@ -17107,6 +17108,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 pending_enable: None,
                 enable_seq: 0,
                 asset: asset(41),
+                start_parameter: 0,
                 owner: None,
                 local: None,
                 sink,

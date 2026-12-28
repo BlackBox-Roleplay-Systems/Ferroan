@@ -257,7 +257,7 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
     INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
-    StartArrival, decide_async, gate_facts_from, rez_arrival,
+    StartArrival, decide_async, gate_facts_from, remote_load_arrival, rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
@@ -4499,18 +4499,17 @@ pub(crate) enum Request {
     },
     /// Rez a default script on the script thread. The reply is its say.
     /// The ticket holds one `script.rez-requests` slot until the frame
-    /// hands the rez on.
+    /// hands the rez on. Test callers only (Q275's third ruling), and with no
+    /// start parameter: the doors that start a script a region keeps post
+    /// [`Request::StartRegionScript`], which carries the parameter the pin's
+    /// fresh instance keeps as its `StartParameter`
+    /// (`PhloxExecutionScheduler.cs` 368 at Pin10), while this one runs the
+    /// source and keeps no session for a figure to live in.
     RezScript {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
         routing: RezRouting,
-        /// The start parameter the rezzed script keeps for
-        /// `ScriptThread::rez_start_param` (Q452): a remote load's copied
-        /// item carries the parameter its `llRemoteLoadScriptPin` had, and a
-        /// plain default-script rez carries 0, as the pin's region start and
-        /// crossing carry none (`PhloxExecutionScheduler.cs` 365-368).
-        start_param: i32,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -10269,49 +10268,6 @@ impl TerrainFrame {
             source: source.to_vec(),
             lsl,
             routing,
-            start_param: 0,
-            reply,
-            _ticket: ticket,
-        })?;
-        Ok(answer)
-    }
-
-    /// Start one remotely-loaded script on the region's script thread (Q452):
-    /// the region's remote-load worker calls this once it holds the copied
-    /// item's asset. `source` is the item's asset bytes and `start_param` the
-    /// parameter the permitting `llRemoteLoadScriptPin` carried — the pin's
-    /// fresh instance takes it as its `StartParameter`
-    /// (`PhloxExecutionScheduler.cs` 368), and `ScriptThread::rez_start_param`
-    /// answers what the counted `id` keeps until its derez.
-    ///
-    /// The run is [`Self::rez_script`]'s: `state_entry` runs once on the
-    /// script thread under the destination part's scene-call context, `id` is
-    /// counted in `ActiveScripts` until [`Self::derez_script`], and the
-    /// answer carries the run's result — its say included. The viewer
-    /// routing of a rezzed script's chat is the production rez flow's gap, a
-    /// later row's (docs/found/Q452.md records it).
-    pub fn rez_remote_load_script(
-        &self,
-        id: u64,
-        source: &[u8],
-        start_param: i32,
-        routing: RezRouting,
-    ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
-        let (reply, answer) = pending();
-        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
-            let _ = reply.send(Err(RezError::Exec(error)));
-            return Ok(answer);
-        }
-        let Some(ticket) = RezTicket::take(&self.rez_waiting) else {
-            let _ = reply.send(Err(RezError::Exec(ExecError::Backlog)));
-            return Ok(answer);
-        };
-        self.request(Request::RezScript {
-            id,
-            source: source.to_vec(),
-            lsl: true,
-            routing,
-            start_param,
             reply,
             _ticket: ticket,
         })?;
@@ -10433,6 +10389,61 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: rez_arrival(start_parameter),
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one remotely loaded script's copy on the region's script thread
+    /// (Q452; moved off the one-shot rez door by Q275's third ruling). The
+    /// region's remote-load worker calls this once it holds the copied item's
+    /// asset: `source` is the item's asset bytes and `start_parameter` the
+    /// integer the permitting `llRemoteLoadScriptPin` carried.
+    ///
+    /// The load is the pin's `RezScriptFromPrim` start of the copy —
+    /// `CreateScriptInstance(destTaskItem, start_param, false,
+    /// DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 2849 at Pin10) — so the
+    /// arrival is a `NewRez` with `PostOnRez` false: `state_entry` and no
+    /// `on_rez`, no arrival changed (`ArrivalChange`'s default for a `NewRez`
+    /// state source is 0, `PhloxExecutionScheduler.cs` 619-638), and the
+    /// instance keeps the parameter for its whole life (368). The copy is
+    /// therefore kept, not run once and dropped: the session is held by the
+    /// item's own UUID, the pin's registry key
+    /// (`m_AllScripts[interp.ItemId]`, 371-372), and it answers a later event
+    /// as a rezzed object's script does. It does not count against
+    /// `script.rezzed`, which nothing in production ever gave back.
+    ///
+    /// The door is [`Self::start_rez_script`]'s in every other respect — the
+    /// same re-read of the stored row, the same answers, the same
+    /// `parcel_allows` — and it is the held door rather than
+    /// [`Self::rez_script`]'s because a remotely loaded script may speak more
+    /// than a few times in its `state_entry`. The one-shot door has no session
+    /// behind it and zeroes the sleep each of its eight windows opens with, so
+    /// the engine's chat pause makes a start that needs more windows than that
+    /// answer `state_entry did not finish` (Q275 measured ten whispers and a
+    /// say refused there). Here a pause parks the session and the script
+    /// thread's scheduler drives it on.
+    pub fn start_remote_load_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        start_parameter: i32,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            arrival: remote_load_arrival(start_parameter),
             parcel_allows,
             sink,
             layout,
@@ -13550,7 +13561,6 @@ fn answer(
             source,
             lsl,
             routing,
-            start_param,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -13561,12 +13571,11 @@ fn answer(
                 // refusal itself.
                 let held = Arc::new(Mutex::new(Some(reply)));
                 let done = Arc::clone(&held);
-                let sent = thread.rez_script_with_start_param(
+                let sent = thread.rez_script(
                     id,
                     &source,
                     lsl,
                     routing,
-                    start_param,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -40871,7 +40880,6 @@ mod tests {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
@@ -41746,7 +41754,7 @@ mod tests {
         // this test witnesses the whisper's `ChatSleep` parking the handler
         // (the assert below), and `with_objects` hands the scene
         // `default_jolt_config` (`crates/ferroan-scene/src/frame.rs`
-        // 14931-14936), the workspace's one shared test config, which carries
+        // 15209-15212), the workspace's one shared test config, which carries
         // `[InWorldz.Phlox] ChatThrottle = false` for the replays whose
         // recordings were taken by a harness that serves the sleep.
         let frame = TerrainFrame::with_object_settings(
@@ -66100,7 +66108,6 @@ mod tests {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),

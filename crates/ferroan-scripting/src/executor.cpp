@@ -11070,6 +11070,16 @@ bool runtime_fault_message(Script *script, std::string *message) {
 // loop. `record` carries the owner and the sim FPS, and the list fields when
 // the caller set them. Returns 0 finished, 1 fault or unfinished (text in
 // `fault`), 2 the say-list cap stopped it.
+//
+// No production door reaches this one (Q275's third ruling). The run entries
+// above are Rust-side `ScriptThread::run_script`, `run_script_says`,
+// `run_quanta` and the snapshot restore's `run_snapshot_script`, and their
+// callers are tests and the `script-fuzz` tool; the `Command::Rez` one-shot
+// door, which is the only one that would run a script the region keeps, now
+// has test callers too, because the doors that start a script a region keeps
+// — region start, inventory rez and remote load alike — are the held
+// `Command::RegionStart` door, whose session parks on a sleep and is driven on
+// by the scheduler. The window bound below is kept for those test callers.
 int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record,
               const std::vector<ParsedGlobal> *globals, char *fault, size_t fault_cap) {
     Luau::BytecodeHeader header;

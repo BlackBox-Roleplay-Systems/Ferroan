@@ -790,7 +790,7 @@ fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
     // is packed into the drive's outbox (`executor.cpp`'s `ll_start_say`, beside
     // `ChatSleep` at `LSLSystemAPI.cs` 257-261 at Pin10), and the resume zeroes
     // the sleep before its window (`ferroan_executor_region_continue`,
-    // `executor.cpp` 16911), so the second deadline is the say's own fifteen
+    // `executor.cpp` 16921), so the second deadline is the say's own fifteen
     // past the first: `T0 + 30`. Two pauses out of one `ChatSleep` — the miss's
     // shout and the line that answers it — which is the pin's shape and not a
     // Ferroan one, and the reason this run measures the pause twice rather than

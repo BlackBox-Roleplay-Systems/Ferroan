@@ -40,8 +40,8 @@ use std::time::Duration;
 use ferroan_config::Config;
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, EngineThrottles, IW_FORMAT_OVER_LIMIT_SHOUT,
-    IwFormatOutcome, LslValue, OsslGate, RegionNote, RegionSink, ScheduleError, ScriptThread,
-    StartRouting, iw_format_string_with,
+    IwFormatOutcome, LslValue, OsslGate, RegionNote, RegionSink, RegionStart, RunState,
+    ScheduleError, ScriptThread, StartRouting, iw_format_string_with,
 };
 use uuid::Uuid;
 
@@ -626,18 +626,81 @@ fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_l
     }
 }
 
+/// The chat pause this run witnesses, as a literal and not as
+/// `sleeps::CHAT_SLEEP_MS`: the run is the witness for the figure, so
+/// reading the constant back would leave it green at any retune
+/// (`docs/found/Q275.md`'s self-review bullet names the four runs that
+/// already take it this way).
+const CHAT_PAUSE_MS: u64 = 15;
+
+/// The frozen clock's reading at the throttle half's first drive.
+const THROTTLE_T0: u64 = 4_000;
+
+/// One drive's says, in the form the recording's `said` lines read into.
+fn drive_says(start: &RegionStart) -> Vec<(i32, Vec<u8>)> {
+    start
+        .says
+        .iter()
+        .map(|say| (say.channel, say.message.clone()))
+        .collect()
+}
+
+/// Move the frozen clock to `now` and drain the scheduler there. The pump is
+/// the only thing that moves a parked session on, so no drive boundary below
+/// rests on how busy the machine is; a capped drain would leave the session
+/// runnable and the next readout stale, so the cap fails the run.
+fn step_clock(worker: &ScriptThread, now: u64) {
+    let report = worker
+        .set_region_clock(Some(now))
+        .unwrap_or_else(|error| panic!("the clock move to {now} failed: {error}"));
+    assert!(
+        !report.capped,
+        "the drain at {now} stopped at a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+}
+
+/// The held session's run state and its sleep-heap wake, the two figures the
+/// recording's `run-state` and `wake` lines carry.
+fn parked(worker: &ScriptThread, item: Uuid) -> (RunState, Option<u64>) {
+    let state = worker
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the session state read failed: {error}"))
+        .unwrap_or_else(|| panic!("the item {item} is not held"));
+    (state.runstate, state.wake)
+}
+
+/// The record of the last drive the scheduler ran for `item`, failing when
+/// the session is gone rather than reading a stale one.
+fn last_drive(worker: &ScriptThread, item: Uuid) -> RegionStart {
+    worker
+        .region_state(item)
+        .unwrap_or_else(|error| panic!("the region state read failed: {error}"))
+        .unwrap_or_else(|| panic!("the item {item} is not held"))
+}
+
 /// The engine throttle switch the region frame installs reaches the
-/// bindings, observed through the park the over-limit call leaves. The
-/// recording's iw-over section ran with the chat throttle off, so its three
-/// says are the same either way — what changes is the sleep: with
-/// ChatThrottle on (the pin's default) the shout's `ChatSleep` 15 ms is
-/// written mid-handler, and the engine interrupts the running handler the
-/// moment a sleep is written (the pin's scheduler parks after the handler
-/// instead), so the first drive stops after the two says made before the
-/// call, parked for exactly the chat pause; with it off the same script
-/// finishes with no sleep at all. The off case is the one that proves the
-/// wiring: a binding that never read the switch would still hold the pin's
-/// default and park.
+/// bindings, observed drive by drive through the parks the over-limit
+/// script leaves. The recording's iw-over section ran with the chat
+/// throttle off, so its three says are the same either way — what the
+/// switch moves is where the drives end. With ChatThrottle on (the pin's
+/// default) every chat call writes its `ChatSleep` 15 ms mid-handler and
+/// the engine interrupts the running handler the moment a sleep is written
+/// (the pin's scheduler parks at the instruction boundary instead), so the
+/// handler yields at every one of the script's three chat calls and the
+/// recording's three says arrive as four drives: the say before the call,
+/// then the binding's own over-limit shout with the pause `ScriptShoutError`
+/// leaves beside it (`LSLSystemAPI.cs` 269-272), then the say after it, and
+/// then — on the wake the last say's own `ChatSleep` leaves — a drive with
+/// nothing left to say, on which the handler runs to its end and the session
+/// reads the recording's `run-state Waiting`. Each of the three parks is
+/// exactly the chat pause, and the fourth reads no wake at all. With it off
+/// the same script finishes in one drive with no sleep at all. Both halves
+/// are needed: the on half is the one that proves the binding reads the
+/// switch, a binding that ignored it carrying the second and third says in
+/// the first unparked drive, and the off half proves the switch is read on
+/// the way off, a binding that never read it holding the pin's default and
+/// parking.
 ///
 /// The drive runs that section's shape with its two build loops replaced by
 /// literals ([`over_limit_source`]): 33 `{0}` holes against one 1023-unit
@@ -645,12 +708,19 @@ fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_l
 /// (`LSLSystemAPI.cs` 15751-15754) and the same three says, at a fraction of
 /// the work. The fixture's own script cannot carry the observation. Its
 /// 1023 concatenations and 33 list copies (`formatstrings-iw-over.lsl` 6-15)
-/// all precede the call, so a drive that ends before the binding's write
-/// answers something other than the park the switch chose, and nothing in
-/// that answer separates a binding that read the switch from one that did
-/// not: an inequality admits any larger sleep a wrong binding left, and
-/// driving the parked session to its end answers a wrong binding's finished
-/// record too.
+/// all precede the call, so the work a drive is allowed reaches the call
+/// with nothing left to show where the drive stopped.
+///
+/// Every wake below is served on the injected clock, as `tests/timer_run.rs`
+/// and the frame's `sleeps_run.rs` serve theirs: the clock is frozen, each
+/// step moves it to the reading the pause names, and the pump that runs
+/// there is the only thing that moves the script on, so no drive boundary
+/// rests on how busy the machine is. The says and the closing `Waiting` are
+/// the recording's; the split into drives is not in it —
+/// `fixtures/script-oracle/formatstrings.txt` 68-74 records one run to
+/// completion under the throttle off — and is the pin's shape read off
+/// `LSLSystemAPI.cs` 241-261 with `PhloxExecutionScheduler.cs` 1458 and
+/// 1492-1495.
 ///
 /// The drive's bound is interpreter work, not charged time:
 /// `REGION_START_SLICES` 8 slices (`src/executor.rs`), each a window of
@@ -667,9 +737,9 @@ fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_l
 /// stand in for the binding's. Both scripts sit inside the budget: measured
 /// with the chat throttle off, the fixture's own bytes finish one drive with
 /// all three says and no delay hit (`docs/found/Q630a.md`), and the literals
-/// reach the call at a fraction of that work. The park the test asserts is
-/// therefore the binding's, and both halves' exact assertions stand. The
-/// recorded script keeps its own replay in
+/// reach the call at a fraction of that work. The park each drive asserts is
+/// therefore the binding's and not the engine's slowness, and both halves'
+/// exact assertions stand. The recorded script keeps its own replay in
 /// `the_over_limit_section_matches_the_recording`, and
 /// `docs/found/Q348.md` carries the two required-gate runs that went red on
 /// the heavy one under the wall-clock window this replaced.
@@ -682,15 +752,21 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     let item = Uuid::from_u128(0x3486);
     let asset = Uuid::from_u128(0x3487);
 
-    // ChatThrottle on: the handler yields to the shout's chat pause, the
-    // first drive carries the two says made before the call, and the park is
-    // exactly the chat pause. The walk's own 100 ms never enters it — the
-    // over-limit path answers before the throttle block (15751-15756), and
-    // the ChatSleep replaces what came before it.
+    // ChatThrottle on, the clock frozen: the handler yields at every one of
+    // its three chat calls, so the recording's three says arrive as one say
+    // per drive and every park is exactly the chat pause. The walk's own
+    // 100 ms never enters one — the over-limit path answers before the
+    // throttle block (15751-15756), and the ChatSleep replaces what came
+    // before it.
     let mut worker = ScriptThread::start().unwrap();
     worker
         .set_engine_throttles(EngineThrottles::defaults())
         .unwrap();
+    step_clock(&worker, THROTTLE_T0);
+
+    // The first drive: the say before the call and nothing after it. The
+    // call's own over-limit shout writes its `ChatSleep` and the engine
+    // interrupts the handler at the next safepoint, so the drive ends there.
     let start = worker
         .region_start(
             item,
@@ -713,15 +789,95 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         "the park is not ChatSleep's 15 ms: {}",
         start.sleep
     );
-    let says: Vec<(i32, Vec<u8>)> = start
-        .says
-        .iter()
-        .map(|say| (say.channel, say.message.clone()))
-        .collect();
     assert_eq!(
-        says,
-        section.says[..2],
-        "the first drive does not carry the recording's first two says"
+        drive_says(&start),
+        section.says[..1],
+        "the first drive does not carry the recording's first say alone"
+    );
+    assert_eq!(
+        parked(&worker, item),
+        (RunState::Sleeping, Some(THROTTLE_T0 + CHAT_PAUSE_MS)),
+        "the first park is not the chat pause's wake"
+    );
+
+    // The first wake: the binding's own error shout, and the handler parked
+    // again — `ScriptShoutError` shouts and then `ChatSleep`s
+    // (`LSLSystemAPI.cs` 269-272), so the pause beside this say is the
+    // binding's and not the script's.
+    step_clock(&worker, THROTTLE_T0 + CHAT_PAUSE_MS);
+    let second = last_drive(&worker, item);
+    assert!(
+        !second.ran_state_entry,
+        "the over-limit handler ran to its end on the second drive"
+    );
+    assert!(
+        !second.finished,
+        "the second drive reported itself finished"
+    );
+    assert!(
+        (second.sleep - 0.015).abs() < 1e-6,
+        "the binding's park is not ChatSleep's 15 ms: {}",
+        second.sleep
+    );
+    assert_eq!(
+        drive_says(&second),
+        section.says[1..2],
+        "the second drive is not the binding's shout alone"
+    );
+    assert_eq!(
+        parked(&worker, item),
+        (RunState::Sleeping, Some(THROTTLE_T0 + 2 * CHAT_PAUSE_MS)),
+        "the second park is not the chat pause's wake"
+    );
+
+    // The second wake: the recording's last say, and the pause it leaves —
+    // the handler's last statement, but the say is a chat call and the park
+    // is written at the call before the handler can end.
+    step_clock(&worker, THROTTLE_T0 + 2 * CHAT_PAUSE_MS);
+    let third = last_drive(&worker, item);
+    assert_eq!(
+        drive_says(&third),
+        section.says[2..],
+        "the third drive is not the recording's last say"
+    );
+    assert!(
+        !third.ran_state_entry,
+        "the over-limit handler ran to its end on the third drive"
+    );
+    assert!(
+        (third.sleep - 0.015).abs() < 1e-6,
+        "the last say's park is not ChatSleep's 15 ms: {}",
+        third.sleep
+    );
+    assert_eq!(
+        parked(&worker, item),
+        (RunState::Sleeping, Some(THROTTLE_T0 + 3 * CHAT_PAUSE_MS)),
+        "the third park is not the chat pause's wake"
+    );
+
+    // The last wake: nothing left to say, and the start sequence ends. This
+    // is the recording's own readout — `formatstrings.txt` 68-74's
+    // `run-state Waiting` — reached on the far side of the pause the last
+    // say left, which the recorded run (throttle off) never writes.
+    step_clock(&worker, THROTTLE_T0 + 3 * CHAT_PAUSE_MS);
+    let fourth = last_drive(&worker, item);
+    assert!(
+        fourth.says.is_empty(),
+        "the last drive said {:?} after the recording's three",
+        drive_says(&fourth)
+    );
+    assert!(
+        fourth.ran_state_entry,
+        "the over-limit handler did not run to its end"
+    );
+    assert!(
+        fourth.finished,
+        "the last drive did not finish the start sequence"
+    );
+    assert_eq!(
+        parked(&worker, item),
+        (RunState::Waiting, None),
+        "the session did not rest where the recording's run-state line says"
     );
     worker.stop().unwrap();
 
