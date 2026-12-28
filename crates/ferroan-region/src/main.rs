@@ -7055,8 +7055,19 @@ mod tests {
     fn presence_fixture() -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/presence-module/observations.json");
-        serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
-            .expect("it is JSON")
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
+                .expect("it is JSON");
+        // The same guard the other four readers of this recording make, so all
+        // seven do and the oracle note's sentence holds for all of them.
+        assert_eq!(
+            fixture["env"]["openmetaverse"].as_str(),
+            Some("1.2.0.0"),
+            "the recording is not the UtopiaSkye.OpenMetaverse 1.2.9 assembly's, whose \
+             uuid constructor the rows measure and which `Uuid::parse_str` only agrees \
+             with on canonical text"
+        );
+        fixture
     }
 
     /// One recorded case by name, cloned so the caller holds no borrow of the
