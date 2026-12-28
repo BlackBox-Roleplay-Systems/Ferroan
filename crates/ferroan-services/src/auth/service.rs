@@ -99,7 +99,9 @@ impl AuthService {
     ) -> Result<bool, StoreError> {
         let stored = self.store.set_info_fields(principal, fields).await?;
         if !stored {
-            tracing::error!("authentication: failed to store authentication info for principal {principal}");
+            tracing::error!(
+                "authentication: failed to store authentication info for principal {principal}"
+            );
         }
         Ok(stored)
     }

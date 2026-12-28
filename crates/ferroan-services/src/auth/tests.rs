@@ -751,12 +751,7 @@ async fn sqlite_setauthinfo_racing_a_consume_keeps_the_key_spent() {
     let outcome = ferroan_testkit::caught(async move {
         let id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
         let key = seed_setauthinfo_race(&store, id).await;
-        setauthinfo_racing_a_consume(
-            &AuthService::new(store, AuthKind::Webkey),
-            id,
-            &key,
-        )
-        .await;
+        setauthinfo_racing_a_consume(&AuthService::new(store, AuthKind::Webkey), id, &key).await;
     })
     .await;
     ferroan_db::close_sqlx_pool(&closer).await;
@@ -819,11 +814,7 @@ async fn setauthinfo_racing_a_consume(service: &AuthService, id: Uuid, key: &str
     assert_eq!(saved.password_hash, "h0");
     assert_eq!(saved.password_salt, "s0");
     assert!(
-        service
-            .authenticate(id, key, 30)
-            .await
-            .unwrap()
-            .is_empty(),
+        service.authenticate(id, key, 30).await.unwrap().is_empty(),
         "a spent key must not issue a second token"
     );
 }
