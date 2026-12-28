@@ -112,10 +112,24 @@ impl Scene {
                 // while 519's `!discardableEffects ||` short circuit means an
                 // undiscardable packet never reads it and still reaches every
                 // other open viewer. The two halves are one row's tests.
-                let Some(sender_position) = self.presences.get(&sender).map(|a| a.pose.position)
-                else {
+                let Some(sender_avatar) = self.presences.get(&sender) else {
                     continue;
                 };
+                // What 533's second argument is: `AbsolutePosition`
+                // (`ScenePresence.cs` 783-822), and for a sender on a seat that
+                // is the seat group's root position plus the seat offset turned
+                // by the root's rotation, recomposed on the call (812-818) —
+                // not the pose, which the sit doors wrote once at boarding and
+                // nothing writes again while the avatar sits. A seat that moved
+                // six metres towards a camera that had been fourteen out leaves
+                // the sender eight metres from it, and reading the boarding
+                // point here loses that viewer. [`Scene::seated_land_point`] is
+                // the one computation of that getter and the stand's land lookup
+                // reads the same one; its `None` is a sender with no seat, where
+                // 822 falls through to `m_pos` and the pose is that.
+                let sender_position = self
+                    .seated_land_point(sender)
+                    .unwrap_or(sender_avatar.pose.position);
                 if !crate::viewer_effect::within_10_metres_squared(
                     avatar.body.view().camera_center,
                     sender_position,

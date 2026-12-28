@@ -26,9 +26,11 @@
 //! loses.
 //!
 //! No body moves once it is seated. A body that moved would make the verdict
-//! depend on the physics tick, and the position the pin reads is
-//! `SceneAgent.AbsolutePosition`, which here is the login pose: `post_login`
-//! seats it with no actor, so no tick changes it.
+//! depend on the physics tick — but a *seat* that moves does move what the walk
+//! measures: 533 reads `SceneAgent.AbsolutePosition`, which `ScenePresence.cs`
+//! 812-818 recomposes from the seat group's position and rotation on every
+//! call, while the pose stays where the sit doors wrote it at boarding. The
+//! last check below moves a seat and holds the pose still to say both.
 
 use super::*;
 
@@ -140,9 +142,11 @@ fn the_sender_is_never_served_and_every_other_open_viewer_is() {
     // The sender's camera is a metre from its own body, so the distance test
     // would serve it and only 517's exclusion stops it: a port that drops the
     // `sp.ControllingClient.AgentId != remoteClient.AgentId` half serves the
-    // sender its own effect here. Without this the assertion below is vacuous,
-    // because a sender whose camera was never moved sits at the origin and
-    // loses the discardable packet on distance instead.
+    // sender its own effect here. Since Q865 a sender whose camera was never
+    // moved sits at its own body rather than at the origin
+    // (`ScenePresence.cs` 1226-1227), which the distance test serves at nil, so
+    // the exclusion is what stops it either way and the metre only makes the
+    // reading explicit.
     camera(&frame, sender, [AT[0] + 1.0, AT[1], AT[2]]);
     camera(&frame, near, [AT[0] + 1.0, AT[1], AT[2]]);
     camera(&frame, far, [AT[0], AT[1] + 1.0, AT[2]]);
@@ -374,5 +378,202 @@ fn a_sender_with_no_presence_is_skipped_by_the_distance_test_alone() {
         served(&far_feed),
         [vec![block(OTHER)]],
         "an undiscardable effect from a sender with no presence was refused on distance"
+    );
+}
+
+/// The seat the moving-seat check boards its sender on, the owner it belongs to,
+/// where its root stands and the six metres it then moves along X.
+const SEAT: u128 = 216;
+const SEAT_OWNER: u128 = 217;
+const SEAT_AT: [f32; 3] = [128.0, 128.0, 25.0];
+/// Six metres towards [`CAMERA`], which stands fourteen out: eight left, so
+/// 533's strict `< 100` answers the other way.
+const SEAT_MOVED: [f32; 3] = [134.0, 128.0, 25.0];
+/// The recipient's camera, fourteen metres from where the seat stands.
+const CAMERA: [f32; 3] = [142.0, 128.0, 25.0];
+
+/// One stored part holding an explicit sit target, as the sit-target replay's
+/// seat is: a manual sit reads one (`ScenePresence.cs` 3608-3620), so a part
+/// without it refuses.
+fn seat_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(SEAT);
+    part.link_num = 1;
+    part.group_position = SEAT_AT;
+    part.shape.pcode = 9;
+    part.shape.scale = [1.0, 1.0, 1.0];
+    part.owner_id = Uuid::from_u128(SEAT_OWNER);
+    part.sit_target_position = [0.0, 0.0, 0.5];
+    part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+    part.sit_target_active = true;
+    part.sit_active_range = 0.0;
+    part
+}
+
+/// A frame holding the seat and nothing else.
+fn seat_frame() -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![seat_part()],
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
+/// The sender's saved pose, read back through the frame's own door.
+fn pose_of(frame: &TerrainFrame, agent: Uuid) -> [f32; 3] {
+    frame
+        .seated(agent)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the sender has a presence")
+        .pose
+        .position
+}
+
+/// 533's second argument is `AbsolutePosition` (`ScenePresence.cs` 783-822),
+/// and for a seated presence 812-818 recomposes it from the seat group's
+/// position and the seat offset turned by the root's rotation **on the call** —
+/// not the pose the sit doors wrote once at boarding (`frame.rs` 18626-18632
+/// and 19633), which nothing writes again while the avatar sits. The seat below
+/// stands fourteen metres from the recipient's camera and then moves six metres
+/// towards it, so the sender is eight out and the strict bound answers the other
+/// way. A walk still reading the boarding pose loses the recipient on the second
+/// send, and that assertion is the one that fails.
+///
+/// The pose is read back before and after the move so the check cannot pass by
+/// the pose following the seat: were it to, both sends would answer the same and
+/// the second would prove nothing about what the walk reads.
+#[test]
+fn a_seat_that_moved_moves_what_the_distance_test_measures() {
+    let frame = seat_frame();
+    let sender = Uuid::from_u128(SENDER);
+    let near = Uuid::from_u128(NEAR);
+    let sender_feed = viewer(&frame, sender);
+    let near_feed = viewer_at(&frame, near, SEAT_AT);
+    camera(&frame, near, CAMERA);
+    frame
+        .sit_request(sender, Uuid::from_u128(SEAT), [0.0, 0.0, 0.0])
+        .unwrap();
+    wait_frames(&frame, 2);
+    let boarded = pose_of(&frame, sender);
+    drain(&[&sender_feed, &near_feed]);
+
+    // Fourteen metres: the strict bound refuses, so the geometry below is
+    // measured against a send that would not have left anyway.
+    frame
+        .viewer_effect(sender, vec![block(crate::viewer_effect::BEAM)])
+        .unwrap();
+    wait_frames(&frame, 2);
+    assert!(
+        served(&near_feed).is_empty(),
+        "a recipient fourteen metres from the seat was served before the seat \
+         moved, so this check measures nothing"
+    );
+
+    // The seat moves under its sitter through the production edit path, the
+    // `apply_change` the frame's own prim-edit handler runs — the same
+    // stand-in the keyframe and sit-target replays use for the pin's harness
+    // writing `part.GroupPosition` by hand.
+    let root = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(SEAT))
+        .expect("the stored scene holds the seat");
+    assert!(
+        frame
+            .objects
+            .apply_change(
+                root,
+                crate::object_change::Change {
+                    kind: 0x01 | 0x02,
+                    position: SEAT_MOVED,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                crate::object_change::EditDecision {
+                    can_edit: true,
+                    can_move: true,
+                    can_entry: true,
+                },
+            )
+            .changed,
+        "the edit did not move the seat to {SEAT_MOVED:?}"
+    );
+    wait_frames(&frame, 2);
+    assert_eq!(
+        pose_of(&frame, sender),
+        boarded,
+        "the saved pose followed the seat, so the send below proves nothing \
+         about what the walk reads"
+    );
+
+    frame
+        .viewer_effect(sender, vec![block(crate::viewer_effect::BEAM)])
+        .unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(
+        served(&near_feed),
+        [vec![block(crate::viewer_effect::BEAM)]],
+        "a seat that moved six metres towards a camera fourteen out left the \
+         sender at the boarding point for the distance test"
+    );
+}
+
+/// 1226-1227: the constructor sets
+/// `AbsolutePosition = posLastMove = posLastSignificantMove = CameraPosition =
+/// m_reprioritizationLastPosition = ControllingClient.StartPos`, so a viewer
+/// that has arrived and sent no `AgentUpdate` yet is measured from where it
+/// stands and not from the origin. The recipient below arrives a metre from the
+/// sender's body with no camera update at all and is served; a camera left at
+/// the origin loses the packet on distance. The second half is the other half of
+/// the reading — the arrival point is an initialization and not a standing
+/// value, so the viewer's own update replaces it and the same viewer sixty-four
+/// metres out loses the next packet.
+///
+/// Both sends are beams. A second send of any other type would clear 496's flag
+/// for the whole packet and 519's `!discardableEffects ||` short circuit would
+/// skip the distance test altogether, so the second half would pass whatever
+/// the camera held and witness nothing.
+#[test]
+fn a_viewer_with_no_camera_update_is_measured_from_where_it_arrived() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let sender = Uuid::from_u128(SENDER);
+    let near = Uuid::from_u128(NEAR);
+    let sender_feed = viewer(&frame, sender);
+    let near_feed = viewer_at(&frame, near, [AT[0] + 1.0, AT[1], AT[2]]);
+    drain(&[&sender_feed, &near_feed]);
+
+    frame
+        .viewer_effect(sender, vec![block(crate::viewer_effect::BEAM)])
+        .unwrap();
+    wait_frames(&frame, 2);
+
+    assert_eq!(
+        served(&near_feed),
+        [vec![block(crate::viewer_effect::BEAM)]],
+        "a viewer a metre from the sender with no camera update was not served, \
+         so the kept camera is not where 1226-1227 puts it"
+    );
+    assert!(served(&sender_feed).is_empty());
+
+    // The arrival point gives way to the viewer's own update, and the update is
+    // what the next packet is measured against. Sixty-four metres is inside the
+    // 256 m region and well past the strict bound, so the packet that does not
+    // leave is the distance test's answer and not the region's.
+    camera(&frame, near, [AT[0] + 64.0, AT[1], AT[2]]);
+    frame
+        .viewer_effect(sender, vec![block(crate::viewer_effect::BEAM)])
+        .unwrap();
+    wait_frames(&frame, 2);
+
+    assert!(
+        served(&near_feed).is_empty(),
+        "a viewer sixty-four metres out was served, so the arrival point \
+         overwrote the viewer's own camera update"
     );
 }

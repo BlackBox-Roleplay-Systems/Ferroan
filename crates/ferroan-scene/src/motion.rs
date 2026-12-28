@@ -437,7 +437,21 @@ impl Body {
                 target_velocity: [0.0, 0.0, 0.0],
                 angular_velocity: [0.0, 0.0, 0.0],
                 delayed_stop_ms: -1,
-                camera_center: [0.0, 0.0, 0.0],
+                // 1226-1227: the constructor sets
+                // `AbsolutePosition = posLastMove = posLastSignificantMove =
+                // CameraPosition = m_reprioritizationLastPosition =
+                // ControllingClient.StartPos`, so a presence the frame has just
+                // seated already holds its camera where it arrived and a
+                // discardable packet sent before the viewer's first
+                // `AgentUpdate` measures against that point rather than the
+                // origin. The `Filter` below keeps its zero: it mirrors what the
+                // client has *sent*, and a fresh view has sent no camera, so
+                // `camera_significant` (1516) still calls the viewer's first
+                // update significant. `MakeRootAgent`'s 1636 reset is in the
+                // `m_teleportFlags != Default` branch and a hop that creates its
+                // presence goes through this constructor with `fresh(landed)`,
+                // so 1636 needs no write of its own here.
+                camera_center: pose.position,
                 camera_at: [0.0, 0.0, 0.0],
                 camera_left: [0.0, 0.0, 0.0],
                 camera_up: [0.0, 0.0, 0.0],
