@@ -127,9 +127,11 @@ impl Scene {
         let local_id = map.default_local_id().unwrap_or_default();
         let parcels = map.parcels().len();
         let next = Arc::new(map);
-        // 888's store, then 890-895's removals. The removal list is bounded by
-        // `region.land-removals`, whose ceiling is `region.parcels`, so one
-        // clear's old parcels always fit in a single call.
+        // 888's store, then 890-895's removals. One clear's own old parcels
+        // always fit the `region.land-removals` bound, whose ceiling is
+        // `region.parcels` — but the list they join may already hold removals
+        // the writer has not taken, and the two together are what the bound
+        // covers.
         let land = Self::stored_land_write(&next, local_id);
         // **Reserve the reset's store before the map is published** (Q703). The
         // pin's `Clear` stores and deletes synchronously on its own thread, so
@@ -155,6 +157,31 @@ impl Scene {
                     ..Default::default()
                 };
             }
+        }
+        // **Reserve the deletions too** (Q703). The pin's `Clear` fires
+        // `TriggerLandObjectRemoved` for every old id (890-895) and has no leg
+        // where one is lost; Ferroan's `requeue_removals` keeps only the prefix
+        // of a list that fits `region.land-removals`, so a clear behind a
+        // pending list with room for none of the new ones would publish the map,
+        // answer success naming every parcel it dropped, and silently truncate
+        // the overflow's deletions away — the old rows surviving the drain and
+        // returning on the restart. Between this check and `queue_land_removals`
+        // the only flushes are the store's own above and the ones inside
+        // `queue_land_write`, and a flush takes the whole list at once: it
+        // either sends it, emptying the list, or hands the whole of it back, so
+        // whatever fits here still fits there and no row is dropped in between.
+        if crate::persist::land_removals_accepted(self.land_queue.removals.len(), removed.len())
+            != removed.len()
+        {
+            log::warn!(
+                "ferroan-scene: a land clear arrived behind {held} pending land removals the writer has not taken; nothing was reset",
+                held = self.land_queue.removals.len()
+            );
+            return crate::land_console::LandCleared {
+                region,
+                refusal: Some(crate::land_console::LandClearRefusal::WriterFull),
+                ..Default::default()
+            };
         }
         self.parcels = Some(Arc::clone(&next));
         if let Some(land) = land {

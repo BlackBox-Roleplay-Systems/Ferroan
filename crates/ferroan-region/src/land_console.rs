@@ -283,9 +283,9 @@ fn clear(console: &LandConsole, handle: &ConsoleHandle) -> String {
 /// Out of [`clear`] and not inline in it, so both refusal legs are witnessed
 /// without a region. The dispatch test's phase 2 drives the no-map leg because
 /// `TerrainFrame::start_without_map` is the one state that test can put a frame
-/// in, and a writer at the `region.land-stores` bound is not a state a console
-/// test can reach — it needs a map, a cleared reset and a queue the writer has
-/// not drained. The scene witnesses its own half where the refusal is produced
+/// in, and a writer at either land bound is not a state a console test can
+/// reach — it needs a map, a cleared reset and a queue the writer has not
+/// drained. The scene witnesses its own half where the refusal is produced
 /// (`frame/tests/land_console.rs` runs a real reset behind a full queue and
 /// asserts [`LandClearRefusal::WriterFull`]); what was wrong was the half
 /// between the two, the answer the operator reads.
@@ -306,15 +306,15 @@ fn cleared_line_for(cleared: &LandCleared) -> String {
             );
             "land console: the region holds no parcels".to_owned()
         }
-        // The region's pending land stores are at the `region.land-stores` bound
-        // behind a writer that has not moved, so the reset's one store was
-        // refused before the map was published (Q703) and the parcels, the
-        // removals and the viewer sends all stayed as they were.
+        // The region's persistence queues are behind a writer that has not
+        // moved, so the reset — its store or its deletions — was refused before
+        // the map was published (Q703) and the parcels, both queues and the
+        // viewer sends all stayed as they were.
         Some(LandClearRefusal::WriterFull) => {
             tracing::warn!(
-                "ferroan-region: a land clear arrived behind pending land stores the writer has not taken; nothing was reset"
+                "ferroan-region: a land clear arrived behind pending land writes the writer has not taken; nothing was reset"
             );
-            "land console: the region's land stores are full; nothing was reset".to_owned()
+            "land console: the region's land writes are full; nothing was reset".to_owned()
         }
         None => cleared_line(&cleared.region),
     }
@@ -1028,17 +1028,17 @@ mod tests {
     /// the two refusals are not each other's. This is the half of the writer-full
     /// leg no region test reaches: the dispatch test's frame is
     /// `TerrainFrame::start_without_map`, so its phase 2 drives `NoParcelMap` and
-    /// nothing else, while a writer at the `region.land-stores` bound needs a map,
-    /// a cleared reset and a queue the writer has not drained. The scene witnesses
-    /// its own half where the refusal is produced — `frame/tests/land_console.rs`
-    /// runs a real reset behind a full queue and asserts
+    /// nothing else, while a writer at either land bound needs a map, a cleared
+    /// reset and a queue the writer has not drained. The scene witnesses its own
+    /// half where the refusal is produced — `frame/tests/land_console.rs` runs a
+    /// real reset behind each of the two bounds and asserts
     /// [`LandClearRefusal::WriterFull`] with the map untouched.
     /// There is no fourth answer to witness. [`LandCleared::default`] is the
-    /// empty form the two refusal legs build over and not a leg the frame sends,
-    /// and `refusal: None` with `reset: false` is a shape no producer emits, so
-    /// nothing asserts what that shape would print: the frame's three returns set
-    /// `refusal` every time (`frame/scene_land_console.rs` 114-117, 147-150 and
-    /// 170-177) and the handler reads the reason rather than the flag.
+    /// empty form the refusal legs build over and not a leg the frame sends, and
+    /// `refusal: None` with `reset: false` is a shape no producer emits, so
+    /// nothing asserts what that shape would print: the frame's four returns set
+    /// `refusal` every time (`frame/scene_land_console.rs` 119-123, 154-158,
+    /// 180-184 and 202-209) and the handler reads the reason rather than the flag.
     #[test]
     fn each_refusal_answers_its_own_line_and_not_the_other() {
         assert_eq!(
@@ -1056,7 +1056,7 @@ mod tests {
         });
         assert_eq!(
             writer_full,
-            "land console: the region's land stores are full; nothing was reset"
+            "land console: the region's land writes are full; nothing was reset"
         );
         assert!(
             !writer_full.contains("no parcels"),

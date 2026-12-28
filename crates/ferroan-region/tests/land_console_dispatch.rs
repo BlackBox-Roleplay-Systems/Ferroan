@@ -216,9 +216,9 @@ async fn the_land_console_commands_answer_through_the_console_router() {
     // side of that: a report is the handler's own answer and not an event, and
     // the no-map leg logs nothing at any level. `Scene::land_snapshot` answers
     // `None` straight off `self.parcels.as_ref()?` with no log at all
-    // (`frame/scene_land_console.rs` 201-202, which holds no `tracing` call), and
+    // (`frame/scene_land_console.rs` 234-235, which holds no `tracing` call), and
     // `read_snapshot` warns only where the frame cannot be reached or does not
-    // answer (`land_console.rs` 952 and 959) — a region holding no parcel map is
+    // answer (`land_console.rs` 957 and 964) — a region holding no parcel map is
     // neither, so the count stays at phase 1's two lines plus this one.
     assert_eq!(served.matches("<Line ").count(), 3, "{served}");
     assert!(served.contains("Input=\"true\">y</Line>"), "{served}");

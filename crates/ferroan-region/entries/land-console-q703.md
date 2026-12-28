@@ -38,13 +38,15 @@ answers a read that cannot reach the scene. A reset that did not run answers a l
 naming why, and there are two reasons and they are not the same news. A scene
 holding no parcel map answers `land console: the region holds no parcels`, because
 the pin's module always holds a land list and the window Ferroan leaves is the
-shutdown's. A region whose pending land stores are at the `region.land-stores`
-bound behind a writer that has not moved answers
-`land console: the region's land stores are full; nothing was reset`, because the
-reset's one store was refused before the map was published and the parcels, the
-removals and the viewer sends all stayed as they were — a region behind a full
-writer queue is not a region holding no parcels. The handler therefore matches on
-[`LandClearRefusal`] and not on `reset`, which both legs share.
+shutdown's. A region behind a writer that has not moved answers
+`land console: the region's land writes are full; nothing was reset`, because its
+pending land writes left no room for the reset's — its stores at the
+`region.land-stores` bound, or its removals leaving none under
+`region.land-removals` for the parcels the reset drops — and the reset was refused
+before the map was published, so the parcels, both queues and the viewer sends all
+stayed as they were. A region behind a full writer queue is not a region holding no
+parcels. The handler therefore matches on [`LandClearRefusal`] and not on `reset`,
+which both legs share.
 
 `land show` ports its two argument legs and both its report legs. `args.Length
 <= 2` (2744) is the summary leg; `ConsoleUtil.TryParseConsoleInt`

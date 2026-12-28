@@ -29,17 +29,17 @@ use crate::parcels::{Parcel, ParcelMap, PrimCounts};
 
 /// What `land clear` (Q703) answers once the frame has run the reset.
 ///
-/// [`Default`] is the empty form the two refusal legs build over and not an
-/// answer any of them sends: all three of the frame's returns fill in what the
-/// default leaves out, the no-map leg with
-/// [`LandClearRefusal::NoParcelMap`] and the full-writer leg with
-/// [`LandClearRefusal::WriterFull`] over `..Default::default()`
-/// (`frame/scene_land_console.rs` 114-117 and 147-150), and the reset's own
-/// return naming every field with `refusal: None` (170-177). The pin has neither
-/// refusal leg — its module always holds a land list and its `Clear` stores and
-/// deletes synchronously (874-897) — so both are Ferroan's own, and the handler
-/// answers each with the line that names it the way `estate console` answers a
-/// read that cannot reach the scene.
+/// [`Default`] is the empty form the refusal legs build over and not an answer
+/// any of them sends: all four of the frame's returns fill in what the default
+/// leaves out, the no-map leg with [`LandClearRefusal::NoParcelMap`] and the
+/// full-writer leg with [`LandClearRefusal::WriterFull`] over
+/// `..Default::default()` (`frame/scene_land_console.rs` 119-123, 154-158 and
+/// 180-184 — the writer's two bounds, the store's and the removals'), and the
+/// reset's own return naming every field with `refusal: None` (202-209). The pin
+/// has neither refusal leg — its module always holds a land list and its `Clear`
+/// stores and deletes synchronously (874-897) — so both are Ferroan's own, and
+/// the handler answers each with the line that names it the way `estate console`
+/// answers a read that cannot reach the scene.
 #[derive(Debug, Default, PartialEq)]
 pub struct LandCleared {
     /// The region's name, `m_scene.Name` (`LandManagementModule.cs` 2729,
@@ -79,15 +79,19 @@ pub struct LandCleared {
 pub enum LandClearRefusal {
     /// The scene holds no parcel map: the window `open_scene` has not finished,
     /// or a shutdown. The frame builds that leg over [`LandCleared::default`]
-    /// with this in `refusal` (`frame/scene_land_console.rs` 114-117), and the
+    /// with this in `refusal` (`frame/scene_land_console.rs` 119-123), and the
     /// default on its own is not the leg: it leaves `refusal` as `None`, which
     /// is the reset's own answer.
     NoParcelMap,
-    /// The region's pending land stores are at
-    /// [`crate::persist::MAX_PENDING_LAND_STORES`] behind a writer that has not
-    /// moved, so the reset's one store would have been refused by
-    /// [`crate::persist::land_stores_accepted`] on `region.land-stores`. The
-    /// map, the removals and the viewer sends all stay as they were.
+    /// The region's persistence queues are behind a writer that has not moved:
+    /// either the pending land stores are at
+    /// [`crate::persist::MAX_PENDING_LAND_STORES`] and the reset's one store
+    /// would have been refused by [`crate::persist::land_stores_accepted`] on
+    /// `region.land-stores`, or the pending removals leave no room under
+    /// [`crate::persist::MAX_LAND_REMOVALS`] for the parcels the reset drops and
+    /// [`crate::persist::land_removals_accepted`] would have truncated them on
+    /// `region.land-removals`. The map, both queues and the viewer sends all
+    /// stay as they were.
     WriterFull,
 }
 

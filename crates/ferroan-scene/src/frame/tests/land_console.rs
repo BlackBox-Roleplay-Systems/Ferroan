@@ -1032,3 +1032,206 @@ async fn a_full_writer_refuses_the_reset_before_it_publishes_the_map() {
          leg the dropped store lost"
     );
 }
+
+/// Q703 FIX A: a `land clear` whose removals would not fit behind the pending
+/// list refuses **before** it publishes the map, the way the store's own bound
+/// refuses it.
+///
+/// The defect the review's probe recorded: the arm reserved the reset's store
+/// but not its deletions, so a clear behind 65,535 unrelated pending removals
+/// published the map and answered success naming both parcels while
+/// `requeue_removals` kept only the prefix that fit on `region.land-removals` —
+/// the second parcel's row was never deleted, survived the drain and came back
+/// on the reload. Pin10 removes every old id (`LandManagementModule.cs`
+/// 890-895), so the reservation covers the store **and** all the deletions
+/// before the map is published, and a refusal there costs nothing.
+///
+/// The second half is the drain and the reload the review asks for: once the
+/// channel has room the same clear runs, both of its removals are applied to a
+/// copied fixture store that holds both old rows first, and the reload reads
+/// back the one parcel the reset leaves.
+#[tokio::test]
+async fn a_full_removals_list_refuses_the_reset_before_it_publishes_the_map() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, _sent, _feed, seeded) = scene_before_the_clear(estate);
+
+    // The writer's four-slot channel is blocked, and the pending removals list
+    // is one short of `region.land-removals`, so the clear's two removals do
+    // not fit: 65,535 + 2 > 65,536.
+    for _ in 0..4 {
+        scene
+            .backup_tx
+            .try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land: None,
+                removals: Vec::new(),
+                done: None,
+                finish: false,
+            })
+            .expect("the four-slot channel takes its fillers");
+    }
+    let bound =
+        usize::try_from(crate::persist::MAX_LAND_REMOVALS - 1).expect("the bound fits a usize");
+    let fillers: Vec<Uuid> = (0..bound)
+        .map(|i| Uuid::from_u128(0x1415_9296_0000_0000_0000_0000_0000 + i as u128))
+        .collect();
+    let filler_set: std::collections::HashSet<Uuid> = fillers.iter().copied().collect();
+    assert!(
+        !seeded
+            .parcels()
+            .iter()
+            .any(|parcel| filler_set.contains(&parcel.id)),
+        "the filler ids collide with the seeded parcels"
+    );
+    scene.land_queue.removals.extend(fillers.iter().copied());
+
+    let west = Scene::stored_land_write(&seeded, 1).expect("a held parcel stores");
+    let east = Scene::stored_land_write(&seeded, 2).expect("a held parcel stores");
+
+    let refused = run_land_clear(&mut scene);
+    assert!(!refused.reset, "the reset ran no reset");
+    assert_eq!(
+        refused.refusal,
+        Some(crate::land_console::LandClearRefusal::WriterFull),
+        "the refusal names the leg"
+    );
+    assert!(refused.removed.is_empty(), "no parcel was dropped");
+    assert!(
+        Arc::ptr_eq(
+            scene.parcels.as_ref().expect("the scene holds a map"),
+            &seeded
+        ),
+        "the map the region started with is still the live one"
+    );
+    assert_eq!(
+        scene.land_queue.removals.len(),
+        bound,
+        "the unrelated removals the writer has not taken are untouched"
+    );
+    assert!(
+        scene.land_queue.pending.is_empty(),
+        "the reset's store was never queued"
+    );
+
+    // The drain: the channel takes its fillers again, so the flush below has
+    // room and the removals list leaves the frame as one message.
+    for _ in 0..4 {
+        take_queued(&mut scene).expect("the four fillers leave");
+    }
+    scene.flush_pending_land();
+    assert!(
+        scene.land_queue.removals.is_empty(),
+        "the unrelated removals left the frame"
+    );
+
+    let cleared = run_land_clear(&mut scene);
+    assert!(cleared.reset);
+    assert_eq!(cleared.refusal, None);
+    assert_eq!(cleared.removed.len(), 2, "the two parcels the clear drops");
+
+    // The messages, applied the way the region's writer applies each. Both old
+    // rows are seeded first, so the two deletions have something to delete and
+    // the row the truncation used to drop is a fact this test catches rather
+    // than assumes.
+    let dir = ferroan_testkit::TempDir::new("ferroan-scene-land-console-full-removals");
+    let path = dir.path().join("store.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist/seeded.db"),
+        &path,
+    )
+    .expect("the fixture store copied");
+    let connection = format!("Data Source={};Version=3", path.display());
+    let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+        .await
+        .expect("the pool opens");
+    let sqlite = pool.sqlite().expect("the pool is SQLite");
+    crate::persist::store_land_object(&pool, RESTARTED, &west)
+        .await
+        .expect("the west row stores");
+    crate::persist::store_land_object(&pool, RESTARTED, &east)
+        .await
+        .expect("the east row stores");
+    assert_eq!(
+        land_rows(sqlite, RESTARTED).await,
+        2,
+        "both old rows exist before the drain"
+    );
+
+    // Every message the frame queued, applied the way the writer applies it.
+    // The filler removals target no row this store holds — their ids are
+    // asserted disjoint from the seeded map above, and the rows are counted and
+    // read back from the table below — so they are counted and not executed:
+    // 65,535 no-op transactions would prove the same fact far slower.
+    let mut applied = Vec::new();
+    let mut skipped = 0usize;
+    let mut messages = 0;
+    loop {
+        let mut drained = 0;
+        while let Some(queued) = take_queued(&mut scene) {
+            drained += 1;
+            messages += 1;
+            for removed in &queued.removals {
+                if filler_set.contains(removed) {
+                    skipped += 1;
+                    continue;
+                }
+                crate::persist::remove_land_object(&pool, *removed)
+                    .await
+                    .expect("the removal runs");
+                applied.push(*removed);
+            }
+            if let Some(store) = &queued.land {
+                crate::persist::store_land_object(&pool, RESTARTED, store)
+                    .await
+                    .expect("the store runs");
+            }
+        }
+        if drained == 0
+            && scene.land_queue.pending.is_empty()
+            && scene.land_queue.removals.is_empty()
+        {
+            break;
+        }
+        scene.flush_pending_land();
+    }
+    assert_eq!(skipped, bound, "every unrelated removal left untouched");
+    assert_eq!(
+        applied,
+        vec![west.parcel.id, east.parcel.id],
+        "both of the clear's removals ran — the review's dropped row is the one \
+         `requeue_removals` used to truncate away"
+    );
+    assert!(
+        messages >= 2,
+        "the reset's store and its removals both left"
+    );
+    assert_eq!(
+        land_rows(sqlite, RESTARTED).await,
+        1,
+        "one row: the reset's parcel, both old rows deleted"
+    );
+
+    let reloaded = crate::parcels::open_stored_parcels_at(
+        Some(&connection),
+        crate::objects::ObjectStoreKind::Sqlite,
+        RESTARTED,
+        [256, 256],
+        estate,
+        CLAIM,
+    )
+    .await
+    .expect("the store loads");
+    assert_eq!(reloaded.parcels().len(), 1);
+    let parcel = &reloaded.parcels()[0];
+    let want = &record["parcels"][0];
+    assert_eq!(parcel.local_id as i64, number(want, "localId"));
+    assert_eq!(parcel.owner.to_string(), text(want, "ownerId"));
+    assert_eq!(parcel.name.as_str(), text(want, "name"));
+    assert!(
+        !seeded.parcels().iter().any(|old| old.id == parcel.id),
+        "the reloaded parcel is the clear's own new global id, not one of the two \
+         the refusal protected: a restart reads back the replacement, which is the \
+         leg the truncation used to leave behind"
+    );
+}
