@@ -29,8 +29,7 @@ had — the store's `PoolCloser` closes every holder, the drops release the cont
 and the pool inside it, and `assert_removed` then reddens the test if the folder
 survives them, which is the same claim the manual removal made and a stronger one
 on the paths that never reach it. The case index went with the folder name: the
-guard's sequence distinguishes the twenty-five folders of one run as the index
-did.
+guard's sequence distinguishes the folders of one run as the index did.
 
 The colon-named-file unit test in `crates/ferroan-scene/src/iar/source.rs` built
 `ferroan-iar-source-unit` and wrote `http:probe.iar` into it, then removed the
@@ -40,8 +39,8 @@ test's own removal is gone with it.
 The fixture replay in `crates/ferroan-scene/src/iar/replay.rs` built
 `ferroan-iar-replay-{name}`, one folder per fixture case, and is the site the
 sweep found rather than the brief. Its name is the case's, so two runs of one
-binary met on the first case that needs a source directory. The guard is hoisted
-into the branch that needs the source and drops when that branch ends, which is
+binary met on the first case that needs a source directory. The guard stands in
+the branch that needs the source and drops when that branch ends, which is
 the point the manual removal already ran, so the folder's lifetime is unchanged
 on the passing path and now covers a panic inside the run; the path itself
 still survives the branch, because the run's own text folds it back into the
