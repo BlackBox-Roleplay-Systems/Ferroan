@@ -9,13 +9,13 @@ takes, and `permission_facts`, the door; its `PermissionFacts` block holds the
 four accessors a handler reaches for — `mode`, `bypass_value`, `group_powers`
 and `actor` — and `actor` is the one that builds the pin's `ActionPermissions`
 and runs a handler's body over it. `src/frame.rs` carries the `mod` declaration
-(519), the test module's own `mod` line (38913), the attach stamp (11385 and
-11399), the departure removal (12784), `with_target`'s `IsAttachment` read
-(37757), `object_media_write`'s own `ActionTarget` (35200–35211) and the twelve
+(522), the test module's own `mod` line (39380), the attach stamp (11481 and
+11498), the departure removal (12911), `with_target`'s `IsAttachment` read
+(38198), `object_media_write`'s own `ActionTarget` (35641–35652) and the twelve
 gates' bodies; `src/frame/scene_state.rs` (508) carries the `group_powers`
-field, `src/frame/scene_open.rs` (455) and the two other `Scene` literals in
-`src/frame.rs` (39139, 64231) its initialiser, and `src/frame/inbound.rs`
-(1292) the second stamp, on the `Inbound::DeleteRights` arm. Its tests are
+field, `src/frame/scene_open.rs` (472) and the two other `Scene` literals in
+`src/frame.rs` (39607, 64721) its initialiser, and `src/frame/inbound.rs`
+(1314) the second stamp, on the `Inbound::DeleteRights` arm. Its tests are
 `src/frame/tests/permission_facts.rs`.
 
 The twelve are `can_rez_at`, `allows_edit`, `allows_move`, `allows_sell`,
@@ -31,7 +31,7 @@ form), where it reads the group's powers (the service at 973 over
 friends module (969, 1022, 1050 and 1076, the grant itself read at 670) and
 where it refuses a worn object (961–962, 1014–1015). Three differ on purpose and
 keep their own read: the attach request's pre-check
-(`src/frame/scene_attachments.rs` 545–564), which owes the pin's alert and so
+(`src/frame/scene_attachments.rs` 547–566), which owes the pin's alert and so
 cannot take a refusal that answers silently; `allows_permission_change`, whose
 predicate `CanEditObjectPerms` (1362–1388) never reaches `GetObjectPermissions`
 and so carries neither the attachment refusal nor the friends' grant; and
@@ -39,7 +39,7 @@ and so carries neither the attachment refusal nor the friends' grant; and
 target for the same reason. The attach pre-check above is the thirteenth read of
 the facts and not one of the twelve gates; a fourteenth read is neither a gate
 nor served here: the return path builds `parcels::returning::ReturnContext`
-(`src/frame.rs` 38027–38041) rather than an `ActionPermissions`, and the pin's
+(`src/frame.rs` 38487–38501) rather than an `ActionPermissions`, and the pin's
 `CanReturnObjects` asks `client.GetGroupPowers(ldata.GroupID)` (1743) — the
 client-cache source `DeleteRights.groups` already is — so that path reads the
 right slot and belongs to Q657's family.
@@ -78,7 +78,7 @@ once per entry through `ferroan_diag::refuse` at `Kind::Soft`, because dropping
 it would refuse every group right in the region sixty seconds after each login:
 nothing refreshes the copy again until something pushes. The two triggers are
 both pushes and both are the region's — the arrival at `Request::Attach`, and
-the `Inbound::DeleteRights` arm at `src/frame/inbound.rs` 1286–1296, the door a
+the `Inbound::DeleteRights` arm at `src/frame/inbound.rs` 1308–1318, the door a
 role change reaches. The entry dies with its viewer, the departure path removing
 it beside the presence as [D203](../../../docs/decisions/D203-the-sit-claims-map.md)
 does the sit claims. The gap a role change that fires no push leaves, and the
