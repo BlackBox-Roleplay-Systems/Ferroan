@@ -709,7 +709,7 @@ fn oa_seat_viewer(scene: &mut Scene, agent: Uuid) {
         look: look_of("Attach"),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(

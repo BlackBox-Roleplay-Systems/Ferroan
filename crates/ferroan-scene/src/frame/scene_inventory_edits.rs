@@ -87,7 +87,15 @@ impl Scene {
     /// [`Self::post_part_changed`], which walks the part's items *after* the
     /// removal, so the script that removed its own item does not hear it, as
     /// the pin's `m_scripts.Remove` (1482) leaves it.
-    pub(super) fn scene_remove_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The one of those four this row's review round does reach is the record:
+    /// a `Control` record the removed item carried ends here as it does at
+    /// `osRemoveLinkInventory` (Q799's review FIX, the second round), the pin
+    /// ending the instance the words live on through the same
+    /// `RemoveInventoryItem`. `&mut self` is what lets the handler reach
+    /// `Scene::retire_control_records`. The session itself is still not stopped
+    /// on this path, which is what `docs/found/Q452.md` records.
+    pub(super) fn scene_remove_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return nothing;
@@ -110,6 +118,11 @@ impl Scene {
         {
             return nothing;
         }
+        // The record ends with the item, not with the group (Q799's review
+        // FIX, the second round): the pin's `m_scripts.Remove` (1482) and its
+        // `TriggerRemoveScript` (1497) end the instance the `Control` words
+        // live on, and this prim stays in the region.
+        self.retire_control_records(std::slice::from_ref(&item_id));
         self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
         self.offer_edit(&[Offer::Full(local_id)]);
         nothing

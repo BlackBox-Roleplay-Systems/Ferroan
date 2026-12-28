@@ -323,6 +323,18 @@ pub(super) enum Inbound {
         owner_exists: bool,
         group_exists: bool,
     },
+    /// `RequestGodlikePowers` (Q858), the (257) a viewer sends to toggle its
+    /// own god mode. `godlike` is the packet's `RequestBlock.Godlike`; the
+    /// circuit's `NeedValidateIDs` gate has proved both of the packet's ids,
+    /// which is the only id check the pin's method makes that this side has a
+    /// counterpart for (`GodsModule.cs` 164-165). The frame moves the viewer's
+    /// `GodController` and answers on its feed
+    /// (`frame::scene_god_mode::Scene::apply_request_godlike_powers`). One
+    /// post, no answer.
+    RequestGodlikePowers {
+        agent: Uuid,
+        godlike: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -1423,6 +1435,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             owner_exists,
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::RequestGodlikePowers { agent, godlike } => {
+            scene.apply_request_godlike_powers(agent, godlike)
+        }
         Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
         Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
         Inbound::ParcelDeedToGroup {

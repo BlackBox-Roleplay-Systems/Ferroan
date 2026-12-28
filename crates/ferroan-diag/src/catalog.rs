@@ -139,6 +139,16 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). Every Ferroan bridge holds one
+/// presence-service call with a 30 s timeout, so the per-circuit cap is much
+/// tighter, and it counts a different queue from `client.group-requests` and from
+/// `client.group-updates`: the two are never added together. A request past the
+/// cap is dropped with a readout and that message gets no reply, which is what
+/// the pin's 5000-job drop looks like from the viewer.
+pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -778,6 +788,20 @@ pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 /// never duplicate the text, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+/// The sim-wide prim count one parcel's land allows
+/// (`region.simwide-prims`, Q851). The bound is
+/// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at Pin10):
+/// the parcel's `SimwideArea` over the region's area, times
+/// `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`, then clamped
+/// to the region capacity. `PrimLimitsModule.DoCommonChecks` (197-198) refuses
+/// a ground rez whose part count plus the parcel owner's sim-wide tally is
+/// greater than it, while `PrimLimitsModule` is listed in the region's
+/// `permissionmodules` (56-68, 74-86). The pin sends this same number as the
+/// `SimWideMaxPrims` element (`LLClientView.cs` 6830) and Ferroan already
+/// computes it in `ParcelMap::parcel_properties`; this is the second reader,
+/// and a refusal here reports the capacity as configured and the wanted count
+/// as observed.
+pub const REGION_SIMWIDE_PRIMS: &str = "region.simwide-prims";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
@@ -1372,6 +1396,22 @@ pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
 
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
+/// One name lookup the two outbound script doors make (Q843): the host's
+/// resolver is given a bounded wait and no more, on either of the two paths
+/// `ferroan-region`'s `system_resolver` is attached to — the region start, which
+/// resolves the hostnames the operator's `[Network]` lists carry, and the HTTP
+/// wire's worker, which resolves each request's own host. A lookup that runs
+/// past the wait answers the pin's lookup failure and reports here.
+pub const SCRIPT_OUTBOUND_DNS: &str = "region.script-outbound-dns";
+/// How many outbound name lookups the resolver's queue holds (Q843): the wait on
+/// one lookup bounds its own caller and nothing else, so while the one resolver
+/// thread is stuck in a `getaddrinfo` that cannot be cancelled, the questions put
+/// behind it would otherwise grow with script traffic and be answered to callers
+/// that already left. Admission past the bound answers the pin's lookup failure
+/// and reports here; a question whose caller's moment has passed is dropped
+/// instead of run, so the thread works on a question somebody is still waiting
+/// for.
+pub const SCRIPT_OUTBOUND_DNS_QUEUE: &str = "region.script-outbound-dns-queue";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
@@ -1847,6 +1887,25 @@ pub const SCRIPT_HTTP_PENDING: &str = "script-http.pending";
 pub const SCRIPT_HTTP_THROTTLE_KEYS: &str = "script-http.throttle-keys";
 pub const SCRIPT_HTTP_FILTER_ENTRIES: &str = "script-http.filter-entries";
 pub const SCRIPT_HTTP_HOST_BYTES: &str = "script-http.host-bytes";
+/// How many bytes either `[Startup]` proxy key may carry (Q843). The pin hands
+/// both texts to `WebProxy` whole (`HttpRequestModule.cs` 101, 106) and lets its
+/// parser refuse what it cannot read, so the only bound the pin has is the one
+/// its parser puts. Ferroan refuses a value past this at the region's start and
+/// reports here, because the alternative readings are worse than the refusal:
+/// carrying the text would put an unbounded operator string on every request, and
+/// dropping the route would send script traffic past the proxy the operator
+/// configured and straight at the internet. The refusal is the install's own
+/// failure, which `startup.rs` answers with a warning and a region that starts
+/// without the two doors.
+pub const SCRIPT_HTTP_PROXY_BYTES: &str = "script-http.proxy-bytes";
+/// How many entries the `[Startup] HttpProxyExceptions` key may carry (Q843).
+/// The pin splits it on `;` and keeps every element (`HttpRequestModule.cs`
+/// 108-112), then compiles each one as a .NET regex in the `WebProxy`
+/// constructor, so an operator's list is bounded by neither a count nor a size
+/// and a long list is a long compile at every region start. Ferroan refuses past
+/// this many entries under the same install failure as
+/// [`SCRIPT_HTTP_PROXY_BYTES`](Self::SCRIPT_HTTP_PROXY_BYTES), and reports here.
+pub const SCRIPT_HTTP_PROXY_EXCEPTIONS: &str = "script-http.proxy-exceptions";
 pub const LSL_HTTP_URLS: &str = "lsl-http.urls";
 pub const LSL_HTTP_REQUESTS: &str = "lsl-http.requests";
 pub const LSL_HTTP_HEADER_COUNT: &str = "lsl-http.header-count";

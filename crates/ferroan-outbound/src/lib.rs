@@ -43,7 +43,9 @@
 // SPDX-License-Identifier: BSD-3-Clause AND MIT
 
 //! The outbound URL filter: the host list a `[Network]` key carries, the
-//! address test over it, and the `Uri` authority the test judges.
+//! address test over it, the `Uri` authority the test judges, and the `[Startup]`
+//! proxy route Q843 reads so a request the filter allows can reach the operator's
+//! proxy instead of its target.
 //!
 //! This is the part of P4.32 (Q333) that is not the request module. Q602 moved
 //! it here, out of `crates/ferroan-region/src/script_http.rs`, because
@@ -60,15 +62,28 @@
 //! the host exceptions and their refresh, and `CheckAllowed`. The IPv4 parser is
 //! `IPv4AddressHelper.Common.cs`'s `ParseNonCanonical`, which .NET ships and
 //! which the filter's host test needs. Name lookup is injected as a [`Dns`], so
-//! nothing here opens a socket.
+//! nothing here opens a socket of its own: a region hands the [`Dns`] a resolver
+//! and the filter rides it (Q843), and a test or a recording's harness hands it
+//! a table.
 //!
 //! The refusals report under the `script-http` route, the limit ids P4.32
-//! recorded in [docs/LIMITS.md](../../../docs/LIMITS.md); this crate owns three
-//! of them, `script-http.value-bytes`, `script-http.filter-entries` and
-//! `script-http.host-bytes`, and keeps their route so the document does not
-//! move under them.
+//! recorded in [docs/LIMITS.md](../../../docs/LIMITS.md); this crate owns five of
+//! them, `script-http.value-bytes`, `script-http.filter-entries`,
+//! `script-http.host-bytes` and Q843's two proxy keys `script-http.proxy-bytes`
+//! and `script-http.proxy-exceptions`, and keeps their route so the document does
+//! not move under them.
+
+// The workspace denies `unwrap_used`, `expect_used` and `panic` everywhere, and
+// `crates/ferroan-region/src/lib.rs` 6 lifts the three under `cfg(test)` for the
+// whole of that crate. This crate's own tests read like the ones there — an
+// `expect` on a configuration the test itself wrote — so they lift them the same
+// way and no production line in this crate is covered.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod proxy;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ferroan_diag::{Kind, refuse};
 /// Ferroan cap for one header name, header value, or parameter string.
@@ -108,15 +123,74 @@ pub enum IpAnswer {
     V6,
 }
 
-/// Injected name lookup. An IPv4 literal does not use the map.
-#[derive(Clone, Debug, Default)]
+/// A name lookup a [`Dns`] carries: the host's resolver, in the shape the filter
+/// asks it. Q843.
+///
+/// The answers are the family [`IpAnswer`] takes, in the order the pin walks
+/// them. A lookup that answers nothing is the pin's lookup failure, which
+/// [`Dns::lookup`] reports as `Err(())` and not as an empty list.
+pub type Resolver = Arc<dyn Fn(&str) -> Vec<IpAnswer> + Send + Sync>;
+
+/// The name lookup the filter uses. An IPv4 or IPv6 literal never reaches it.
+///
+/// Two sources, in this order: the injected map, and — when the map does not
+/// carry the name and a resolver was set — that resolver. The resolver is
+/// Ferroan's own addition over the pin (Q843): `OutboundUrlFilter` calls
+/// `Dns.GetHostAddressesAsync` directly, so in a shipped region the lookup is
+/// the host's resolver and not a table an operator filled in. The map comes
+/// first because a test and a recording's harness fill it and expect it to be
+/// the answer, whatever the machine resolves; a `Dns` built without a resolver
+/// behaves exactly as it did before this field existed, which is every
+/// existing caller.
+///
+/// A resolver is a blocking call, so **which** lookup a `Dns` carries is a
+/// threading decision and not only a data one. The region's frame loop answers
+/// the script thread's scene calls, and the filter's pre-check runs there, so
+/// Q843 gives the doors the map alone and attaches the resolver to the lookup
+/// its HTTP wire runs on its own worker — see
+/// `crates/ferroan-region/entries/script-outbound-doors.md`.
+#[derive(Clone, Default)]
 pub struct Dns {
     hosts: BTreeMap<String, Vec<IpAnswer>>,
+    resolver: Option<Resolver>,
+}
+
+impl std::fmt::Debug for Dns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The resolver is a closure and carries no state worth reading, so the
+        // readout says whether one is set and no more.
+        f.debug_struct("Dns")
+            .field("hosts", &self.hosts)
+            .field("resolver", &self.resolver.is_some())
+            .finish()
+    }
 }
 
 impl Dns {
     pub fn insert(&mut self, host: impl Into<String>, answers: Vec<IpAnswer>) {
         self.hosts.insert(host.into(), answers);
+    }
+
+    /// Attach the host's own resolver to this map and keep the map, for a region
+    /// that serves scripts from the internet rather than from a recording. The
+    /// map is kept for the reason [`Dns::lookup`] gives it: a harness fills it
+    /// and expects it to be the answer, and a resolver attached to it must not
+    /// throw that away.
+    ///
+    /// A lookup that can block belongs on a thread that may block. The caller
+    /// decides which `Dns` gets a resolver and which does not; this method only
+    /// attaches one.
+    #[must_use]
+    pub fn with_resolver(mut self, resolver: Resolver) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    /// Whether a name this map does not carry would reach a resolver. The
+    /// region's readout uses it to say which lookup a refusal came from.
+    #[must_use]
+    pub fn has_resolver(&self) -> bool {
+        self.resolver.is_some()
     }
 
     /// The answers for `host`, or `Err(())` when none can be had. The unit error
@@ -138,7 +212,26 @@ impl Dns {
             }
             return Ok(vec![IpAnswer::V6]);
         }
-        self.hosts.get(host).cloned().ok_or(())
+        if let Some(mapped) = self.hosts.get(host) {
+            return Ok(mapped.clone());
+        }
+        // A resolver that answers with nothing is the pin's lookup failure:
+        // .NET's `GetHostAddresses` throws rather than returning an empty list,
+        // and the two answers differ below — `CheckAllowed`'s catch allows a
+        // failure (432-463) while an empty answer list has no address to allow,
+        // so `ConnectToAllowedAddress` (573-604) would refuse it. Mapping the
+        // empty list onto `Err(())` keeps both readings the pin's.
+        match &self.resolver {
+            Some(resolver) => {
+                let answers = resolver(host);
+                if answers.is_empty() {
+                    Err(())
+                } else {
+                    Ok(answers)
+                }
+            }
+            None => Err(()),
+        }
     }
 }
 
@@ -829,26 +922,76 @@ impl Filter {
         })
     }
 
+    /// Whether a refresh at `now_ticks` would do its work: the interval is set,
+    /// at least one exception hostname is held, and the deadline has passed. This
+    /// is the pin's `HostExceptionRefreshDue` (`OutboundUrlFilter.cs` 421-424) and
+    /// it is the one place the deadline is read, so a caller that resolves the
+    /// exception hostnames outside the filter cannot ask for a name the refresh
+    /// that will use them is not due to look at.
+    #[must_use]
+    pub fn refresh_due(&self, now_ticks: i64) -> bool {
+        self.refresh_ticks > 0 && !self.hosts.is_empty() && now_ticks >= self.next_refresh
+    }
+
+    /// The hostnames the operator's exception list carries, in list order.
+    ///
+    /// [`Filter::refresh`] resolves each of them through the [`Dns`] it is given,
+    /// and a caller that resolves outside the filter — the region's wire worker,
+    /// which is off the frame loop and must not hold the module lock across a
+    /// lookup — has to know which names to ask for.
+    #[must_use]
+    pub fn exception_hosts(&self) -> Vec<String> {
+        self.hosts.iter().map(|held| held.host.clone()).collect()
+    }
+
+    /// `RefreshHostExceptions` (`OutboundUrlFilter.cs` 379-419): resolve every
+    /// hostname the exception list carries, keep the addresses a hostname's last
+    /// good answer gave when this one fails or does not change, and write the next
+    /// deadline.
+    ///
+    /// The deadline is written only when this caller could have done the pin's
+    /// work. The pin resolves through `m_resolver` and then writes it (394-401,
+    /// 411-413), so a refresh that resolved nothing still spends the interval —
+    /// but every one of the pin's callers can resolve. A Ferroan caller that
+    /// cannot is the region's frame loop, which answers the script thread's scene
+    /// calls and so gets the operator's map alone ([`Dns::has_resolver`] false):
+    /// writing the deadline there would keep the addresses the region started
+    /// with for the life of the region, which is the staleness Q843 removes, and
+    /// it would leave the caller that *can* resolve to find the interval spent.
+    /// The pin has the same answer for a caller that must not repeat a refresh —
+    /// "when a refresh is already running the caller does not wait for it or
+    /// repeat it: it is judged on the addresses held until now" (376-378,
+    /// 384-385) — and so does this: it judges on the held addresses and leaves the
+    /// deadline for a caller that can resolve. A [`Dns`] carrying a resolver
+    /// always spends the interval, answered or not, as the pin does.
     pub fn refresh(&mut self, now_ticks: i64, dns: &Dns) {
-        if self.refresh_ticks <= 0 || self.hosts.is_empty() || now_ticks < self.next_refresh {
+        if !self.refresh_due(now_ticks) {
             return;
         }
         let current = self.hosts.clone();
         let mut next = Vec::with_capacity(current.len());
+        let mut answered = false;
         for held in current {
             match lookup_v4(dns, &held.host) {
-                Some(addresses) if describe(&addresses) != describe(&held.addresses) => {
-                    next.push(HostEx {
-                        host: held.host,
-                        port: held.port,
-                        addresses,
-                    });
+                Some(addresses) => {
+                    answered = true;
+                    if describe(&addresses) != describe(&held.addresses) {
+                        next.push(HostEx {
+                            host: held.host,
+                            port: held.port,
+                            addresses,
+                        });
+                    } else {
+                        next.push(held);
+                    }
                 }
-                _ => next.push(held),
+                None => next.push(held),
             }
         }
         self.hosts = next;
-        self.next_refresh = now_ticks.saturating_add(self.refresh_ticks);
+        if dns.has_resolver() || answered {
+            self.next_refresh = now_ticks.saturating_add(self.refresh_ticks);
+        }
     }
 
     pub fn address_allowed(&self, answer: IpAnswer, port: u16) -> bool {
@@ -995,4 +1138,114 @@ pub fn explain_list(text: &str, host_names: bool, dns: &Dns) -> Result<ParsedLis
             .map(|(host, port)| format!("{host}:{port}"))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one minute of refresh interval is, in ticks.
+    const MINUTE: i64 = 60 * TICKS_PER_SECOND;
+
+    /// A filter built at tick `0` whose exception list carries one hostname, so its
+    /// deadline is the minute and the hostname is one [`Filter::refresh`] has to
+    /// look up.
+    ///
+    /// The hostname is asserted held rather than assumed: [`Filter::refresh_due`]
+    /// answers false for a filter with no exception hostname, so a list that did
+    /// not parse would leave every assertion below true for the wrong reason.
+    fn filter_holding_one_exception_hostname(dns: &Dns) -> Filter {
+        let filter = Filter::new("", "exception.test:8080", 1, 0, dns)
+            .expect("the operator's own list builds");
+        assert_eq!(
+            filter.exception_hosts(),
+            ["exception.test".to_owned()],
+            "the exception hostname is not held, so a refresh would do no work"
+        );
+        assert!(filter.refresh_due(MINUTE), "the deadline has passed");
+        filter
+    }
+
+    /// A refresh that could resolve nothing leaves the deadline unspent when the
+    /// caller it ran on cannot resolve at all.
+    ///
+    /// The region's frame loop is that caller: it answers the script thread's scene
+    /// calls and so is given the operator's map alone ([`Dns::has_resolver`] false).
+    /// Spending the interval there would keep the addresses the region started with
+    /// for the life of the region, which is the staleness Q843 removes, and would
+    /// leave the caller that *can* resolve to find the interval spent. So the
+    /// deadline stays where it was and the refresh is still due.
+    ///
+    /// This is the half of [`Filter::refresh`]'s condition the wire test cannot
+    /// reach. `an_exception_hostname_is_resolved_again_when_the_refresh_is_due` in
+    /// `crates/ferroan-region/tests/script_outbound_door.rs` drives the
+    /// resolver-carrying wire, where the resolver arm of the condition is the one
+    /// that spends the interval; a door-side test's exception list is an IP
+    /// endpoint and carries no hostname at all. Only a filter-level test over a
+    /// resolver-less [`Dns`] reddens when the condition is dropped.
+    #[test]
+    fn a_refresh_that_could_not_resolve_leaves_the_deadline_unspent() {
+        let dns = Dns::default();
+        assert!(
+            !dns.has_resolver(),
+            "the map alone carries no resolver, which is the frame loop's case"
+        );
+        let mut filter = filter_holding_one_exception_hostname(&dns);
+
+        filter.refresh(MINUTE, &dns);
+
+        assert_eq!(
+            filter.next_refresh, MINUTE,
+            "a caller that cannot resolve and a hostname that missed the map spent the interval"
+        );
+        assert!(
+            filter.refresh_due(MINUTE),
+            "the deadline is unspent, so the refresh is still due at the deadline"
+        );
+        assert!(
+            filter.refresh_due(MINUTE + 1),
+            "the deadline is unspent, so the refresh is still due past it"
+        );
+        assert_eq!(
+            filter.exception_hosts(),
+            ["exception.test".to_owned()],
+            "a lookup that failed keeps the address the hostname was held with"
+        );
+    }
+
+    /// A refresh that resolved nothing still spends the interval when the caller can
+    /// resolve: the pin resolves through its own resolver and then writes the
+    /// deadline (`OutboundUrlFilter.cs` 394-401, 411-413), so a resolver-carrying
+    /// [`Dns`] spends the interval whether the hostname answered or not, and a
+    /// hostname that misses is not a reason to spend it twice.
+    #[test]
+    fn a_refresh_over_a_resolver_that_answers_nothing_spends_the_interval() {
+        let dns = Dns::default().with_resolver(Arc::new(|_: &str| -> Vec<IpAnswer> { Vec::new() }));
+        assert!(
+            dns.has_resolver(),
+            "the resolver is attached, which is the wire's case"
+        );
+        assert_eq!(
+            dns.lookup("exception.test"),
+            Err(()),
+            "a resolver that answers nothing is the pin's lookup failure"
+        );
+        let mut filter = filter_holding_one_exception_hostname(&dns);
+
+        filter.refresh(MINUTE, &dns);
+
+        assert_eq!(
+            filter.next_refresh,
+            MINUTE * 2,
+            "a caller that can resolve spends the interval whether the hostname answered or not"
+        );
+        assert!(
+            !filter.refresh_due(MINUTE),
+            "the interval is spent, so the refresh is not due again at the old deadline"
+        );
+        assert!(
+            filter.refresh_due(MINUTE * 2),
+            "the deadline moved one whole interval past the refresh"
+        );
+    }
 }

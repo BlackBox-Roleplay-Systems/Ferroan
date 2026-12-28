@@ -5307,11 +5307,12 @@ mod tests {
         }
     }
 
-    /// Four proxies on closed upstreams, in `run_linux` order: Robust private,
-    /// Robust public, home, neighbour. Literal indexes, so a swapped constant
-    /// shows. Listeners are bound first. Each closed port is a bind of port 0
-    /// that is dropped, and it is none of those listen ports. Nothing after
-    /// that binds port 0.
+    /// Four proxies, in `run_linux` order: Robust private, Robust public, home,
+    /// neighbour. Literal indexes, so a swapped constant shows. The listeners
+    /// are bound here and handed to `start_bound`; each proxy is served on an
+    /// upstream `start_bound` binds and holds for the life of the proxies, a
+    /// service that is there and gives no answer. Nothing after that asks a
+    /// host for a port to refuse.
     #[cfg(target_os = "linux")]
     fn grid_proxies(name: &str) -> (crate::live_proxy::Proxies, Vec<PathBuf>) {
         let names = ["private", "public", "home", "neighbour"];
@@ -5324,16 +5325,13 @@ mod tests {
                 ))
             })
             .collect();
-        let (listeners, closed) = crate::live_proxy::listeners_and_closed(names.len());
-        let upstreams: Vec<SocketAddr> = closed.iter().map(|upstream| upstream.address()).collect();
+        let listeners: Vec<std::net::TcpListener> = names
+            .iter()
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
         let (addresses, proxies) =
-            crate::live_proxy::Proxies::start_bound(listeners, &upstreams, &paths).unwrap();
-        for address in &addresses {
-            assert!(
-                closed.iter().all(|upstream| upstream.address() != *address),
-                "a proxy listened on a closed upstream port"
-            );
-        }
+            crate::live_proxy::Proxies::start_bound(listeners, &paths).unwrap();
+        assert_eq!(addresses.len(), names.len());
         (proxies, paths)
     }
 
@@ -6435,6 +6433,18 @@ mod tests {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // The same trap `crates/ferroan-region/tests/
+                            // script_outbound_door.rs`'s server had and lost on
+                            // `checks (windows-latest)`: an accepted stream
+                            // inherits the listener's non-blocking mode on
+                            // Windows and not on Linux, and a read timeout does
+                            // nothing to a non-blocking stream, so the read
+                            // below would answer `WouldBlock` and record an
+                            // empty request. Linux does not inherit the mode, so
+                            // this stub -- gated to Linux whole -- cannot reach
+                            // that leg; the line is here so the trap is not
+                            // carried into a gate that widens.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut bytes = [0_u8; 4096];
                             let read = stream.read(&mut bytes).unwrap_or(0);
