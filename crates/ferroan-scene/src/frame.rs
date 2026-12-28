@@ -3467,16 +3467,6 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
-    /// One agent's activated group title (Q758), posted by the region's
-    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
-    /// frame stores the title on the presence's look and, when it changed and
-    /// the presence is root, sends the full avatar update to the open
-    /// viewers — `SendScenePresenceUpdate` (1507–1527). No answer: the
-    /// module does not wait on the delivery.
-    GroupTitle {
-        agent: Uuid,
-        title: String,
-    },
     /// One viewer's group-service answer, fresh or failed (Q876). Two producers
     /// post it and the frame treats both alike, because both are the pin's own
     /// `GetAgentGroupMemberships` answering: the region's (386)
@@ -3491,6 +3481,16 @@ pub(crate) enum Request {
     GroupPowersUpdated {
         agent: Uuid,
         powers: Option<BTreeMap<Uuid, u64>>,
+    },
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527). No answer: the
+    /// module does not wait on the delivery.
+    GroupTitle {
+        agent: Uuid,
+        title: String,
     },
     Height {
         x: f32,
@@ -12220,9 +12220,6 @@ fn answer(
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
         }
-        Request::GroupTitle { agent, title } => {
-            scene.group_title(agent, title);
-        }
         Request::GroupPowersUpdated { agent, powers } => match powers {
             // The pin's cache write: `Put(cacheKey, memberships, …)` at
             // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
@@ -12236,6 +12233,9 @@ fn answer(
             // age asks again rather than waiting out a cache life.
             None => scene.note_group_powers_failed(agent),
         },
+        Request::GroupTitle { agent, title } => {
+            scene.group_title(agent, title);
+        }
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
