@@ -1061,9 +1061,11 @@ fn two_full_lists_across_one_burst_alert_once() {
 
     let queued = door.flushed(OWNER);
     let (alerts, replies) = feed_parts(&queued);
+    // The sentence spelled out and not read off the constant under test, as the
+    // cases above do: a changed noun reddens this one too.
     assert_eq!(
         alerts,
-        vec![EXPERIENCE_ALLOWED_FULL_ALERT],
+        vec![ALLOWED_FULL_SENTENCE],
         "one sentence for the run (1323), not one per request"
     );
     assert!(
@@ -1199,6 +1201,121 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
         "the later invoice: 1436 and 1489 overwrite the entry (6573)"
     );
     assert_eq!(packets[0].agent_data.agent_id, OWNER, "6569");
+}
+
+/// **The tick's own deadline**, and the one case here that can see it. Every
+/// other case that reads a reply or a stored row drives the flush through
+/// [`TerrainFrame::experience_flush`], which posts onto the frame's own request
+/// channel, so the call the frame's tick makes at the pin's 500 ms timeout
+/// (`EstateManagementModule.cs` 1329, 1334-1356 at Pin10) is the only thing that
+/// can produce both without a test asking for it — and a suite in which nothing
+/// reddens when that call is deleted cannot tell a live region's flush from a
+/// missing one. Nothing is flushed here. The delta is posted to a running frame
+/// and the two consequences are waited for on the clock the pin's worker runs
+/// on, under a bound well past the deadline and the frame's tick period, so a
+/// host slow enough to outlast them says so by name instead of hanging.
+#[test]
+fn the_ticks_own_deadline_answers_a_delta_no_test_flushed() {
+    let frame = TerrainFrame::start_without_map().expect("the frame starts");
+    let mut inbox = frame
+        .estate_write_inbox()
+        .expect("the frame owns one estate queue");
+    let row = crate::estate_store::default_stored(120);
+    frame
+        .set_estate_base(Some(row.clone()))
+        .expect("the base posts")
+        .blocking_wait()
+        .expect("the base installs");
+    frame
+        .set_region_info_model(crate::region_info::RegionInfoModel {
+            estate: EstateInfo::from_stored(&row),
+            ..Default::default()
+        })
+        .expect("the model posts")
+        .blocking_wait()
+        .expect("the model installs");
+    let (_, feed, _) = attach(&frame, OWNER);
+
+    frame
+        .estate_experience_delta(OWNER, key_send(true, false, ADDED))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the key add ran");
+
+    // The row and the reply are the flush's and not the arm's (1338-1339,
+    // 1344-1345), and the tick is the only thing left to run the flush.
+    let bound = std::time::Duration::from_secs(15);
+    let started = std::time::Instant::now();
+    let job = loop {
+        if let Ok(job) = inbox.try_recv() {
+            break job;
+        }
+        assert!(
+            started.elapsed() < bound,
+            "no row was admitted within {bound:?}, and nothing in this test \
+             flushed: the tick's deadline call is what admits one"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(job.row.estate_id, 120);
+    assert_eq!(job.row.key_experiences, vec![ADDED], "the delta's own edit");
+
+    let mut queued = feed.take_avatar_packets(usize::MAX);
+    while !queued
+        .iter()
+        .any(|packet| matches!(packet, AvatarPacket::EstateExperienceList(_)))
+    {
+        assert!(
+            started.elapsed() < bound,
+            "no reply reached the feed within {bound:?}, and nothing in this \
+             test flushed: the pin's worker holds it for its idle flush \
+             (1319, 1344-1345)"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        queued = feed.take_avatar_packets(usize::MAX);
+    }
+
+    // Read as the pin's layout says and not through the door's `feed_parts`,
+    // which reddens on any other packet the tick's own clocks put on the feed
+    // inside a window longer than the cases that use it span.
+    let replies: Vec<ExperienceReply> = queued
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::EstateExperienceList(packet) => Some(experience_reply(packet)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.len(), 1, "one reply for one request");
+    assert_eq!(
+        replies[0].key,
+        run_bytes(&[ADDED]),
+        "the edit, read at send time (1305-1310)"
+    );
+    assert!(
+        replies[0].blocked.is_empty(),
+        "the column no branch touched stays empty (6596-6614)"
+    );
+    assert!(
+        replies[0].allowed.is_empty(),
+        "the column no branch touched stays empty"
+    );
+    let packet = queued
+        .iter()
+        .find_map(|packet| match packet {
+            AvatarPacket::EstateExperienceList(packet) => Some(&**packet),
+            _ => None,
+        })
+        .expect("the loop above broke on one");
+    assert_eq!(packet.agent_data.agent_id, OWNER, "the requester (6569)");
+    assert_eq!(
+        packet.method_data.invoice, INVOICE,
+        "the request's own invoice, which is the burst's later invoice when a \
+         burst carries two (6573)"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "one estate stores once (1338-1339), and not once per tick"
+    );
 }
 
 /// **The stored lists after a restart of the region.** The frame's flush admits
