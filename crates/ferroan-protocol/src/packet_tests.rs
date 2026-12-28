@@ -542,11 +542,18 @@ fn build_packet_refuses_a_list_past_the_count_byte() {
     );
 
     // A message the pin splits carries every block through the splitter and is
-    // still refused by the single-datagram entry point. The estate message is
-    // laid out as Pin10 `LLClientView.SendEstateExperiences` (6567-6619) writes
-    // it: the method as raw ASCII, then the parameters. The count byte sits
-    // after the 4-byte number, the 48-byte AgentData and the 30-byte MethodData
-    // carrying the 13-byte method (1 length byte + 13 + the 16-byte invoice).
+    // still refused by the single-datagram entry point. This estate message is
+    // laid out the way the split family's recording fills it and not the way
+    // the sender writes it: `SplitCases.cs` 271 and 281 give every Variable
+    // parameter four sample bytes and the method as raw ASCII with no
+    // terminator, so MethodData is 30 bytes and the count byte sits after the
+    // 4-byte number, the 48-byte AgentData and that MethodData (1 length byte +
+    // 13 + the 16-byte invoice) in a headerless datagram. Pin10
+    // `LLClientView.SendEstateExperiences` (6567-6619) writes a different one —
+    // a terminated 14-byte method, five leading estate and count parameters and
+    // 16-byte ids, which makes MethodData 31 and 251 stored ids 256 blocks —
+    // and `circuit_tests`'s `an_estate_reply_of_251_ids_leaves_as_four_datagrams`
+    // carries that layout instead.
     const COUNT: usize = 4 + 48 + 30;
     let estate = EstateOwnerMessage {
         method_data: estate_owner_message::MethodData {

@@ -8297,35 +8297,133 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
     }
 }
 
-/// The independent review's own measurement, through a running circuit: an
-/// estate reply with 251 stored ids goes out as four datagrams at the pin, and
-/// these are the pin's four. `EstateOwnerMessage` (Low 260) carries a 48-byte
-/// `AgentData`, a 30-byte `MethodData` holding the 13-byte `setexperience` and
-/// one count byte, so `fixedLength` is 89 — the number the split family's own
-/// record states — and a 16-byte id parameter is 17 on the wire, which puts 65
-/// in a datagram at `Packet.MTU` 1200 and leaves 251 as 65, 65, 65 and 56.
+/// The estate reply the review measured, laid out the way the pin lays it out
+/// and driven through a running circuit.
 ///
-/// The family records the same packing at the pin with 5-byte parameters
-/// (`fixtures/oracle/split/EstateOwnerMessage-259-*.bin`: 222 per datagram,
-/// 1199 and 274 bytes); this is the circuit's own send path over ids, and the
-/// message is zero-coded on the wire as the template marks 260, so the share
-/// is read off the decoded lists and not off the byte lengths. Before Q884 the
-/// encoder refused this reply past `udp.datagram` and the circuit ended.
+/// `LLClientView.SendEstateExperiences` (LLClientView.cs 6567-6619 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) does not write a bare list of
+/// ids, and the shape decides the split. 6574 puts `"setexperience"` through
+/// the one-argument `Utils.StringToBytes`, which terminates it — the recording
+/// in `fixtures/dialog-bytes/dialog-bytes.txt` answers the whole input's UTF-8
+/// length plus one and a NUL, so the field is 14 bytes and `MethodData` is 31
+/// and not the split family's 30 — and 6582 then allocates `5 + numberIDs`
+/// blocks whose first five the sender fills itself: the estate id as a
+/// terminated decimal (6589), `"0"` for send-to-agent-only (6591), and the
+/// blocked, trusted and allowed counts as terminated decimals (6592-6594).
+/// Only then does it write the ids, blocked first (6598-6602), then trusted
+/// (6604-6608), then allowed (6610-6614), each 16 bytes: the review cites
+/// `UtilsConversions.cs:1984` for that width and libopenmetaverse is not
+/// checked out on this host to re-read it at, but the same packet's `AgentData`
+/// carries three `LLUUID` fields to 48 bytes (message_template.msg 5766-5770)
+/// and the recorded fixture's own AgentData fill is three 16-byte ids, so the
+/// width is witnessed without the file.
+///
+/// So 251 stored ids are **256 parameter blocks**, and the share below is the
+/// packing rule applied to those 256, every byte count of it with a source.
+/// `fixed` is 90 — the six-byte header, the four-byte Low 260 number, the
+/// 48-byte `AgentData`, the 31-byte `MethodData` and one count byte. The rule
+/// is the one `fixtures/oracle/split/EstateOwnerMessage-259-*.bin` records
+/// from the assembly: 1199 and 274 bytes for 259 five-byte blocks, 222 in the
+/// first datagram and 37 in the second, and the same record at 500 blocks
+/// gives 1199, 1199 and 369 — `fixed + variable` with a block added while
+/// `fixed + variable + block.len() <= Packet.MTU` (1200). The five leading
+/// blocks here are 6, 3, 3, 3 and 5 bytes (`string_to_bytes_uncapped` on
+/// `"1234"`, `"0"`, `"3"`, `"4"` and `"244"`, each one length byte plus the
+/// terminated text), so the first datagram takes those 20 and then 64 ids of
+/// 17 to reach 1108 and 1198, stopping because the next would not fit; each
+/// later datagram takes 65 ids to 1105 and 1195, and the last takes the
+/// remaining 57 to 1059. 69 + 65 + 65 + 57 is 256.
+///
+/// **No recorded row witnesses this layout**, and the gap is stated rather
+/// than papered over: the split family fills each variable parameter with four
+/// sample bytes and the method with raw ASCII (`SplitCases.cs` 271 and 281),
+/// and adding the sender's own shape means `cargo xtask oracle generate`,
+/// which needs `.scratch/oracle-sources/libopenmetaverse` — absent from
+/// `FERROAN_REF` on this host, which holds only `OpenSim-Tranquillity`, so the
+/// row cannot be recorded here. The share is therefore the rule the record
+/// witnesses applied to a layout read from the pin, not a recording of it.
+/// What is not derived is checked below: the five leading parameters and the
+/// three ordered id lists come back off the wire in the pin's order, the count
+/// byte counts the blocks its own datagram carries, and no datagram is past
+/// the split size.
+///
+/// The share is pinned off `split_datagrams` and not off the socket, because
+/// what leaves the socket is not the share: `build_raw` zero-codes a datagram
+/// when the coded form is not longer (`packet.rs` 345-370, the pin's
+/// `SendPacketData`), and these ids are fourteen zeros each, so the four wire
+/// datagrams run far shorter than the plain ones. Both are pinned here — the
+/// plain lengths and count bytes off the split, the wire datagrams by what
+/// decodes out of them — which is also why the wire lengths are not compared:
+/// a zero-coded length is a property of the ids chosen, not of the packing.
+///
+/// Before Q884 the encoder refused this reply past `udp.datagram` and the
+/// circuit ended, which is what the review measured.
 #[tokio::test]
 async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
+    use ferroan_protocol::msgs::estate_owner_message::ParamList;
+
     let recipient = Uuid::from_u128(0x51);
     let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
     message.agent_data.agent_id = recipient;
     message.agent_data.transaction_id = Uuid::from_u128(9);
-    message.method_data.method = b"setexperience".to_vec();
     message.method_data.invoice = Uuid::from_u128(77);
-    for index in 0..251usize {
-        message
-            .param_list
-            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
-                parameter: Uuid::from_u128(index as u128).as_bytes().to_vec(),
-            });
+    // 6574: the terminated method, which is what makes MethodData 31 bytes.
+    let method = ferroan_protocol::string_to_bytes_uncapped("setexperience");
+    message.method_data.method.clone_from(&method);
+
+    // 6580-6594: 251 ids spread over the three lists so the order 6598, 6604
+    // and 6610 write them in is witnessed and not assumed, and the five
+    // leading parameters the sender fills before any of them.
+    const ESTATE_ID: u32 = 1234;
+    let blocked: Vec<Uuid> = (0..3)
+        .map(|index| Uuid::from_u128(1000 + index as u128))
+        .collect();
+    let trusted: Vec<Uuid> = (0..4)
+        .map(|index| Uuid::from_u128(2000 + index as u128))
+        .collect();
+    let allowed: Vec<Uuid> = (0..244)
+        .map(|index| Uuid::from_u128(3000 + index as u128))
+        .collect();
+    assert_eq!(
+        blocked.len() + trusted.len() + allowed.len(),
+        251,
+        "the stored ids the review measured"
+    );
+    let terminated = |text: &str| ParamList {
+        parameter: ferroan_protocol::string_to_bytes_uncapped(text),
+    };
+    message.param_list.push(terminated(&ESTATE_ID.to_string()));
+    message.param_list.push(terminated("0"));
+    message
+        .param_list
+        .push(terminated(&blocked.len().to_string()));
+    message
+        .param_list
+        .push(terminated(&trusted.len().to_string()));
+    message
+        .param_list
+        .push(terminated(&allowed.len().to_string()));
+    for id in blocked.iter().chain(trusted.iter()).chain(allowed.iter()) {
+        message.param_list.push(ParamList {
+            parameter: id.as_bytes().to_vec(),
+        });
     }
+
+    // The count byte's offset in a plain datagram, which the split answers
+    // without its header: the four-byte number, the 48-byte AgentData and the
+    // 31-byte MethodData.
+    const COUNT: usize = 4 + 48 + 31;
+
+    let packing = message.split_datagrams().unwrap();
+    let packed: Vec<usize> = packing
+        .iter()
+        .map(|body| body.len() + ferroan_protocol::packet::HEADER_SIZE)
+        .collect();
+    let counted: Vec<usize> = packing
+        .iter()
+        .map(|body| usize::from(body[COUNT]))
+        .collect();
+
     let source = Arc::new(BlockFeed::default());
     source
         .packets
@@ -8367,8 +8465,8 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
         .collect();
     assert_eq!(replies.len(), 4, "the estate reply left as four datagrams");
 
-    let mut carried = Vec::new();
     let mut per_datagram = Vec::new();
+    let mut carried = Vec::new();
     for bytes in &replies {
         let packet = parse_packet(bytes).unwrap();
         assert_ne!(
@@ -8377,24 +8475,81 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
             "the task outbox is reliable"
         );
         let decoded = ferroan_protocol::msgs::EstateOwnerMessage::decode(&packet.body).unwrap();
-        assert_eq!(decoded.method_data.method, b"setexperience");
+        assert_eq!(
+            decoded.method_data.method, method,
+            "the method carries the pin's terminator"
+        );
         assert_eq!(decoded.agent_data.agent_id, recipient);
+        assert_eq!(decoded.agent_data.transaction_id, Uuid::from_u128(9));
         per_datagram.push(decoded.param_list.len());
         carried.extend(decoded.param_list);
     }
     assert_eq!(
         per_datagram,
-        vec![65, 65, 65, 56],
-        "the packing's own share"
+        vec![69, 65, 65, 57],
+        "256 blocks over four datagrams"
     );
-    assert_eq!(carried.len(), 251, "every stored id arrived");
-    for (index, parameter) in carried.iter().enumerate() {
-        assert_eq!(
-            parameter.parameter,
-            Uuid::from_u128(index as u128).as_bytes().to_vec(),
-            "stored order kept"
-        );
-    }
+    assert_eq!(
+        counted, per_datagram,
+        "each plain datagram's count byte counts its own blocks"
+    );
+    assert!(
+        counted
+            .iter()
+            .all(|count| *count <= ferroan_protocol::split::COUNT_MAX),
+        "no section's count wraps, which is TB455"
+    );
+    assert_eq!(
+        packed,
+        vec![1198, 1195, 1195, 1059],
+        "the packing's own share of the sender's layout"
+    );
+    assert!(
+        packed
+            .iter()
+            .all(|len| *len <= ferroan_protocol::split::PACKET_MTU),
+        "no datagram is past the split size"
+    );
+    assert_eq!(
+        carried.len(),
+        256,
+        "five leading parameters and every stored id"
+    );
+
+    // 6589-6594: the five leading parameters, in the pin's order and each
+    // carrying the pin's own terminated text.
+    let leading: Vec<Vec<u8>> = carried[..5]
+        .iter()
+        .map(|parameter| parameter.parameter.clone())
+        .collect();
+    assert_eq!(
+        leading,
+        vec![
+            ferroan_protocol::string_to_bytes_uncapped("1234"),
+            ferroan_protocol::string_to_bytes_uncapped("0"),
+            ferroan_protocol::string_to_bytes_uncapped("3"),
+            ferroan_protocol::string_to_bytes_uncapped("4"),
+            ferroan_protocol::string_to_bytes_uncapped("244"),
+        ],
+        "the estate id, send-to-agent-only and the three counts"
+    );
+
+    // 6598-6614: blocked, then trusted, then allowed, each list in stored
+    // order, so a transposed list or a dropped id moves this.
+    let expected: Vec<Vec<u8>> = blocked
+        .iter()
+        .chain(trusted.iter())
+        .chain(allowed.iter())
+        .map(|id| id.as_bytes().to_vec())
+        .collect();
+    let got: Vec<Vec<u8>> = carried[5..]
+        .iter()
+        .map(|parameter| parameter.parameter.clone())
+        .collect();
+    assert_eq!(
+        got, expected,
+        "the three lists in the order the pin writes them"
+    );
 }
 
 /// The real serving loop over `io`, stopped once a datagram carrying `want` has
