@@ -28,9 +28,13 @@
 // `ranks` is the same comparator over the code points a name can be built from,
 // one character at a time: the table an ordering on the Rust side can hold, where
 // a name is ordered by its code points' ranks and a code point outside the blocks
-// has no rank and is recorded as having none. `pairs` and `order` are the check
-// that those ranks compose into the order of two whole names, which is the only
-// order the (178) is built in.
+// has no rank and is recorded as having none. `folded` is the second table beside
+// it, the culture's own lowercase answer for each listed code point, and the two
+// together are what a whole-name compare needs: the ranks order a name by its
+// letters, and the fold says which differences of case a compare may set aside
+// while it weighs the rest of the name. `pairs` and `order` are the check that
+// those two compose into the order of two whole names, which is the only order the
+// (178) is built in.
 //
 // `uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
 // `GridInfo.cs` 57-102) over the texts `Initialise` accepts and refuses, and
@@ -288,7 +292,31 @@ static class ReadsCases
         rows.Add(Order(
             "the mixed-case name at the twentieth position",
             CasePairAtTheCut()));
+        rows.Add(Order(
+            "twenty-one names with the reviewed pair at the cut",
+            ReviewPairAtTheCut()));
         return rows;
+    }
+
+    /// The boundary the second review of Q860 named: nineteen two-digit names and
+    /// then `Alpine` and `azalea`, twenty-one in all, so the cut at
+    /// `Constants.MaxProfilePicks` lands between the two mixed-case names and the
+    /// pick the viewer is offered is the one the comparator puts first. The two
+    /// differ twice over — in the case of their first letter and in the primary
+    /// weight of their second — and which of them comes first is decided by whether
+    /// the runtime weighs the case before it has weighed the rest of the name. A
+    /// comparison that answers at the first unequal code point decides on the `A`
+    /// against the `a` and never reaches the `l` against the `z`; a whole-name
+    /// comparison reaches the `l` against the `z` first and the case only if the
+    /// two names are otherwise equal.
+    static string[] ReviewPairAtTheCut()
+    {
+        var names = new List<string>();
+        for (int index = 1; index <= 19; index++)
+            names.Add(index.ToString("00"));
+        names.Add("Alpine");
+        names.Add("azalea");
+        return names.ToArray();
     }
 
     /// The review asked for a mixed-case name at the twentieth position, and
@@ -417,6 +445,26 @@ static class ReadsCases
             ["I", "ı"],
             ["i", "İ"],
             ["istanbul", "İSTANBUL"],
+            // The case of the initial against the primary weight later in the name:
+            // `Alpine` and `azalea` differ in both, and the whole-name compare
+            // answers on the `l` against the `z` and reaches the case only when the
+            // two names are otherwise equal. Every pair below is a face where a
+            // comparison that answers at the first unequal code point gives the
+            // other answer, which is what makes the recorded row a witness of that
+            // split and not only another measurement of the runtime.
+            ["Alpine", "azalea"],
+            ["azalea", "Alpine"],
+            ["Azalea", "alpine"],
+            ["Apple", "apricot"],
+            ["apricot", "Apple"],
+            ["Alpine", "apple"],
+            ["apple", "Alpine"],
+            // Two controls on the same axis, where the first-letter case and the
+            // primary weight agree, so a comparator that reads only the case still
+            // answers correctly and the rows above are not evidence of a rule that
+            // case never decides anything.
+            ["alpine", "Azalea"],
+            ["Alpine", "01"],
             ["a", "中"],
             ["中", "b"],
             ["日", "a"],
@@ -489,6 +537,25 @@ static class ReadsCases
     /// orders by code point and not by the culture; an empty `ties` says no two
     /// listed code points are equal under it.
     ///
+    /// `folded` is the second table a whole-name compare needs, and it is measured
+    /// for the same reason `sorted` is: it is what the installed culture's own
+    /// lowercase mapping answers for each listed code point, as `[from, to]`
+    /// code-point pairs in code-point order, and a code point the culture leaves
+    /// alone is not in it. The rank table alone cannot answer a pair like `Alpine`
+    /// against `azalea`, because it ranks `A` above `a` and a comparison that
+    /// answers at the first unequal code point reaches that first letter before the
+    /// `l` against the `z` that decides the name; the runtime weighs the two names
+    /// across their whole length and treats case as a difference that only breaks an
+    /// otherwise equal tie. `folded` is that first weighing, read off the culture
+    /// rather than assumed from a folding rule — `CompareOptions.IgnoreCase` is not
+    /// it, measured here: the `ignore_case` column of `pairs` leaves `i` against
+    /// `İ` at -1, while the culture's own mapping answers `i` for U+0130 and that is
+    /// the row `folded` holds — and `sorted` is the tie-break it hands over to.
+    /// Twenty-three of the 476 answer with a code point the twenty blocks do not
+    /// list, and that count is recorded rather than hidden, because a rank the table
+    /// does not hold cannot weigh and what the Rust side does with those is its own
+    /// documented choice.
+    ///
     /// Single characters are sorted and not pairs, because that is the measurement a
     /// table can hold. `pairs` is the check that the ranks compose into the order of
     /// two whole names, which is what `LLClientView.cs` 4387 sorts, and `order` is
@@ -497,12 +564,21 @@ static class ReadsCases
     {
         var codepoints = new List<int>();
         var text = new List<string>();
+        var folded = new JsonArray();
         foreach ((int start, int end) in Blocks)
         {
             for (int code = start; code <= end; code++)
             {
                 codepoints.Add(code);
                 text.Add(((char)code).ToString());
+                char lower = char.ToLower((char)code, CultureInfo.CurrentCulture);
+                if (lower != (char)code)
+                {
+                    var row = new JsonArray();
+                    row.Add(code);
+                    row.Add((int)lower);
+                    folded.Add(row);
+                }
             }
         }
         var order = new List<int>();
@@ -539,6 +615,8 @@ static class ReadsCases
             ["count"] = codepoints.Count,
             ["sorted"] = sorted,
             ["ties"] = ties,
+            ["folded"] = folded,
+            ["folded_count"] = folded.Count,
         };
     }
 
