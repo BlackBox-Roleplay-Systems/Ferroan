@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The four reads Q860's review turned on, measured at the pin in six arrays.
+// The four reads Q860's review turned on, measured at the pin in six sections,
+// five of them arrays: `ranks` is the object holding the recorded order.
 //
 // `applied` is what `OSD.DeserializeMembers(ref parameters, resultmap)` —
 // `JsonRpcRequestManager.cs` 120, the one call every one of the module's four
