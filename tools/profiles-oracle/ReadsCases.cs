@@ -284,7 +284,31 @@ static class ReadsCases
         rows.Add(Order(
             "twenty-four names with the case pair at the cut",
             PaddedNames(20)));
+        rows.Add(Order(
+            "the mixed-case name at the twentieth position",
+            CasePairAtTheCut()));
         return rows;
+    }
+
+    /// The review asked for a mixed-case name at the twentieth position, and
+    /// neither case above puts one there: `apple` sorts ahead of every `p` name, so
+    /// with nineteen or twenty of them the twentieth place is a `p` name and the
+    /// whole case group is past the cut. Seventeen `a` names and `apple` leave the
+    /// nineteenth place to `zebra`, so `Zebra` — the name differing from `zebra`
+    /// only in its first letter's case — takes the twentieth and survives it, and
+    /// `Zoo`, the name after it, is the first cut. UTF-8 byte order sorts `Z` before
+    /// every lower-case letter, so it keeps `Zebra` and `Zoo` and cuts `apple` and
+    /// `zebra`: a different twenty, not a different order of the same twenty.
+    static string[] CasePairAtTheCut()
+    {
+        var names = new List<string>();
+        for (int index = 1; index <= 17; index++)
+            names.Add("a" + index.ToString("00"));
+        names.Add("apple");
+        names.Add("Zebra");
+        names.Add("zebra");
+        names.Add("Zoo");
+        return names.ToArray();
     }
 
     /// Nineteen or twenty lower-case names — `p01` up to `p19` or `p20` — and then
@@ -367,6 +391,13 @@ static class ReadsCases
             ["ç", "c"],
             ["å", "a"],
             ["è", "e"],
+            // One accented letter spelled two ways: `é` precomposed, and `e`
+            // followed by the combining acute U+0301. The rank table cannot answer
+            // this on its own, because it ranks code points singly and the question
+            // is about a sequence. Both rows are here so the answer is measured in
+            // the order the two names were given, and not assumed symmetric.
+            ["\u00e9clair", "e\u0301clair"],
+            ["e\u0301clair", "\u00e9clair"],
             ["Éclair", "apple"],
             ["Éclair", "beta"],
             ["Éclair", "Zoo"],

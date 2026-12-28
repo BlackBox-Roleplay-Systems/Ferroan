@@ -295,6 +295,78 @@
         "p18",
         "p19"
       ]
+    },
+    {
+      "label": "the mixed-case name at the twentieth position",
+      "input": [
+        "a01",
+        "a02",
+        "a03",
+        "a04",
+        "a05",
+        "a06",
+        "a07",
+        "a08",
+        "a09",
+        "a10",
+        "a11",
+        "a12",
+        "a13",
+        "a14",
+        "a15",
+        "a16",
+        "a17",
+        "apple",
+        "Zebra",
+        "zebra",
+        "Zoo"
+      ],
+      "sorted": [
+        "a01",
+        "a02",
+        "a03",
+        "a04",
+        "a05",
+        "a06",
+        "a07",
+        "a08",
+        "a09",
+        "a10",
+        "a11",
+        "a12",
+        "a13",
+        "a14",
+        "a15",
+        "a16",
+        "a17",
+        "apple",
+        "zebra",
+        "Zebra",
+        "Zoo"
+      ],
+      "npicks": 20,
+      "cut": [
+        "a01",
+        "a02",
+        "a03",
+        "a04",
+        "a05",
+        "a06",
+        "a07",
+        "a08",
+        "a09",
+        "a10",
+        "a11",
+        "a12",
+        "a13",
+        "a14",
+        "a15",
+        "a16",
+        "a17",
+        "apple",
+        "zebra",
+        "Zebra"
+      ]
     }
   ],
   "pairs": [
@@ -465,6 +537,20 @@
       "compare": 1,
       "ordinal": 131,
       "ignore_case": 1
+    },
+    {
+      "left": "\u00E9clair",
+      "right": "e\u0301clair",
+      "compare": 0,
+      "ordinal": 132,
+      "ignore_case": 0
+    },
+    {
+      "left": "e\u0301clair",
+      "right": "\u00E9clair",
+      "compare": 0,
+      "ordinal": -132,
+      "ignore_case": 0
     },
     {
       "left": "\u00C9clair",
