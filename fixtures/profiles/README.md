@@ -354,8 +354,8 @@ the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.
 
-`global-pos.json` is the odd one of the eight and the same shape: not a service
-reply but a grammar, recorded by `ProfilesOracle.dll global-pos` at
+`global-pos.json` is not a service reply but a grammar, and the same shape as
+the rest: recorded by `ProfilesOracle.dll global-pos` at
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, because `Vector3d` is a NuGet
 assembly with no source in the pin. It holds three arrays — `culture` (nine
 fields of `Utils.EnUsCulture`, the culture the scan forces before it parses
@@ -370,3 +370,32 @@ eighty rows and all fifty-one grammars by bits against
 astral character and record both its UTF-16 unit count and its rune count,
 because the pin's scan and its five length guards are arithmetic on units and the
 fixture is what shows the difference is not observable here.
+
+`reads.json` is `ProfilesOracle.dll reads` at the same revision: the four reads
+Q860's row turned on, in six arrays, with a `culture` and a `runtime` beside
+them saying which compare produced two of the six. `applied` is what
+`OSD.DeserializeMembers(ref parameters, resultmap)` leaves on a request object a
+reply does not answer, over five shapes — the first the one `PickInfoRequest`
+builds, so the recorded missing-pick reply's `GlobalPos` alone leaves the two
+identifiers the request carried. `ids` is what `AsUUID` answers for a row id
+that is not a UUID text, over nine rows, with the pin's own unguarded indexer
+beside the row that has no id member at all. `order` is the permutation
+`LLClientView.cs` 4387's sort produces over four name sets, before and after the
+cut at 4389; `pairs` is the same comparator over fifty faces beside the ordinal
+and the ignore-case answers; `ranks` is it over the 1,932 code points of the
+twenty blocks, with the 258 adjacencies over 170 distinct code points the
+culture calls equal and broken by the code point so the order is total. `uri` is
+`new OSHTTPURI(ProfileServiceURL, true)` over the eight texts `Initialise`
+accepts and refuses, recording the four members written back into
+`ProfileServerUri`.
+
+`crates/ferroan-client/src/pick_order.rs` reads `ranks`, `order` and `pairs`
+through `include_str!`, and `the_picks_leave_in_the_pins_order` in
+`crates/ferroan-client/src/circuit_profiles.rs` reads `order` through it beside
+the real reply path, so the table cannot drift from the recording and the
+permutation is checked through the packet and not only through the comparator.
+The other three arrays are read by no test through `include_str!`: they are the
+measurement `ProfilesClient::request_members`'s merge, `profile_bridge::row_uuid`
+and the connector's canonical host were written against, and each of the three
+has its own test that writes the answer out as a literal and cites the array
+beside it.

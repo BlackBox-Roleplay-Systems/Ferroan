@@ -216,6 +216,103 @@ so no slice ever lands inside a surrogate pair. `crates/ferroan-region/src/globa
 is matched against all eighty rows and all fifty-one grammars, by bits.
 
 ```sh
+# The four reads Q860's review turned on, measured at the pin.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll reads
+```
+
+`reads` writes one JSON object with six arrays and, like `scalars` and
+`global-pos`, needs no database, no server and no stdin: every value is a
+literal in `ReadsCases.cs`, so the run is deterministic and
+[`fixtures/profiles/reads.json`](../../fixtures/profiles/reads.json) is its
+stdout byte for byte. It measures the four reads this row's review turned on —
+what `OSD.DeserializeMembers` leaves on an object a reply does not answer, what
+`AsUUID` answers for a row id that is not one, the order `LLClientView.cs`
+4387's `string.Compare` puts a pick list in and the cut at 4389 takes from it,
+and what `new OSHTTPURI(ProfileServiceURL, true)` answers for a text
+`Initialise` accepts or refuses. Three of the four are in the
+`utopiaskye.openmetaverse` NuGet package and have no source in the pin, so — as
+`scalars`, `members` and `global-pos` already record — running them is the only
+way to read the behaviour. `OSHTTPURI` is the other way round: it is pin source
+at `GridInfo.cs` 47-175 and is read as well as run, and the run is what shows
+what its constructor answers for a text that is not a URI, which the source
+settles by the `catch` at 96-101 rather than by a number.
+
+`culture` and `runtime` come first and are what make the two collation arrays
+readable. `order` and `pairs` install the region's own culture before they
+compare, the way `ProcessSetupService.cs` 31-35 does for a real region —
+`Culture.cs` 84 builds `new CultureInfo("en-US", false)` and 99-107 put it on
+the current thread and on `DefaultThreadCurrentCulture` — so a `string.Compare`
+with no culture argument is an en-US compare and not the host shell's. The
+runtime is recorded beside them because an en-US compare is an
+ICU-version-dependent fact, for the reason `tools/culture-oracle` pins its own.
+
+`applied` is what `OSD.DeserializeMembers(ref parameters, resultmap)`
+(`JsonRpcRequestManager.cs` 120, the call every object-shaped request in the
+module goes through) leaves on a request object the reply does not answer, over
+five shapes of it. The first is the one `PickInfoRequest`
+(`UserProfileModule.cs` 1052-1067) builds: `new UserProfilePick { PickId,
+CreatorId }` passed by `ref`, read back off the same object and its `GlobalPos`
+parsed, so the recorded missing-pick reply at `fixtures/profiles/service.json`
+156 — `GlobalPos` and nothing else — leaves the two identifiers the request
+carried. That is what decides between merging the reply over the request and
+reading it into a fresh instance, where the same reply answers two zero UUIDs
+and the (184) carries neither.
+
+`ids` is what `m["pickuuid"].AsUUID()` (`UserProfileModule.cs` 941, and
+`m["classifieduuid"]` at 580) answers for a row whose id member is not a UUID
+text, over nine rows read off a body the JSON reader parsed rather than off
+`OSD.FromString` as `fixtures/experience/write.json`'s coercion arm measures it:
+bad text, JSON `null`, an integer, a boolean, an array, a map, a row with no id
+member at all and two rows that are a UUID text, each carrying the name it
+answers and the throw's name. The throw's name is empty for all nine, and the
+zero UUID is what every one but the two texts answers — so a bad stored id costs
+that row its identity and keeps the row, which is the rule `wire/members.rs`
+reads a UUID field through and the reason a (178) answered from a SQLite store
+can carry a zero pick the viewer cannot open. The absent row records one member
+beside the rest, `indexer`: what the pin's own unguarded indexer answers for a
+row with no id member is `null` and not a throw. The one exit inside the loop
+that loses every row read before it is a row that is not a map at all, because
+the send sits after it.
+
+`order` is the permutation `spicks.Sort((a, b) => string.Compare(a.Value,
+b.Value))` (`LLClientView.cs` 4387) produces under that culture, before and
+after the twenty-pick cut at 4389 with `Constants.MaxProfilePicks`
+(`Constants.cs` 41), over four name sets: the four names the review named,
+twenty-three names with the case pair past the cut, twenty-four with it at the
+cut, and the mixed-case name at the twentieth position. `List.Sort` is an
+unstable introsort, so the permutation is recorded and not only the pairwise
+answers — names the culture calls equal can come out in either order.
+
+`pairs` is the same comparator one pair at a time over the fifty faces a pick
+name can carry, beside the ordinal and the ignore-case answers: `apple` against
+`Apple` is -1 where the ordinal is 32, which is the case difference the culture
+weighs and the byte order does not.
+[D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order](../../docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md)
+names the three faces the rank table cannot see and what this measures of each.
+
+`ranks` is the same comparator over the code points a name can be built from,
+one character at a time: `blocks` the twenty ranges, `sorted` the 1,932 code
+points in the order the runtime gave them with `count` beside them, and `ties`
+the 258 adjacencies over 170 distinct code points the culture calls equal.
+`ReadsCases.cs` 510-514 breaks every one of those ties by the code point, so
+the permutation is a total order and the unstable sort cannot move it. A code
+point outside the twenty blocks has no rank and is recorded as having none,
+which is the table's one named gap. `crates/ferroan-client/src/pick_order.rs`
+holds `sorted` as its table and its `the_table_is_the_recorded_order` test
+fails if a block is widened and the table is not regenerated, so the two cannot
+drift apart silently.
+
+`uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
+`GridInfo.cs` 57-102) over the eight texts `Initialise` accepts and refuses —
+the loopback and `localhost` forms, an upper-case scheme and host, a path and a
+query, an `ftp` scheme, a text that is not a URI and the empty text — and
+records the four members `UserProfileModule.cs` 302 writes back into
+`ProfileServerUri` beside `valid_host`, `resolved_host` and the throw's name.
+Seven of the eight are literal facts; the `.invalid` host carries what this
+machine's resolver answered, and RFC 6761 is what makes that name the one that
+cannot resolve.
+
+```sh
 # One IProfilesData call against a database Tranquillity already migrated.
 FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Version=3;' \
   dotnet .../ProfilesOracle.dll get < input.json
