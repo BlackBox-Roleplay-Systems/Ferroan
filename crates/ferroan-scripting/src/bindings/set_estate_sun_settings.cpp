@@ -16,12 +16,10 @@
 // handler in crates/ferroan-scene/src/frame/scene_sun_settings.rs runs the full
 // check at `ThreatLevel::High` at the pin's own point. `TlHigh` is 5 against
 // the `VeryLow` ceiling of 2 a Ferroan region defaults to (`ossl_gate.rs` 59-65,
-// `OsslGate.cs` 208-212), so the call is refused on a stock region and the
-// recording carries that refusal beside one an `Allow_… = true` line admits.
-// The pin's own shipped line for this name is an estate form
-// (`osslDefaultEnable.ini` 93), which Ferroan's scene gate cannot reach in
-// either direction because it runs against `NoWorld`, which grants no role
-// token (D229).
+// `OsslGate.cs` 208-212), so the call is refused on a stock region. The pin's
+// own shipped line for this name is an estate form (`osslDefaultEnable.ini`
+// 93), which Ferroan's scene gate cannot reach in either direction because it
+// runs against `NoWorld`, which grants no role token (D229).
 //
 // Both arguments are unread by the body and by the handler, and the estate row
 // the name suggests is not touched: neither engine's body reaches

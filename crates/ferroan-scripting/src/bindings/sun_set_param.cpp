@@ -21,8 +21,7 @@
 // one for its twin `osSetSunParam`, so on a region that ships that ini the two
 // part company and only this one answers; Ferroan's scene gate runs against
 // `NoWorld`, which grants no role token (D229), so the estate form is
-// unreachable in either direction and the recording carries the `true` and
-// `false` lines instead.
+// unreachable in either direction.
 //
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and

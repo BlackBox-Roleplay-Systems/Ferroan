@@ -17,10 +17,9 @@
 // crates/ferroan-scene/src/frame/scene_sun_settings.rs carries the test at the
 // pin's own point instead. `TlHigh` is 5 against the `VeryLow` ceiling of 2 a
 // Ferroan region defaults to (`ossl_gate.rs` 59-65, `OsslGate.cs` 208-212), so
-// the call is refused on a stock region and the recording carries that refusal
-// beside one an `Allow_… = true` line admits. The pin's own shipped line for
-// this name is an estate form (`osslDefaultEnable.ini` 94), which Ferroan's
-// scene gate cannot reach in either direction because it runs against `NoWorld`,
+// the call is refused on a stock region. The pin's own shipped line for this
+// name is an estate form (`osslDefaultEnable.ini` 94), which Ferroan's scene
+// gate cannot reach in either direction because it runs against `NoWorld`,
 // which grants no role token (D229).
 //
 // Two of the body's three assignments are discarded by the pin: `SunPosition`
