@@ -2096,12 +2096,46 @@ fn estate_access_delta(
 /// goes out. The membership and the account name are looked up per request, as
 /// C# does; a name miss reads as `Unknown`/`Unknown`, C#'s own account-null
 /// branch.
-fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uuid) -> SceneAnswer {
+///
+/// The agent's whole membership list is read beside the active one and posted to
+/// the frame (Q876). The pin needs no second read: the lookup `SendDataUpdate`
+/// makes fills `RemoteConnectorCacheWrapper`'s `memberships-<AgentID>` entry as a
+/// side effect (`RemoteConnectorCacheWrapper.cs` 397, `Put` over the agent's own
+/// key), and the object-permission checks read that entry directly. Ferroan's
+/// frame thread does no I/O (D39) and holds its own copy of the entry, so this
+/// read is that copy's refresh and the post is the cache write — one of the four
+/// doors `Scene::note_group_powers` names, and the one that keeps a role change
+/// from reaching the viewer's 387 while every object check keeps reading the old
+/// role. A read that fails posts nothing and the frame keeps the copy it has,
+/// which is the pin's own answer to a connector that threw: its entry is left
+/// untouched (393-401).
+fn agent_data_update(
+    groups: GroupsClient,
+    names: Arc<dyn NameSource>,
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+) -> SceneAnswer {
     if !groups.registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
     }
     SceneAnswer::wait(async move {
-        let membership = match groups.active_membership(agent).await {
+        // The two group-service reads together: the active row the 387 answers
+        // from, and the whole list the frame's copy is keyed on. `join!` polls
+        // both on this task and starts no second one, so the request's wait is
+        // the slower of the two and not their sum.
+        let (membership, rows) =
+            tokio::join!(groups.active_membership(agent), groups.memberships(agent),);
+        // A read that fails posts nothing and the frame keeps the copy it has,
+        // which is the pin's own answer to a connector that threw: its entry is
+        // left untouched (`RemoteConnectorCacheWrapper.cs` 393-401).
+        if let Ok(rows) = rows
+            && let Err(error) = frame.group_powers_updated(agent, Some(rows))
+        {
+            tracing::warn!(
+                "ferroan-region: the group-powers copy was not refreshed for {agent}: {error}"
+            );
+        }
+        let membership = match membership {
             Ok(membership) => membership,
             Err(error) => {
                 tracing::error!("ferroan-region: active group membership lookup failed: {error}");
@@ -19372,6 +19406,23 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         GroupsClient::open(&config).await.unwrap()
     }
 
+    /// A frame for the (386) handler's group-powers post (Q876).
+    /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
+    /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
+    /// refreshes the viewer's group powers has to hand that answer to the frame
+    /// the way the arrival walk does (`circuit_dispatch.rs` 712-724) — and a test
+    /// of the handler needs the frame to hand it to.
+    ///
+    /// The frame holds no viewer, so `Scene::note_group_powers`' viewer guard
+    /// drops the copy and the post lands nowhere: these four tests drive the
+    /// handler's own two reads, not the frame's half of them. That half is
+    /// witnessed in the scene crate, where the hand-built `Scene` does hold the
+    /// agent it is asked about
+    /// (`crates/ferroan-scene/src/frame/tests/permission_facts.rs`).
+    fn bridge_frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().expect("a frame"))
+    }
+
     /// The shipped config leaves the module off: the bridge answers no group
     /// and no name lookup happens, as the handler table answers the 386 with
     /// no entry (`LLClientView.cs` 8568).
@@ -19380,9 +19431,14 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(Some(UserName::new("Known", "Resident")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(GroupsClient::default(), source, Uuid::from_u128(1))
-            .reply()
-            .await;
+        let result = agent_data_update(
+            GroupsClient::default(),
+            source,
+            bridge_frame(),
+            Uuid::from_u128(1),
+        )
+        .reply()
+        .await;
         assert!(matches!(result, Ok(SceneReply::Missing)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
     }
@@ -19398,7 +19454,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(3))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(3))
             .reply()
             .await
             .unwrap();
@@ -19426,7 +19482,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(Some(UserName::new("First", "Last")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(1))
             .reply()
             .await
             .unwrap();
@@ -19474,7 +19530,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(1))
             .reply()
             .await;
         assert!(matches!(result, Err(SceneRefused)));

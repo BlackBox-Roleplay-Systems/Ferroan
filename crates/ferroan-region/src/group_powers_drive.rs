@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The region's group-powers worker (Q876): one task drains the queue a
+//! permission check posts onto when it finds a viewer's copy of the group
+//! service's answer past its age, reads the service again for that viewer, and
+//! posts the answer back through [`TerrainFrame::group_powers_updated`].
+//!
+//! The pin needs no such worker. `PermissionsModule.GroupMemberPowers`
+//! (`Addons/OpenSim.Addons.Groups/PermissionsModule.cs` 546-560 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) reaches
+//! `GroupsModule.GetMembershipData` (552) and blocks on it inside the check, and
+//! the addon's own cache serves that call for
+//! `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
+//! (`RemoteConnectorCacheWrapper.cs` 49, written at 83): an entry past its
+//! lifetime is removed (`ExpiringCacheOS.cs` 130) and the read that finds it
+//! gone fetches again on the spot (`RemoteConnectorCacheWrapper.cs` 350,
+//! `GetAgentGroupMemberships`'s `firstCall` branch), with `m_ActiveRequests` (52)
+//! stopping a second fetch for the same agent while one is out. Ferroan's frame
+//! thread does no I/O (D39) and its check may not block, so the frame posts the
+//! agent instead and serves the stale copy while the answer is out — which is
+//! what [`ferroan_scene::group_powers`] bounds, and what
+//! [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md) decides.
+//!
+//! The read is `GroupsClient::memberships`, the pin's
+//! `GetAgentGroupMemberships` delegate over `GroupsModule.GetMembershipData` for
+//! every group the agent holds, and it is the same call the region's arrival
+//! walk makes (`circuit_dispatch.rs` 712–724), so the copy a revalidation
+//! refreshes is keyed and shaped exactly as the copy the arrival filled.
+//!
+//! A failed fetch posts `None`, which is the pin's `finally` at 401: the key
+//! leaves `m_ActiveRequests` whether the delegate answered or threw, the entry
+//! it was fetching for is never written, and the next read past the age fetches
+//! again. The frame's half of that is `Scene::note_group_powers_failed`
+//! (`frame/scene_permission_facts.rs`), which clears the copy's mark and leaves
+//! the copy answering — a service outage is no reason to refuse every group
+//! right in the region.
+//!
+//! One task, so one fetch at a time, and the queue's slot frees when `recv`
+//! takes the job: a region whose group service is slow parks every queued
+//! revalidation behind it, which costs freshness and not correctness, because the
+//! copy each job would have refreshed is still being served. The serial drain is
+//! Ferroan's bound and the shape [`crate::account_drive`] and
+//! [`crate::script_rez_drive`] run; overlapping the fetches would put a task on
+//! the region per stale viewer, which D6 does not allow.
+//!
+//! Shutdown aborts the task, as it aborts the copy, rez and account workers: a
+//! fetch in flight is abandoned and its answer never lands, which leaves the
+//! frame's mark set and the copy answering its own age — the pin's own case when
+//! its handler thread dies mid-fetch.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ferroan_scene::TerrainFrame;
+use ferroan_scene::group_powers::GroupPowersJob;
+use tokio::sync::mpsc::Receiver;
+use uuid::Uuid;
+
+use crate::groups::GroupsClient;
+
+/// Spawn the one group-powers worker. The inbox comes from
+/// [`TerrainFrame::group_powers_inbox`] and `groups` is the region's groups
+/// client — the same one the arrival walk reads and the script-rez worker carries
+/// the owner's memberships through.
+pub fn spawn(
+    frame: Arc<TerrainFrame>,
+    inbox: Receiver<GroupPowersJob>,
+    groups: GroupsClient,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move { run(frame, inbox, groups).await })
+}
+
+async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<GroupPowersJob>, groups: GroupsClient) {
+    while let Some(job) = inbox.recv().await {
+        let answer = memberships(&groups, job.agent).await;
+        if let Err(error) = frame.group_powers_updated(job.agent, answer) {
+            // The frame is stopped, so there is no scene left to refresh and no
+            // copy left to leave stale: the post is dropped and the worker goes
+            // on to the queue's next job, of which there will not be one.
+            tracing::warn!(
+                "ferroan-region: the group-powers answer for {} was not posted: {error}",
+                job.agent
+            );
+        }
+    }
+}
+
+/// One viewer's memberships, split from the drain loop so a test can drive it
+/// without a frame, as [`crate::account_drive`]'s `lookup` is.
+///
+/// `Some` is the pin's answered cache write and `None` its failed fetch: the two
+/// are not the same answer at the frame, because `None` clears the copy's
+/// in-flight mark and lets the next read ask again
+/// (`RemoteConnectorCacheWrapper.cs` 401's `finally`), while `Some` replaces the
+/// entry and re-stamps it. A region with no groups connector answers `Some` with
+/// an empty map, which is `GroupsModule` null at `PermissionsModule.cs` 549–550
+/// and the pin's own null for a check.
+async fn memberships(groups: &GroupsClient, agent: Uuid) -> Option<BTreeMap<Uuid, u64>> {
+    match groups.memberships(agent).await {
+        Ok(rows) => Some(rows),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the groups service failed for {agent}: {error}; the pin's \
+                 GetAgentGroupMemberships throws and its cache entry is left untouched, so the \
+                 frame keeps serving the copy it has and asks again on the next read past its age"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A region with no groups connector answers the pin's null: an empty map,
+    /// which is `GroupsModule` null at `PermissionsModule.cs` 549–550 and not a
+    /// failure. The distinction matters at the frame, where `Some(empty)`
+    /// replaces the copy and re-stamps it while `None` clears the mark and asks
+    /// again — a region with no connector must not be asked again forever.
+    #[tokio::test]
+    async fn a_region_with_no_connector_answers_the_pins_empty_map() {
+        let groups = GroupsClient::default();
+        assert!(
+            !groups.registered(),
+            "the shipped default registers no connector, which is the branch under test"
+        );
+        let answer = memberships(&groups, Uuid::from_u128(0x876_1001)).await;
+        assert_eq!(
+            answer,
+            Some(BTreeMap::new()),
+            "GroupsClient::memberships answers an empty map for Source::None (groups.rs 382-384)"
+        );
+    }
+
+    /// A connector that cannot be reached answers `None`, the pin's failed
+    /// fetch: `RemoteConnectorCacheWrapper` never writes its entry when the
+    /// delegate throws (393-401) and removes the in-flight key in the `finally`
+    /// either way, so the frame keeps the copy it has and asks again on the next
+    /// read past the age rather than replacing it with an empty one.
+    #[tokio::test]
+    async fn a_connector_that_cannot_be_reached_answers_none() {
+        let groups = unreachable_groups();
+        assert!(
+            groups.registered(),
+            "the remote connector answered its gates, so the read is the one that fails"
+        );
+        let answer = memberships(&groups, Uuid::from_u128(0x876_1002)).await;
+        assert_eq!(
+            answer, None,
+            "a refused connect is the pin's thrown delegate"
+        );
+    }
+
+    /// A groups client whose remote connector points at a port nothing listens
+    /// on. `remote_memberships` turns the connect error into `Err`
+    /// (`groups.rs`), which is one of the two arms this seam maps: a refused
+    /// connect, a reset, a non-200 and an undecodable body all land here, so an
+    /// ephemeral port another process has taken in the meantime cannot change
+    /// the answer.
+    fn unreachable_groups() -> GroupsClient {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("an ephemeral port");
+        let port = listener.local_addr().expect("its address").port();
+        drop(listener);
+        let mut config = ferroan_config::Config::default();
+        config.set("Groups", "Module", "Groups Module V2");
+        config.set(
+            "Groups",
+            "ServicesConnectorModule",
+            "Groups Remote Service Connector",
+        );
+        config.set("Groups", "Enabled", "true");
+        config.set(
+            "Groups",
+            "GroupsServerURI",
+            &format!("http://127.0.0.1:{port}"),
+        );
+        GroupsClient::from_config(&config).expect("the remote connector answers its gates")
+    }
+}
