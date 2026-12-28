@@ -1,4 +1,57 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite PhloxEngine.cs 1–29 and LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon
+// terms are also in licenses/Halcyon.txt.
+//
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/VM/RuntimeState.cs, commit
+// e805a56). Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and
+// licenses/Phlox.txt. Modified 2026 by Legion Builds. This file was changed: it
+// reads one constant's value from that file and holds no VM, no event queue and
+// no admission rules.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//     (`GetEventQueueFreeSpacePercentage` 231–243: the null script's `1.0f`,
+//      the cap's `0.0f` at 241 and `1 - queued / MAX_EVENT_QUEUE_SIZE` at 242;
+//      the `ChatThrottle` and `LinkMessageThrottle` switch names 184–185 and
+//      190–191)
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (`ScriptSleep` 241–250 with its null-script and non-positive returns at
+//      243, `ChatSleep` 257–261, `ScriptShoutError` 269–273,
+//      `LinkMessageBackPressure` 305–323 with `LOW_SPACE_THRESHOLD` 313,
+//      `LOW_SPACE_DELAY` 314, the `<=` comparison 317 and the first-low
+//      `return` 320)
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs
+//     (`MAX_EVENT_QUEUE_SIZE` 23, the 64 the free space divides by and clamps
+//      at)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The function sleeps the P4.19o recording carries, gathered: one place for
@@ -18,8 +71,8 @@
 //!   names, is the one not carried, so the section's `say` pair has no run and
 //!   the row's own pass is not met: `docs/found/Q275.md` records both.
 //! - `moves` — 200 ms after each of the three pose writes: [`MOVE_SLEEP_MS`].
-//! - `link` — 50 ms when a receiver's event queue is 80% or more full:
-//!   [`LINK_BACK_PRESSURE_SLEEP_MS`].
+//! - `link` — 50 ms when a receiver's event queue has 20% or less free, the
+//!   first depth at 52 of the 64: [`LINK_BACK_PRESSURE_SLEEP_MS`].
 //! - `email` — `ferroan_scripting::service::EMAIL_SLEEP_MS`, carried on the
 //!   lane's outcome.
 //! - `im` — the two seconds `crates/ferroan-scripting/src/bindings/
@@ -44,7 +97,7 @@
 //! recording's ten sections read against one place.
 //!
 //! A sleep the engine writes is a millisecond count the script's wake carries,
-//! and the pin's `ScriptSleep` (`LSLSystemAPI.cs` 241-252) assigns
+//! and the pin's `ScriptSleep` (`LSLSystemAPI.cs` 241-250) assigns
 //! `NextWakeup` and sets `RunState.Sleeping` rather than adding: the last
 //! assignment on the path taken is the wake the recording reads, and a delay
 //! of zero or less leaves the script alone (243). Every number here is that
@@ -60,6 +113,10 @@
 //! holds the number's arithmetic beside that run: it reads the section's own
 //! two drives off `sleeps.txt` rather than off a literal, and walks the
 //! threshold's edges, the cap and the walk's one sleep per call.
+//!
+//! The origin of these numbers, the two licences this file carries and the two
+//! pin forms it reads without porting are recorded in
+//! `notice/q275-crates-ferroan-scene-src-sleeps.md`.
 
 /// `ChatSleep` (`LSLSystemAPI.cs` 257-261 at Pin10): the 15 ms `ScriptSleep`
 /// a chat call runs under `[InWorldz.Phlox] ChatThrottle`. The pin's own words
@@ -92,10 +149,10 @@ pub const MOVE_SLEEP_MS: u32 = 200;
 /// `LinkMessageBackPressure` (`LSLSystemAPI.cs` 305-323 at Pin10): the 50 ms
 /// a linked message leaves when any receiving script's event queue has 20% or
 /// less free — 52 or more of the 64 queued — under
-/// `[InWorldz.Phlox] LinkMessageThrottle` (`PhloxEngine.cs` 190-191, 307).
-/// The walk stops at the first receiver that is low (`return` inside the
-/// loop, 318), so a call with two low receivers leaves one 50 ms and not one
-/// hundred.
+/// `[InWorldz.Phlox] LinkMessageThrottle` (`PhloxEngine.cs` 190-191,
+/// `LSLSystemAPI.cs` 312). The walk stops at the first receiver that is low
+/// (`return` inside the loop, 320), so a call with two low receivers leaves one
+/// 50 ms and not one hundred.
 pub const LINK_BACK_PRESSURE_SLEEP_MS: u32 = 50;
 
 /// The pin's `LOW_SPACE_THRESHOLD` (313): the free-space fraction the link
@@ -123,11 +180,11 @@ fn event_queue_free_space(queued: Option<usize>) -> f32 {
 }
 
 /// The link back-pressure's sleep for a call's receivers, in the pin's order:
-/// `Some(50)` at the first receiver whose queue is 20% or more full, and
-/// `None` when every receiver has more free than that or the engine publishes
-/// no depth for any of them. `queued` is one receiver's published depth — the
-/// count the script thread published at its drive's start, or `None` for an
-/// item the thread holds no session for.
+/// `Some(50)` at the first receiver whose queue has 20% or less free — the
+/// first depth at 52 of the 64 — and `None` when every receiver has more free
+/// than that or the engine publishes no depth for any of them. `queued` is one
+/// receiver's published depth — the count the script thread published at its
+/// drive's start, or `None` for an item the thread holds no session for.
 pub fn link_back_pressure_sleep(mut queued: impl Iterator<Item = Option<usize>>) -> Option<u32> {
     queued
         .any(|depth| event_queue_free_space(depth) <= LINK_LOW_SPACE_THRESHOLD)
@@ -207,7 +264,7 @@ mod tests {
 
     /// The threshold's edges, the cap and the walk's one sleep per call. The
     /// pin compares the free space with `<=` and returns at the first receiver
-    /// that is low (`LSLSystemAPI.cs` 317-318 at Pin10), and the crossing is
+    /// that is low (`LSLSystemAPI.cs` 317-320 at Pin10), and the crossing is
     /// `64 * (1 - 0.2) = 51.2` queued: 51 is the depth above the threshold and
     /// 52 the first at or below it, while a depth at or past the cap has no
     /// free space at all and answers the sleep.
