@@ -23,6 +23,27 @@
 
 use super::*;
 use crate::sleeps::link_back_pressure_sleep;
+use ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT;
+
+/// The items one `llMessageLinked` call may reach (Q275), the fan-out's count
+/// bound beside [`POST_LINK_TEXT_BYTES`]'s text bound. 4,096 is the region's
+/// script capacity at one instant — `script.region-held`'s 64 held scripts
+/// times `script.event-queue`'s 64 queued events, and a `link_message` is an
+/// ordinary event, the kind the pin drops past that depth while it keeps
+/// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
+/// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10) — so a walk past it offers
+/// the message to a region that cannot hold the offers: the command channel
+/// takes 64 (`script.command-queue`) and refuses the rest, each reporting on
+/// that id where the post is made. The pin caps no count — `ScriptItemsIn`
+/// appends every LSL item of every targeted prim to a `List<UUID>`
+/// (`LSLSystemAPI.cs` 326-338 at Pin10) — so this is Ferroan's own bound,
+/// reported on `script.link-message-fanout`, the same figure and arithmetic
+/// `scene_linkset_data_write_read.rs`'s `LINKSET_DATA_FANOUT` carries for the
+/// other event of this shape, and the
+/// message is dropped rather than cut —
+/// [`docs/limits/script.link-message-fanout.md`](../../../../docs/limits/script.link-message-fanout.md)
+/// holds the row and the arithmetic.
+pub(crate) const LINK_MESSAGE_FANOUT: usize = 4_096;
 
 impl Scene {
     /// `llMessageLinked` (Q371, P4.F3.7): the pin's body at
@@ -163,35 +184,79 @@ impl Scene {
         // whose post was refused stays on it — the pin builds the list from
         // the inventory and ignores `PostObjectEvent`'s answer — and so does
         // one whose depth the thread publishes nothing for.
+        //
+        // The pin appends to that list with no cap, and the two bounds that do
+        // exist cap neither their product nor the list it makes: the link
+        // argument is the caller's own, `LINK_SET` selects its whole linkset of
+        // up to `region.linkset-prims` parts, and one stored part may carry
+        // `object.task-items` items. So the walk collects under
+        // [`LINK_MESSAGE_FANOUT`] and refuses before the first post, as
+        // `fan_out_linkset_data` refuses the other event of this shape, and the
+        // message is dropped rather than cut. Each part is read through
+        // `StoredScene::script_item_ids` — the resolution `script_part` runs
+        // and the pin's own `AssetType.LSLText` filter (`PhloxEngine.cs`
+        // 2036-2044) — which clones neither the part nor its inventory: a group
+        // ten thousand parts wide must not cost the frame thread a snapshot per
+        // part to read one column off it.
         let mut receivers: Vec<Uuid> = Vec::new();
         for target in &targets {
             // The pin's `PostObjectEvent` answers false for a part the world
             // does not have (`PhloxEngine.cs` 1970-1971), and its callers
             // ignore the answer; a part the stored scene does not resolve
-            // posts nothing here, as that answer's silence is.
-            let Some(part) = self.objects.script_part(*target) else {
+            // posts nothing here, as that answer's silence is. A hidden part
+            // answers `None` from both reads, as `script_item_ids`'s own note
+            // says.
+            let Some(item_ids) = self.objects.script_item_ids(*target) else {
                 continue;
             };
-            // The lane's walk (2022-2059): every LSL item of the prim — the
-            // asset-type column, not the inventory-type column beside it — in
-            // the stored order the clone's dictionary keeps, and each item its
-            // own post, as the lane makes each item its own
-            // `PostScriptEvent`. A refusal is logged and the message goes no
-            // further to that item, as the pin's pump ignores
-            // `PostScriptEvent`'s answer.
-            for item in part
-                .items
-                .iter()
-                .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
-            {
-                receivers.push(item.item_id);
-                if let Err(error) = thread.post_link_message(item.item_id, post.clone()) {
-                    log::warn!(
-                        "ferroan-scene: the link message did not reach {}: {error}",
-                        item.item_id
+            for item_id in item_ids {
+                if receivers.len() >= LINK_MESSAGE_FANOUT {
+                    let cap = u64::try_from(LINK_MESSAGE_FANOUT).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_LINK_MESSAGE_FANOUT,
+                        Kind::Hard,
+                        cap,
+                        cap.saturating_add(1),
+                        "link-message-fanout",
                     );
+                    log::warn!(
+                        "ferroan-scene: an llMessageLinked fan-out passed its item bound; it was \
+                         refused before the first post and no script of the linkset hears it"
+                    );
+                    return gone;
+                }
+                receivers.push(item_id);
+            }
+        }
+        // The lane's walk (2022-2059), behind the bound now: every item the
+        // collection took, in the group's own order, each its own post, as the
+        // lane makes each item its own `PostScriptEvent`. A refusal is logged
+        // and the message goes no further to that item, as the pin's pump
+        // ignores `PostScriptEvent`'s answer — and one line for the whole
+        // fan-out and not one per item, since the call may now offer four
+        // thousand and change posts and the recent-events ring holds a thousand
+        // lines. Each refusal still reports on `script.command-queue` inside
+        // `post_link_message`, whose readout suppresses the repeats within its
+        // minute.
+        let offered = receivers.len();
+        let mut refused = 0usize;
+        let mut first = None;
+        for item_id in receivers.iter().copied() {
+            match thread.post_link_message(item_id, post.clone()) {
+                Ok(()) => {}
+                Err(error) => {
+                    refused += 1;
+                    if first.is_none() {
+                        first = Some(error);
+                    }
                 }
             }
+        }
+        if let Some(error) = first {
+            log::warn!(
+                "ferroan-scene: {refused} of {offered} link message posts did not reach the \
+                 script thread; the first refusal was {error}"
+            );
         }
         // `LinkMessageBackPressure` (305-323), after the walk and under the
         // engine's switch. The pin returns at the first low receiver, so this
