@@ -11461,7 +11461,7 @@ impl StoredScene {
     /// with nothing of either copied, and the two parts handed to the caller's
     /// `build` rather than answered out of the store.
     ///
-    /// **The borrows are the witness, and they are the only one this crate has.**
+    /// **The borrows are the first witness this crate had, and not the last.**
     /// A reader that answers the four words and the masks cannot be held to a
     /// no-copy property by anything it *returns*: a deep copy taken inside this
     /// method leaves every value it answers identical, because the words are the
@@ -11479,6 +11479,23 @@ impl StoredScene {
     /// [`Self::with_linkset_parts`] and `build` answers a fresh allocation, which
     /// cannot share an address with a part the store still holds, so the case
     /// reddens.
+    ///
+    /// **It stops at the door.** `build` is the *caller's* body, so a copy taken
+    /// inside it is handed the store's borrows either way, and reading the
+    /// addresses delivered to a callback says nothing about what that callback does
+    /// next. That is not a hypothetical either: the review of `bc471ffb88` changed
+    /// the two field projections in `Scene::with_target_attachment` — the caller's
+    /// `build`, and the one the viewer's request actually reaches through
+    /// `can_edit_object_inventory` in `scene_task_inventory_file.rs` — to read off
+    /// `&root.clone()` and `&part.clone()`, and both gate cases and all seventeen
+    /// Contents replay cases passed with it in place, because every one of those
+    /// nineteen supplies a callback of its own. What holds that copy is
+    /// [`crate::client_flags::named_part`] and [`crate::client_flags::named_root`],
+    /// which name the allocation each projection is handed, on the argument to
+    /// `TargetPart::from` itself, and
+    /// `the_contents_door_reads_its_words_off_the_store_s_own_allocation` in
+    /// `frame/tests/task_inventory_replay.rs`, which drives the door and reads those
+    /// names rather than an address delivered to a callback it wrote.
     ///
     /// [`crate::object_permissions::ActionTarget`] carries
     /// [`crate::client_flags::TargetPart`]s and not

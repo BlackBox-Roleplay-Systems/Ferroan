@@ -79,6 +79,7 @@
 
 use super::*;
 
+use crate::client_flags::gate_projection;
 use crate::frame::scene_task_inventory_file::{InventoryFileCache, request_inventory_file};
 use ferroan_protocol::msgs;
 
@@ -1454,6 +1455,81 @@ fn worn_gate(
         .get(&part)
         .expect("the part's entry is kept")
         .privileged
+}
+
+/// The contents door reads its four permission words off the store's own
+/// allocation of the part, and not off a copy of it (Q856's review of
+/// `bc471ffb88`).
+///
+/// The review changed the two production field projections in
+/// `Scene::with_target_attachment` to read off `&root.clone()` and
+/// `&part.clone()` — a deep copy of both complete parts taken immediately before
+/// their permission fields — and both gate cases in `stored_scene.rs` and all
+/// seventeen of the cases in this file passed with the regression in place. They
+/// passed because each of those cases supplies its own callback to
+/// `StoredScene::with_linkset_gate_target` and reads the addresses delivered to
+/// *that* callback. The viewer's request does not: it goes through
+/// `scene_task_inventory_file.rs` 1058 into the frame's own body, so the existing
+/// witness reached the walk and the store's hand-off and stopped at the door.
+///
+/// This case drives the door rather than a lookalike callback, and reads the
+/// allocation the production projection named instead of an address delivered to
+/// a callback of its own. A copy reddens it whichever way it is written: as a
+/// bypass of the two projection functions a slot stays at zero rather than naming
+/// anything, and as an argument to them it records the copy's own address, which
+/// cannot share one with a part the store still holds.
+///
+/// The closure is the same on both storage arms — the arm decides where the borrow
+/// comes from and not what is done with it — and this fixture admits the recorded
+/// group, so what is witnessed here is the admitted path. The runtime path's
+/// hand-off is `the_gate_target_shares_the_snapshot_a_viewer_opened`'s.
+#[test]
+fn the_contents_door_reads_its_words_off_the_store_s_own_allocation() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+
+    let (mut scene, feed, local_id) = task_inventory_scene(case, AGENT);
+
+    // The store's own allocation for each slot, out of the same hand-off the
+    // production gate resolves through.
+    let (store_part, store_root) = scene
+        .objects
+        .with_linkset_gate_target(local_id, |part, root, _| {
+            (
+                part as *const crate::ObjectPart as usize,
+                root as *const crate::ObjectPart as usize,
+            )
+        })
+        .expect("the recorded group is admitted");
+
+    gate_projection::take(); // clears any projection a reused test thread left behind
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    assert_eq!(
+        replies(&feed).len(),
+        1,
+        "the door answered, so the gate ran and projected rather than returning early"
+    );
+
+    let (projected_part, projected_root) = gate_projection::take();
+    assert_eq!(
+        projected_part, store_part,
+        "the addressed part's four words are read off the store's allocation and not off a copy: \
+         a copy answers the same four words at a fresh one"
+    );
+    assert_eq!(
+        projected_root, store_root,
+        "the root's four words are read off the store's allocation and not off a copy, and a \
+         projection bypassed leaves this slot at zero instead of naming anything"
+    );
 }
 
 /// A worn prim's contents file leaves with the prim when the wearer's attachments

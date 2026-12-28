@@ -223,11 +223,21 @@ pub struct TargetPart {
 /// allocation the review measured is not countable from this crate — the workspace
 /// forbids unsafe code, so there is no `#[global_allocator]` to count through, and
 /// a process-wide counter would race the test bodies `cargo test` runs in parallel
-/// — so the shape is one witness and not the only one. A copy of a part answers
-/// the same four words at a fresh allocation, which no bound on this type can see;
-/// what makes that copy readable is `StoredScene::with_linkset_gate_target` handing
-/// its body the two parts by reference, so the body takes their addresses and the
-/// gate case holds them against the store's own.
+/// — so the shape is witnesses and not one, and a copy of a part answers
+/// the same four words at a fresh allocation, which no bound on this type can see.
+///
+/// Two channels hold that copy, and they meet at different places.
+/// `StoredScene::with_linkset_gate_target` hands its body the two parts by
+/// reference, so a copy inserted between the walk and the body answers a fresh
+/// allocation the body can name, and
+/// `the_gate_target_shares_the_snapshot_a_viewer_opened` holds it. A copy taken
+/// *inside* the body is past that channel: the body is handed the store's borrows
+/// either way, so reading the addresses delivered to it witnesses the hand-off and
+/// nothing downstream of it. That is what [`named_part`] and [`named_root`] add —
+/// they name the allocation each projection is handed, on the argument to
+/// [`TargetPart::from`] itself, so a case can hold the production door's own words
+/// against the store's allocation rather than against a callback of its own.
+///
 /// [`crate::object_permissions::ActionTarget`] naming this type instead of
 /// [`ObjectPart`] stays the witness the compiler already holds.
 const _: () = assert!(
@@ -244,6 +254,83 @@ impl From<&ObjectPart> for TargetPart {
             group_id: part.group_id,
             owner_mask: part.owner_mask,
         }
+    }
+}
+
+/// The borrow the addressed part's four permission words are read off, with the
+/// allocation they come from named under `cfg(test)`.
+///
+/// It answers its argument, and where there are no tests that is all it ever
+/// does; the name is what the gate case reads. It rides on the argument to
+/// [`TargetPart::from`] and not beside the projection, because beside it a copy
+/// taken one expression later would leave the name pointing at the store's part
+/// while the words came out of the copy. On the argument the two cannot come
+/// apart: bypass this function and the slot stays at zero rather than naming
+/// anything, and hand it a copy and the slot names the copy's own allocation,
+/// which cannot share one with a part the store still holds.
+///
+/// `Scene::with_target_attachment` is the only caller, and every gate that
+/// resolves its target through the store's borrow reads its words off what this
+/// answers. The media write does not: it answers the two owned out of
+/// `StoredScene::linkset_target` and projects them itself, which is that write's
+/// own reading and not this pair's.
+pub(crate) fn named_part(part: &ObjectPart) -> &ObjectPart {
+    #[cfg(test)]
+    gate_projection::record_part(part);
+    part
+}
+
+/// The borrow the linkset root's four permission words are read off, with the
+/// allocation they come from named under `cfg(test)`, for the reason
+/// [`named_part`] gives.
+pub(crate) fn named_root(root: &ObjectPart) -> &ObjectPart {
+    #[cfg(test)]
+    gate_projection::record_root(root);
+    root
+}
+
+/// The allocation each of the gate's two projections read from, for the case that
+/// holds them.
+///
+/// Test-only. A thread-local because the gate runs on the calling thread and
+/// libtest reuses its threads, so `take` clears whatever a previous case on the
+/// same thread left behind — the shape `parcels/join.rs`'s `walk_steps` already
+/// holds for the same reason: a witness structural in every profile, read instead
+/// of a clock (Q867 bars a timing bound) and instead of a counting
+/// `#[global_allocator]` (`unsafe_code = "forbid"` refuses the impl).
+///
+/// The two slots are separate, and a solo prim fills both with one allocation, so
+/// a copy of either part reddens the case that reads them. A projection that
+/// bypasses `named_part` and `named_root` leaves a slot at zero rather than naming
+/// anything; one that hands them a copy records the copy's own address, which
+/// cannot share one with a part the store still holds.
+#[cfg(test)]
+pub(crate) mod gate_projection {
+    use std::cell::Cell;
+
+    use crate::ObjectPart;
+
+    thread_local! {
+        static PART_SOURCE: Cell<usize> = const { Cell::new(0) };
+        static ROOT_SOURCE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Records the allocation `part`'s four words were read from.
+    pub(super) fn record_part(part: &ObjectPart) {
+        PART_SOURCE.with(|slot| slot.set(part as *const ObjectPart as usize));
+    }
+
+    /// Records the allocation `root`'s four words were read from.
+    pub(super) fn record_root(root: &ObjectPart) {
+        ROOT_SOURCE.with(|slot| slot.set(root as *const ObjectPart as usize));
+    }
+
+    /// The two allocations the last two projections read from, cleared.
+    pub(crate) fn take() -> (usize, usize) {
+        (
+            PART_SOURCE.with(|slot| slot.replace(0)),
+            ROOT_SOURCE.with(|slot| slot.replace(0)),
+        )
     }
 }
 
