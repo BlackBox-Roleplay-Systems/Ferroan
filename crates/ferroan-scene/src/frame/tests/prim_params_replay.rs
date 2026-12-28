@@ -2273,6 +2273,84 @@ fn the_setter_answer_refuses_past_the_shout_cap() {
     );
 }
 
+/// The review's own reproduction (Q504's FIX, its second clause): two
+/// collision-sound misses and then a `PRIM_TYPE` whose type-code conversion the
+/// pin's `Convert.ToInt32` refuses (8398), all in one list. The pin spoke both
+/// misses inside the rules that raised them and only then let the exception out
+/// of the syscall, so both diagnostics precede the termination, and the answer
+/// carries both ahead of the kill's text on `FailedSpoken`. The shape this
+/// replaces carried the first line and posted the rest, and a thrown rule posted
+/// them nowhere — the script the kill terminates holds no item to receive them —
+/// so the second miss was lost. The call carries no item, which is the rezzed
+/// script's shape the clause names beside it: under the posted repeat that lost
+/// every line past the first with a warning instead.
+///
+/// The kill's own text is not written out. The list runs the same throwing rule
+/// alone first and the two answers must carry the same text, so what this
+/// witnesses is that the misses ride ahead of it and leave it alone.
+#[test]
+fn the_setter_answer_carries_every_miss_ahead_of_a_later_throws_kill() {
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    // `type-throw-int`'s rule: the string where the type code is read, so the
+    // conversion throws at the rule's first read and the walk ends before any
+    // shape write.
+    let throwing = || {
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_TYPE),
+            ListValue::Text(b"abc".to_vec()),
+            ListValue::Int(0),
+            ListValue::Vector([0.5, 0.5, 0.5]),
+            ListValue::Float(0.0),
+            ListValue::Vector([0.0; 3]),
+            ListValue::Vector([0.0; 3]),
+            ListValue::Vector([0.0; 3]),
+        ]
+    };
+    let alone = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![throwing()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    let SceneAnswer::Failed(text) = alone else {
+        panic!("the throwing rule alone did not refuse the call: {alone:?}")
+    };
+    let mut rules = pp_shout_rules(2);
+    rules.extend(throwing());
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::FailedSpoken {
+            shouts: vec![
+                "Script error: Could not find sound 'bell 0'".to_owned(),
+                "Script error: Could not find sound 'bell 1'".to_owned(),
+            ],
+            message: text,
+        },
+        "the two misses did not ride the refusal ahead of the kill 8398 raises"
+    );
+}
+
 /// The getter walk's answer-side charge through the frame's own answer (Q501's
 /// review round): the walk charges the answers it appends under
 /// `script.scene-list-bytes` with the encoder's own accounting as it
