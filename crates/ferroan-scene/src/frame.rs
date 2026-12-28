@@ -24076,7 +24076,7 @@ impl Scene {
             // the sun parameters under both names. The bodies are
             // `LSLSystemAPI.cs` 13539-13551, 13554-13557, 13560-13565, 13584,
             // 13587, 13590-13594 and 13597-13601 at Pin10, over the shared
-            // `OsslSunParam` at 13568-13582 and `RegionSettings.cs` 362-367,
+            // `OsslSunParam` at 13568-13581 and `RegionSettings.cs` 362-367,
             // 376-380, 396-400 and 402-406; the handlers are this row's own
             // module, `frame/scene_sun_settings.rs`, and no body of one lives
             // here. The row's edit to this file is this comment, the seven

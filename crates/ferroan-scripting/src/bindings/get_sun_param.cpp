@@ -4,7 +4,7 @@
 // osGetSunParam (Q520, P4.G15.4): one string argument, a float answer. The pin's
 // body is `LSLSystemAPI.cs` 13584 at Pin10 7dbaf74dd6 — `OsslCheck(); return
 // OsslSunParam(param);` — over the shared private `OsslSunParam` at
-// 13568-13582 and the legacy engine's copy at `OSSL_Api.cs` 1633-1637 and
+// 13568-13581 and the legacy engine's copy at `OSSL_Api.cs` 1633-1637 and
 // `GetSunParam` 1639-1657; the declaration is at `ISystemAPI.cs` 656.
 //
 // The marker carries no `gate=` key for the reason Q547's four do: the body

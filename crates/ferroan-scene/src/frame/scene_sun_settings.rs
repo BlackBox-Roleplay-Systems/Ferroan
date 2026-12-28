@@ -7,7 +7,7 @@
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 13539-13551, 13554-13557, 13560-13565,
 //! 13584, 13587, 13590-13594 and 13597-13601 at Pin10 `7dbaf74dd6`, over the
-//! shared `OsslSunParam` at 13568-13582, the legacy engine's counterparts at
+//! shared `OsslSunParam` at 13568-13581, the legacy engine's counterparts at
 //! `Source/OpenSim.Region.ScriptEngine.Shared/Api/OSSL_Api.cs` 1501-1516,
 //! 1524-1542, 1548-1555, 1626-1637 and 1660-1677, and the region's settings at
 //! `Source/OpenSim.Framework/RegionSettings.cs` 120-123, 362-367, 376-380,
@@ -62,7 +62,7 @@
 //!
 //! [docs/found/Q520.md] records the readings behind all of this.
 //!
-//! [docs/found/Q520.md]: ../../../../../docs/found/Q520.md
+//! [docs/found/Q520.md]: ../../../../docs/found/Q520.md
 
 use super::*;
 
@@ -124,8 +124,12 @@ impl Scene {
     /// (Q461's `day_cycle_host_position`, which reads the same stored pose).
     /// `None` is the gone or hidden part, which the pin meets as a null host —
     /// and here, unlike Q461's eleven position-reading names, a null host is
-    /// **not** a throw: `OsslSunParam` tests `m_host == null` and answers
-    /// `14400f` (13573).
+    /// **not** a throw. The test that makes it one belongs to the `day_length`
+    /// arm alone: `case "day_length":` (13572) assigns `env` (13573) and then
+    /// answers `env == null || m_host == null ? 14400f` (13574). The switch's
+    /// other five arms — the four fixed names and the default — return their own
+    /// constants and never read `m_host`, so this position is reached from
+    /// `day_length` and from nothing else.
     fn sun_settings_host_position(&self, call: &SceneCall) -> Option<[f32; 3]> {
         let local_id = self.scene_owner_local(&call.owner)?;
         self.objects
@@ -193,7 +197,7 @@ impl Scene {
         }
     }
 
-    /// The shared `OsslSunParam` (Q520): `LSLSystemAPI.cs` 13568-13582, the body
+    /// The shared `OsslSunParam` (Q520): `LSLSystemAPI.cs` 13568-13581, the body
     /// behind both getter names.
     ///
     /// The name folds under the invariant culture —
@@ -206,7 +210,11 @@ impl Scene {
     /// The four fixed names never reach the module or the host, so a gone part
     /// and a region with no environment module both read them; only
     /// `day_length` does, and it is [`Scene::sun_settings_day_length`]'s one
-    /// read. The legacy engine's copy at `OSSL_Api.cs` 1639-1657 differs in two
+    /// read. That is the shape of the switch and not of the body around it: the
+    /// `14400f` null test sits inside `case "day_length":` (13572-13574), while
+    /// the four fixed names and the default (13575-13579) are one-line arms that
+    /// answer their own constant whatever `World`, the module and `m_host` hold.
+    /// The legacy engine's copy at `OSSL_Api.cs` 1639-1657 differs in two
     /// ways this row does not follow: it folds with the culture-sensitive
     /// `param.ToLower()` and it answers a `double`, which the LSL boundary
     /// narrows to the same `float` the Phlox body answers.
@@ -371,8 +379,10 @@ enum SunSettingsFraction {
 /// What `osGetSunParam("day_length")` answered (Q520): the pin's one branch for
 /// the two nulls and the two throws past it.
 enum SunSettingsDayLength {
-    /// No environment module, or no calling part: `env == null || m_host == null
-    /// ? 14400f` (13573), one branch in the pin's body and one answer.
+    /// No environment module, or no calling part: the `day_length` arm's own
+    /// `env == null || m_host == null ? 14400f` (13574, inside the case at
+    /// 13572), one branch and one answer. The switch's other arms answer their
+    /// own constants and never reach this variant.
     Fallback,
     /// The module and the part are both there and the frame holds no parcel map,
     /// which the pin meets as the null `m_landChannel` at

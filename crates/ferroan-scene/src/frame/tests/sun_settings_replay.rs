@@ -368,7 +368,7 @@ fn use_estate_sun(frame: &TerrainFrame) -> bool {
 }
 
 /// The four fixed parameter names and the default arm, each with the answer the
-/// pin's `OsslSunParam` (13568-13582) gives for it. None of the five reaches the
+/// pin's `OsslSunParam` (13568-13581) gives for it. None of the five reaches the
 /// module or the host, so they are read beside the no-module frame and beside
 /// the gone part and the answer does not move.
 const SUN_SETTINGS_FIXED_PARAMS: [(&str, f32); 5] = [
@@ -496,10 +496,10 @@ fn the_parameter_name_folds_ascii_case_before_the_match() {
 }
 
 /// A gone part answers `day_length`'s `14400f` and nothing else moves: the pin's
-/// branch is `env == null || m_host == null ? 14400f` (13573), so the module has
-/// to be installed for the second half to be the one reached, and the hour —
-/// whose body holds no `m_host` at all — still reads the region's day at the
-/// same instant.
+/// branch is that arm's own `env == null || m_host == null ? 14400f` (13574), so
+/// the module has to be installed for the second half to be the one reached, and
+/// the hour — whose body holds no `m_host` at all — still reads the region's day
+/// at the same instant.
 #[test]
 fn a_gone_part_answers_the_day_length_fallback_and_the_hour_still_reads() {
     let parcels = crate::parcels::ParcelMap::test_cover(Uuid::nil(), 0);

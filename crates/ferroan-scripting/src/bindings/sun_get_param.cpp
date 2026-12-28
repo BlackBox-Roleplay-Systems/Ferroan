@@ -5,7 +5,7 @@
 // 52001), one string argument and a float answer. The pin's body is
 // `LSLSystemAPI.cs` 13587 at Pin10 7dbaf74dd6 — `OsslCheck(TlNone,
 // "osSunGetParam"); return OsslSunParam(param);` — over the same shared private
-// `OsslSunParam` at 13568-13582 and the legacy engine's copy at `OSSL_Api.cs`
+// `OsslSunParam` at 13568-13581 and the legacy engine's copy at `OSSL_Api.cs`
 // 1626-1631, which also carries the `OSSLDeprecated` attribute; the declaration
 // is at `ISystemAPI.cs` 657.
 //
