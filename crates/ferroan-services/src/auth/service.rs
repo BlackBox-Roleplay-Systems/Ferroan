@@ -47,7 +47,7 @@
 use uuid::Uuid;
 
 use super::hash;
-use super::model::{AuthKind, AuthRow};
+use super::model::{AuthInfoFields, AuthKind, AuthRow};
 use super::store::{AuthStore, StoreError};
 
 pub(crate) struct AuthService {
@@ -88,13 +88,18 @@ impl AuthService {
         self.store.get(principal).await
     }
 
-    pub(crate) async fn set_info(&self, row: &AuthRow) -> Result<bool, StoreError> {
-        let stored = self.store.store(row).await?;
+    /// `AuthenticationServiceBase.SetAuthInfo` at Pin10 `7dbaf74dd6` stores every
+    /// column of the `AuthInfo` it is handed, which writes back a web key a login
+    /// consumed after the handler read the row (TB136). Ferroan writes only the
+    /// columns the request named (D79).
+    pub(crate) async fn set_info(
+        &self,
+        principal: Uuid,
+        fields: &AuthInfoFields,
+    ) -> Result<bool, StoreError> {
+        let stored = self.store.set_info_fields(principal, fields).await?;
         if !stored {
-            tracing::error!(
-                "authentication: failed to store authentication info for principal {}",
-                row.principal_id
-            );
+            tracing::error!("authentication: failed to store authentication info for principal {principal}");
         }
         Ok(stored)
     }

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::hash::{self, ZERO_KEY};
 use super::http::AuthHttp;
-use super::model::{AuthKind, AuthRow};
+use super::model::{AuthInfoFields, AuthKind, AuthRow};
 use super::open::open_authorization;
 use super::service::AuthService;
 use super::store::AuthStore;
@@ -482,6 +482,7 @@ async fn round_trip_sqlx(url: &str, postgres: bool) {
     // The web-key-only service reads the key once before consuming it. Use
     // its own pool so the race helper controls the order of its database calls.
     let race_pool = ferroan_db::Pool::connect_sqlx_url(url).await.unwrap();
+    let info_pool = ferroan_db::Pool::connect_sqlx_url(url).await.unwrap();
     let webkeys = |pool| AuthService::new(AuthStore::new(pool, "auth").unwrap(), AuthKind::Webkey);
     if postgres {
         let connections = race_pool.postgres().unwrap().clone();
@@ -490,6 +491,11 @@ async fn round_trip_sqlx(url: &str, postgres: bool) {
         let connections = race_pool.mysql().unwrap().clone();
         reset_racing_a_consume(&connections, &webkeys(race_pool)).await;
     }
+    // QR39: the same race for `setauthinfo`, seeded through the store above and
+    // raced over its own pool of the same database.
+    let info_id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
+    let info_key = seed_setauthinfo_race(&store, info_id).await;
+    setauthinfo_racing_a_consume(&webkeys(info_pool), info_id, &info_key).await;
     let service = AuthService::new(store, AuthKind::WebkeyOrPassword);
     let id = principal();
     assert!(service.set_password(id, "harness-secret").await.unwrap());
@@ -609,7 +615,20 @@ async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, servi
     );
     let mut row = webkey_row();
     row.account_type = pin["account_type"].as_str().unwrap().into();
-    assert!(service.set_info(&row).await.unwrap());
+    assert!(
+        service
+            .set_info(
+                row.principal_id,
+                &AuthInfoFields {
+                    account_type: Some(row.account_type.clone()),
+                    password_hash: Some(row.password_hash.clone()),
+                    password_salt: Some(row.password_salt.clone()),
+                    web_login_key: Some(row.web_login_key.clone()),
+                },
+            )
+            .await
+            .unwrap()
+    );
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await.unwrap());
@@ -716,6 +735,171 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
+}
+
+// The race R39 names runs on the principal the round trip already clears, so a
+// MySQL or PostgreSQL run leaves no row of its own behind.
+const RACE_PRINCIPAL: &str = OTHER;
+
+#[tokio::test]
+async fn sqlite_setauthinfo_racing_a_consume_keeps_the_key_spent() {
+    let (dir, store, closer) = sqlite_store().await;
+    let outcome = ferroan_testkit::caught(async move {
+        let id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
+        let key = seed_setauthinfo_race(&store, id).await;
+        setauthinfo_racing_a_consume(
+            &AuthService::new(store, AuthKind::Webkey),
+            id,
+            &key,
+        )
+        .await;
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
+}
+
+/// A row with a live web key and a hash and salt a whole-row store would hand
+/// back unchanged. Returns the key it seeded.
+async fn seed_setauthinfo_race(store: &AuthStore, id: Uuid) -> String {
+    let key = Uuid::new_v4().to_string();
+    assert!(
+        store
+            .store(&AuthRow {
+                principal_id: id,
+                password_hash: "h0".to_string(),
+                password_salt: "s0".to_string(),
+                web_login_key: key.clone(),
+                account_type: "initial".to_string(),
+            })
+            .await
+            .unwrap()
+    );
+    key
+}
+
+/// The order the handler runs in: it reads the row, a web-key login consumes the
+/// key, and the handler writes. Ferroan writes only the column the request named,
+/// so the spent key stays spent and the columns the request did not name keep the
+/// values the store holds; a store that hands back the row it read would write the
+/// key it saw before the login (TB136, D79).
+async fn setauthinfo_racing_a_consume(service: &AuthService, id: Uuid, key: &str) {
+    // The handler's read.
+    let read = service.get(id).await.unwrap().unwrap();
+    assert_eq!(read.web_login_key, key);
+    assert_eq!(read.account_type, "initial");
+    // A web-key login consumes the key between that read and the handler's write.
+    assert!(
+        !service.authenticate(id, key, 30).await.unwrap().is_empty(),
+        "the seeded key must authenticate once"
+    );
+    // The handler's write: the one column the request named.
+    assert!(
+        service
+            .set_info(
+                id,
+                &AuthInfoFields {
+                    account_type: Some("changed".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+    );
+    let saved = service.get(id).await.unwrap().unwrap();
+    assert_eq!(saved.account_type, "changed");
+    assert!(
+        saved.web_login_key == ZERO_KEY,
+        "the consumed key must stay cleared"
+    );
+    assert_eq!(saved.password_hash, "h0");
+    assert_eq!(saved.password_salt, "s0");
+    assert!(
+        service
+            .authenticate(id, key, 30)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a spent key must not issue a second token"
+    );
+}
+
+#[tokio::test]
+async fn setauthinfo_writes_only_the_columns_the_request_names() {
+    let (dir, store, closer) = sqlite_store().await;
+    let trigger_pool = closer.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        let fixture = pin8_auth_edges();
+        let reference = &fixture["setauthinfo_fields"];
+        assert_eq!(
+            reference["writes_key"], true,
+            "TB136: revisit D79 if the pin stops storing the key it read"
+        );
+        assert_eq!(
+            reference["columns"].as_str().unwrap(),
+            "accountType,passwordHash,passwordSalt,webLoginKey",
+            "the pin hands its store all four columns whatever the request named"
+        );
+        assert!(
+            store
+                .store(&AuthRow {
+                    principal_id: principal(),
+                    password_hash: String::new(),
+                    password_salt: String::new(),
+                    web_login_key: ZERO_KEY.to_string(),
+                    account_type: "initial".to_string(),
+                })
+                .await
+                .unwrap()
+        );
+        // SQLite fires `BEFORE UPDATE OF` when the column is named in the SET
+        // list, even for the value it already holds, so this answers what the
+        // stored row cannot: was the key column written at all? A handler that
+        // stores the whole row it read names it and is refused here.
+        sqlx::query(
+            "CREATE TRIGGER refuse_key_write BEFORE UPDATE OF webLoginKey ON auth
+             BEGIN SELECT RAISE(ABORT, 'webLoginKey written'); END",
+        )
+        .execute(&trigger_pool)
+        .await
+        .unwrap();
+        let app = http(password_service(store));
+        let (status, body) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=changed"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, reference["body"].as_str().unwrap(), "{body}");
+        let (_, info) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
+        )
+        .await;
+        assert!(
+            info.contains("<AccountType>changed</AccountType>"),
+            "{info}"
+        );
+        assert!(
+            info.contains(&format!("<WebLoginKey>{ZERO_KEY}</WebLoginKey>")),
+            "{info}"
+        );
+        // The control: a request that names the key column does put it in the SET
+        // list, so the trigger fires. Without it the first half would also match
+        // a handler that stores nothing.
+        let (status, body) = call(
+            app,
+            "/auth/plain",
+            &format!("METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&WebLoginKey={WEB_KEY}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     })
     .await;
     ferroan_db::close_sqlx_pool(&closer).await;

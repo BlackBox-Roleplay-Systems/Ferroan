@@ -55,7 +55,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::hash::ZERO_KEY;
-use super::model::AuthRow;
+use super::model::{AuthInfoFields, AuthRow};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StoreError {
@@ -192,6 +192,49 @@ impl AuthStore {
         Ok(changed > 0)
     }
 
+    /// `AuthenticationServiceBase.SetAuthInfo` at Pin10 `7dbaf74dd6` stores every
+    /// column of the `AuthInfo` it is handed, so the handler's read-then-store
+    /// writes back a web key a login consumed in between (TB136). Ferroan updates
+    /// only the columns the request named, in one statement as the pin's `Store`
+    /// builds one (D79). A request that named no field changes nothing and reports
+    /// the success the pin's update of an existing row reports.
+    pub(crate) async fn set_info_fields(
+        &self,
+        principal: Uuid,
+        fields: &AuthInfoFields,
+    ) -> Result<bool, StoreError> {
+        let columns = fields.columns();
+        if columns.is_empty() {
+            return Ok(true);
+        }
+        let id = principal.to_string();
+        let changed = if let Some(pool) = self.pool.postgres() {
+            let (sql, values) = info_statement(&self.realm, &columns, true);
+            let mut query = sqlx::query(&sql);
+            for value in &values {
+                query = query.bind(*value);
+            }
+            query.bind(principal).execute(pool).await?.rows_affected()
+        } else if let Some(pool) = self.pool.mysql() {
+            let (sql, values) = info_statement(&self.realm, &columns, false);
+            let mut query = sqlx::query(&sql);
+            for value in &values {
+                query = query.bind(*value);
+            }
+            query.bind(&id).execute(pool).await?.rows_affected()
+        } else if let Some(pool) = self.pool.sqlite() {
+            let (sql, values) = info_statement(&self.realm, &columns, false);
+            let mut query = sqlx::query(&sql);
+            for value in &values {
+                query = query.bind(*value);
+            }
+            query.bind(&id).execute(pool).await?.rows_affected()
+        } else {
+            return Err(StoreError::Backend);
+        };
+        Ok(changed > 0)
+    }
+
     /// D79: exactly one caller can clear the key it read. A concurrent clear,
     /// replacement or deletion leaves the row untouched and refuses the token.
     pub(crate) async fn consume_web_key(
@@ -244,7 +287,8 @@ impl AuthStore {
 
     /// `SetDataItem`. The column name is part of the statement, so it has to
     /// be one of the four auth columns. SQLite also asks `pragma_table_info`.
-    /// The HTTP handler stores a whole row. This is the data-plugin method.
+    /// The HTTP handler writes only the columns its request named
+    /// ([`AuthStore::set_info_fields`]). This is the data-plugin method.
     #[allow(dead_code)]
     pub(crate) async fn set_data_item(
         &self,
@@ -612,6 +656,40 @@ where
 
 fn lifetime_modifier(lifetime: i32) -> String {
     format!("+{lifetime} minutes")
+}
+
+/// One `UPDATE` over the columns the request named. `SQLiteAuthenticationData.Store`
+/// at Pin10 builds its statement from the keys of the dictionary it is handed, so
+/// the column list is data here too: every name is one of [`AuthInfoFields`]' four
+/// and the realm is the identifier [`AuthStore::new`] already validated.
+fn info_statement<'a>(
+    realm: &str,
+    columns: &[(&'static str, &'a str)],
+    postgres: bool,
+) -> (String, Vec<&'a str>) {
+    let mut sql = if postgres {
+        format!("UPDATE {realm} SET ")
+    } else {
+        format!("UPDATE `{realm}` SET ")
+    };
+    let mut values = Vec::with_capacity(columns.len());
+    for (index, (column, value)) in columns.iter().copied().enumerate() {
+        if index > 0 {
+            sql.push_str(", ");
+        }
+        if postgres {
+            sql.push_str(&format!("\"{column}\" = ${}", index + 1));
+        } else {
+            sql.push_str(&format!("`{column}` = ?"));
+        }
+        values.push(value);
+    }
+    if postgres {
+        sql.push_str(&format!(" WHERE uuid = ${}", columns.len() + 1));
+    } else {
+        sql.push_str(" WHERE UUID = ?");
+    }
+    (sql, values)
 }
 
 fn pg_when(lifetime: i32) -> Result<String, StoreError> {
