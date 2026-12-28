@@ -381,13 +381,18 @@ impl State {
     ///
     /// Divergence, recorded rather than left to the reader: the pin's sort is
     /// `List.Sort((a, b) => string.Compare(a.Value, b.Value))`, which is an
-    /// **unstable** introsort under the host's **current culture**, so two names
-    /// the culture calls equal may come out in either order and the whole order
-    /// depends on the host. Ferroan sorts stably on each name's UTF-8 bytes, ties
-    /// in the dictionary's insertion order, and is deterministic; the two agree
-    /// on every pair of names the invariant culture compares ordinally, which
-    /// `the_picks_leave_in_the_pins_order` below measures. `docs/found/Q860.md`
-    /// records the difference.
+    /// **unstable** introsort under the host's **current culture** — en-US, which
+    /// `Culture.cs` 84 builds and `ProcessSetupService.cs` 31-35 installs before a
+    /// region serves a pick — so two names the culture calls equal may come out in
+    /// either order and the whole order depends on the host. Ferroan sorts stably
+    /// on [`super::pick_order::compare`], which answers the culture's own order for
+    /// the code points the Q860 probe recorded and is Equal only for two names of
+    /// one text, so the instability has nothing to act on and the answer is
+    /// deterministic. Three things that recorded order cannot see are measured and
+    /// named in
+    /// `docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md`,
+    /// and the four cuts the probe recorded are reproduced through this method by
+    /// `the_picks_leave_in_the_pins_order` below.
     pub(super) fn send_picks_reply(
         &mut self,
         expect: &CircuitExpect,
@@ -399,7 +404,7 @@ impl State {
         reply.agent_data.target_id = target;
         if !picks.is_empty() {
             let mut sorted = picks;
-            sorted.sort_by(|left, right| left.1.as_bytes().cmp(right.1.as_bytes()));
+            sorted.sort_by(|left, right| super::pick_order::compare(&left.1, &right.1));
             let npicks = sorted.len().min(MAX_PROFILE_PICKS);
             let width = pick_name_width(npicks);
             for (id, name) in sorted.iter().take(npicks) {
@@ -666,20 +671,23 @@ mod tests {
         assert_eq!(packet.data.notes, Vec::<u8>::new());
     }
 
-    /// The (178)'s sort on the pick name (4387) and the per-pick name width
-    /// (4390-4392). Nine names go in unsorted; nine leave, because nine is under
-    /// [`MAX_PROFILE_PICKS`], in name order a to i, each cut to
-    /// `(1400 - 128) / 9 - 1 = 140`, which the cap at 4392 takes down to 128.
+    /// The (178)'s sort on the pick name (4387), the cut at 4389 and the per-pick
+    /// name width (4390-4392), over the four cuts the Q860 probe recorded from the
+    /// pin's own runtime: each case's names go in unsorted, in the order the probe
+    /// gave them, and leave in the order the runtime answered, twenty of them where
+    /// the case holds more. All four answer a different order than UTF-8 byte order
+    /// does — the first sends `Zoo` from last to first, and the fourth puts `Zebra`,
+    /// the name differing from `zebra` only in its first letter's case, at the
+    /// twentieth position and keeps it while `Zoo` is cut — so this is the
+    /// measurement the sort's divergence turns on and not a restatement of it.
+    ///
+    /// The widths come with it: nine names take the cap's 128, which is
+    /// `(1400 - 128) / 9 - 1 = 140` taken down by the cap at 4392, and twenty take
+    /// the derived 62.
     #[test]
     fn the_picks_leave_in_the_pins_order() {
         let agent = Uuid::from_u128(0x01);
         let target = Uuid::from_u128(0x02);
-        let letters = ["i", "h", "g", "f", "e", "d", "c", "b", "a"];
-        let picks: Vec<(Uuid, String)> = letters
-            .iter()
-            .enumerate()
-            .map(|(n, letter)| (Uuid::from_u128(0x10 + n as u128), (*letter).to_owned()))
-            .collect();
         assert_eq!(
             pick_name_width(9),
             128,
@@ -690,31 +698,85 @@ mod tests {
             62,
             "twenty picks take the derived width"
         );
-        let mut state = state(agent);
-        state
-            .send_picks_reply(&expect(agent), target, picks.clone())
-            .unwrap();
-        let packet = queued::<AvatarPicksReply>(&state);
-        assert_eq!(packet.agent_data.agent_id, agent);
-        assert_eq!(packet.agent_data.target_id, target);
-        assert_eq!(packet.data.len(), picks.len(), "none is cut under the cap");
-        let names: Vec<String> = packet
-            .data
-            .iter()
-            .map(|row| field_str(&row.pick_name))
-            .collect();
-        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
-        let ids: Vec<Uuid> = packet.data.iter().map(|row| row.pick_id).collect();
-        let mut kept: Vec<Uuid> = picks.iter().map(|(id, _)| *id).collect();
-        kept.sort();
-        let mut ids = ids;
-        ids.sort();
-        assert_eq!(ids, kept, "each name leaves with the id it came in with");
+
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/profiles/reads.json"))
+                .expect("the recording");
+        for case in recording["order"].as_array().expect("the order array") {
+            let label = case["label"].as_str().expect("the label");
+            let input: Vec<String> = case["input"]
+                .as_array()
+                .expect("the input")
+                .iter()
+                .map(|name| name.as_str().expect("a name").to_owned())
+                .collect();
+            let want: Vec<String> = case["sorted"]
+                .as_array()
+                .expect("the sorted")
+                .iter()
+                .map(|name| name.as_str().expect("a name").to_owned())
+                .collect();
+            let npicks = case["npicks"].as_u64().expect("the count") as usize;
+            // One text per name, so the recorded permutation is one answer and the
+            // id a name leaves with is one id. The pin's sort is unstable and a case
+            // holding two names of one text would record either order of them.
+            let mut texts: Vec<&str> = input.iter().map(String::as_str).collect();
+            texts.sort();
+            texts.dedup();
+            assert_eq!(
+                texts.len(),
+                input.len(),
+                "{label}: the case holds two names of one text"
+            );
+
+            let picks: Vec<(Uuid, String)> = input
+                .iter()
+                .enumerate()
+                .map(|(n, name)| (Uuid::from_u128(0x100 + n as u128), name.clone()))
+                .collect();
+            let mut state = state(agent);
+            state
+                .send_picks_reply(&expect(agent), target, picks.clone())
+                .unwrap();
+            let packet = queued::<AvatarPicksReply>(&state);
+            assert_eq!(packet.agent_data.agent_id, agent, "{label}");
+            assert_eq!(packet.agent_data.target_id, target, "{label}");
+            assert_eq!(
+                packet.data.len(),
+                npicks,
+                "{label}: the cut is the cap's worth, or the list's own length \
+                 where the list is shorter"
+            );
+            let names: Vec<String> = packet
+                .data
+                .iter()
+                .map(|row| field_str(&row.pick_name))
+                .collect();
+            assert_eq!(
+                names,
+                want[..npicks],
+                "{label}: the order the pin's runtime answered"
+            );
+            for (row, name) in packet.data.iter().zip(&names) {
+                let came_in = picks
+                    .iter()
+                    .find(|(_, came_in)| came_in == name)
+                    .map(|(id, _)| *id);
+                assert_eq!(
+                    came_in,
+                    Some(row.pick_id),
+                    "{label}: {name} left with an id it did not come in with"
+                );
+            }
+        }
     }
 
     /// The cut at 4389: `Constants.MaxProfilePicks` names leave and no more, so a
     /// dictionary of twenty-one answers with the twenty the sort puts first and
-    /// the twenty-first is gone. The name width follows the cut, not the count.
+    /// the twenty-first is gone. The name width follows the cut, not the count. The
+    /// four cuts the probe recorded are the test above; this one is the cap alone,
+    /// over twenty-one names whose order byte order and the recorded culture agree
+    /// on, so what it witnesses is the count and not the sort.
     #[test]
     fn more_picks_than_the_cap_lets_only_the_cap_leave() {
         let agent = Uuid::from_u128(0x01);
@@ -747,9 +809,11 @@ mod tests {
     }
 
     /// A tie keeps the dictionary's insertion order, which is the order the
-    /// region's rows arrived in. The pin's `List.Sort` is unstable and may order
-    /// them either way; Ferroan is deterministic, and `docs/found/Q860.md` records
-    /// the difference.
+    /// region's rows arrived in. Two names of one text are the only tie
+    /// [`super::pick_order::compare`] answers, and the pin's collation answers the
+    /// same pair equal, so this is a tie both sides have; the pin's `List.Sort` is
+    /// an unstable introsort and may order them either way, and Ferroan is
+    /// deterministic. `docs/found/Q860.md` records the difference.
     #[test]
     fn two_picks_of_one_name_keep_the_order_they_came_in() {
         let agent = Uuid::from_u128(0x01);

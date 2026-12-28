@@ -163,6 +163,13 @@ mod circuit_groups;
 #[path = "circuit_profiles.rs"]
 mod circuit_profiles;
 
+// The order Q860's (178) gives the stored picks before the cut at 4389 takes its
+// twenty: the culture order the pin's runtime answered, recorded, and the
+// comparator that reads it. It is a table and one function rather than a bridge,
+// so it sits beside the two and not inside either.
+#[path = "pick_order.rs"]
+mod pick_order;
+
 const RESEND_AFTER: Duration = Duration::from_millis(1000);
 const RESEND_INTERVAL: Duration = Duration::from_millis(100);
 const PING_INTERVAL: Duration = Duration::from_secs(5);
