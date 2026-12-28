@@ -19,42 +19,59 @@ The pin's handler builds each `InventoryItemBase` with a name
 (`Util.FieldToString(datablock.NewName)`, 10538) and the connector never reads
 it, so a move cannot rename an item at the pin either; the worker decodes the
 name, carries it on the job and drops it at the service call, and a test
-requires it absent from the `MOVEITEMS` body. A refusal the service answers
-with an error is the pin's warning and not the pin's throw: the connector's
-`MoveItems` does not catch, so a transport failure reaches the handler as an
-exception and the read-backs never run, while Ferroan's client answers `Err`
-and the worker logs it under its own name and goes on to the read-backs, which
-report what the service holds. That divergence is
-[`docs/found/Q665.md`](../../../docs/found/Q665.md)'s outage entry on the same
-call. A packet with no blocks makes no call at all, where the pin still spends
-the idless request; both halves are recorded in
+requires it absent from the `MOVEITEMS` body. A refusal the service *answers*
+and a request that never reached it are two roads, and the worker keeps them
+apart as the pin does: `MoveItems` answering `False` is the warning at 1692
+with the read-backs running whatever it said, so the mover is still told the
+rows the service holds; a transport failure is the connector's uncaught throw
+(487–514 catches nothing), which leaves `Scene.MoveInventoryItem` at 1691
+before the read-backs at 1694, so the job ends there with nothing read back and
+nothing sent. Ferroan's client answers `Err` for that failure and the worker
+ends the job on it. A packet with no blocks makes no call at all, where the pin
+still spends the idless request; both halves are recorded in
 [`docs/found/Q854.md`](../../../docs/found/Q854.md).
 
 The service half is split from the queueing half the way
 `response_drive.rs`'s `response_job` splits from `decline`: `perform_move`
-makes the calls and returns the `MoveUpdates`, and `move_job` hands them to
-`TerrainFrame::move_items_done`, which refuses on a stopped frame and logs. The
-element and its queueing are the frame's and not this crate's, as the give and
-the IAR walk's already are. Shutdown aborts the task, as it aborts the response
-worker, so a move in flight is abandoned the way the pin's handler thread dies
-with the process.
+makes the calls and hands each row that comes back to a sink as it arrives, and
+`move_job` installs the frame's as that sink — `TerrainFrame::move_item_done`
+per row, then `move_job_done` once for the job, which is what frees the job's
+place in the bound. The rows go back one at a time and not as a list, because
+1696 sends where it reads: a mover is told the first row while the second block
+is still being read, and a worker that gathered them would hold the first
+behind the last. A job that delivered no row posts no empty completion and
+frees its place itself. The element and its queueing are the frame's and not
+this crate's, as the give and the IAR walk's already are. `stage_shutdown`
+cancels and joins the task: it owns the frame while it waits for the next job
+and the frame owns the sender the queue comes from, and `main.rs` shares one
+runtime across the starts `region_restart::run_starts` loops over, so a start
+that left it running kept both for the life of the runtime and every restart
+retained the generation before it.
 
 The queue's depth is a bound and reports as one:
 [`region.inventory-op-jobs`](../../../docs/limits/region.inventory-op-jobs.md),
-16 jobs, `INVENTORY_OP_JOBS` in `crates/ferroan-scene/src/frame.rs`. The bound
-is not the packet's — the wire format already caps a packet at 255 blocks — but
-how much work the region holds at once. `startup.rs` spawns one task per region
-with the inventory server's URI and the frame's `inventory_op_inbox`, and
-aborts it in the same cascade as the response and item-delete workers.
+16 jobs, `INVENTORY_OP_JOBS` in `crates/ferroan-scene/src/frame.rs`. What it
+counts is jobs admitted *and not yet answered* and not only the ones queued: a
+`MoveSlot` reserves the place at admission and the frame frees it when it
+applies the job's end, so a frame behind on its request channel holds capacity
+instead of completions accumulating behind it without bound. The bound is not
+the packet's — the wire format already caps a packet at 255 blocks — but how
+much work the region holds at once. `startup.rs` spawns one task per region
+with the inventory server's URI and the frame's `inventory_op_inbox`.
 
-Seven tests in the module's own `mod tests` drive the worker over a mock
-`/xinventory` service and compare it against the recording's `moves` array:
-the call order one case at a time, the recording's own `bulkUpdate` sends kept
-in the positions the pin made them and matched against the rows the worker
-handed back rather than dropped from the comparison, the mover's name in the
-move call and the pairs in packet order, the principal on every call, the four
-roads (a block the service has no row for, a refused move, an empty packet, a
-read-back that fails) each answering what the pin would.
+Nine tests in the module's own `mod tests` drive the worker over a mock
+`/xinventory` service and compare it against the recording's `moves` array.
+The comparison is on one timeline the mock and the worker both write to — each
+request as the mock serves it, each row as the sink delivers it — so the
+recording's own `bulkUpdate` sends sit in the positions the pin made them and
+are each asserted to follow the read-back that brought them, and not rebuilt by
+walking the request history. The rest: the mover's name in the move call and
+the pairs in packet order, the principal on every call, the five roads (a block
+the service has no row for, a refused move, an empty packet, a read-back that
+fails, a move request that fails) each answering what the pin would, and
+`a_row_reaches_the_mover_before_the_next_read_back_is_answered`, which runs the
+real worker against the real frame with the second read-back held and requires
+the first row on the mover's queue before the hold is released.
 
 The door in front of the worker is `scene_call.rs`'s `SceneCall::InventoryMove`
 arm, and `the_inventory_move_arm_carries_the_circuits_agent_and_every_block` in
