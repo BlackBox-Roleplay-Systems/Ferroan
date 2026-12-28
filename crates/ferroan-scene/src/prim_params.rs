@@ -296,6 +296,24 @@ impl SetWalkStop {
 /// reaches (docs/found/Q501.md records the review round that set it).
 pub(crate) const SET_WALK_APPLY_CAP: u64 = 1_048_576;
 
+/// The rule-body misses one setter walk collects into the answer it carries
+/// (docs/LIMITS.md, `script.prim-params-set-shouts`). The pin speaks each miss
+/// inside the rule that raised it and keeps none (`ShoutError`, 658-663; the
+/// two rules that raise one, 7701 and 9895-9899), while Ferroan carries every
+/// line the pin spoke on the one answer the call gives so the shim can speak
+/// them inside the call in the order it spoke them — so the answer's block is
+/// a size the caller's rule list and the selection drive together. A miss past
+/// the cap is counted and not collected: the cap bounds the answer and not the
+/// walk, and the rules after it still run as the pin runs them. The value is
+/// the count at which the pin's own cut makes the block exactly 1,048,576
+/// bytes — `ShoutError` cuts every line to `MaxChatBytes` (1024), and
+/// [`crate::notecard::script_error_shout`] carries the cut line rather than
+/// the rule's own text, so 1,024 lines are 1 MiB, the bound the other
+/// script-supplied-text limits reuse. One miss cannot exceed one application,
+/// so [`SET_WALK_APPLY_CAP`] still bounds the walk's work and this bounds the
+/// memory one answer holds.
+pub(crate) const PRIM_PARAMS_SET_SHOUT_CAP: u64 = 1_024;
+
 /// Where the setter walk ended: at the end of the list, with one of the
 /// pin's two shouts, on a rule the pin's own case threw out of the syscall, or
 /// on the application cap.

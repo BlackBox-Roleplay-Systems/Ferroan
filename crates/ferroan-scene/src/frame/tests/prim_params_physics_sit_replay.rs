@@ -700,11 +700,12 @@ fn start_pps_script(
 }
 
 /// [`start_pps_script`] that also waits for `expected_debug` debug-channel lines
-/// before it stops collecting. A section whose call posts a repeat
-/// (`Scene::post_rule_shouts`, Q372's seam) speaks it on the thread's command
-/// loop once the drive ends — after the channel-0 say the same slice carries — so
-/// the collection runs past the channel-0 count to the debug count or it misses
-/// the repeat and reads a race. With `expected_debug` zero the wait is the
+/// before it stops collecting. A section whose rule bodies miss speaks those
+/// lines inside the call — the answer carries them and the shim speaks them
+/// before it pushes — so they arrive ahead of the channel-0 say the same slice
+/// carries; the collection counts notes rather than order, and the extra count
+/// keeps it running until the debug lines have arrived instead of reading a race
+/// if they land in a later batch. With `expected_debug` zero the wait is the
 /// channel-0 count alone, as before.
 fn start_pps_script_with_debug(
     frame: &TerrainFrame,
@@ -1243,18 +1244,21 @@ fn a_collision_sound_miss_keeps_the_sound_and_speaks_the_name() {
     );
 }
 
-/// Two misses and then a name that resolves, in one call: the two shouts the
-/// misses cost, in order, and the write the third gets.
+/// Two misses and then a name that resolves, in one call: the two lines the
+/// misses cost, in order and ahead of the say that follows them, and the write
+/// the third gets.
 ///
 /// The pin's `ShoutError` speaks inside the rule and its `return` leaves the
 /// list to run on (9895-9899), so both misses speak and the third write must
 /// still store; gating the rule body on the first shout would drop it and leave
 /// the part at the nil key, which is what this row's first self-review round
-/// found. The call answers the first miss (D39) and posts the second on the
-/// script thread once the drive ends (Q372's seam, `Scene::post_rule_shouts`),
-/// so both reach the debug channel in the order the pin spoke them. The second
-/// lands after the call's own slice and after the `llSay`, which is why the
-/// collection waits for two debug lines and not one.
+/// found. The call's answer carries both lines and the shim speaks them inside
+/// the call, so both reach the debug channel in the order the pin spoke them and
+/// ahead of the `llSay` that follows the call. This is Q504's review FIX: the
+/// shape it replaced carried the first line on the answer and posted the second
+/// on the script thread once the drive had ended (`Scene::post_rule_shouts`,
+/// Q372's seam), which put it after that say, and the order asserted below is
+/// the witness that separates the two.
 #[test]
 fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
     let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").expect("a key");
@@ -1297,6 +1301,22 @@ fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
         spoken(0),
         [&b"cs-order"[..]],
         "the misses did not leave the walk running"
+    );
+    // The order the FIX is about, which the two assertions above cannot see:
+    // both lines are spoken inside the call, so both land ahead of the say the
+    // same slice carries. Under the posted repeat the second landed after it.
+    let at = |want: &[u8]| -> usize {
+        says.iter()
+            .position(|say| say.message.as_slice() == want)
+            .unwrap_or_else(|| panic!("the line {:?} never arrived", want))
+    };
+    let first_miss = at(&b"Script error: Could not find sound 'Missing bell'"[..]);
+    let second_miss = at(&b"Script error: Could not find sound 'Another bell'"[..]);
+    let the_say = at(&b"cs-order"[..]);
+    assert!(
+        first_miss < second_miss && second_miss < the_say,
+        "the two misses and the say did not arrive in the pin's order: \
+         {first_miss}, {second_miss}, {the_say}"
     );
     let local = frame
         .objects

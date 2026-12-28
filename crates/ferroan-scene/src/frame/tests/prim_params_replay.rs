@@ -86,9 +86,10 @@
 //! gone host's null-host answers (D181), which a recording cannot drive
 //! because a part derezzed before its script rezzes never runs it at all, and
 //! the walks' bounds (Q501's review round: the setter's application cap, the
-//! getter's answer charge and its read cap), which no recording reaches
-//! because the widest captured selection answers under the budget and no
-//! captured script applies or reads fifty-two thousand rules — and the walk's
+//! getter's answer charge and its read cap; Q504's review round: the setter's
+//! shout cap), which no recording reaches because the widest captured selection
+//! answers under the budget and no captured script applies or reads fifty-two
+//! thousand rules or misses a name a thousand times in one call — and the walk's
 //! own shapes (the rule counter, the stops, the re-point, the count tables
 //! and the conversions) by the module's unit tests beside
 //! [`crate::prim_params`].
@@ -2127,6 +2128,148 @@ fn the_setter_answer_refuses_past_the_application_cap() {
         pp_state(&frame, host).name.as_deref(),
         Some("Capped".as_bytes()),
         "the capped setter did not keep the rules before it applied"
+    );
+}
+
+/// `count` collision-sound rules, each naming a sound no inventory holds: the
+/// pin's miss (`PrimSetCollisionSound`'s `ShoutError`, 9895-9899), which the
+/// frame's writer answers as a line and stores the rule's volume past. The
+/// name is distinct per rule so a collection that reordered or dropped one
+/// reads as the wrong text rather than a duplicate.
+fn pp_shout_rules(count: usize) -> Vec<ListValue> {
+    let mut rules = Vec::with_capacity(count * 3);
+    for index in 0..count {
+        rules.push(ListValue::Int(crate::prim_params::PRIM_COLLISION_SOUND));
+        rules.push(ListValue::Text(format!("bell {index}").into_bytes()));
+        rules.push(ListValue::Float(0.5));
+    }
+    rules
+}
+
+/// The setter walk's shout cap, both sides of it, through the frame's own
+/// answer (Q504's review round): the answer now carries every line the pin
+/// spoke inside the call rather than the first of them, so the walk collects
+/// `script.prim-params-set-shouts` of those lines and counts every miss past
+/// that. The host-alone form of the call selects one part, so the miss count is
+/// the rule count and the walk stays far below its own application bound —
+/// which is what makes these two the shout cap's witness and not the cap above's.
+/// The harness cannot reach either from a recording: no captured script misses
+/// a thousand times in one call, and the pin holds no lines at all, speaking
+/// each inside the rule that raised it (docs/found/Q504.md).
+///
+/// At the cap the call is not refused. The block one answer holds is the cap
+/// times the pin's own chat cut, which is the bound, and every line rides it.
+/// One rule past refuses on that id with the count the walk met, and the walk
+/// ran to its end anyway — the cap bounds the answer and not the work — which
+/// the name the last rule writes is the witness of.
+#[test]
+fn the_setter_answer_holds_every_line_up_to_its_shout_cap() {
+    let cap = crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP;
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![pp_shout_rules(cap as usize)],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    match answer {
+        SceneAnswer::ValueSpoken {
+            value,
+            sleep_ms,
+            shouts,
+        } => {
+            assert_eq!(value, SceneValue::Void, "the setter answered a value");
+            assert_eq!(sleep_ms, 0, "the setter's answer sleeps");
+            assert_eq!(
+                shouts.len(),
+                cap as usize,
+                "the answer did not carry every line the pin spoke"
+            );
+            let first = "Script error: Could not find sound 'bell 0'";
+            let last = format!("Script error: Could not find sound 'bell {}'", cap - 1);
+            assert_eq!(
+                shouts.first().map(String::as_str),
+                Some(first),
+                "the first line is not the rule the walk met first"
+            );
+            assert_eq!(
+                shouts.last().map(String::as_str),
+                Some(last.as_str()),
+                "the last line is not the rule the walk ended on"
+            );
+        }
+        other => panic!("the setter at its cap is not the frame's spoken answer: {other:?}"),
+    }
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS
+        ) - before,
+        0,
+        "a setter at its cap reported a refusal it did not hit"
+    );
+}
+
+/// The refusal side of the pair above: one rule past the cap, and the count the
+/// readout names is the one the walk met rather than the cap.
+#[test]
+fn the_setter_answer_refuses_past_the_shout_cap() {
+    let cap = crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP;
+    let mut rules = pp_shout_rules(cap as usize + 1);
+    // The rule the walk ends on, past every miss: a name write the refusal
+    // cannot have stopped, so the part carries it however the call answers.
+    rules.push(ListValue::Int(crate::prim_params::PRIM_NAME));
+    rules.push(ListValue::Text(b"Past the cap".to_vec()));
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("prim-params setter walk past its shout cap".into()),
+        "the setter past its cap is not the frame's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS
+        ) - before,
+        1,
+        "the capped setter did not report the refusal on its id"
+    );
+    assert_eq!(
+        pp_state(&frame, host).name.as_deref(),
+        Some("Past the cap".as_bytes()),
+        "the capped setter stopped the walk instead of the collection"
     );
 }
 

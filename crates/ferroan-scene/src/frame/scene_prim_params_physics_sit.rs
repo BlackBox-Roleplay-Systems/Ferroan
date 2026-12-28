@@ -103,10 +103,10 @@
 //   viewer offer; PrimSetClickAction's HasMoneyEvent test has no counterpart and
 //   PAY reverts to NONE unconditionally, as Q506's llSetClickAction does;
 //   PrimTargetOmega's physical-actor branch is not carried, by D147;
-//   PrimSetCollisionSound's miss shout rides the scene call's answer for the
-//   first and Scene::post_rule_shouts posts each later one on the script thread,
-//   so a list holding two unresolvable names speaks both in order as the pin
-//   does, a walk that stops joining its own stop after them; and
+//   PrimSetCollisionSound's miss shout rides the scene call's answer, every
+//   line the pin spoke inside the call together, so a list holding two
+//   unresolvable names speaks both in order as the pin does, a walk that stops
+//   joining its own stop after them; and
 //   PrimSetCollisionSound's aggregateScriptEvents is carried on its child branch
 //   alone, the declared-event mask it rebuilds having no counterpart and the
 //   group root's copy being TB458's - docs/found/Q504.md names each.
@@ -176,12 +176,12 @@
 //! TB458's. docs/found/Q504.md names each.
 //!
 //! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899) **is**
-//! here: the call's answer carries the first unresolvable name it meets and
-//! `Scene::post_rule_shouts` posts each later one on the script thread once the
-//! drive ends (Q372's seam), so a list holding two unresolvable names speaks
-//! both in order as the pin does (7838, 9897) — the rule itself runs whatever
-//! the answer holds, so a name that resolves after a miss still stores — and a
-//! walk that stops joins its own stop after them. No recorded case misses a
+//! here: the call's answer carries every unresolvable name the walk met, in the
+//! order it met them, and the shim speaks them inside the call, so a list
+//! holding two unresolvable names speaks both in order as the pin does (7838,
+//! 9897) — the rule itself runs whatever the answer holds, so a name that
+//! resolves after a miss still stores — and a walk that stops joins its own stop
+//! after them. No recorded case misses a
 //! name: of the fixture's six collision-sound cases four pass a parseable key,
 //! one passes the empty name 9879-9880 answers with `invalidCollisionSoundUUID`
 //! and not a shout — which `PrimCollisionSound`'s read (9909-9914) prints as
@@ -677,17 +677,20 @@ impl Scene {
     /// prefixes and cuts the body the way every other `ShoutError` rides
     /// (`crate::notecard::script_error_shout`, 658-663).
     ///
-    /// A scene call answers one shout, so the answer carries this rule's
-    /// **first** miss and `Scene::post_rule_shouts` posts each later one on the
-    /// script thread once the drive ends (Q372's seam): the pin speaks each miss
-    /// as it meets it (7838, 9897), so a list holding two unresolvable names now
-    /// speaks both in order, the second riding the posted command after the
-    /// call's own slice. No recorded case misses a name — the fixture's six are
-    /// a key, the zero key, the empty string, a key at a volume over the clamp,
-    /// a number where a string belongs and a set-wide write of the key — so the
-    /// recording's two debug lines are the walk's two stops, and the hand-written
-    /// pair at the foot of the replay pins both misses in order with the write
-    /// after them still storing. docs/found/Q504.md records the pair.
+    /// The pin speaks each miss as it meets it (7838, 9897), so the answer
+    /// carries every miss the walk met — this rule's and every other rule's — in
+    /// the order it met them, and the shim speaks them inside the call before it
+    /// pushes (Q504's review FIX, replacing the shape that carried the first line
+    /// and posted each later one once the drive had ended, after the call's own
+    /// slice). A walk that met more than `script.prim-params-set-shouts` of them
+    /// is refused on that id instead, the collection having stopped at the cap
+    /// while the walk itself ran to its end. No recorded case misses a name — the
+    /// fixture's six are a key, the zero key, the empty string, a key at a volume
+    /// over the clamp, a number where a string belongs and a set-wide write of
+    /// the key — so the recording's two debug lines are the walk's two stops, and
+    /// the hand-written pair at the foot of the replay pins both misses in order
+    /// with the write after them still storing. docs/found/Q504.md records the
+    /// pair.
     ///
     /// A write that resolves ends where the pin's does, at
     /// `part.aggregateScriptEvents()` (9903), and the mark that call leaves on a
