@@ -179,15 +179,18 @@ impl Proxies {
 /// connect with a refusal, and no other bind is given the number while it is
 /// held.
 ///
-/// The holder is therefore never given up. [`refused`] asks this host what a
-/// held port answers and **stops the draw** where the answer is not a refusal,
-/// rather than falling back to the socket dropped as it was: that fallback is
-/// the race this helper exists to shut. A socket released because a probe timed
-/// out hands its number to the next bind, and whoever takes it listens — the
-/// proxy's connect succeeds, the stranger reads the request and closes, and the
-/// run ends on something other than the refusal it asked for. A host that will
-/// not refuse a held port is a host this harness cannot draw on, and it is told
-/// so by name instead of being handed a number it cannot reserve.
+/// The holder is therefore never given up, on any path out of the draw.
+/// [`probe_refusal`] asks this host what a held port answers and **stops the
+/// draw** where the host *answers* with something other than a refusal, because
+/// an answer means something else holds the number and listens on it. Where the
+/// host has not answered inside its wait the draw goes on, still holding the
+/// socket: a silence is not an answer, and on a busy host the first connect to a
+/// number this process has just bound can be spent on the bind still being seen.
+/// Dropping the socket on that silence is the race this helper exists to shut — a
+/// number offered to the next bind may be taken by a listener, and the run ends
+/// on something other than the refusal it asked for — so the holder stays and the
+/// run's own connect is the witness of what this host does. A host that will not
+/// refuse a held port reddens that assertion instead, and names its own answer.
 ///
 /// The number comes back beside the holder, and the caller keeps the holder to
 /// the end of the run that drew it, past every connect that asks for the
@@ -201,31 +204,38 @@ fn closed_upstream(taken: &[SocketAddr]) -> (SocketAddr, tokio::net::TcpSocket) 
         if taken.contains(&address) {
             continue;
         }
-        refused(address);
+        probe_refusal(address);
         return (address, socket);
     }
     panic!("closed upstream collided with a proxy listen port");
 }
 
 /// How many times a connect that has not answered inside its wait is asked
-/// again before the draw stops. The first connect to a number this process has
-/// just bound can be spent on the bind still being seen by the host, so one
-/// unanswered probe is not yet an answer.
+/// again before the draw stops asking. The first connect to a number this
+/// process has just bound can be spent on the bind still being seen by the host,
+/// so one unanswered probe is not yet an answer, and a host that has still not
+/// answered by the last one is not one this helper can read: the draw goes on
+/// holding the socket and the run's own connect witnesses it.
 #[cfg(test)]
 const PROBE_ATTEMPTS: usize = 3;
 
-/// Confirm that a connect to `address` is refused here, or stop the draw.
+/// Ask this host what a connect to `address` is answered with, and stop the
+/// draw where the answer is not a refusal.
 ///
 /// A refusal comes back at once from the loopback. The wait is short and is
 /// only ever spent on a host that does not answer at once; it is not a bound on
 /// anything that comes from outside.
 ///
-/// A host that answers otherwise is not worked around. Releasing the socket
-/// would hand the number to the next bind and let a stranger answer the connect
-/// the run asks for, so the draw fails here and names the address and the
-/// answer instead.
+/// A host that answers otherwise is not worked around. Something else holds
+/// the number and may be listening on it, so the draw fails here and names the
+/// address and the answer instead. A host that does not answer at all is not
+/// stopped and the socket is not released: the number is held either way and no
+/// bind is given it, so the connect the run itself makes is the witness of what
+/// this host does, and a host that will not refuse reddens that assertion with
+/// the answer it gave rather than reddening here, where nothing has been asked
+/// of the host yet.
 #[cfg(test)]
-fn refused(address: SocketAddr) {
+fn probe_refusal(address: SocketAddr) {
     let wait = Duration::from_secs(1);
     for attempt in 1..=PROBE_ATTEMPTS {
         match std::net::TcpStream::connect_timeout(&address, wait) {
@@ -233,18 +243,12 @@ fn refused(address: SocketAddr) {
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
             answered => panic!(
                 "the closed upstream {address} was answered with {answered:?} on probe \
-                 attempt {attempt} of {PROBE_ATTEMPTS}, so this host does not refuse a \
-                 port held by a socket that bound and never listens, and the draw will \
-                 not hand out a number it cannot reserve"
+                 attempt {attempt} of {PROBE_ATTEMPTS}, so something other than a held \
+                 socket answers a connect to a number this process bound, and the draw \
+                 will not hand out a number it cannot reserve"
             ),
         }
     }
-    panic!(
-        "the closed upstream {address} never answered a connect within {PROBE_ATTEMPTS} \
-         probes of {wait:?}, so this host does not refuse a port held by a socket that \
-         bound and never listens, and the draw will not hand out a number it cannot \
-         reserve"
-    );
 }
 
 /// Bind `count` proxy listeners, then one closed upstream per listener.
