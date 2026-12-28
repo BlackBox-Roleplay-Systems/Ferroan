@@ -16,12 +16,17 @@
 //! `land show` reads the region through [`TerrainFrame::land_snapshot`] and not
 //! through [`TerrainFrame::parcels`]: that handle is the **load-time** map, an
 //! edit replaces the scene's own copy and leaves it alone, so a report built from
-//! it answers with the parcels the region started with. [`TerrainFrame::region_handle`]
-//! stays a door of its own — the fake id's region handle is a plain read of the
-//! scene's `RegionInfo` and the snapshot does not carry it. The builders and the
-//! four OpenMetaverse name tables are `crates/ferroan-region/src/land_console.rs`,
-//! and the recording that measures them is
-//! `fixtures/god-land/observations.json`'s `landConsole` group (docs/found/Q703.md).
+//! it answers with the parcels the region started with. The region handle rides
+//! that same read as [`crate::land_console::LandSnapshot::region_handle`], filled
+//! from `Scene.region_handle` — the field [`TerrainFrame::region_handle`] answers —
+//! because both of the report legs' fake ids need it and the summary prints one
+//! per parcel, so a report that posted it per row would block on the frame loop
+//! once for every parcel the region holds. That door stays for the callers that
+//! are not building a report; it is no longer what the fake id reads. The builders
+//! and the four OpenMetaverse name tables are
+//! `crates/ferroan-region/src/land_console.rs`, and the recording that measures
+//! them is `fixtures/god-land/observations.json`'s `landConsole` group
+//! (docs/found/Q703.md).
 
 use super::*;
 
