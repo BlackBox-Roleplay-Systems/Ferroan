@@ -64,7 +64,7 @@
 //! asks. The sender's body is read the same way and from the same place: 533's
 //! `thisClient.SceneAgent` is null for a sender whose login has not seated a
 //! presence, so every discardable packet's iteration throws and is skipped,
-//! while 521's `!discardableEffects ||` short circuit means an undiscardable
+//! while 519's `!discardableEffects ||` short circuit means an undiscardable
 //! packet never reads it and still reaches every other open viewer. A guard
 //! ahead of the loop would serve neither half correctly, so the lookup sits
 //! inside the discardable branch where the pin's does.
@@ -109,7 +109,7 @@ impl Scene {
                 // 533 reads the sender's `SceneAgent` *inside* the test, so a
                 // sender the frame holds no presence for throws into the
                 // graph's per-presence catch and this viewer is skipped —
-                // while 521's `!discardableEffects ||` short circuit means an
+                // while 519's `!discardableEffects ||` short circuit means an
                 // undiscardable packet never reads it and still reaches every
                 // other open viewer. The two halves are one row's tests.
                 let Some(sender_position) = self.presences.get(&sender).map(|a| a.pose.position)

@@ -293,7 +293,7 @@ fn a_viewer_with_no_presence_or_no_open_circuit_is_not_served() {
 /// 533 reads the sender's `SceneAgent` *inside* the distance test, so a sender
 /// the frame holds no presence for throws into the graph's per-presence catch
 /// (`SceneGraph.cs` 1472-1488), which logs and moves on: its discardable
-/// packets reach nobody. 521's `!discardableEffects ||` short circuit means an
+/// packets reach nobody. 519's `!discardableEffects ||` short circuit means an
 /// undiscardable packet from the same sender never reads it and still reaches
 /// every other open viewer however far. One test carries both halves, because
 /// each half kills the other's wrong port: a guard ahead of the loop — the
@@ -326,7 +326,7 @@ fn a_sender_with_no_presence_is_skipped_by_the_distance_test_alone() {
     assert!(served(&far_feed).is_empty());
     drain(&[&near_feed, &far_feed]);
 
-    // The same sender, one effect of another type: 521 short circuits the
+    // The same sender, one effect of another type: 519 short circuits the
     // distance test, so four hundred metres is no longer a reason.
     frame.viewer_effect(ghost, vec![block(OTHER)]).unwrap();
     wait_frames(&frame, 2);
