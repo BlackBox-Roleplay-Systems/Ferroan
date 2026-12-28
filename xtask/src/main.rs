@@ -757,7 +757,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar verify
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
-       cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
+       cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]   (build alone with `build`; Q810, Q853)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
        cargo xtask email-config-oracle generate|verify
@@ -895,12 +895,11 @@ fn main() -> ExitCode {
         ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
-        ["script-oracle", "generate"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", true)
-        }
-        ["script-oracle", "verify"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
-        }
+        // Q853: the tail carries the tool's two further arguments, `--jobs <n>`
+        // and `--only <set>[,<set>]`, and an empty tail is the run it has always
+        // been.
+        ["script-oracle", "generate", tail @ ..] => access_oracle::run_script_oracle(true, tail),
+        ["script-oracle", "verify", tail @ ..] => access_oracle::run_script_oracle(false, tail),
         // Q810: the build half of the two above, with no recording run. CI
         // runs it for a pull request or a batch that touches the tool, because
         // the sets are one `partial class Program` and a member name two sets

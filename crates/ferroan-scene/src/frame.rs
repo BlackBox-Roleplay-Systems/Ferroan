@@ -121,6 +121,7 @@ use ferroan_scripting::{
     RemoteDataPost,
     RezError,
     RezRouting,
+    SavedLifecycle,
     SavedScript,
     SceneAnswer,
     SceneBridge,
@@ -863,6 +864,7 @@ use scene_dynamic_texture_blend::AssetDecision;
 use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
+use scene_state::ControlTake;
 #[cfg(test)]
 use scene_state::FrameBridge;
 use scene_state::FrameScriptClock;
@@ -3161,12 +3163,60 @@ pub(crate) enum Request {
         hop: HopReturn,
         reply: oneshot::Sender<Presence>,
     },
+    /// One script item's `Control` record, for the cases that read the record
+    /// itself rather than what it lets happen (Q799's review FIX). Test-only,
+    /// on [`Request::ControlState`]'s pattern: the record's three words are
+    /// scene state no LSL function reads back, so a recording cannot carry one
+    /// and a case has to ask the frame that owns the map.
+    #[cfg(test)]
+    ControlRecord {
+        item: Uuid,
+        reply: oneshot::Sender<Option<ControlTake>>,
+    },
     /// One presence's taken-controls state, for the controls scene-call
     /// replay test (Q475). Test-only.
     #[cfg(test)]
     ControlState {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
+    },
+    /// One script item's taken controls released because its script stopped
+    /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
+    /// (`LSLSystemAPI.cs` 761-773 at Pin10 `7dbaf74dd6`) from `OnScriptStopped`
+    /// (720-725), which `ApplyEnableDisable`'s disable arm reaches at 2071. The
+    /// script thread's drive asks for it through
+    /// [`ferroan_scripting::SceneBridge::release_controls`], and the frame applies
+    /// it on the thread that owns the holder's registration and the ignore union
+    /// (D39). Like [`Request::ListenRelease`] it is a request of its own and not
+    /// a `ScriptScene`, because no LSL function reaches it.
+    ///
+    /// The reply is for ordering, not for a result: the pin's `UnregisterFromScript`
+    /// has landed by the time the stop's own bookkeeping ends, and a stop
+    /// followed by a start in the same tick would otherwise put the retake's
+    /// registration and the release's unregistration in either order on the
+    /// frame's queue. The grant is untouched, so this never drops the take
+    /// permission [`Request::PermsEnd`] does.
+    ///
+    /// No owner rides it, where [`Request::ControlsRetake`] carries one and
+    /// [`Request::ListenRelease`] carries none: the holder scan reads the
+    /// record and the avatars, not the part, so a session the frame cannot
+    /// resolve still releases what it took.
+    ControlsRelease {
+        item: Option<Uuid>,
+        reply: Sender<()>,
+    },
+    /// One script item's taken controls taken again because its script started
+    /// (Q799's review FIX 3): `OnScriptInjected(false)`'s `Control` arm
+    /// (910-936) over `TakeControlsInternal(controls, accept, pass_on,
+    /// UUID.Zero)` (1323-1340), which `StartAfterStop` reaches at 2135. The
+    /// words come back from the record the stop's release kept, and the same
+    /// ordering argument as [`Request::ControlsRelease`] gives the reply. The
+    /// grant's own gates run first, so a revoked record takes nothing and the
+    /// reply still lands.
+    ControlsRetake {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+        reply: Sender<()>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -4332,6 +4382,19 @@ pub(crate) enum Request {
         item: RegionScriptItem,
         source: Vec<u8>,
         state: Vec<u8>,
+        /// The saved row's lifecycle figure (Q799): the enable the owner left
+        /// the script with and the reason the engine gave it. The engine's
+        /// payload holds neither, and the pin saves both into its row, so a
+        /// restart reads them back instead of running `state_entry` again for
+        /// a script the owner stopped or the engine killed.
+        lifecycle: SavedLifecycle,
+        /// The saved row's wake figure (Q799's review FIX): the time the
+        /// session's plain sleep had left when the save wrote it, clamped at
+        /// zero. The engine's payload holds the sleep's whole duration and
+        /// never counts it down, so the row's remainder is what a restore
+        /// re-adds to the new clock reading and the payload's own figure is
+        /// the fallback for a row that saved none.
+        sleep_rest_ms: Option<u64>,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -11009,6 +11072,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One script item's `Control` record — the three words it holds, or `None`
+    /// when the region holds none (Q799's review FIX). Tests only, on
+    /// [`Self::control_state`]'s pattern: the record's lifetime is the item's,
+    /// the pin keeping it on the script instance's own runtime state, and a case
+    /// that holds that lifetime has to read the map the frame owns rather than
+    /// infer it from what a later request does.
+    #[cfg(test)]
+    pub(crate) fn control_record(
+        &self,
+        item: Uuid,
+    ) -> Result<Pending<Option<ControlTake>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ControlRecord { item, reply })?;
+        Ok(answer)
+    }
+
     /// One presence's kept camera words — the center and the rotation the
     /// two camera getters answer — read the way the recording's direct
     /// camera reads carry them (Q480b). Tests only: the camera getters'
@@ -11865,6 +11944,18 @@ fn answer(
         }
         Request::BuyRemoveItems { root, item_ids } => {
             let removed = scene.objects.remove_task_items(root, &item_ids);
+            // The record's end with the item (Q799's review FIX, the second
+            // round): the contents move reaches the pin's
+            // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
+            // whose `RemoveInventoryItem` (2044) drops the moved item's script
+            // instance, so a script the move took out of a prim that stays ends
+            // its record here as the other item doors do. The whole request is
+            // retired rather than only what left: the ids are the snapshot
+            // prim's own task items (`buy_drive.rs` collects them from
+            // `snapshot.items`), so an id the store skips — the pin's null-item
+            // return at 2030-2031 — is one that already left, and no record a
+            // surviving prim still waits on is keyed by one.
+            scene.retire_control_records(&item_ids);
             if removed > 0 {
                 // Each removal's `ScheduleFullUpdate` (1494) lands on the
                 // root; one offer carries them, as the pin's entity updates
@@ -11981,6 +12072,10 @@ fn answer(
             }
         }
         #[cfg(test)]
+        Request::ControlRecord { item, reply } => {
+            let _ = reply.send(scene.control_records.get(&item).copied());
+        }
+        #[cfg(test)]
         Request::ControlState { agent, reply } => {
             let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
                 registrations: avatar
@@ -11994,6 +12089,25 @@ fn answer(
                 pose_control_flags: avatar.pose.control_flags,
             });
             let _ = reply.send(state);
+        }
+        Request::ControlsRelease { item, reply } => {
+            // The control release a script stop asks for (Q799's review FIX
+            // 3): `ReleaseControlsOnUnload` (761-773) from `OnScriptStopped`
+            // (720-725), applied here where the holder's registration and the
+            // ignore union live, and answered once the unregistration has gone so
+            // a start in the same tick cannot retake before the release lands.
+            // Nothing is posted: the pin's `TriggerScriptControlsReleased`
+            // handler asks the parcel recheck and has no counterpart.
+            scene.scene_controls_release(item);
+            let _ = reply.send(());
+        }
+        Request::ControlsRetake { owner, item, reply } => {
+            // The control retake a script start asks for (Q799's review FIX 3):
+            // `OnScriptInjected(false)`'s `Control` arm (910-936) over
+            // `TakeControlsInternal` (1323-1340), reading the record the release
+            // kept and re-running the grant's own gates first.
+            scene.scene_controls_retake(&owner, item);
+            let _ = reply.send(());
         }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
@@ -13106,6 +13220,12 @@ fn answer(
                 .store
                 .as_ref()
                 .map_or(0, |store| store.prune(&keep));
+            // The `Control` record's own stale entry goes with it (Q799's review
+            // FIX 3): a record for an item the region no longer holds has no
+            // registration to release and no grant to retake, and the pin's
+            // removal deletes the row that carried it. It is not counted in the
+            // answer, which is the store's count and Q802's definition of it.
+            scene.control_records.retain(|item, _| keep.contains(item));
             let _ = reply.send(dropped);
         }
         Request::QueueBody { placed, reply } => {
@@ -13266,6 +13386,8 @@ fn answer(
             item,
             source,
             state,
+            lifecycle,
+            sleep_rest_ms,
             parcel_allows,
             sink,
             layout,
@@ -13279,6 +13401,8 @@ fn answer(
                 item,
                 &source,
                 &state,
+                lifecycle,
+                sleep_rest_ms,
                 parcel_allows,
                 sink,
                 layout,
@@ -25647,6 +25771,33 @@ impl Scene {
                 )),
             };
         }
+        let controls = controls as u32;
+        self.register_taken_controls(local_id, granter, item_id, controls, accept, pass_on);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The registration leg both take routes share (Q475's `llTakeControls` and
+    /// Q799's review FIX 3's start retake): the granter's presence, the
+    /// registration's group id, the pin's three packets in their order
+    /// (6461-6462 before the truth table and 6510 after it), the state itself
+    /// and the `Control` record beside it.
+    ///
+    /// Every guard here is one the pin's `TakeControlsInternal` (1323-1340) and
+    /// `RegisterControlEventsToScript` (6455-6512) both answer silently — an
+    /// absent granter, a child granter, a gone part — so the route that got
+    /// here through `llTakeControls` has already answered its own refusal by
+    /// then and the route that got here through the record simply takes
+    /// nothing. `RequestParcelCheck` (1339) has no counterpart, the reason
+    /// Q475 records (docs/found/Q475.md).
+    fn register_taken_controls(
+        &mut self,
+        local_id: u32,
+        granter: Uuid,
+        item_id: Uuid,
+        controls: u32,
+        accept: i32,
+        pass_on: i32,
+    ) {
         // The granter's presence answers the call (3433-3434): an absent
         // granter and a child both return silently, before any packet and
         // before any state.
@@ -25655,16 +25806,15 @@ impl Scene {
             .get(&granter)
             .is_some_and(|avatar| avatar.body.is_child());
         if granter_child || !self.presences.contains_key(&granter) {
-            return gone();
+            return;
         }
         // The registration's group id: the pin's `part.ParentGroup.UUID`
         // (6468), which is the root part's UUID (`SceneObjectGroup.cs`
         // 2033-2035), and its `part == null` return (6457-6458) sits before
         // the packets, so a gone part sends none.
         let Some(object_id) = self.objects.parts_of(local_id).map(|(_, root)| root.uuid) else {
-            return gone();
+            return;
         };
-        let controls = controls as u32;
         // The two packets before the truth table (6461-6462), then the state
         // (6464-6503), then the third packet (6510) with the pass-on flag.
         self.send_take_controls(&granter, controls, false, false);
@@ -25678,8 +25828,224 @@ impl Scene {
                 .controls
                 .register(controls, accept, pass_on, object_id, item_id);
         }
+        // The record beside the registration (3443): the pin writes
+        // `MiscAttributes[(int)MiscAttr.Control]` with the three words the call
+        // arrived with, and the stop's release and the start's retake read them
+        // back (761-773, 910-936). A re-registration replaces it, as the
+        // dictionary's indexer does, and so does a retake of the words it
+        // already holds.
+        self.control_records.insert(
+            item_id,
+            ControlTake {
+                controls,
+                accept,
+                pass_on,
+            },
+        );
         self.send_take_controls(&granter, controls, pass_on == 1, true);
-        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The stop's release of one script item's taken controls (Q799's review
+    /// FIX 3): `ReleaseControlsOnUnload` (`LSLSystemAPI.cs` 761-773 at Pin10
+    /// `7dbaf74dd6`), reached from a stop through `ApplyEnableDisable`'s disable
+    /// arm (2071) and `OnScriptStopped` (720-725), and from the script thread
+    /// through [`ferroan_scripting::SceneBridge::release_controls`] and
+    /// [`Request::ControlsRelease`].
+    ///
+    /// This is the harm the row's review names: with passing disabled the
+    /// registration puts the script's bits into the holder avatar's
+    /// `IgnoredControls`, the word the movement filter subtracts, and a stop
+    /// that took the session off the scheduler's lists and left the
+    /// registration standing suppressed the avatar's movement for as long as
+    /// the script stayed stopped. The unregister here recomputes that union
+    /// (`ControlState::unregister`, 6651-6677), which is what un-suppresses it.
+    ///
+    /// The record **stays**: the pin's release drops the registration and keeps
+    /// `MiscAttributes[Control]` for `OnScriptInjected` to take up again, and
+    /// [`Self::scene_controls_retake`] is that take-up. The grant is not
+    /// touched, which is what separates this from
+    /// [`Self::scene_release_controls`] and `EndPermissions` — a stop leaves
+    /// `PermsGranter` and `PermsMask` alone so the retake's own gate still
+    /// passes. `ControlsHolder(UUID.Zero, hadRecord: true)` (3509-3522) skips
+    /// the granter leg for a zero required avatar, so the scan is any root
+    /// avatar that still holds the registration; a child is never asked, its
+    /// controls having gone with the crossing.
+    ///
+    /// No owner rides this ask, where the retake takes one, and
+    /// [`Request::ListenRelease`] is the same shape: the pin's holder scan reads
+    /// no owner either, so the record's presence is the only gate and a session
+    /// the frame cannot resolve to a part still releases what it took. Resolving
+    /// a local id here would refuse that release for a reason the pin does not
+    /// have.
+    pub(super) fn scene_controls_release(&mut self, item: Option<Uuid>) {
+        // 762-763: the record says whether there is anything to release, and
+        // `None` names no script, so neither finds an entry. The gate is the
+        // only thing that can separate a registration from its record, and one
+        // state does: a pruned item, whose record `Request::PruneSavedScripts`
+        // drops and whose registration survives. The prune case in
+        // `frame/tests/controls_state.rs` holds it; every other case there
+        // writes and removes the two together, so the holder scan finds nothing
+        // to release with or without the record.
+        let Some(item) = item else {
+            return;
+        };
+        if !self.control_records.contains_key(&item) {
+            return;
+        }
+        let Some(holder) = self
+            .presences
+            .iter()
+            .find(|(_, avatar)| {
+                !avatar.body.is_child() && avatar.controls.has_script_controls(item)
+            })
+            .map(|(agent, _)| *agent)
+        else {
+            // No avatar still here holding them: the pin's `holder != null`
+            // guard (766) skips the unregistration and keeps the record.
+            return;
+        };
+        // `UnRegisterControlEventsToScript` (6657-6674): the two packets carry
+        // the removed registration's event word, then the removal and the
+        // ignore-union recomputation ride.
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(id, _)| *id == item)
+                .map(|(_, held)| held.event_controls)
+        });
+        if let Some(event_controls) = event_controls {
+            self.send_take_controls(&holder, event_controls, false, false);
+            self.send_take_controls(&holder, event_controls, true, false);
+        }
+        if let Some(avatar) = self.presences.get_mut(&holder) {
+            avatar.controls.unregister(item);
+        }
+        // `RequestParcelCheck` (772) has no counterpart, the reason Q475
+        // records. The sensor pause and the dataserver clear of the same hook
+        // have none either (docs/found/Q799.md).
+    }
+
+    /// The start's retake of one script item's taken controls (Q799's review
+    /// FIX 3): `OnScriptInjected(false)`'s `Control` arm
+    /// (`LSLSystemAPI.cs` 910-936 at Pin10 `7dbaf74dd6`) over
+    /// `TakeControlsInternal(controls, accept, pass_on, UUID.Zero)`
+    /// (1323-1340), reached from the owner's start through `StartAfterStop`
+    /// (2135) and from the script thread through
+    /// [`ferroan_scripting::SceneBridge::retake_controls`] and
+    /// [`Request::ControlsRetake`].
+    ///
+    /// Without it the release above would be a one-way door: a script the owner
+    /// stopped and started again would have lost the movement capture its
+    /// `llTakeControls` wrote until the script called it once more. The grant's
+    /// own gates run here exactly as they run on the call — the item's granter,
+    /// the take-controls bit, the granter's presence and not a child — so a
+    /// record whose grant has since been revoked takes nothing, as the pin's
+    /// silent returns do.
+    ///
+    /// The record is not consumed: the pin's `OnScriptInjected` iterates
+    /// `MiscAttributes` and removes nothing, so a second start retakes the same
+    /// words.
+    pub(super) fn scene_controls_retake(&mut self, owner: &SceneOwner, item: Option<Uuid>) {
+        // 912-913 and 762-763 read the record; `None` names no script.
+        let Some(item) = item else {
+            return;
+        };
+        let Some(take) = self.control_records.get(&item).copied() else {
+            return;
+        };
+        // 3327's `IsOurs()`: a part the store no longer holds resolves to no
+        // local id, and the grant is keyed by one.
+        let Some(local_id) = self.scene_owner_local(owner) else {
+            return;
+        };
+        // 1324-1327: `GetInventorySelf()` null, the zero granter and the mask
+        // without the take-controls bit all answer silently — no shout here,
+        // which is the one thing that separates this route from the call's.
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item) else {
+            return;
+        };
+        if granter == Uuid::nil() || mask & PERM_TAKE_CONTROLS == 0 {
+            return;
+        }
+        // The required avatar is `UUID.Zero`, so the granter leg of the pin's
+        // second gate (1326) is skipped and the item's own granter answers.
+        self.register_taken_controls(
+            local_id,
+            granter,
+            item,
+            take.controls,
+            take.accept,
+            take.pass_on,
+        );
+    }
+
+    /// The script item ids of one group, read while its parts are still live
+    /// (Q799's review FIX): the ids [`Self::control_records`] is keyed by, which
+    /// [`Self::retire_control_records`] drops when the group leaves. The read has
+    /// to run *before* [`StoredScene::remove_group`], which marks every part id
+    /// the group held and so makes [`StoredScene::script_item_ids`] answer `None`
+    /// for all of them. The bound is the two the fan-out walk names —
+    /// `region.linkset-prims` parts and `object.task-items` items per part — and
+    /// the walk clones neither a part nor an inventory row, taking only each row's
+    /// id.
+    fn leaving_group_items(&self, root: u32) -> Vec<Uuid> {
+        let Some(ids) = self.objects.group_local_ids(root) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for id in ids {
+            if let Some(part) = self.objects.script_item_ids(id) {
+                items.extend(part);
+            }
+        }
+        items
+    }
+
+    /// Drop the `Control` records of items that have left the region (Q799's
+    /// review FIX). The pin's record is a word of the script instance's own
+    /// runtime state — `m_thisScript.ScriptState.MiscAttributes[(int)
+    /// MiscAttr.Control]` (`LSLSystemAPI.cs` 3439 at Pin10 `7dbaf74dd6`, over the
+    /// dictionary the instance's constructor opens at `RuntimeState.cs` 401) — so
+    /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
+    /// 2934-2940) ends it through `RemoveScriptInstances` →
+    /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
+    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
+    /// its state. It unregisters no presence on the way, so the stale
+    /// registration's deferral [`crate::controls`] states is the pin's own and
+    /// not a Ferroan one.
+    ///
+    /// Ferroan keeps the record per item on the scene instead, so the same end
+    /// needs an end of its own here. Without it a region that deletes, takes or
+    /// derezzes accumulates one record per departed item for as long as it runs,
+    /// and only the restart's [`Request::PruneSavedScripts`] drops them — the
+    /// entry outliving the item it named, which is the harm this review names.
+    ///
+    /// The same end comes to an item that leaves a group which **stays**
+    /// (Q799's review FIX, the second round). The pin's
+    /// [`StoredScene::remove_inventory_item`] and
+    /// [`StoredScene::remove_task_items`] both port `RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
+    /// drops the item's own script instance at 1482 and raises
+    /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
+    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
+    /// the item and not with the group. Ferroan's five doors that take one item
+    /// out of a surviving prim each retire what they removed:
+    /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
+    /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
+    /// move (`Scene.Inventory.cs` 2044 under 2271) and the exclusive removal
+    /// inside `llRemoteLoadScriptPin` (Q452, `SceneObjectPartInventory.cs`
+    /// 1053), whose id the store reports through
+    /// [`crate::stored_scene::TaskItemAdd`]. Leaving the entry standing let the
+    /// map grow one entry per removed script while the live item count stayed
+    /// bounded, and [`Self::leaving_group_items`] cannot find it afterwards —
+    /// it enumerates the scripts the group still holds, and this item is no
+    /// longer one of them.
+    fn retire_control_records(&mut self, items: &[Uuid]) {
+        for item in items {
+            self.control_records.remove(item);
+        }
     }
 
     /// `llReleaseControls` (Q475): the pin's one line (3449) over
@@ -28272,7 +28638,15 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1487), `InvalidateDeepEffectivePerms`
     /// (1489) and `TriggerRemoveScript` for an LSL item, which would stop the
     /// calling script when it removes its own.
-    fn scene_remove_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The `Control` record is not in that no-counterpart set (Q799's review
+    /// FIX, the second round). The removal at 6061 is the same
+    /// `RemoveInventoryItem` that ends the instance the record is a word of,
+    /// and every part the selection names stays in the region, so this door
+    /// retires what it removed as the other four do. `&mut self` is what lets
+    /// the handler reach `Scene::retire_control_records`; nothing else in the
+    /// body writes.
+    fn scene_remove_link_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(&link) = call.args.ints.first() else {
             return SceneAnswer::Failed(
                 "iwRemoveLinkInventory arrived without its link number".into(),
@@ -28304,6 +28678,15 @@ impl Scene {
                     "ferroan-scene: iwRemoveLinkInventory: item {id} named '{name}' was not in part {}'s inventory; nothing was removed",
                     part.local_id
                 );
+            } else {
+                // The record ends with the item, not with the group (Q799's
+                // review FIX, the second round): the pin's `RemoveInventoryItem`
+                // at 6061 drops the item's own script instance
+                // (`SceneObjectPartInventory.cs` 1482) and raises
+                // `TriggerRemoveScript` for an LSL row at 1497, and the part
+                // that gave it up stays in the region, so no group door will
+                // ever enumerate this item again.
+                self.retire_control_records(std::slice::from_ref(&id));
             }
         }
         SceneAnswer::Value(SceneValue::Void)
@@ -36042,9 +36425,15 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The edge delete is the pin's `DeleteSceneObject(sog, false)`
+            // (`SceneObjectGroup.cs` 1199), whose two-argument form is
+            // `removeScripts: true` (`Scene.cs` 2923-2926), so the group's
+            // `Control` records end with it; the items are read before the
+            // removal hides the parts.
+            let leaving = self.leaving_group_items(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
-                // The edge delete is `DeleteSceneObject`, and the wind volumes
-                // of the group end with it.
+                self.retire_control_records(&leaving);
+                // The wind volumes of the group end with it.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
@@ -36094,12 +36483,21 @@ impl Scene {
             self.keep_after_crossing(root, &ids);
             return;
         }
-        // `DeleteSceneObject(grp, silent: true, removeScripts: true)`: no
-        // kill. The group stays in transit until every queued update for it
-        // is gone, as C#'s `inTransit` stays set on the deleted group. The
-        // delete fired the removal event, so the wind volumes of the group
-        // that crossed end with it.
+        // `DeleteSceneObject(grp, silent, removeScripts)`: no kill. The group
+        // stays in transit until every queued update for it is gone, as C#'s
+        // `inTransit` stays set on the deleted group. The delete fired the
+        // removal event, so the wind volumes of the group that crossed end with
+        // it, and so do the group's `Control` records, whose items are read
+        // before the removal hides the parts. The pin's own argument is
+        // `removeScripts: true` on the road with no sitters
+        // (`SceneObjectGroup.cs` 1322) and `false` on the one carrying avatars
+        // (1480), where the instances are only stopped; either way the item has
+        // left this region and no start in it can read a record back, which is
+        // the lifetime the review's FIX names. Carrying a record across with the
+        // saved grant is Q287's, the review's DISCUSS follow-on.
+        let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
+            self.retire_control_records(&leaving);
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
         }
@@ -38993,7 +39391,10 @@ impl Scene {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
-                // volumes end with it.
+                // volumes end with it. The group's script items are read first:
+                // `remove_group` hides the parts, and with them the `Control`
+                // records the pin's `DeleteSceneObject` ends with the group.
+                let leaving = self.leaving_group_items(root);
                 let root_uuid = self
                     .objects
                     .parts_of(root)
@@ -39021,6 +39422,10 @@ impl Scene {
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
+                    // And the group's `Control` records leave with it, as the
+                    // pin's `removeScripts: true` ends the instances that
+                    // carried them (`Scene.cs` 2938-2939).
+                    self.retire_control_records(&leaving);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -39485,9 +39890,15 @@ impl Scene {
         for agent in &npc_sitters {
             self.stand_up_presence(*agent);
         }
+        // The group's script items are read before the removal, whose `remove_group`
+        // hides the parts and with them the `Control` records the pin's
+        // `DeleteSceneObject(grp, silent, removeScripts: true)` ends with the group
+        // (`Scene.cs` 2934-2940).
+        let leaving = self.leaving_group_items(root);
         if !self.objects.remove_group(root) {
             return false;
         }
+        self.retire_control_records(&leaving);
         // The viewer sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
         // (`SceneObjectGroup.cs` 3014-3032) — every one of them,
@@ -40270,6 +40681,7 @@ mod tests {
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -65384,6 +65796,7 @@ mod tests {
             attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,

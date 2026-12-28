@@ -176,7 +176,12 @@ impl Scene {
         // through, and the pin's own list is a copy too.
         let attachments = self.attachments_of(agent);
         for attachment in &attachments {
+            // 588 is the two-argument `DeleteSceneObject`, whose `removeScripts`
+            // is true (`Scene.cs` 2923-2926), so the group's `Control` records
+            // end with it; the items are read before the removal hides the parts.
+            let leaving = self.leaving_group_items(attachment.root_local_id);
             self.objects.remove_group(attachment.root_local_id);
+            self.retire_control_records(&leaving);
         }
         // 591: `sp.ClearAttachments()`.
         self.clear_attachments(agent);
@@ -212,7 +217,13 @@ impl Scene {
     /// the attachment registry with, and 1275's `RemoveScriptInstances(true)`
     /// and 1276's `Dispose()` are Q450's: Ferroan holds no script instance to
     /// stop and no group to dispose, and `remove_group` retires the group's
-    /// runtime state with it.
+    /// runtime state with it. The record 1275 ends has one Ferroan counterpart
+    /// all the same — `Scene::control_records` holds the pin's `Control` word
+    /// per item rather than on the instance — so this door retires those too.
+    /// Q799's review FIX names the object doors; these are the same defect by
+    /// the same reasoning. The pin's instance is where the word lives, so
+    /// removing the instance ends it there, and Ferroan holds the word apart
+    /// from any instance and so has to end it here.
     ///
     /// 1045's `FromItemID.IsZero()` guard is read here rather than in the
     /// worker because the frame already has the value — `group_meta` answers
@@ -243,8 +254,13 @@ impl Scene {
         // viewers hold are still on the scene when the kill names them.
         self.kill_derezed_group(root, agent, worn);
         // 1257: `m_scene.DeleteSceneObject(so, false, false)`. No storage
-        // delete, for the reason `delete_attachments_from_scene` gives.
+        // delete, for the reason `delete_attachments_from_scene` gives. The
+        // delete stops the instances and 1275 removes them, which ends the
+        // group's `Control` records; their items are read before the removal
+        // hides the parts.
+        let leaving = self.leaving_group_items(root);
         self.objects.remove_group(root);
+        self.retire_control_records(&leaving);
         // 1265–1272: the save, only when the wearer is saved for and the group
         // came from the inventory.
         if let Some(group) = snapshot {
@@ -436,8 +452,14 @@ impl Scene {
             // broadcast at 3039–3047, and no storage delete for the reason
             // `delete_attachments_from_scene` gives.
             self.kill_derezed_group(root, agent, worn);
+            // 946–947: `RemoveScriptInstances(true)` and `Dispose()`. Q450 holds
+            // that Ferroan keeps no script instance to remove here, but the
+            // instance is where the pin's `Control` word lives, so 946's end has
+            // one counterpart in the records the group's items carried; they are
+            // read before the removal hides the parts.
+            let leaving = self.leaving_group_items(root);
             self.objects.remove_group(root);
-            // 946–947: `RemoveScriptInstances(true)` and `Dispose()`, Q450's.
+            self.retire_control_records(&leaving);
             return;
         }
         // 952–955: the debug line, which names the group, the local id, the
