@@ -83,9 +83,10 @@ use ferroan_diag::{
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
-    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
-    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -713,6 +714,11 @@ mod scene_position;
 // `impl Scene` from the start and this file carries only the declaration and the
 // two arm groups.
 mod scene_prim_params_faces;
+// Q504's own module, for the same reason as the two above: the row adds no
+// banner group to this file, so the physics, sit and behaviour rules it widens
+// the two prim-params switches with live in their own `impl Scene` from the
+// start and this file carries only the declaration and the two arm groups.
+mod scene_prim_params_physics_sit;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
@@ -855,6 +861,15 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q844a's URL-source row (P4.33a): the region's source of URL bridges, the one
+// the frame boxes per session at a start and hands to the script thread as that
+// start's URL slot. Q445's shape and not Q445's mechanism — the bridge is a
+// start's argument and not a thread's state, so the source stays as scene state
+// and no thread-side call carries it. New methods of this row land there and not
+// in this file, which is busy; the declaration, the `Request::UrlSource` variant
+// and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
+// did.
+mod scene_url_source;
 // Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
 // this file, so the one insert a planned rez group of several parts needs —
 // the clamp, the local ids in link order, the arrival schedule, the commit, the
@@ -863,6 +878,13 @@ mod scene_forces;
 // carries the declaration and the one call site in `rez_inventory` that sends
 // such a group there in place of the refusal the row takes away.
 mod scene_rez_group;
+// Q849's (P2.8k) temporary-object sweep: `Scene.CleanTempObjects` and the sitter
+// figure it reads. New methods of this row land there and not in this file, which
+// is busy; the declaration, the period constant below, the field's two test
+// `Scene` literals and the one call in `frame/run.rs`'s tick are the whole of its
+// edit here, as Q464's and Q466's rows did. The deadline itself is
+// `stored_scene.rs`'s, written by the five paths that turn the bit on.
+mod scene_temp_objects;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -1380,15 +1402,49 @@ fn resolve_texture_arg(items: &[InventoryItem], text: &str) -> TextureArg {
     }
 }
 
-/// A rule's own `ShoutError`, the first of them. The pin's `ShoutError` speaks
-/// inside the rule and the walk runs on (`SetPrimParams` 7801-7854), so a list
-/// whose rules shout twice speaks twice, and [`SceneAnswer::ValueDelayed`]
-/// carries one shout; the walk's own stop shout wins over this one in
-/// [`Scene::prim_params_set`], being the one Q501's recording witnesses.
-fn record_shout(slot: &mut Option<String>, body: String) {
-    if slot.is_none() {
-        *slot = Some(body);
+/// The rule-body `ShoutError`s one setter walk collects, in the order the walk
+/// met them. The pin's `ShoutError` speaks inside the rule and the walk runs on
+/// (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks twice;
+/// `Scene::prim_params_set` carries every line the pin spoke on the one answer
+/// the call gives and the shim speaks them inside the call in this order
+/// (Q504's review FIX, replacing the repeats Q372's seam posted once the drive
+/// had ended), the walk's own stop joining them after when the walk stopped.
+struct RuleShouts {
+    /// The lines collected so far, each already cut to the pin's chat width by
+    /// `script_error_shout` and carrying the `Script error:` prefix the pin's
+    /// `ShoutError` prefixes with, so one entry is at most `MaxChatBytes`
+    /// (1024) and the block one answer holds is at most the cap times that.
+    lines: Vec<String>,
+    /// Every miss the walk met, the ones past the cap included: the count the
+    /// readout's observed value reports, and the only number that still grows
+    /// once the collection has stopped. The width is the diagnostics' own, as
+    /// both walk caps are, so the refusal needs no conversion.
+    seen: u64,
+}
+
+impl RuleShouts {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            seen: 0,
+        }
     }
+
+    /// True once the walk met more misses than the cap collects.
+    fn over_cap(&self) -> bool {
+        self.seen > crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP
+    }
+}
+
+/// One rule-body `ShoutError`, cut and pushed in the order the walk met it.
+/// The cut happens here and once: the answer carries these lines as the pin
+/// spoke them, so nothing downstream cuts a second time.
+fn record_shout(slot: &mut RuleShouts, body: String) {
+    slot.seen += 1;
+    if slot.over_cap() {
+        return;
+    }
+    slot.lines.push(script_error_shout(&body));
 }
 
 // ── The Q376 notecard answers ───────────────────────────────────────────────
@@ -1713,6 +1769,26 @@ pub const DEFAULT_UPDATE_TERRAIN_FRAMES: u64 = 1000;
 /// interval carries (`persist.rs` `MAX_BACKUP_FRAMES`): zero would make the
 /// frame test divide by it.
 pub const MAX_TERRAIN_FRAMES: u64 = 1_000_000;
+/// `Scene.m_update_temp_cleaning`, the temporary-object sweep's period:
+/// `CleanTempObjects()` runs on `Frame % m_update_temp_cleaning == 0`
+/// (`Scene.cs` 1856 at Pin10). The field starts at 180 (`Scene.cs` 391) and
+/// `[Startup] UpdateTempCleaningEveryNSeconds` replaces it (`Scene.cs` 1159) — a
+/// key whose name says seconds and whose value counts frames, the misnomer
+/// [docs/found/Q849.md](../../../docs/found/Q849.md) records with the period's
+/// real figure. Ferroan reads the key through [`temp_cleaning_interval`] and the
+/// period is a count of *this* heartbeat's frames: 180 of them, not 180 of the
+/// pin's `FrameTime = 0.0909` (`RegionServerDefaults.ini` 204, read at
+/// `Scene.cs` 1146), which is what makes the pin's minute actually run 60 to
+/// 76.4 s.
+pub const DEFAULT_UPDATE_TEMP_CLEANING_FRAMES: u64 = 180;
+/// Largest accepted `UpdateTempCleaningEveryNSeconds`, the bound
+/// [`MAX_TERRAIN_FRAMES`] and `persist.rs`'s `MAX_BACKUP_FRAMES` carry: a
+/// configured 0 would make the frame test take the modulus of nothing. C#'s
+/// `Frame % 0` throws `DivideByZeroException` (`Scene.cs` 1857) while Rust's
+/// `u64::is_multiple_of(0)` answers false for a positive frame and true for
+/// frame 0, so Ferroan refuses the value at open rather than sweep on one frame
+/// or on every one and report nothing (`region.temp-cleaning-frames`).
+pub const MAX_UPDATE_TEMP_CLEANING_FRAMES: u64 = 1_000_000;
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken (`region.terrain-saves`). One job is one heightmap
 /// bound for one of the region store's two terrain rows. The pin stores
@@ -1808,6 +1884,44 @@ pub(crate) fn terrain_frame_interval(configured: i64) -> Result<u64, TerrainErro
         );
         return Err(TerrainError::TerrainConfig(format!(
             "UpdateTerrainEveryNFrames {configured} is outside 1..={MAX_TERRAIN_FRAMES}"
+        )));
+    }
+    Ok(observed)
+}
+
+/// `[Startup] UpdateTempCleaningEveryNSeconds` (`Scene.cs` 1159 at Pin10): the
+/// temporary-object sweep's period, default 180 (`Scene.cs` 391), counted in
+/// frames although its name says seconds. The pin's `GetInt` answers the default
+/// for a key it cannot parse and takes the modulus of zero for a configured 0,
+/// which throws; Ferroan refuses both at open, as [`terrain_interval`] and
+/// `persist.rs`'s `backup_interval` refuse theirs, and reports the configured
+/// value under `region.temp-cleaning-frames`.
+pub(crate) fn temp_cleaning_interval(config: &Config) -> Result<u64, TerrainError> {
+    let Some(text) = config.get("Startup", "UpdateTempCleaningEveryNSeconds") else {
+        return Ok(DEFAULT_UPDATE_TEMP_CLEANING_FRAMES);
+    };
+    let configured = text.trim().parse::<i64>().map_err(|_| {
+        TerrainError::TerrainConfig(format!(
+            "UpdateTempCleaningEveryNSeconds '{text}' is not a signed integer"
+        ))
+    })?;
+    temp_cleaning_frame_interval(configured)
+}
+
+/// The validated interval: 1..=`MAX_UPDATE_TEMP_CLEANING_FRAMES`, refused and
+/// reported outside it.
+pub(crate) fn temp_cleaning_frame_interval(configured: i64) -> Result<u64, TerrainError> {
+    let observed = u64::try_from(configured).unwrap_or(0);
+    if configured < 1 || observed > MAX_UPDATE_TEMP_CLEANING_FRAMES {
+        refuse(
+            REGION_TEMP_CLEANING_FRAMES,
+            Kind::Hard,
+            MAX_UPDATE_TEMP_CLEANING_FRAMES,
+            observed,
+            "temporary-object sweep",
+        );
+        return Err(TerrainError::TerrainConfig(format!(
+            "UpdateTempCleaningEveryNSeconds {configured} is outside 1..={MAX_UPDATE_TEMP_CLEANING_FRAMES}"
         )));
     }
     Ok(observed)
@@ -5139,6 +5253,16 @@ pub(crate) enum Request {
         lure_id: Uuid,
         flags: u32,
     },
+    /// The region's URL source (Q844a): the region's URL module behind one
+    /// bridge per session, held as scene state so every start after it boxes
+    /// its session's bridge over the seat the pin's `RequestURL` reads off the
+    /// script's host and hands it to the script thread as that start's URL
+    /// slot. The answer carries nothing; the arm writes the field and no thread
+    /// is reached, which is the difference from `ServiceSource` above.
+    UrlSource {
+        source: Arc<dyn ferroan_scripting::UrlHostSource>,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -6034,6 +6158,16 @@ pub struct TerrainFrame {
     /// [`Self::wall_override`] is.
     #[cfg(test)]
     pose_owner: character::PoseOwner,
+    /// [`Scene::update_temp_cleaning_every_n_frames`]: the temporary-object
+    /// sweep's period Q849 reads from `[Startup]
+    /// UpdateTempCleaningEveryNSeconds` at open and installs on the scene once.
+    /// The copy is [`Self::pose_owner`]'s for the same reason — the scene moves to
+    /// the frame thread and D39 keeps it there, so a test that opens a frame
+    /// through [`Self::with_region_ini`] on a configured ini reads the period the
+    /// door installed and not a second opinion about it. The frame never writes it
+    /// and production never reads it from this side.
+    #[cfg(test)]
+    update_temp_cleaning_every_n_frames: u64,
 }
 
 impl TerrainFrame {
@@ -14144,6 +14278,20 @@ fn answer(
                             let facts = root
                                 .as_ref()
                                 .map(|root| gate_facts_from(&part, root, &stored));
+                            // The session's URL bridge (Q844a), boxed here over
+                            // the seat the pin's `RequestURL` reads off the
+                            // script's host: the item's own id, the part it runs
+                            // in, and the root's UUID, which is the group the pin
+                            // charges the URL to (`UrlModule.cs` 243-248). A
+                            // rootless part carries the nil group and still gets
+                            // a bridge, because the pin's grant is not conditional
+                            // on a root; the facts above answer `None` there for a
+                            // different reason, being the session's host.
+                            let url = scene.url_bridge(
+                                item_id,
+                                part.uuid,
+                                root.map_or(Uuid::nil(), |root| root.uuid),
+                            );
                             let sent = decide_async(
                                 thread,
                                 item,
@@ -14155,6 +14303,7 @@ fn answer(
                                 layout,
                                 facts,
                                 local,
+                                url,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -14457,6 +14606,16 @@ fn answer(
             scene.lure_request(agent, lure_id, flags);
         }
 
+        Request::UrlSource { source, reply } => {
+            // Q844a: the region installs the source before its script walk
+            // starts an item, the window Q445's `ServiceSource` arm above
+            // documents. Unlike that arm this one reaches no thread — the
+            // bridge is a start's argument and the frame loop boxes it at each
+            // start (`Scene::url_bridge`) — so there is nothing for a script
+            // thread to refuse and nothing to warn about.
+            scene.url_source = Some(source);
+            let _ = reply.send(());
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -27730,19 +27889,26 @@ impl Scene {
     /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
     /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
     /// returns; the prim the script names spins, so a child writes its own
-    /// angular velocity, not the root's. The physical-actor branch
-    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
-    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
-    /// exists — and every harness recording takes the else branch: a gain of
-    /// zero stops the spin, and otherwise the axis times the spin rate, the
-    /// axis not normalized (the pin's doc at 11210-11217).
-    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
-    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
-    /// `!=` — a NaN omega differs from the stored one — and the drag's
-    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
-    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
-    /// setter's NaN/infinity guard, the revised block, the stamp and the
-    /// terse offer.
+    /// angular velocity, not the root's. The omega is the pin's else branch: a
+    /// gain of zero stops the spin, and otherwise the axis times the spin rate,
+    /// the axis not normalized (the pin's doc at 11210-11217). The physical
+    /// branch beside it (11220-11222) has no Ferroan counterpart — no
+    /// scene-prim rotational-velocity seam exists for `actor.RotationalVelocity`
+    /// (1115-1119) and the getter's refresh off it (1101-1105) to ride, as
+    /// [docs/found/Q467.md] records — and this row's capture cannot witness it
+    /// either, the harness that recorded it registering no physics module, as
+    /// `Scene::prim_omega_write` records.
+    ///
+    /// All of it after the arguments runs through
+    /// [`Self::prim_omega_write`], the one body the pin's `PrimTargetOmega`
+    /// reaches from its three entry points, so this function and PRIM_OMEGA's
+    /// rule share the omega, the `NotEqual` gate of `UpdateAngularVelocity`
+    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094) and the
+    /// unsaved `s_primOmegas` entry (11225). The entry is what
+    /// [`StoredScene::prim_omega`] reads back: before Q504's review round this
+    /// path left it unwritten, so a script that called `llTargetOmega` and then
+    /// read `PRIM_OMEGA` got the gain the scene synthesises — 1 for a spin —
+    /// and not the gain it asked for.
     fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -27760,29 +27926,12 @@ impl Scene {
         let Some(gain) = call.args.floats.get(1) else {
             return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
         };
-        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
         // The describe above resolved the addressed part through the same
-        // runtime map and by_local_id index this read resolves, so within the
+        // runtime map and by_local_id index the write resolves, so within the
         // frame loop the two cannot disagree; should they ever, the pin's
         // gone-part answer is the void — not a gate read against a zero the
         // part does not hold.
-        let Some(current) = self
-            .objects
-            .script_part(local_id)
-            .map(|part| part.angular_velocity)
-        else {
-            return gone;
-        };
-        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
-            && self.objects.script_angular_velocity(local_id, omega)
-        {
-            let offer = if facts.attachment {
-                Offer::Full(local_id)
-            } else {
-                Offer::Terse(local_id)
-            };
-            self.offer_edit(&[offer]);
-        }
+        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain);
         gone
     }
 
@@ -31581,30 +31730,39 @@ impl Scene {
     // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
-    /// setter bodies answer: nothing for a walk that ran to its end, and the
-    /// walk's own shout for a walk that stopped with one. The pin's
-    /// `ShoutError` speaks inside the call and the call still answers its
-    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
-    /// way Q432d's inventory reads ride it; the sleep the pin closes the two
-    /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero. A walk that stops on the application cap — Ferroan's guard,
-    /// `script.prim-params-set-applies`, which the pin has none of — refuses
-    /// the call: the frame thread answers the scene call (D39), so the cap
-    /// bounds one call's scene work, and the rules before it stay applied as
-    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md). A rule
-    /// the pin's own case threw out of the syscall ends the walk at this prim
-    /// too, and its answer carries the exception's own text, which stops the
-    /// script the way a divide by zero does rather than failing one call
-    /// (Q502's review round, docs/found/Q502.md).
+    /// setter bodies answer: nothing for a walk that ran to its end with no
+    /// rule body shouting, every line the pin spoke for one that ran to its end
+    /// over bodies that did, and the walk's own shout joining them for a walk
+    /// that stopped with one. The pin's `ShoutError` speaks inside the call and
+    /// the call still answers its void, so the lines ride the answer and the
+    /// shim speaks them before it pushes, in the order the pin spoke them —
+    /// `ValueSpoken`, Q504's review FIX, replacing the shape Q372's seam gave,
+    /// which carried the first line and posted each later one once the drive
+    /// had ended, so behind whatever the script said next. The sleep the pin
+    /// closes the two non-fast forms with is not carried (docs/found/Q501.md),
+    /// and `sleep_ms` is zero. A walk that stops on the application cap —
+    /// Ferroan's guard, `script.prim-params-set-applies`, which the pin has
+    /// none of — refuses the call: the frame thread answers the scene call
+    /// (D39), so the cap bounds one call's scene work, and the rules before it
+    /// stay applied as a pin stop leaves them (Q501's review round,
+    /// docs/found/Q501.md). A walk whose rule bodies missed past the shout cap
+    /// refuses the same way on `script.prim-params-set-shouts`, that cap
+    /// bounding the block one answer holds and not the walk: the rules after it
+    /// ran as the pin runs them, and the readout names the count the walk met.
+    /// A rule the pin's own case threw out of the syscall ends the walk at this
+    /// prim too, and its answer carries the exception's own text ahead of every
+    /// line the rules spoke before it, which stops the script the way a divide
+    /// by zero does rather than failing one call (Q502's review round,
+    /// docs/found/Q502.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
-        // The one shout a rule of this row can raise itself: the projector's
-        // missing texture (7701). The pin's `ShoutError` speaks inside the rule
-        // and the walk runs on, so a list whose rules shout twice speaks twice
-        // where [`SceneAnswer::ValueDelayed`] carries one shout; the first is
-        // kept, and the walk's own stop shout — the one Q501's recording
-        // witnesses — wins over both.
-        let mut rule_shout: Option<String> = None;
+        // The lines the rule bodies raise themselves: the projector's missing
+        // texture (7701) and the collision sound's missing name (9895-9899). The
+        // pin's `ShoutError` speaks each inside the rule and the walk runs on
+        // (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks
+        // twice, and every line the walk met is collected here in that order and
+        // cut to the pin's chat width as it goes, ready for the answer to carry.
+        let mut rule_shouts = RuleShouts::new();
         // The one exception a rule of this row can throw and its own case cannot
         // catch: `case PRIM_TYPE`'s conversions (`LSLSystemAPI.cs` 8395-8486). The
         // rule answers the pin's text with it, the walk ends at this prim, and the
@@ -31624,67 +31782,101 @@ impl Scene {
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| {
+            &mut |part, code, values, pass| {
                 self.prim_param_write(
                     host_part.as_ref(),
                     part,
                     code,
                     values,
-                    &mut rule_shout,
+                    pass,
+                    &mut rule_shouts,
                     &mut thrown,
                 );
                 thrown.take()
             },
         );
-        let walk_shout = match &end {
-            crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
-            // A thrown rule carries no walk shout of its own: on the pin the
-            // exception left the syscall and stopped the script before the walk
-            // could speak. What a rule spoke before it threw rides the kill
-            // below and not this arm.
+        // A walk that stopped on the application cap refuses on that id first:
+        // the work bound is the reason the walk stopped, and a miss count past
+        // the shout cap beside it would report a second fact under the first's
+        // cause.
+        if let crate::prim_params::SetWalkEnd::Capped { observed } = &end {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::SET_WALK_APPLY_CAP,
+                *observed,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its application cap".into());
+        }
+        // Then the cap on what one answer holds. The collection stopped at the
+        // cap and the count did not, so this is the guard on the block the answer
+        // carries (`script.prim-params-set-shouts`, docs/LIMITS.md), and the
+        // rules after it ran as the pin runs them: the refusal costs the call its
+        // answer and not its work, the shape the application cap above has.
+        if rule_shouts.over_cap() {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP,
+                rule_shouts.seen,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its shout cap".into());
+        }
+        // The pin's spoken sequence: the rule-body misses in the order the walk
+        // met them, then the walk's own stop if it stopped. A miss always precedes
+        // the stop — the walk runs the miss's rule and reaches the stop's rule
+        // after it — so this is the order the pin spoke them, and the order the
+        // answer carries them in.
+        let mut sequence = rule_shouts.lines;
+        if let crate::prim_params::SetWalkEnd::Shouted(stop) = &end {
+            sequence.push(script_error_shout(&stop.body()));
+        }
+        // A thrown rule carries no walk stop of its own — on the pin the exception
+        // left the syscall and stopped the script before the walk could speak — so
+        // its sequence is the misses before the throw, and the kill carries every
+        // one of them ahead of its own text: the pin spoke each as its rule ran,
+        // and the termination follows the last.
+        let thrown = match end {
+            crate::prim_params::SetWalkEnd::Threw(message) => Some(message),
+            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
+            // sit outside any `try`/`catch`, so the exception left `SetPrimParams`
+            // and its caller stopped the script (`PhloxExecutionScheduler.cs`
+            // 1441-1449), the same kill a divide by zero raises. The rules after
+            // it never run; the three ends below are the walk's own, and the cap
+            // one returned above.
             crate::prim_params::SetWalkEnd::Done
-            | crate::prim_params::SetWalkEnd::Threw(_)
+            | crate::prim_params::SetWalkEnd::Shouted(_)
             | crate::prim_params::SetWalkEnd::Capped { .. } => None,
         };
-        let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
-        match end {
-            crate::prim_params::SetWalkEnd::Done | crate::prim_params::SetWalkEnd::Shouted(_) => {
-                match shout {
-                    Some(shout) => SceneAnswer::ValueDelayed {
-                        value: SceneValue::Void,
-                        sleep_ms: 0,
-                        shout: Some(shout),
-                    },
-                    None => SceneAnswer::Value(SceneValue::Void),
+        match thrown {
+            // A rule that spoke before the throw — the projector's missing texture
+            // at 7701, which runs through 662 and then lets 8398 raise — carries
+            // every line it spoke with the kill, so the diagnostic the pin already
+            // issued is not lost to the termination that follows it. The recorded
+            // case speaks the one warning and then the kill.
+            Some(message) => {
+                if sequence.is_empty() {
+                    SceneAnswer::Failed(message.into())
+                } else {
+                    SceneAnswer::FailedSpoken {
+                        shouts: sequence,
+                        message: message.into(),
+                    }
                 }
             }
-            crate::prim_params::SetWalkEnd::Capped { observed } => {
-                ferroan_diag::refuse(
-                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
-                    ferroan_diag::Kind::Hard,
-                    crate::prim_params::SET_WALK_APPLY_CAP,
-                    observed,
-                    "script.scene",
-                );
-                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            None => {
+                if sequence.is_empty() {
+                    SceneAnswer::Value(SceneValue::Void)
+                } else {
+                    SceneAnswer::ValueSpoken {
+                        value: SceneValue::Void,
+                        sleep_ms: 0,
+                        shouts: sequence,
+                    }
+                }
             }
-            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
-            // sit outside any `try`/`catch`, so the exception left
-            // `SetPrimParams` and its caller stopped the script
-            // (`PhloxExecutionScheduler.cs` 1441-1449), the same kill a divide by
-            // zero raises. The rules after it never run. A rule that spoke before
-            // it threw — the projector's missing texture at 7701, which runs
-            // through 662 and then lets 8398 raise — carries that one shout with
-            // the kill, so the diagnostic the pin already issued is not lost to
-            // the termination that follows it. `record_shout` kept the first, and
-            // the recorded case speaks the one warning and then the kill.
-            crate::prim_params::SetWalkEnd::Threw(message) => match shout {
-                Some(shout) => SceneAnswer::FailedShouted {
-                    shout,
-                    message: message.into(),
-                },
-                None => SceneAnswer::Failed(message.into()),
-            },
         }
     }
 
@@ -31848,21 +32040,26 @@ impl Scene {
     /// `LogUnimplementedPrimRule` (7859-7865) writes its one line to the
     /// server log, which no recording sees and Ferroan does not carry.
     ///
-    /// `values` is the rule's arguments without its code, and `shout` collects
-    /// the one `ShoutError` a rule can raise itself — the projector's missing
-    /// texture (7701), which the pin speaks inside the rule and the walk runs
-    /// on past. Every other refusal in these arms is the pin's `break`: the
-    /// rule is skipped, nothing is said and nothing is written. `thrown`
-    /// collects the exception text of the one rule whose conversions the pin's
-    /// own case did not catch — PRIM_TYPE (Q502's review round) — and the walk
-    /// ends there, so the caller answers the kill instead of a walk.
+    /// `values` is the rule's arguments without its code, `pass` is the
+    /// `RulePass` this rule's applications share — rebuilt by the walk for every
+    /// rule, so a group-wide rule settles its group once and skips the rest of
+    /// it — and `shout` collects the one `ShoutError` a rule body can raise
+    /// itself: the projector's missing texture (7701) and the collision sound's
+    /// missing name (9895-9899), which the pin speaks inside the rule and the
+    /// walk runs on past. Every other refusal in these arms is the pin's
+    /// `break`: the rule is skipped, nothing is said and nothing is written.
+    /// `thrown` collects the exception text of the one rule whose conversions
+    /// the pin's own case did not catch — PRIM_TYPE (Q502's review round) — and
+    /// the walk ends there, so the caller answers the kill instead of a walk.
+    #[allow(clippy::too_many_arguments)]
     fn prim_param_write(
         &self,
         host: Option<&ObjectPart>,
         local_id: u32,
         code: i32,
         values: &[ListValue],
-        shout: &mut Option<String>,
+        pass: &mut crate::prim_params::RulePass,
+        shout: &mut RuleShouts,
         thrown: &mut Option<String>,
     ) {
         use crate::prim_params::{
@@ -32504,6 +32701,65 @@ impl Scene {
             }
             crate::prim_params::PRIM_TEXGEN => self.prim_face_texgen_set(local_id, values),
             crate::prim_params::PRIM_TEXTURE => self.prim_face_texture_set(host, local_id, values),
+            // ── Q504's physics, sit and behaviour rules ─────────────────────
+            //
+            // The pin's cases at 8017 PRIM_PHYSICS, 8018 PRIM_PHANTOM and 8019
+            // PRIM_TEMP_ON_REZ (one shared case), 8057 PRIM_OMEGA, 8072
+            // PRIM_CLICK_ACTION, 8080 PRIM_SIT_TARGET, 8090 PRIM_PHYSICS_SHAPE_TYPE,
+            // 8250 PRIM_CAST_SHADOWS, 8255 PRIM_ALLOW_UNSIT and 8256
+            // PRIM_SCRIPTED_SIT_ONLY (one shared case), 8267 PRIM_SIT_FLAGS,
+            // 8273 PRIM_DAMAGE, 8282 PRIM_HEALTH, 8287 PRIM_COLLISION_SOUND and
+            // 8384 PRIM_PHYSICS_MATERIAL. The bodies are in
+            // `scene_prim_params_physics_sit`, so this file carries the dispatch
+            // and nothing else, and the paths are spelled out rather than added to
+            // the `use` above so the group merges against whatever another row adds
+            // to that list at the same time.
+            //
+            // 8057 PRIM_OMEGA and 8287 PRIM_COLLISION_SOUND join the group in
+            // Q504's second pass: the first stores the pin's unsaved
+            // `s_primOmegas` entry beside the part's own angular velocity and
+            // the second writes the part's two collision-sound columns, so
+            // neither needed a store the walk could not reach. The physics actor
+            // the shape write rebuilds is still not here and is D147's.
+            // docs/found/Q504.md names each.
+            crate::prim_params::PRIM_ALLOW_UNSIT | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                self.prim_sit_bit_set(local_id, code, values)
+            }
+            // 8250-8253 and 8282-8285 are the pin's two no-op cases, and the walk
+            // has already advanced past each rule's values before it reaches
+            // either: PRIM_CAST_SHADOWS stores nothing ("a no-op in SL ... Halcyon
+            // has no rule") and PRIM_HEALTH accepts a float and drops it, the
+            // scene keeping no health for a prim. Neither tests its value, so an
+            // arm that reads none is the pin's own behaviour and not a gap.
+            crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
+            crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
+            crate::prim_params::PRIM_COLLISION_SOUND => {
+                // The rule runs whatever the slot holds. The pin's `ShoutError`
+                // speaks inside the rule and its `return` leaves the list to run
+                // on, so a miss costs the call its shout and not the rules after
+                // it: every miss is recorded in order and every line rides the
+                // answer the call gives, and a resolving name that follows a miss
+                // still stores (gating the call on the slot would drop it — this
+                // row's first self-review round).
+                if let Some(body) = self.prim_collision_sound_set(local_id, values) {
+                    record_shout(shout, body);
+                }
+            }
+            crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
+            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
+            crate::prim_params::PRIM_PHYSICS
+            | crate::prim_params::PRIM_PHANTOM
+            | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                self.prim_object_status_set(local_id, code, values, pass)
+            }
+            crate::prim_params::PRIM_PHYSICS_MATERIAL => {
+                self.prim_physics_material_set(local_id, values)
+            }
+            crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                self.prim_physics_shape_set(local_id, values)
+            }
+            crate::prim_params::PRIM_SIT_FLAGS => self.prim_sit_flags_set(local_id, values),
+            crate::prim_params::PRIM_SIT_TARGET => self.prim_sit_target_set(local_id, values),
             _ => {}
         }
     }
@@ -33013,6 +33269,62 @@ impl Scene {
                 crate::prim_params::PRIM_TEXTURE => {
                     self.prim_face_texture_get(host, local_id, &slice[idx..], out);
                     idx += 1;
+                }
+                // ── Q504's physics, sit and behaviour reads ──────────────────
+                //
+                // The pin's cases at 9146 PRIM_CAST_SHADOWS, 9150
+                // PRIM_ALLOW_UNSIT, 9154 PRIM_SCRIPTED_SIT_ONLY, 9158
+                // PRIM_SIT_FLAGS, 9162 PRIM_DAMAGE, 9168 PRIM_HEALTH, 9172
+                // PRIM_COLLISION_SOUND, 9254 PRIM_PHYSICS, 9258 PRIM_TEMP_ON_REZ,
+                // 9262 PRIM_PHANTOM, 9277 PRIM_CLICK_ACTION, 9281 PRIM_SIT_TARGET
+                // and 9292 PRIM_PHYSICS_SHAPE_TYPE.
+                //
+                // PRIM_PHYSICS_MATERIAL has **no** getter case in the pin, and
+                // `get_value_count` answers 0 for it, so the default arm below is
+                // its read: it consumes nothing and contributes nothing.
+                // 9266 PRIM_OMEGA and 9172 PRIM_COLLISION_SOUND join the group in
+                // Q504's second pass, over `PrimOmega` 11244-11259 and
+                // `PrimCollisionSound` 9909-9914.
+                crate::prim_params::PRIM_ALLOW_UNSIT
+                | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                    self.prim_sit_bit_get(local_id, code, out);
+                }
+                // 9146-9148: "SL: it will always return 0". The literal is the
+                // pin's and not the part's stored bit, so a prim that casts shadows
+                // still reads 0 here and reads its bit through `llGetObjectDetails`.
+                crate::prim_params::PRIM_CAST_SHADOWS => {
+                    out.push(ListValue::Int(0));
+                }
+                crate::prim_params::PRIM_CLICK_ACTION => {
+                    self.prim_click_action_get(local_id, out);
+                }
+                crate::prim_params::PRIM_COLLISION_SOUND => {
+                    self.prim_collision_sound_get(local_id, out);
+                }
+                crate::prim_params::PRIM_DAMAGE => {
+                    self.prim_damage_get(local_id, out);
+                }
+                // 9168-9170: "Objects start with 0 health by default"; the scene
+                // keeps none, so the read is the literal the pin adds.
+                crate::prim_params::PRIM_HEALTH => {
+                    out.push(ListValue::Float(0.0));
+                }
+                crate::prim_params::PRIM_OMEGA => {
+                    self.prim_omega_get(local_id, out);
+                }
+                crate::prim_params::PRIM_PHYSICS
+                | crate::prim_params::PRIM_PHANTOM
+                | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                    self.prim_object_status_get(local_id, code, out);
+                }
+                crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                    self.prim_physics_shape_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_FLAGS => {
+                    self.prim_sit_flags_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_TARGET => {
+                    self.prim_sit_target_get(local_id, out);
                 }
                 _ => {
                     // 9400-9402: the unknown rule consumes its getter value
@@ -36723,17 +37035,20 @@ impl Scene {
             return;
         }
         // `DeleteSceneObject(grp, silent, removeScripts)`: no kill. The group
-        // stays in transit until every queued update for it is gone, as C#'s
-        // `inTransit` stays set on the deleted group. The delete fired the
-        // removal event, so the wind volumes of the group that crossed end with
-        // it, and so do the group's `Control` records, whose items are read
-        // before the removal hides the parts. The pin's own argument is
-        // `removeScripts: true` on the road with no sitters
-        // (`SceneObjectGroup.cs` 1322) and `false` on the one carrying avatars
-        // (1480), where the instances are only stopped; either way the item has
-        // left this region and no start in it can read a record back, which is
-        // the lifetime the review's FIX names. Carrying a record across with the
-        // saved grant is Q287's, the review's DISCUSS follow-on.
+        // stays in transit until the queued updates that are not kills are gone,
+        // as C#'s `inTransit` stays set on the deleted group; a queued kill
+        // survives the reply, because the pin's drain loop reads one ahead of the
+        // `inTransit` test (`LLClientView.cs` 5055-5061 against 5070) and a sweep
+        // that deleted this box mid-crossing queued one
+        // (`SceneObjectGroup.cs` 3046). The delete fired the removal event, so
+        // the wind volumes of the group that crossed end with it, and so do the
+        // group's `Control` records, whose items are read before the removal
+        // hides the parts. The pin's own argument is `removeScripts: true` on the
+        // road with no sitters (`SceneObjectGroup.cs` 1322) and `false` on the one
+        // carrying avatars (1480), where the instances are only stopped; either
+        // way the item has left this region and no start in it can read a record
+        // back, which is the lifetime the review's FIX names. Carrying a record
+        // across with the saved grant is Q287's, the review's DISCUSS follow-on.
         let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
             self.retire_control_records(&leaving);
@@ -37342,6 +37657,15 @@ impl Scene {
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
         self.commit_new_group(&plan.parts, &plan.schedules, meta, false);
+        // Q849: the copy carries its source's deadline. `SceneObjectPart.Copy`
+        // is a `MemberwiseClone` (`SceneObjectPart.cs` 2384) and so takes
+        // `m_expires` (562) with the part, and neither `SceneObjectGroup.Copy`
+        // (3398-3450) nor `SceneGraph.DuplicateObject` (2188-2203) writes one:
+        // the fields the duplicate resets are the root's `Rezzed` (2202) and
+        // `RezzerID` (2203). The commit above stamps a fresh minute for every
+        // part that arrived with the bit on, which is right for a crossing and
+        // wrong for a clone, so the source's own entry replaces it here.
+        self.objects.carry_temp_expiry(&plan.parts, &plan.sources);
         // `SceneGraph.DuplicateObject` 2202: the copy's root carries
         // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
         // creation and not from the region's start (Q707). The commit
@@ -40656,6 +40980,7 @@ mod tests {
     mod prim_media_past_list;
     mod prim_media_replay;
     mod prim_params_faces_replay;
+    mod prim_params_physics_sit_replay;
     mod prim_params_replay;
     mod probes;
     mod push_replay;
@@ -40690,12 +41015,14 @@ mod tests {
     mod telehub_replay;
     mod teleports;
     mod teleports_replay;
+    mod temp_objects;
     mod terrain_download;
     mod terrain_upload;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
     mod time_replay;
+    mod url_door_replay;
     mod vehicle_replay;
     mod velocity_mass_replay;
     mod velocity_mass_worker;
@@ -40839,6 +41166,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -40955,6 +41283,7 @@ mod tests {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
+            update_temp_cleaning_every_n_frames: DEFAULT_UPDATE_TEMP_CLEANING_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
             terrain_upload: None,
@@ -65962,6 +66291,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -66085,6 +66415,7 @@ mod tests {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
+            update_temp_cleaning_every_n_frames: DEFAULT_UPDATE_TEMP_CLEANING_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
             terrain_upload: None,
@@ -77624,6 +77955,162 @@ mod tests {
         assert!(
             readout.contains("limit region.terrain-frames hard refuse configured=1000000"),
             "the readout carries the documented limit\n{readout}"
+        );
+    }
+
+    /// `[Startup] UpdateTempCleaningEveryNSeconds` (`Scene.cs` 1159 at Pin10): the
+    /// temporary-object sweep's period. The pin's field starts at 180 (`Scene.cs`
+    /// 391) and its shipped ini carries the same figure (`RegionServerDefaults.ini`
+    /// 258 at the pin; Ferroan's `fixtures/config/region-shipped/resolved.txt`
+    /// resolves 180 too). The key counts frames although its name says seconds,
+    /// which is the misnomer [docs/found/Q849.md](../../../docs/found/Q849.md)
+    /// records with the period's real figure.
+    ///
+    /// Ferroan refuses what its frame test cannot divide by and reports it under
+    /// `region.temp-cleaning-frames` for the range cases, as the terrain key above
+    /// is refused there and `UpdateStorageEveryNFrames` is (`region.backup-frames`).
+    /// The two differ in one respect worth naming: C#'s `Frame % 0` throws
+    /// `DivideByZeroException` (`Scene.cs` 1857) while Rust's `u64::is_multiple_of(0)`
+    /// answers false for a positive frame and true for frame 0, so an unchecked 0
+    /// here would sweep on one frame of the region's life and report nothing.
+    /// A value that is not a signed integer stops the open without the limit, as
+    /// both of those do.
+    #[test]
+    fn the_temp_cleaning_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
+        let _limits = crate::parcels::limits_lock();
+        let empty = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        // The literal, not the constant: expecting
+        // `DEFAULT_UPDATE_TEMP_CLEANING_FRAMES` here would still pass when the
+        // constant drifts from the pin's 180 (`Scene.cs` 391), and pinning the pin
+        // is what this assertion is for.
+        assert_eq!(
+            temp_cleaning_interval(&empty).unwrap(),
+            180,
+            "the pin's default (`Scene.cs` 391)"
+        );
+        let set = Config::parse("[Startup]\nUpdateTempCleaningEveryNSeconds = 20\n").unwrap();
+        assert_eq!(
+            temp_cleaning_interval(&set).unwrap(),
+            20,
+            "an operator's period is the region's own"
+        );
+        for bad in ["abc", ""] {
+            let before = crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse");
+            let config = Config::parse(&format!(
+                "[Startup]\nUpdateTempCleaningEveryNSeconds = {bad}\n"
+            ))
+            .unwrap();
+            assert!(
+                temp_cleaning_interval(&config).is_err(),
+                "'{bad}' is refused at open"
+            );
+            assert_eq!(
+                crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse"),
+                before,
+                "a parse failure is not a bound hit, as the terrain key's is not"
+            );
+        }
+        for bad in [0_i64, -1, 1_000_001] {
+            let before = crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse");
+            assert!(
+                temp_cleaning_frame_interval(bad).is_err(),
+                "{bad} is refused at open"
+            );
+            assert!(
+                crate::parcels::limit_hits("region.temp-cleaning-frames", "refuse") > before,
+                "{bad} is reported under the documented limit"
+            );
+        }
+        let readout = ferroan_diag::render();
+        // The literal again: the readout must carry the bound
+        // `docs/limits/region.temp-cleaning-frames.md` documents, not whatever the
+        // constant has drifted to.
+        assert!(
+            readout.contains("limit region.temp-cleaning-frames hard refuse configured=1000000"),
+            "the readout carries the documented limit\n{readout}"
+        );
+    }
+
+    /// The same key through the region's own door. Q849's FIX asked for a
+    /// nondefault value checked through region startup, because the line it
+    /// reddens is `scene_open.rs`'s install and not the read: a door that dropped
+    /// the value and kept the constant would leave the test above green while a
+    /// region configured for 20 frames still waited for a multiple of 180.
+    /// `crates/ferroan-region/src/main.rs` 916 is the production caller of
+    /// [`TerrainFrame::with_region_ini`], and the handle's `#[cfg(test)]` copy is
+    /// [`TerrainFrame::pose_owner`]'s for the reason its doc gives — the scene
+    /// moves to the frame thread and D39 keeps it there.
+    ///
+    /// The gate side is `frame::tests::temp_objects`, whose cases set the field by
+    /// hand and tick: with the period at 3 the sweep runs inside six frames, so a
+    /// gate that read the constant instead of the field would never fire and every
+    /// `assert_deleted` there would redden.
+    #[tokio::test]
+    async fn a_configured_sweep_period_reaches_the_scene_through_region_startup() {
+        use std::sync::Arc;
+
+        use crate::{PhysicsScaleLimits, TerrainFrame};
+
+        let open = |ini: &str| {
+            TerrainFrame::with_region_ini(
+                None,
+                None,
+                Arc::default(),
+                None,
+                PhysicsScaleLimits::default(),
+                true,
+                true,
+                String::new(),
+                Config::parse(ini).expect("the region ini parses"),
+            )
+        };
+        let configured = open("[Startup]\nphysics = Jolt\nUpdateTempCleaningEveryNSeconds = 20\n")
+            .expect("a configured period opens the region");
+        assert_eq!(
+            configured.update_temp_cleaning_every_n_frames, 20,
+            "the operator's 20, and not the pin's 180 default"
+        );
+        assert!(
+            open("[Startup]\nphysics = Jolt\nUpdateTempCleaningEveryNSeconds = 0\n").is_err(),
+            "a configured 0 stops the open, where C#'s `Frame % 0` would throw"
+        );
+    }
+
+    /// The install side the case above cannot reach (Q849). `with_region_ini`
+    /// hands back the handle's `#[cfg(test)]` copy of the period and not the
+    /// `Scene`'s field, because the scene lives on the frame thread and a test
+    /// thread cannot borrow it — the reason `scene_open.rs` gives beside the copy
+    /// and the reason `pose_owner`'s doc gives for its own. So a mutation
+    /// installing `DEFAULT_UPDATE_TEMP_CLEANING_FRAMES` into the scene literal at
+    /// `scene_open.rs` 557 would leave that assertion green while the sweep ran on
+    /// the pin's 180 and not the operator's 20. The source carries the install, and
+    /// the shape `startup.rs`'s registration witnesses use for a site no test
+    /// reaches is the shape that catches it.
+    #[test]
+    fn scene_open_installs_the_period_it_read_on_the_scene_and_not_on_the_constant() {
+        let source = include_str!("frame/scene_open.rs");
+        let squashed: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let install = "update_temp_cleaning_every_n_frames:update_temp_cleaning,";
+        assert_eq!(
+            squashed.matches(install).count(),
+            2,
+            "the scene's field and the handle's `#[cfg(test)]` copy both take the \
+             local the door read, so a mutation giving either the constant reddens \
+             here and not only in a case that reads the handle's copy"
+        );
+        assert!(
+            !squashed.contains(
+                "update_temp_cleaning_every_n_frames:DEFAULT_UPDATE_TEMP_CLEANING_FRAMES"
+            ),
+            "and neither install takes the constant"
+        );
+        let read_at = squashed
+            .find("update_temp_cleaning=temp_cleaning_interval(")
+            .expect("the door's read of the key");
+        assert!(
+            squashed[read_at..].contains(install),
+            "the read comes before the installs it feeds, so the figure the open \
+             validates is the figure both take"
         );
     }
 
@@ -91685,6 +92172,249 @@ mod tests {
         let (_, kills) = wire_fulls_and_kills(&owner_feed);
         assert!(kills.is_empty());
         assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A duplicate carries the source's deadline and not a fresh minute of its
+    /// own (Q849). The pin's copy is a `MemberwiseClone`
+    /// (`SceneObjectPart.cs` 2384) and `SceneGraph.DuplicateObject` resets the
+    /// copy's `Rezzed` (2202) and `RezzerID` (2203) and nothing else of the kind,
+    /// so `m_expires` comes across with the part; Ferroan's new-group commit
+    /// stamps every new id a minute (`insert_runtime`) and `commit_duplicate`
+    /// corrects the stamp afterwards from the source
+    /// (`StoredScene::carry_temp_expiry`, over `link::plan_duplicate`'s `sources`).
+    /// The review's figure: a source with 15 seconds left produced a copy with 60.
+    #[test]
+    fn a_duplicate_carries_the_source_deadline_rather_than_a_fresh_minute() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let mut source = link_part(31, owner, [120.0, 128.0, 30.0]);
+        source.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        // Fifteen seconds, the review's figure, and a quarter of the minute the
+        // new-group commit would stamp: the two are 45 s apart, so a copy that
+        // took the fresh minute cannot pass for one that took the source's.
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(source_id, stale);
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 1, "the one copy is the new runtime part");
+        let copy = runtime[0];
+        assert_ne!(copy, source_id);
+        assert_eq!(
+            frame.objects.root_is_temporary(copy),
+            Some(true),
+            "the clone takes the source's bit with its MemberwiseClone, so the \
+             deadline it carries is one the sweep would read"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(copy),
+            Some(stale),
+            "the copy carries the source's 15 seconds"
+        );
+        // The source keeps its own: the carry reads the table and does not move it.
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(source_id),
+            Some(stale),
+            "the source's deadline is untouched"
+        );
+    }
+
+    /// A link under a temporary root stamps a fresh minute and not the leftover of
+    /// the period that ended (Q849). The review's scenario: the flag comes off,
+    /// which leaves the pin's `m_expires` standing (`RemFlag`,
+    /// `SceneObjectPart.cs` 3207-3210) and which Ferroan retires
+    /// (`note_temporary_expiry`); linking the prim under a temporary root sets its
+    /// bit (`link.rs` `align_absorbed_child` → `update_prim_flags`) and the new-group
+    /// commit's `entry().or_insert_with` then finds the table empty and stamps
+    /// `ResetExpire`'s minute. Before the retire the entry was still occupied and
+    /// the link kept the old expiry, so a viewer link followed by a delink
+    /// reproduced the early deadline.
+    ///
+    /// The delink at the end is `commit_solo`'s if-branch: a part that arrives as a
+    /// solo with the bit set keeps the deadline it carried, because
+    /// `DelinkFromGroup` reuses the part and copies `Rezzed` onto it and nothing
+    /// else of the kind (`SceneObjectGroup.cs` 4632).
+    #[test]
+    fn a_link_under_a_temporary_root_stamps_a_fresh_minute_and_not_the_leftover() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let mut root = link_part(41, owner, [120.0, 128.0, 30.0]);
+        root.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let mut child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        // The earlier period is one the bit earned, so the edit below is a real
+        // 1→0 and not a bit that was never on: `note_temporary_expiry` keys on the
+        // transition, and an entry under a bit that is off is a state no writer
+        // leaves behind (the sweep retires it, 10974 and 11028).
+        child.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // The earlier period: the bit on and a deadline 15 s out, the helper
+        // standing in for the minute the admission path stamped and moving it into
+        // the past so a pass would act on it.
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(child_id, stale);
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(stale),
+            "the prim is a candidate before the flag comes off"
+        );
+
+        // The flag comes off. The pin leaves the stamp; Ferroan retires it, so the
+        // table cannot hold a deadline the bit no longer earns.
+        frame
+            .objects
+            .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+                local_id: child_id,
+                use_physics: false,
+                temporary: false,
+                phantom: false,
+                extra: None,
+            });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(false),
+            "the bit is off"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            None,
+            "and the period's deadline went with it"
+        );
+
+        // Link under the temporary root.
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(true),
+            "the link aligned the absorbed child's bit to the parent group's"
+        );
+        let linked = frame
+            .objects
+            .temp_expiry_ticks(child_id)
+            .expect("the link's 0→1 transition stamped a minute");
+        assert!(
+            linked > stale + crate::persist::TICKS_PER_MINUTE / 2,
+            "the stamp is a fresh minute and not the leftover of the period that \
+             ended: {linked} against {stale}"
+        );
+        let now = crate::viewer_cache::utc_ticks();
+        assert!(
+            (now + crate::persist::TICKS_PER_MINUTE - linked).abs()
+                <= 10 * crate::persist::TICKS_PER_SECOND,
+            "and it is `ResetExpire`'s minute from the link: {linked}"
+        );
+
+        // Delink: the solo keeps the deadline it carried.
+        frame.object_delink(owner, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![child_id])
+        });
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(linked),
+            "the delink hands the deadline on untouched"
+        );
+    }
+
+    /// The mirror of the case above: a link that takes the bit *off* retires the
+    /// deadline with it, so a temporary prim absorbed under a permanent root does
+    /// not carry a minute it no longer earns (`commit_link`'s else, Q849). The pin
+    /// reaches the same place through the flag gate — `Scene.cs` 6022 reads
+    /// `TemporaryOnRez` before `Expires`, so the stale `m_expires` `RemFlag` and
+    /// `UpdatePrimFlags` leave standing is never read.
+    #[test]
+    fn a_link_under_a_permanent_root_retires_the_deadline_it_takes_off() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(96);
+        let root = link_part(51, owner, [120.0, 128.0, 30.0]);
+        let mut child = link_part(52, owner, [130.0, 128.0, 30.0]);
+        child.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let stale = crate::viewer_cache::utc_ticks() + crate::persist::TICKS_PER_MINUTE / 4;
+        frame.objects.set_temp_expiry_for_test(child_id, stale);
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            Some(stale),
+            "the prim is a candidate before the link"
+        );
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(
+            frame.objects.root_is_temporary(child_id),
+            Some(false),
+            "the link aligned the absorbed child's bit to the permanent parent's"
+        );
+        assert_eq!(
+            frame.objects.temp_expiry_ticks(child_id),
+            None,
+            "and the deadline went with the bit, as the pin's flag gate would \
+             have refused to read it"
+        );
     }
 
     /// The region bound counts the copy's whole prim list: a two-prim group

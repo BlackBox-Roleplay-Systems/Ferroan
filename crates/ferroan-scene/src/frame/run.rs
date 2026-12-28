@@ -956,6 +956,18 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // Before the backup and the flush for the same reason Q219b's is: a load
     // that finished inside this tick reaches the database in this tick.
     scene.oar_parcels_tick();
+    // Q849: `Scene.Update`'s temporary-object sweep (`Scene.cs` 1856-1865 at
+    // Pin10), on `Frame % m_update_temp_cleaning == 0` and ahead of the backup
+    // block, which is where the pin puts it: after the presence legs, so a stand
+    // the sweep caused this frame has already happened, and before
+    // `Backup(false)`, so the group's row delete is queued and flushed by the
+    // sweep itself and the batch behind `maybe_backup` never prepares it. The
+    // candidate list is the deadline table's roots and not the region's objects,
+    // so a region with no temporary object takes one map read on the frames the
+    // gate lets through and nothing at all on the rest.
+    if frames.is_multiple_of(scene.update_temp_cleaning_every_n_frames) {
+        scene.clean_temp_objects();
+    }
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }

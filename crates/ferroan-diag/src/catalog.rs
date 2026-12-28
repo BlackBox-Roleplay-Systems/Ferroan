@@ -1002,6 +1002,14 @@ pub const REGION_RESPONSE_WALK_FOLDERS: &str = "region.response-walk-folders";
 pub const REGION_RESPONSE_WALK_ITEMS: &str = "region.response-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
+/// The configured `[Startup] UpdateTempCleaningEveryNSeconds` the temporary-object
+/// sweep's frame test divides by (`region.temp-cleaning-frames`, Q849). The key's
+/// name says seconds and its value counts frames (`Scene.cs` 1159 against 1857).
+/// Zero would make the frame test divide by zero and a value past the bound would
+/// space the sweep past reason; Ferroan refuses both at open and reports this
+/// limit, as the terrain interval does (`region.terrain-frames`) and the backup
+/// interval does (`region.backup-frames`). The default is 180.
+pub const REGION_TEMP_CLEANING_FRAMES: &str = "region.temp-cleaning-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
@@ -2124,6 +2132,14 @@ pub const SCRIPT_LINKSET_DATA_POST: &str = "script.linkset-data-bytes";
 /// before the texts are copied, so one write cannot walk a linkset wider than
 /// the region can serve, and the event is dropped rather than cut.
 pub const SCRIPT_LINKSET_DATA_FANOUT: &str = "script.linkset-data-fanout";
+/// The bytes one inbound `http_request` post may carry (Q844a): the request
+/// id and the method under the scene-call key cap's number (64) and the body
+/// under the URL module's own inbound cap (16,384, `lsl_http.rs`'s
+/// `BODY_BYTE_CAP`). Ferroan's own bound — the pin's handler posts all three
+/// whole (`UrlModule.cs` 807 at Pin10) — refused before the command queues,
+/// and the readout's observed value is the byte length that would have been
+/// copied.
+pub const SCRIPT_HTTP_REQUEST_POST: &str = "script.http-request-post-bytes";
 /// The bytes a posted `http_response` event may carry (Q372): the request id
 /// under the scene-call key cap's number and the body under the module's own
 /// default `HTTP_BODY_MAXLENGTH` cap (16,384, `HttpRequestModule.cs` 72 at
@@ -2200,6 +2216,11 @@ pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// call, so the walk counts its applications and a rule whose applications
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule-body misses one prim-params setter walk collects into the answer
+/// it carries (Q504): the pin speaks each miss inside its rule and holds none,
+/// and Ferroan's answer carries every line the pin spoke so the shim speaks
+/// them inside the call, so a miss past the cap is counted and not collected.
+pub const SCRIPT_PRIM_PARAMS_SET_SHOUTS: &str = "script.prim-params-set-shouts";
 /// The rule × prim reads one prim-params getter walk performs (Q501): a rule
 /// the frame's reader does not answer contributes no entry for the answer's
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
