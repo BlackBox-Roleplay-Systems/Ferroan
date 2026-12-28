@@ -1830,15 +1830,17 @@ fn a_taken_group_retires_the_record_of_its_scripts() {
 /// Q799's review FIX, the second round: the record ends with the **item** when
 /// one item leaves a prim that stays in the region.
 ///
-/// The pin's `RemoveInventoryItem` (`SceneObjectPartInventory.cs` 1472-1501 at
+/// The pin's `RemoveInventoryItem` (`SceneObjectPartInventory.cs` 1472-1514 at
 /// Pin10 `7dbaf74dd6`) drops the item's own script instance at 1482 and raises
 /// `TriggerRemoveScript` for an LSL row at 1497, into `XMREngine.OnRemoveScript`
 /// (1550-1602), which disposes the instance and the runtime state its
-/// `MiscAttributes[Control]` words live on (`LSLSystemAPI.cs` 3439-3440). Two
-/// LSL calls reach that method on a prim that survives — `osRemoveLinkInventory`
-/// (`LSLSystemAPI.cs` 12184, the door this review names) and `llRemoveInventory`
-/// (5689) — and the buy worker's contents move reaches it through
-/// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2044 under 2271).
+/// `MiscAttributes[Control]` words live on (`LSLSystemAPI.cs` 3439-3440). Five
+/// doors take one item out of a prim that survives — `osRemoveLinkInventory`
+/// (`LSLSystemAPI.cs` 12184, the door this review names), `llRemoveInventory`
+/// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents move
+/// through `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2044 under
+/// 2271) and the exclusive removal inside `llRemoteLoadScriptPin` (Q452,
+/// `SceneObjectPartInventory.cs` 1053) — and each carries its own case below.
 /// Ferroan's group doors cannot end what one of those took: `leaving_group_items`
 /// enumerates the scripts the group **still holds**, and this item is no longer
 /// one of them, so the entry stood until the restart's prune — one entry per
@@ -2195,5 +2197,212 @@ fn the_buy_move_door_retires_the_record_too() {
         ctrl_record(&frame),
         None,
         "the record ended with the item on this door too (`Scene.Inventory.cs` 2044 over `SceneObjectPartInventory.cs` 1482)"
+    );
+}
+
+/// The fourth door, and the one the review's own text does not name: the `iw`
+/// table's removal, `iwRemoveLinkInventory` (`LSLSystemAPI.cs` 6043-6063 at
+/// Pin10, Q558), whose 6061 call is the same `RemoveInventoryItem` and whose
+/// selection keeps every prim it empties. A sweep of the store's two ports is
+/// what found it, and the sweep is why the entry names four doors and not the
+/// three this row's FIX text lists.
+#[test]
+fn the_iw_remove_link_inventory_door_retires_the_record_too() {
+    let frame = ctrl_frame_with_items(PERM_TAKE, &[]);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call_on(
+            item_uuid(),
+            SCENE_REMOVE_LINK_INVENTORY,
+            SceneArgs {
+                ints: vec![CTRL_LINK_ROOT],
+                texts: vec![SCRIPT_ITEM_NAME.as_bytes().to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the pin answers nothing for a removal that took, got {answer:?}"
+    );
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    let view = frame.objects.view(local).expect("the prim stays");
+    assert_eq!(
+        view.part
+            .items
+            .iter()
+            .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+            .count(),
+        0,
+        "the removal left the prim with zero scripts"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record ended with the item on this door too (`LSLSystemAPI.cs` 6061 over `SceneObjectPartInventory.cs` 1482)"
+    );
+}
+
+/// The remote-load door's two parts and the destination's item (Q799's review
+/// FIX, the second round). `llRemoteLoadScriptPin` reads the caller's own part
+/// as the source and the destination the call's text names, and the store's
+/// exclusive removal takes the destination's first item of the script's name
+/// before its add (`SceneObjectPartInventory.cs` 1046-1056 at Pin10). The two
+/// parts share [`CTRL_OWNER`], which is the pin's strict ownership gate
+/// (3003-3008), and the destination carries the Modify bit and a pin the call
+/// names.
+const CTRL_REMOTE_SRC: u128 = 0x4750_0031;
+const CTRL_REMOTE_DEST: u128 = 0x4750_0032;
+const CTRL_REMOTE_ITEM: u128 = 0x4750_0033;
+const REMOTE_SCRIPT_NAME: &str = "ctrl-loader";
+const CTRL_REMOTE_PIN: i32 = 99;
+
+/// The remote-load door's scene: the source part holding the script of the name
+/// the call asks for, and the destination holding an item of that same name —
+/// the one the exclusive removal takes — under the grant the destination's
+/// record is written with. Each part is its own root, the shape
+/// [`crate::frame::tests::remote_load_replay`]'s two-part sections build.
+fn ctrl_remote_frame(mask: i32) -> TerrainFrame {
+    let mut src = ctrl_part(agent_uuid(), mask);
+    src.uuid = Uuid::from_u128(CTRL_REMOTE_SRC);
+    src.items[0].name = REMOTE_SCRIPT_NAME.to_string();
+    let mut dest = ctrl_part(agent_uuid(), mask);
+    dest.uuid = Uuid::from_u128(CTRL_REMOTE_DEST);
+    dest.script_access_pin = CTRL_REMOTE_PIN;
+    dest.owner_mask |= ferroan_types::PERM_MODIFY;
+    dest.items[0].item_id = Uuid::from_u128(CTRL_REMOTE_ITEM);
+    dest.items[0].name = REMOTE_SCRIPT_NAME.to_string();
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// The granted take on a part other than the test's first, which [`ctrl_call`]
+/// and [`ctrl_call_on`] both hardcode: this door's record is the destination
+/// item's, and the destination is not [`part_uuid`]'s part.
+fn ctrl_take_on(frame: &TerrainFrame, part: Uuid, item: Uuid) {
+    ctrl_answer(
+        frame,
+        SceneCall {
+            func: SCENE_TAKE_CONTROLS,
+            session: SessionId::Item(item),
+            owner: SceneOwner::Part(part),
+            item: Some(item),
+            args: SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        },
+    );
+}
+
+/// `llRemoteLoadScriptPin` over the test's source part: the pin, the running
+/// flag and the start parameter the generated arm decodes (`remote_load_script_pin.cpp`'s
+/// `ksiii` marker), the destination's text and the script's
+/// name as the two texts, and the source part as the call's owner — the pin
+/// reads the caller's own part as `m_host` (`LSLSystemAPI.cs` 2996-3002), so
+/// the owner is what its ownership gate compares.
+fn ctrl_remote_load(frame: &TerrainFrame, dest: Uuid, name: &str) -> SceneAnswer {
+    ctrl_answer(
+        frame,
+        SceneCall {
+            func: SCENE_REMOTE_LOAD_SCRIPT_PIN,
+            session: SessionId::Item(item_uuid()),
+            owner: SceneOwner::Part(Uuid::from_u128(CTRL_REMOTE_SRC)),
+            item: Some(item_uuid()),
+            args: SceneArgs {
+                texts: vec![
+                    dest.as_hyphenated().to_string().into_bytes(),
+                    name.as_bytes().to_vec(),
+                ],
+                ints: vec![CTRL_REMOTE_PIN, 1, 424242],
+                ..SceneArgs::default()
+            },
+        },
+    )
+}
+
+/// The fifth door, and the one the review's own text does not reach: the store's
+/// exclusive removal inside `llRemoteLoadScriptPin` (Q452), the pin's
+/// `AddInventoryItemExclusive` (`SceneObjectPartInventory.cs` 1041-1108 at
+/// Pin10), whose own `RemoveInventoryItem` (1053) takes the destination's first
+/// item of the script's name before the add. The removal commits on all three
+/// of the store's answers — the cap's refusal, the pin's silent no-add and the
+/// landing — so the record ends on all three, and this case is the landing's;
+/// the store reports the id on each, which is what lets the frame end it. The
+/// growth this closes is the shape the review's FIX names: repeated loads over
+/// one name churn item ids while the part's item count stays put.
+#[test]
+fn the_remote_load_exclusive_removal_retires_the_record_too() {
+    let frame = ctrl_remote_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let dest_part = Uuid::from_u128(CTRL_REMOTE_DEST);
+    let dest_item = Uuid::from_u128(CTRL_REMOTE_ITEM);
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_on(&frame, dest_part, dest_item);
+    assert_eq!(
+        ctrl_record_of(&frame, dest_item),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record on the destination's own item (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_remote_load(&frame, dest_part, REMOTE_SCRIPT_NAME);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the load did not answer the pin's success over the copy that landed"
+    );
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(dest_part)
+        .expect("the destination resolved");
+    let view = frame.objects.view(local).expect("the destination stays");
+    assert!(
+        view.part.items.iter().all(|item| item.item_id != dest_item),
+        "the load left the replaced item in the destination"
+    );
+    assert_eq!(
+        view.part.items.len(),
+        1,
+        "the exclusive removal did not leave the destination with the one copy"
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, dest_item),
+        None,
+        "the record ended with the replaced item on this door too (`SceneObjectPartInventory.cs` 1053 over 1482)"
     );
 }

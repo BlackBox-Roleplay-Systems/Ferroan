@@ -11657,9 +11657,9 @@ fn answer(
             // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
             // whose `RemoveInventoryItem` (2044) drops the moved item's script
             // instance, so a script the move took out of a prim that stays ends
-            // its record here as the other two doors do. The whole request is
+            // its record here as the other item doors do. The whole request is
             // retired rather than only what left: the ids are the snapshot
-            // prim's own task items (`buy_drive.rs` 348-371 collects them from
+            // prim's own task items (`buy_drive.rs` collects them from
             // `snapshot.items`), so an id the store skips — the pin's null-item
             // return at 2030-2031 — is one that already left, and no record a
             // surviving prim still waits on is keyed by one.
@@ -25413,18 +25413,22 @@ impl Scene {
     /// (Q799's review FIX, the second round). The pin's
     /// [`StoredScene::remove_inventory_item`] and
     /// [`StoredScene::remove_task_items`] both port `RemoveInventoryItem`
-    /// (`SceneObjectPartInventory.cs` 1472-1501 at Pin10 `7dbaf74dd6`), which
+    /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
     /// drops the item's own script instance at 1482 and raises
     /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
     /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
-    /// the item and not with the group. Ferroan's three doors that take one item out of a
-    /// surviving prim each retire what they removed: `osRemoveLinkInventory`
-    /// (`LSLSystemAPI.cs` 12184), `llRemoveInventory` (5689) and the buy
-    /// worker's contents move (`Scene.Inventory.cs` 2044 under 2271). Leaving
-    /// the entry standing let the map grow one entry per removed script while
-    /// the live item count stayed bounded, and [`Self::leaving_group_items`]
-    /// cannot find it afterwards — it enumerates the scripts the group still
-    /// holds, and this item is no longer one of them.
+    /// the item and not with the group. Ferroan's five doors that take one item
+    /// out of a surviving prim each retire what they removed:
+    /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
+    /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
+    /// move (`Scene.Inventory.cs` 2044 under 2271) and the exclusive removal
+    /// inside `llRemoteLoadScriptPin` (Q452, `SceneObjectPartInventory.cs`
+    /// 1053), whose id the store reports through
+    /// [`crate::stored_scene::TaskItemAdd`]. Leaving the entry standing let the
+    /// map grow one entry per removed script while the live item count stayed
+    /// bounded, and [`Self::leaving_group_items`] cannot find it afterwards —
+    /// it enumerates the scripts the group still holds, and this item is no
+    /// longer one of them.
     fn retire_control_records(&mut self, items: &[Uuid]) {
         for item in items {
             self.control_records.remove(item);
@@ -28021,7 +28025,15 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1487), `InvalidateDeepEffectivePerms`
     /// (1489) and `TriggerRemoveScript` for an LSL item, which would stop the
     /// calling script when it removes its own.
-    fn scene_remove_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The `Control` record is not in that no-counterpart set (Q799's review
+    /// FIX, the second round). The removal at 6061 is the same
+    /// `RemoveInventoryItem` that ends the instance the record is a word of,
+    /// and every part the selection names stays in the region, so this door
+    /// retires what it removed as the other four do. `&mut self` is what lets
+    /// the handler reach `Scene::retire_control_records`; nothing else in the
+    /// body writes.
+    fn scene_remove_link_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(&link) = call.args.ints.first() else {
             return SceneAnswer::Failed(
                 "iwRemoveLinkInventory arrived without its link number".into(),
@@ -28053,6 +28065,15 @@ impl Scene {
                     "ferroan-scene: iwRemoveLinkInventory: item {id} named '{name}' was not in part {}'s inventory; nothing was removed",
                     part.local_id
                 );
+            } else {
+                // The record ends with the item, not with the group (Q799's
+                // review FIX, the second round): the pin's `RemoveInventoryItem`
+                // at 6061 drops the item's own script instance
+                // (`SceneObjectPartInventory.cs` 1482) and raises
+                // `TriggerRemoveScript` for an LSL row at 1497, and the part
+                // that gave it up stays in the region, so no group door will
+                // ever enumerate this item again.
+                self.retire_control_records(std::slice::from_ref(&id));
             }
         }
         SceneAnswer::Value(SceneValue::Void)

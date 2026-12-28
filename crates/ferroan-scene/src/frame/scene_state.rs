@@ -41,17 +41,31 @@ use ferroan_scripting::ListenManager;
 /// itself stays on the presence, where [`ControlState`] keeps it.
 ///
 /// The entry count is the count of LSL items that took controls and whose group
-/// is still in the region: the pin's is the same count, bounded by the region's
-/// stored items, because its record is a word of the script instance's own
-/// runtime state and `DeleteSceneObject(group, silent, removeScripts: true)`
-/// ends the instance — and with it the record — when the group leaves
-/// (`Scene.cs` 2934-2940). Ferroan's map is scene state rather than instance
-/// state, so `Scene::retire_control_records` gives it that same end at every
-/// door a group leaves by: the derez delete and the take, the border crossing
-/// and its `DIE_AT_EDGE` delete, and the attachment's own four, which reach the
-/// pin's end through 588's two-argument delete or through an explicit
+/// is still in the region and whose own item is still in that group: the pin's
+/// is the same count, bounded by the region's stored items, because its record
+/// is a word of the script instance's own runtime state and
+/// `DeleteSceneObject(group, silent, removeScripts: true)` ends the instance —
+/// and with it the record — when the group leaves (`Scene.cs` 2934-2940).
+/// Ferroan's map is scene state rather than instance state, so
+/// `Scene::retire_control_records` gives it that same end at every door a group
+/// leaves by: the derez delete and the take, the border crossing and its
+/// `DIE_AT_EDGE` delete, and the attachment's own four, which reach the pin's
+/// end through 588's two-argument delete or through an explicit
 /// `RemoveScriptInstances(true)` (`AttachmentsModule.cs` 946, 1275) even where
 /// Q450 records that Ferroan holds no script instance to remove there.
+///
+/// It gives it the same end at the five doors that take one item out of a group
+/// which **stays** — `osRemoveLinkInventory`, `llRemoveInventory`,
+/// `iwRemoveLinkInventory`, the buy worker's contents move and
+/// `llRemoteLoadScriptPin`'s exclusive removal — where the pin's end is
+/// `RemoveInventoryItem` (`SceneObjectPartInventory.cs` 1472-1514) dropping the
+/// instance at 1482 and raising `TriggerRemoveScript` for an LSL row at 1497. A
+/// group door could not reach that item: `Scene::leaving_group_items`
+/// enumerates the scripts the group still holds, and the one just removed is
+/// not among them, so the entry stood until the restart's prune while the live
+/// item count stood still — a growth `llRemoteLoadScriptPin` alone could
+/// produce without end, repeated loads over one name churning item ids.
+///
 /// [`Request::PruneSavedScripts`]'s `keep` set stays the restart's own sweep for
 /// an item the walk passed over.
 ///
@@ -1195,8 +1209,9 @@ pub(super) struct Scene {
     /// (Q799's review FIX 3), keyed by the calling script's inventory item.
     /// [`ControlTake`] states what the record is, why it is here rather than on
     /// the presence, what bounds its count and what drops an entry: the call
-    /// writes one, a stop's release keeps it, the start's retake consumes it,
-    /// an `EndPermissions` that forgets drops it and the restart's prune drops
+    /// writes one, a stop's release keeps it, the start's retake reads it back
+    /// without spending it, an `EndPermissions` that forgets drops it, the
+    /// item's leaving a group that stays drops it and the restart's prune drops
     /// one for an item the walk passed over. The frame thread owns the map alone
     /// (D39), as it owns [`Self::perms_questions`].
     pub(super) control_records: HashMap<Uuid, ControlTake>,
