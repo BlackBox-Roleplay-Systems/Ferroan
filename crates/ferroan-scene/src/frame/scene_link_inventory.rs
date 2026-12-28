@@ -444,7 +444,14 @@ impl Scene {
     /// Ferroan sends no task inventory to a viewer, so the offer carries the
     /// part's other properties and no inventory block; the script's own view of
     /// the removal is what the recording reads.
-    pub(super) fn scene_os_remove_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The same `RemoveInventoryItem` ends a `Control` record with the item
+    /// (Q799's review FIX, the second round): the pin drops the item's script
+    /// instance at 1482 and raises `TriggerRemoveScript` at 1497, so the words
+    /// the instance carried (`LSLSystemAPI.cs` 3439-3440) end here, while the
+    /// group stays in the region. `&mut self` is what lets the handler reach
+    /// `Scene::retire_control_records`; nothing else in the body writes.
+    pub(super) fn scene_os_remove_link_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         // The pin's `OsslCheck()` runs in the generated arm, before the block
         // is decoded or the frame is asked — every `ossl`-table scene marker's
         // master-switch test lives there (Q530's shape) — so a denied call
@@ -473,6 +480,12 @@ impl Scene {
         };
         let item_id = item.item_id;
         if self.objects.remove_inventory_item(part, item_id) {
+            // The record ends with the item, not with the group (Q799's review
+            // FIX, the second round): the pin's `m_scripts.Remove` (1482) and
+            // its `TriggerRemoveScript` (1497) end the instance the
+            // `Control` words live on, and this prim stays in the region, so
+            // no group door will ever enumerate this item again.
+            self.retire_control_records(&[item_id]);
             // The pin's `ScheduleFullUpdate` on the part whose inventory
             // changed (1494), which `offer_edit` hands the viewers in frame
             // order.

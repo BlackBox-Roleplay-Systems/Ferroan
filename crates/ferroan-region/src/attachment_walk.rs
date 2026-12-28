@@ -556,7 +556,7 @@ mod tests {
                     // `Constants.TeleportFlags.ViaLogin`, the bit 2532 reads.
                     teleport_flags: 1 << 7,
                     rights: DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()

@@ -2957,7 +2957,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         rig.frame
             .attach(viewer, link)
@@ -3029,7 +3029,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         feed
@@ -3064,6 +3064,89 @@ mod tests {
         })
         .await
         .expect("the worker reached its fan-out")
+    }
+
+    /// How long a test waits for the frame's coarse gate to send.
+    ///
+    /// The gate runs every `COARSE_EVERY_FRAMES` frames, which at `FRAME_TIME`
+    /// is a little over four seconds, and a viewer attached after a beat waits
+    /// for the next one. The bound is on this repository's own frame loop and
+    /// not on anything from outside, so it is generous rather than tight.
+    const GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// The frame loop's own count of finished frames, read from outside the
+    /// crate.
+    ///
+    /// `tick` counts the frame first and then tests the count, and this is the
+    /// count the last finished tick left behind. Two readings of it bound the
+    /// beats that were due between them, so a test never has to know the host's
+    /// clock or guess how long its own window was.
+    async fn frames_of(frame: &TerrainFrame) -> u64 {
+        frame.frames().unwrap().wait().await.unwrap()
+    }
+
+    /// How many of the frame's coarse beats fell in `(before, after]`.
+    ///
+    /// The gate runs inside `tick` on every `COARSE_EVERY_FRAMES`-th frame, so
+    /// the beats due between two readings of the loop's count are the multiples
+    /// of that period in the half-open interval above. Equal readings bound no
+    /// beat. The count starts at one, never at zero, so the first beat is
+    /// counted against a window that follows it and not one that precedes it.
+    ///
+    /// The period is the scene crate's own constant rather than a number
+    /// written here, and the check below treats that count as an upper bound
+    /// not an equality: the count says what the gate can have put on the feed,
+    /// never what it must have. Taking the period from the constant is what
+    /// keeps that bound true if the gate's cadence ever moved, because the
+    /// bound moves with it; a number written here would go stale in whichever
+    /// direction the move left it, a stale-high bound quietly widening what the
+    /// window authorizes and a stale-low one reddening on the host's schedule
+    /// instead of counting the beats the gate actually sends.
+    fn coarse_beats_due(before: u64, after: u64) -> u64 {
+        if after <= before {
+            return 0;
+        }
+        ((before + 1)..=after)
+            .filter(|frame| frame.is_multiple_of(ferroan_scene::COARSE_EVERY_FRAMES))
+            .count() as u64
+    }
+
+    /// Everything on `feed` up to and including the frame's coarse gate's next
+    /// packet, taken off the feed.
+    ///
+    /// `SendCoarseLocations` runs on the frame thread every
+    /// `COARSE_EVERY_FRAMES` frames and goes to every viewer whose circuit is
+    /// open. Waiting for one of its packets is what proves the feed carries the
+    /// gate at all, so that the count a test takes off the same feed afterwards
+    /// is a measurement and not a channel nothing reaches.
+    async fn take_through_a_gate_packet(
+        feed: &ferroan_scene::terse::ViewerFeed,
+    ) -> Vec<AvatarPacket> {
+        tokio::time::timeout(GATE_WAIT, async {
+            loop {
+                let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
+                if pushed
+                    .iter()
+                    .any(|packet| matches!(packet, AvatarPacket::Coarse(_)))
+                {
+                    break pushed;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the frame's coarse gate never sent")
+    }
+
+    /// The coarse packets among `pushed`, in queue order.
+    fn coarse_among(pushed: &[AvatarPacket]) -> Vec<&ferroan_scene::CoarseLocations> {
+        pushed
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Coarse(locations) => Some(locations),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A (260) terrain packet end to end through the worker (Q621): the blocks
@@ -3871,8 +3954,10 @@ mod tests {
     /// A (260) `estatechangecovenantid` packet end to end through the worker
     /// (Q724): the ids land on the frame's live model, `Save()` (795) puts
     /// them on the stored row — the packet's last id wins, carrying the one
-    /// stamp the region took when the pin's `foreach` would have run — and no
-    /// packet goes out to any open viewer. The pin's tail is `Save()` and
+    /// stamp the region took when the pin's `foreach` would have run — and the
+    /// write itself pushes no packet to any open viewer, the frame's own coarse
+    /// beats inside the window being counted from the frame loop's clock rather
+    /// than allowed. The pin's tail is `Save()` and
     /// `TriggerRegionInfoChange()` (795-796) and no handshake: the row's own
     /// words are "Viewers already in the region are not pushed", and the
     /// trigger's only subscriber is `EstateModule`'s covenant check
@@ -3892,6 +3977,39 @@ mod tests {
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let viewer = Uuid::from_u128(131);
+
+        // A second viewer that is a root, arrived before the one this row
+        // observes attaches. Two facts make it necessary. `send_coarse_locations`
+        // walks the *viewers* for its list of roots and asks each one's presence
+        // whether its body is a child, so a presence with no circuit behind it is
+        // not a root at all; and `is_child` reads `!actor` beside the child flag,
+        // so a pose alone seats an agent that has not arrived and is still not a
+        // root. With no root in the region the gate's list stays empty,
+        // `CoarseState::packet` answers with one empty `CoarseLocations` and then
+        // suppresses itself while that list stays empty, and the gate has exactly
+        // one packet to give in the whole run.
+        //
+        // That silence is what made the old check blind. A broadcast in the
+        // write's own tail is the same suppressed call as the gate's, so plant
+        // and gate were one packet that neither a count nor an order could
+        // separate: whichever ran first spent the state and the other was
+        // answered with nothing. With a root viewer present the gate answers
+        // every beat, and what the write owes the observed feed becomes a
+        // countable difference.
+        //
+        // The root rides a second viewer rather than the observed one, so the
+        // viewer under observation stays the presence-free viewer it was:
+        // rootness is what the pin's sim-stats reporter keys on, and this row's
+        // feed must stay the one that reporter never names.
+        let root = Uuid::from_u128(132);
+        frame
+            .arrive(root, presence(), [0.0, 1.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let _root_feed = open_viewer(&frame, root).await;
+
         let feed = open_viewer(&frame, viewer).await;
 
         // The row as the region loaded it, installed as the live model — the
@@ -3919,6 +4037,69 @@ mod tests {
             .unwrap();
         assert_ne!(before.covenant, Uuid::from_u128(0x72401));
 
+        // The control, taken before the write is posted: this feed does carry
+        // the gate's packets, and one beat names the root viewer seated above.
+        // Without it the count below could pass on a feed nothing reaches, which
+        // is the shape of the check this replaces.
+        let gate_pushed = take_through_a_gate_packet(&feed).await;
+        let gate = coarse_among(&gate_pushed);
+        assert_eq!(
+            gate.len(),
+            1,
+            "the frame's coarse gate left {} coarse packet(s) on the feed beside \
+             its own next one",
+            gate.len()
+        );
+        let locations = gate[0];
+        assert_eq!(
+            locations.agents,
+            vec![root],
+            "the gate's list of roots is not the root viewer seated above: \
+             {locations:?}"
+        );
+        assert_eq!(
+            locations.locations.len(),
+            1,
+            "the gate named {} location(s) for a region carrying one root viewer: \
+             {locations:?}",
+            locations.locations.len()
+        );
+        assert_eq!(
+            locations.you, -1,
+            "the gate placed the observed viewer inside its own root list, and \
+             that viewer carries no presence: {locations:?}"
+        );
+
+        // The frame's own count, read after that drain and before the write is
+        // posted. The beats due between this reading and the one taken after the
+        // row are the gate's whole claim on the feed inside the window, so the
+        // window is measured against the frame loop's clock and not against the
+        // host's.
+        let mut before = frames_of(&frame).await;
+
+        // The control drain and this reading are two moments apart, and a beat
+        // can complete between them: `tick` counts the frame first and then runs
+        // the gate, so such a beat's packet is left on the feed after the drain
+        // while this reading already counts its frame, and the bound below would
+        // not count it. The poll would drain that packet into `seen` and
+        // `coarse.len() <= bound` would redden on the gate's own schedule — the
+        // very flake this row exists to remove. Close the gap: drain once more
+        // and discard, and while a drain comes back not empty re-read the count
+        // and drain again, until a reading is followed by an empty drain. The
+        // feed's queue is mutex-ordered against the gate's push, so an empty
+        // drain here means every packet the poll takes was pushed by a tick that
+        // completed after this reading, and its frame is past the count the bound
+        // is taken from. The gate is the only sender of avatar packets to this
+        // feed in this phase and it runs four and a half seconds apart, so the
+        // loop settles on the turn after the first reading.
+        loop {
+            let stray = feed.take_avatar_packets(usize::MAX);
+            if stray.is_empty() {
+                break;
+            }
+            before = frames_of(&frame).await;
+        }
+
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
         let _worker = spawn_write_worker(
             Arc::clone(&frame),
@@ -3938,8 +4119,18 @@ mod tests {
         }))
         .unwrap();
 
+        // The feed is drained on every turn of this poll and not once at the end.
+        // `AvatarPackets::push` replaces the coarse packet already waiting at the
+        // back of the queue, so the queue can never hold two coarse packets and a
+        // window spanning two gate periods reads as one; this poll is bounded by
+        // ten seconds against a gate period of four and a half, so that window is
+        // reachable and a count taken at the end would ask the feed for a number it
+        // cannot hold. Drained five milliseconds apart against a four and a half
+        // second period, each beat's packet is taken before the next one arrives.
+        let mut seen: Vec<AvatarPacket> = Vec::new();
         let row = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
+                seen.extend(feed.take_avatar_packets(usize::MAX));
                 if let SettingsSource::Row(Some(row)) =
                     open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
                         .await
@@ -3960,11 +4151,53 @@ mod tests {
              would have run, not the seed's"
         );
 
-        // Nobody was pushed: the write's tail has no fan-out, and the feed of
-        // an open viewer holds nothing after the job is done.
+        // Nobody was pushed by the write, and this says it exactly. The window
+        // runs from the reading taken before the job was posted to the one taken
+        // after the row was stored, and the frame leg of the job answers before
+        // `Save()` writes the row, so whatever the write's tail sent has landed
+        // by then and is in `seen`, which the poll above drains as it arrives.
+        //
+        // The pin's tail is `Save()` then `TriggerRegionInfoChange()`
+        // (`EstateManagementModule.cs` 795-796), whose broadcaster walks scene
+        // presences (`Scene.cs` 1804); the covenant request the frame answers is
+        // two assignments and a reply, so a packet past the bound is a fan-out
+        // this row did not authorize.
+        //
+        // The bound is the gate's beats due inside the window, counted from the
+        // frame loop's own clock, and it is an upper bound and not an equality:
+        // a beat the window counts can leave no packet on the feed, its tick
+        // completing after the drain below or its packet coalescing into the one
+        // already waiting. What makes the bound one the gate cannot exceed is the
+        // close-the-gap drain above the reading: every packet in `seen` was
+        // pushed by a tick that completed after the count the bound is taken
+        // from, so a packet past the bound is not the gate's but a fan-out this
+        // row did not authorize.
+        seen.extend(feed.take_avatar_packets(usize::MAX));
+        let after = frames_of(&frame).await;
+        let pushed = seen;
+        let coarse = coarse_among(&pushed);
+        // The kinds are named before the number is counted. A count of coarse
+        // packets alone would let a fan-out of any other kind through, and the
+        // check it repairs asked for an empty feed: the frame's gate is the only
+        // sender this window authorizes, so a packet that is not the gate's does
+        // not belong here whatever it is called.
+        assert_eq!(
+            pushed.len(),
+            coarse.len(),
+            "the covenant write's window left {} packet(s) on the feed of a viewer \
+             the write must not fan out to, and they are not coarse locations; \
+             everything on the feed was {pushed:?}",
+            pushed.len() - coarse.len(),
+        );
+        let beats = coarse_beats_due(before, after);
+        let bound = usize::try_from(beats).expect("a count of frames is never negative");
         assert!(
-            feed.take_avatar_packets(usize::MAX).is_empty(),
-            "viewers already in the region are not pushed"
+            coarse.len() <= bound,
+            "the covenant write's window ran from frame {before} to frame {after} \
+             and spans {beats} coarse beat(s), so the gate can have put at most \
+             {bound} coarse packet(s) on this feed, and the feed holds {} for a \
+             viewer already in the region; everything on the feed was {pushed:?}",
+            coarse.len(),
         );
 
         // The (203) reply reads the same model the write moved: the stored
@@ -4611,7 +4844,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(viewer, link).unwrap().wait().await.unwrap();
         feed
