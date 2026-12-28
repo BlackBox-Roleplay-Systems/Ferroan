@@ -2202,7 +2202,7 @@ pub(crate) struct SoundTarget {
 /// A live linkset's root and the rest of it, children in link order. Owned
 /// because a runtime linkset member lives behind the runtime lock (Q71).
 /// Test builds only: the production delete and take checks resolve through
-/// `linkset_gate_target` and `with_target`, and the link tests read this.
+/// `with_linkset_gate_target` and `with_target`, and the link tests read this.
 #[cfg(test)]
 pub(crate) struct LiveLinkset {
     pub root: ObjectPart,
@@ -11412,7 +11412,7 @@ impl StoredScene {
     /// group's effective permission masks.
     ///
     /// [`crate::Scene::with_target_attachment`] does not read this; it reads
-    /// [`Self::linkset_gate_target`], which copies nothing. The media write does,
+    /// [`Self::with_linkset_gate_target`], which copies nothing. The media write does,
     /// because it reads `animations` off the addressed part and hands the part to
     /// [`Self::root_mesh_flags`], and both of those runs happen outside the store's
     /// lock, so the part has to be one it can hold.
@@ -11458,7 +11458,27 @@ impl StoredScene {
     }
 
     /// The same target as the four scalars a gate reads off each of the two parts,
-    /// with nothing of either copied.
+    /// with nothing of either copied, and the two parts handed to the caller's
+    /// `build` rather than answered out of the store.
+    ///
+    /// **The borrows are the witness, and they are the only one this crate has.**
+    /// A reader that answers the four words and the masks cannot be held to a
+    /// no-copy property by anything it *returns*: a deep copy taken inside this
+    /// method leaves every value it answers identical, because the words are the
+    /// part's words wherever the part stands. That is not a hypothetical — the
+    /// review of 28 December 2026 changed only this method's projection to clone
+    /// both complete parts before reading their permission fields, and both gate
+    /// cases and all seventeen Contents replay cases passed with the regression in
+    /// place. A counting `#[global_allocator]` is not available to read instead
+    /// (`unsafe_code = "forbid"` refuses the impl), and a timing bound is barred
+    /// by Q867. What is left is the part's **address**, and an address reaches the
+    /// code that reads the words only if that code is handed the part: `build`
+    /// runs here, on the store's own borrow of each, and
+    /// `the_gate_target_shares_the_snapshot_a_viewer_opened` reads the two
+    /// addresses out of it on both arms. A copy inserted anywhere between
+    /// [`Self::with_linkset_parts`] and `build` answers a fresh allocation, which
+    /// cannot share an address with a part the store still holds, so the case
+    /// reddens.
     ///
     /// [`crate::object_permissions::ActionTarget`] carries [`TargetPart`]s and not
     /// parts, because the contents door resolves its gate **before** the file's
@@ -11480,17 +11500,23 @@ impl StoredScene {
     /// the root, and the frame's own doors read `uuid`, `owner_id` and `group_id`.
     /// `the_gate_target_shares_the_snapshot_a_viewer_opened` holds this against
     /// the owned reader on both storage paths.
-    pub(crate) fn linkset_gate_target(
+    ///
+    /// As [`Self::with_task_inventory_source`] is, `build` runs under the runtime
+    /// guard on the runtime arm and has to be **pure**: it may call nothing that
+    /// takes the store's lock again, or it deadlocks against the guard it is
+    /// running inside. The one body this crate hands it reads four fields off each
+    /// part and builds an owned pair, so the permission body behind
+    /// [`crate::Scene::with_target_attachment`] still runs after the store has let
+    /// go of both, and `is_attachment` never meets the guard.
+    pub(crate) fn with_linkset_gate_target<T>(
         &self,
         local_id: u32,
-    ) -> Option<(TargetPart, TargetPart, LinksetPermissions)> {
+        build: impl FnOnce(&ObjectPart, &ObjectPart, LinksetPermissions) -> T,
+    ) -> Option<T> {
         self.with_linkset_parts(local_id, |part, root, members| {
-            let masks = Self::fold_linkset_masks(root.part(), members);
-            (
-                TargetPart::from(part.part()),
-                TargetPart::from(root.part()),
-                masks,
-            )
+            let root_part = root.part();
+            let masks = Self::fold_linkset_masks(root_part, members);
+            build(part.part(), root_part, masks)
         })
     }
     /// The three fields the contents file's handler reads off the addressed part,
@@ -15610,7 +15636,9 @@ mod gate_target_tests {
         let expected_masks = mask_words(&LinksetPermissions::from_part_refs(&stored, [&stored]));
         let (scene, root_id) = admit_stored(vec![stored.clone()]);
         let (part, root, masks) = scene
-            .linkset_gate_target(root_id)
+            .with_linkset_gate_target(root_id, |part, root, masks| {
+                (TargetPart::from(part), TargetPart::from(root), masks)
+            })
             .expect("the stored root answers");
         assert_eq!(part, expected_part, "the stored arm's addressed part");
         assert_eq!(root, expected_part, "the addressed part is the root");
@@ -15624,7 +15652,9 @@ mod gate_target_tests {
             "the text edit lands"
         );
         let (part, root, masks) = scene
-            .linkset_gate_target(root_id)
+            .with_linkset_gate_target(root_id, |part, root, masks| {
+                (TargetPart::from(part), TargetPart::from(root), masks)
+            })
             .expect("the stored root answers");
         assert_eq!(part, expected_part, "the sale edit reaches no gate word");
         assert_eq!(root, expected_part, "the sale edit reaches the root");
@@ -15645,7 +15675,9 @@ mod gate_target_tests {
         let scene = empty_scene();
         scene.insert_runtime(live.clone(), update, FULL_UPDATE, false);
         let (part, root, masks) = scene
-            .linkset_gate_target(live.local_id)
+            .with_linkset_gate_target(live.local_id, |part, root, masks| {
+                (TargetPart::from(part), TargetPart::from(root), masks)
+            })
             .expect("the runtime root answers");
         assert_eq!(part, live_part, "the runtime arm's addressed part");
         assert_eq!(root, live_part, "the runtime root is its own root");
@@ -15654,7 +15686,9 @@ mod gate_target_tests {
         // scalars and the masks are the live part's and not a copy of them.
         assert!(scene.set_sale(live.local_id, 1, 250));
         let (part, _, masks) = scene
-            .linkset_gate_target(live.local_id)
+            .with_linkset_gate_target(live.local_id, |part, root, masks| {
+                (TargetPart::from(part), TargetPart::from(root), masks)
+            })
             .expect("the runtime root answers");
         assert_eq!(part, live_part, "the runtime sale edit reaches nothing");
         assert_eq!(mask_words(&masks), live_masks, "the runtime masks hold");
@@ -15679,9 +15713,9 @@ mod gate_target_tests {
     /// A copy leaves no trace in anything the lookup **returns** — the four scalars
     /// and the masks are the same words either way, which is why [`TargetPart`]'s
     /// size bound and both storage cases above survived the review's own mutation
-    /// of the gate — so the witness has to be the part's **address**, and this
-    /// reads it out of [`StoredScene::with_linkset_parts`], the one walk both
-    /// readers answer through, on both arms:
+    /// of the gate — so the witness has to be the part's **address**, and an
+    /// address reaches the code that reads the words only if that code is handed
+    /// the part. This reads it out of both readers, on both arms:
     ///
     /// * the admitted arm's [`PartAt`] must be the store's own [`Arc`] over the
     ///   snapshot, so [`Arc::ptr_eq`] against that `Arc` holds and a deep copy
@@ -15695,21 +15729,28 @@ mod gate_target_tests {
     ///   at its own address, so a walk that copied it reddens that — and
     ///   [`StoredScene::linkset_target`] must answer that part with **one**
     ///   allocation and not two.
+    /// * the gate itself, [`StoredScene::with_linkset_gate_target`], must hand
+    ///   `build` those same two addresses. This is the bullet the review's
+    ///   acceptance check asked for and the one the case did not have: its
+    ///   mutation cloned both complete parts inside the gate's own projection,
+    ///   where the gate answered the four words and the masks and owned nothing at
+    ///   all, and the addresses a copy answers are a fresh allocation's — which
+    ///   cannot be the store's while the store still holds the part.
     ///
-    /// **What it cannot witness, named here rather than left to be discovered.**
-    /// [`PartAt::owned`] on the runtime arm still copies: `RuntimePrim` holds its
-    /// part as a value and there is no `Arc` to share, which is why
-    /// [`StoredScene::view`], [`StoredScene::parts_of`] and
+    /// **What it still cannot witness, named here rather than left to be
+    /// discovered.** [`PartAt::owned`] on the runtime arm still copies:
+    /// `RuntimePrim` holds its part as a value and there is no `Arc` to share,
+    /// which is why [`StoredScene::view`], [`StoredScene::parts_of`] and
     /// [`StoredScene::group_parts`] copy the same part for the same reason. Making
     /// that arm share means making the field an `Arc`, and every in-place write to
     /// a live part would then have to go through `Arc::make_mut` while every
     /// `prim.part.clone()` read would silently start sharing — a change of its own
-    /// row's. And a copy made *inside* [`StoredScene::linkset_gate_target`] itself
-    /// is not observable from this crate at all: its answer owns nothing, and the
-    /// workspace's own `unsafe_code = "forbid"` refuses the `GlobalAlloc` a
-    /// counting allocator needs, so there is no counter to read. What this case
-    /// holds is therefore the addresses the walk names and the `Arc`s the owned
-    /// reader answers; `docs/found/Q856.md` records the limit beside it.
+    /// row's. And the address witness reaches the walk and the gate, not the copy
+    /// [`PartAt::owned`] makes inside an *owned* answer: that copy is the answer's
+    /// own, and nothing reading an address can tell it from a share. What this case
+    /// holds is therefore the addresses the walk and the gate name and the `Arc`s
+    /// the owned reader answers; `docs/found/Q856.md` records both limits beside
+    /// it.
     #[test]
     fn the_gate_target_shares_the_snapshot_a_viewer_opened() {
         // ---- the admitted arm -------------------------------------------------
@@ -15768,9 +15809,21 @@ mod gate_target_tests {
             "the masks are the fold over the store's own items"
         );
 
-        // The gate reads those same four words off that same part.
-        let (gate_part, gate_root, gate_masks) = scene
-            .linkset_gate_target(root_id)
+        // The gate reads those same four words off that same part, and the part it
+        // reads them off is the store's own. The address is the witness a value
+        // cannot be, since a copy answers the same words; it is read off the `Arc`
+        // this case cloned at the top, which names the allocation the store holds.
+        let snapshot_address = &*snapshot as *const ObjectPart as usize;
+        let (gate_part, gate_root, gate_masks, gate_address, gate_root_address) = scene
+            .with_linkset_gate_target(root_id, |part, root, masks| {
+                (
+                    TargetPart::from(part),
+                    TargetPart::from(root),
+                    masks,
+                    part as *const ObjectPart as usize,
+                    root as *const ObjectPart as usize,
+                )
+            })
             .expect("the stored root answers");
         assert_eq!(gate_part, TargetPart::from(&*snapshot));
         assert_eq!(gate_root, TargetPart::from(&*snapshot));
@@ -15778,6 +15831,15 @@ mod gate_target_tests {
             mask_words(&gate_masks),
             mask_words(&owned_masks),
             "the gate and the owned reader fold the same items"
+        );
+        assert_eq!(
+            gate_address, snapshot_address,
+            "the gate reads the store's snapshot and not a copy of it, and a copy \
+             would answer the same four words at a fresh address"
+        );
+        assert_eq!(
+            gate_root_address, snapshot_address,
+            "the addressed part is the root, so both slots name one allocation"
         );
 
         // ---- the runtime arm --------------------------------------------------
@@ -15838,14 +15900,34 @@ mod gate_target_tests {
             mask_words(&LinksetPermissions::from_part_refs(&live, [])),
             "the runtime masks are the fold over the live part's items"
         );
-        let (gate_live, _, gate_live_masks) = scene
-            .linkset_gate_target(live.local_id)
+        // The gate hands `build` that same live part at that same address. The
+        // review's mutation cloned it here and every value the gate answers stayed
+        // identical, so the address is the whole of this witness.
+        let (gate_live, _, gate_live_masks, gate_live_address, gate_live_root_address) = scene
+            .with_linkset_gate_target(live.local_id, |part, root, masks| {
+                (
+                    TargetPart::from(part),
+                    TargetPart::from(root),
+                    masks,
+                    part as *const ObjectPart as usize,
+                    root as *const ObjectPart as usize,
+                )
+            })
             .expect("the runtime root answers");
         assert_eq!(gate_live, live_part, "the gate reads the live part");
         assert_eq!(
             mask_words(&gate_live_masks),
             mask_words(&owned_live_masks),
             "the gate and the owned reader fold the same items"
+        );
+        assert_eq!(
+            gate_live_address, live_address,
+            "the gate reads the live part `runtime.parts` owns and not a copy of \
+             it, which answers the same four words at a fresh address"
+        );
+        assert_eq!(
+            gate_live_root_address, live_address,
+            "a solo prim is its own root, so both slots name one part"
         );
     }
 }

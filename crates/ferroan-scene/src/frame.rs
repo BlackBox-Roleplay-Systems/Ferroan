@@ -39349,16 +39349,23 @@ impl Scene {
         attachment: bool,
         body: impl FnOnce(&ActionTarget) -> T,
     ) -> Option<T> {
-        let (part, root, masks) = self.objects.linkset_gate_target(local_id)?;
-        let target = ActionTarget {
-            root,
-            part,
-            masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment,
-            deleted: false,
-        };
-        Some(body(&target))
+        // The four words and the masks are read off the store's own borrow of each
+        // part, here and not out of an answer the store hands back, so that the
+        // gate cannot read a copy without the case that reads the two addresses
+        // reddening (`StoredScene::with_linkset_gate_target`). The target owns
+        // nothing, so `body` runs after the store has let go of both and the
+        // permission body behind it — `is_attachment` takes the store's lock —
+        // never meets the runtime guard.
+        self.objects
+            .with_linkset_gate_target(local_id, |part, root, masks| ActionTarget {
+                root: TargetPart::from(root),
+                part: TargetPart::from(part),
+                masks,
+                // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+                attachment,
+                deleted: false,
+            })
+            .map(|target| body(&target))
     }
 
     /// `Scene.DeRezObjects` for Take, TakeCopy and Delete (`Scene.Inventory.cs`
@@ -94471,11 +94478,11 @@ mod tests {
 
         // The group leaves through the store's own door and not through the
         // viewer's, for a reason this row does not own. `CanDeleteObject`'s
-        // target read (`StoredScene::linkset_gate_target`, and `describe` beside it)
-        // answers the stored snapshot, so after the buy — which leaves the buyer
-        // only on the posed overlay, `SetOwner` writing no taint — the buyer is
-        // refused and the seller admitted, where the pin reads the live group
-        // `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
+        // target read (`StoredScene::with_linkset_gate_target`, and `describe`
+        // beside it) answers the stored snapshot, so after the buy — which leaves
+        // the buyer only on the posed overlay, `SetOwner` writing no taint — the
+        // buyer is refused and the seller admitted, where the pin reads the live
+        // group `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
         // docs/found/Q655.md records that divergence. `remove_group` is the
         // removal both production paths call (`delete_without_trash` and the
         // copy path's), so the state the recount has to survive is the real one.

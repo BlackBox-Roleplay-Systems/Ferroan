@@ -223,8 +223,13 @@ pub struct TargetPart {
 /// allocation the review measured is not countable from this crate — the workspace
 /// forbids unsafe code, so there is no `#[global_allocator]` to count through, and
 /// a process-wide counter would race the test bodies `cargo test` runs in parallel
-/// — so the shape is the witness, and [`crate::object_permissions::ActionTarget`]
-/// naming this type instead of [`ObjectPart`] is the one the compiler already holds.
+/// — so the shape is one witness and not the only one. A copy of a part answers
+/// the same four words at a fresh allocation, which no bound on this type can see;
+/// what makes that copy readable is `StoredScene::with_linkset_gate_target` handing
+/// its body the two parts by reference, so the body takes their addresses and the
+/// gate case holds them against the store's own.
+/// [`crate::object_permissions::ActionTarget`] naming this type instead of
+/// [`ObjectPart`] stays the witness the compiler already holds.
 const _: () = assert!(
     std::mem::size_of::<TargetPart>()
         <= 3 * std::mem::size_of::<Uuid>() + std::mem::size_of::<u32>(),
