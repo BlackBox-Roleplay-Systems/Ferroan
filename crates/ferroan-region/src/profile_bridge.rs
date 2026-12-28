@@ -936,4 +936,188 @@ mod tests {
             }
         }
     }
+
+    /// The (176)'s two branches past its argument gate, which are the only two.
+    /// The pin sends `note.TargetId` and `note.Notes` off the model the call
+    /// *filled* (1424-1425), so the target in the reply is the service's and not
+    /// the argument's; both empty exits — a blank endpoint (1412-1416) and a call
+    /// that answered `false` (1419-1423) — send the fresh model's instead, a
+    /// target the argument named and notes that are C#'s null. The stub answers a
+    /// target the argument did not name, so a bridge that read the argument rather
+    /// than the reply is red here and not merely different.
+    #[tokio::test]
+    async fn the_notes_reply_carries_the_target_the_service_answered() {
+        let asked = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let answered = Uuid::from_u128(0x3333_3333_3333_3333_3333_3333_3333_3333);
+        let args = [asked.to_string(), asked.to_string()];
+        let body = format!(
+            r#"{{"result":{{"UserId":"00000000-0000-0000-0000-000000000009","TargetId":"{answered}","Notes":"a note"}}}}"#
+        );
+        let addr = stub(axum::http::StatusCode::OK, body).await;
+        let answer = generic_message(
+            registered(addr),
+            Uuid::from_u128(9),
+            "avatarnotesrequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        let (target, notes) = match answer {
+            SceneReply::Notes { target, notes } => (target, notes),
+            other => panic!(
+                "the (176) answered {other:?}, but the pin reads the \
+                            deserialized model's own target and notes (1424-1425)"
+            ),
+        };
+        assert_eq!(target, answered);
+        assert_eq!(notes.as_deref(), Some("a note"));
+        let addr = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
+        let answer = generic_message(
+            registered(addr),
+            Uuid::from_u128(9),
+            "avatarnotesrequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        let (target, notes) = match answer {
+            SceneReply::Notes { target, notes } => (target, notes),
+            other => panic!(
+                "the (176) answered {other:?}, but a call that answered false sends \
+                 the fresh model (1419-1423)"
+            ),
+        };
+        assert_eq!(target, asked);
+        assert_eq!(notes, None);
+    }
+
+    /// The (184) on a miss. The record the service answered is merged under the
+    /// **target** and not under the pick (1111-1119), and the reply's eighth
+    /// argument carries `ParcelName` and not anyone's name, because both of the
+    /// pin's call sites pass `pick.ParcelName` there (`LLClientView.cs`
+    /// 4520-4544). A record whose own name and whose parcel's name are different
+    /// strings is what tells those two apart.
+    #[tokio::test]
+    async fn a_pick_miss_answers_the_record_and_caches_it_under_the_target() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+        let args = [target.to_string(), pick.to_string()];
+        let addr = stub(
+            axum::http::StatusCode::OK,
+            format!(
+                r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","ParcelName":"The parcel","GlobalPos":"<4,5,6>"}}}}"#
+            ),
+        )
+        .await;
+        let profiles = registered(addr);
+        let answer = generic_message(
+            profiles.clone(),
+            Uuid::from_u128(9),
+            "pickinforequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        let SceneReply::PickInfo(info) = answer else {
+            panic!("the (184) answered {answer:?}");
+        };
+        assert_eq!(
+            info.user, "The parcel",
+            "the (184)'s eighth argument must carry ParcelName, as both of the \
+             pin's call sites pass it"
+        );
+        assert_eq!(info.name, "A pick");
+        assert_eq!(info.global_pos, [4.0, 5.0, 6.0]);
+        let cached = locked(&profiles.cache(), |cache| cache.get(target, Instant::now()));
+        assert!(
+            cached
+                .as_ref()
+                .and_then(|entry| entry.picks.as_ref())
+                .is_some_and(|picks| picks.contains_key(&pick)),
+            "the record was not cached under the target {target}: {cached:?}"
+        );
+    }
+
+    /// The (184) on a miss whose stored position will not parse. The pin returns at
+    /// 1068-1069, above its cache write at 1111-1119, so nothing goes out and
+    /// nothing is remembered: a record that cannot be answered must not be cached
+    /// as though the next ask could answer it.
+    #[tokio::test]
+    async fn a_pick_position_that_will_not_parse_answers_nothing_and_caches_nothing() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+        let args = [target.to_string(), pick.to_string()];
+        let body = format!(
+            r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","GlobalPos":"not a position"}}}}"#
+        );
+        let addr = stub(axum::http::StatusCode::OK, body).await;
+        let profiles = registered(addr);
+        let answer = generic_message(
+            profiles.clone(),
+            Uuid::from_u128(9),
+            "pickinforequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        assert!(
+            matches!(answer, SceneReply::Missing),
+            "the (184) answered {answer:?}, but 1068-1069 returns with no packet"
+        );
+        let cached = locked(&profiles.cache(), |cache| cache.get(target, Instant::now()));
+        assert!(
+            cached
+                .as_ref()
+                .and_then(|entry| entry.picks.as_ref())
+                .is_none_or(|picks| !picks.contains_key(&pick)),
+            "a record whose position will not parse was cached: {cached:?}"
+        );
+    }
+
+    /// The (184) on a hit whose stored position will not parse. 1034-1047 reads the
+    /// cached record and the branch returns whether its position parses or not, so
+    /// no call is made. The stub answers a record that **would** parse, so a bridge
+    /// that called the service instead of reading the cache answers the (184) and
+    /// is red here.
+    #[tokio::test]
+    async fn a_cached_pick_whose_position_will_not_parse_answers_nothing_without_calling() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+        let args = [target.to_string(), pick.to_string()];
+        let addr = stub(
+            axum::http::StatusCode::OK,
+            format!(
+                r#"{{"result":{{"PickId":"{pick}","CreatorId":"{target}","Name":"A pick","ParcelName":"The parcel","GlobalPos":"<4,5,6>"}}}}"#
+            ),
+        )
+        .await;
+        let profiles = registered(addr);
+        locked(&profiles.cache(), |cache| {
+            cache.merge_pick(
+                target,
+                UserProfilePick {
+                    pick_id: pick,
+                    creator_id: target,
+                    name: "A pick".to_owned(),
+                    parcel_name: "The parcel".to_owned(),
+                    global_pos: "not a position".to_owned(),
+                    ..UserProfilePick::new()
+                },
+                Instant::now(),
+            )
+        });
+        let answer = generic_message(profiles, Uuid::from_u128(9), "pickinforequest", &args)
+            .reply()
+            .await
+            .expect("the answer");
+        assert!(
+            matches!(answer, SceneReply::Missing),
+            "the (184) answered {answer:?}, but a cached record whose position \
+             will not parse answers nothing and makes no call (1034-1047)"
+        );
+    }
 }
