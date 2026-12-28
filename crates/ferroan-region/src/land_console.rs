@@ -519,12 +519,16 @@ fn append_parcel_report(
     let fake_id = fake_id_for_parcel(console, parcel);
 
     // Build the key-value rows. `ConsoleDisplayList.GetFormatString` (86-102)
-    // left-aligns every key to the longest key its rows hold and follows it with
-    // `DefaultKeyValueDivider` (43), `" : "`, so the width below is the pin's
-    // longest key over the rows it prints: "Simwide Max Prims (owner)" (2843),
-    // 25 characters. Ferroan prints neither of the two rows that carry a longer
-    // key than anything it does print, and 25 is what the pin's own capture is
-    // laid out to, so the width holds until Q656 lands the eight prim rows.
+    // left-aligns every key to the longest key the list's own rows hold and
+    // follows it with `DefaultKeyValueDivider` (43), `" : "`. The pin's list holds
+    // all 44 rows, so its width is `Simwide Max Prims (owner)` (2843) at 25
+    // characters and the capture's divider sits at 25. Ferroan's 36 are shorter —
+    // `Authorized Buyer ID` at 19 is its longest — so 25 is the pin's number and
+    // not one taken from what Ferroan happens to print, and it stays the number
+    // when Q656 lands the eight: `GetFormatString` would still find the same
+    // longest key. The tests witness it twice, by comparing the whole report with
+    // the capture's text byte for byte — the capture's own padding included — and
+    // by reading the width off the capture's longest key and not off 25.
     const KEY_WIDTH: usize = 25;
 
     let rows: Vec<(&str, String)> = vec![
