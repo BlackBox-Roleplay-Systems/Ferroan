@@ -165,7 +165,7 @@ pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
 /// and the reader takes the rest of the packet for the next field — the capture
 /// `fixtures/parcel-info/observations.json` records for `RegionInfo.SimName`
 /// (TB354). Ferroan cuts both to the width the template gives, 254 text bytes
-/// and the NUL on a character boundary, and reports the cut. The other four
+/// and the NUL on a character boundary, and reports the cut. The other six
 /// fields go through the two-argument overload at the width the pin passes and
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
