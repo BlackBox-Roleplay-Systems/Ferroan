@@ -545,6 +545,13 @@ mod tests {
         /// parse. [`MALFORMED_MOVE_REPLY`] is the body, and the pin's answer to
         /// it is recorded at `MoveItems` and not at `DeleteFolders`.
         folder_body: Arc<Mutex<Option<String>>>,
+        /// The same for the `DELETEFOLDERS` reply, and for the same reason
+        /// [`move_chunked`] gives: one body under two framings is two answers at
+        /// the pin, because `MakePostDicRequest` tests `Content-Length` at 838
+        /// before it hands the body to either reader. The folders leg is the one
+        /// whose answer can stop the job, so it is the one whose framing Q855's
+        /// review posts a chunked reply at.
+        folder_chunked: Arc<Mutex<bool>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
         /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
         /// and `METHOD=DELETEITEMS` for Q855's two deletes, and
@@ -568,6 +575,7 @@ mod tests {
                 item_delete_status: Arc::new(Mutex::new(200)),
                 folder_answer: Arc::new(Mutex::new(true)),
                 folder_body: Arc::new(Mutex::new(None)),
+                folder_chunked: Arc::new(Mutex::new(false)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -626,14 +634,19 @@ mod tests {
                         // Q855's `DELETEFOLDERS` (1874): the answer the pin
                         // discards, turned into a refusal by the `folder_answer`
                         // knob, into the transport failure the connector rethrows
-                        // by the `folder_status` one, and into a document the
-                        // reader cannot parse by the `folder_body` one.
+                        // by the `folder_status` one, into a document the reader
+                        // cannot parse by the `folder_body` one, and into a body
+                        // the pin never reads at all by the `folder_chunked` one.
                         lock(&mock.timeline).push("METHOD=DELETEFOLDERS".to_owned());
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.folder_status))
                             .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         let answer = *lock(&mock.folder_answer);
                         let injected = lock(&mock.folder_body).clone();
-                        (status, injected.unwrap_or_else(|| result_reply(answer)), false)
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(answer)),
+                            *lock(&mock.folder_chunked),
+                        )
                     } else if body.contains("METHOD=DELETEITEMS") {
                         // Q855's `DELETEITEMS` (1862), the same two roads. The
                         // answer is always `True` here: nothing reads it, and
@@ -2349,13 +2362,18 @@ mod tests {
     /// against the pin's own connector at `MoveItems` and not at `DeleteFolders`:
     /// what this test pins is Ferroan's strict decode and its consequence for the
     /// job, and not the pin's recorded answer to these bytes at this call site,
-    /// which nothing records.
+    /// which nothing records. The framing is named and not left to the knob's
+    /// default: the reply declares a length, which is the one case the gate at
+    /// 838 lets through to the reader at 841, and
+    /// [`a_chunked_folder_reply_is_a_refusal_and_still_reaches_the_items`] holds
+    /// the same bytes under the other framing.
     #[tokio::test]
     async fn a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items() {
         let mock = MockMove::new();
         // The items leg is left servable, so the only thing that stops it is the
         // folders call's own undecodable reply at a healthy status.
         *lock(&mock.folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.folder_chunked) = false;
         let client = mock_service(mock.clone()).await;
         perform_remove(
             &removal_objects(
@@ -2369,6 +2387,74 @@ mod tests {
             mock.timeline(),
             ["METHOD=DELETEFOLDERS"],
             "the job ends where the pin's rethrow escapes, before the items"
+        );
+    }
+
+    /// Q855's review, its second finding, at the folders leg and with the pin's
+    /// own recorded bytes. `MakePostDicRequest` tests `Content-Length` at 838
+    /// before it hands a body to either `ParseXmlResponse` overload and answers
+    /// the empty dictionary at 862 when the header is absent, so a chunked reply
+    /// is never read and cannot throw: `CheckReturn` (131-146) reads the empty
+    /// map as false, `Scene.RemoveInventoryFolder` (1874) discards the false, and
+    /// `HandleRemoveInventoryObjects` goes on to raise the item event at 10589.
+    /// The items behind it are therefore deleted.
+    ///
+    /// Ferroan read the body whatever the header said and put it through the
+    /// decode its call site picked, so the same bytes answered the pin's
+    /// exception under a length and its refusal chunked, and Ferroan's folders
+    /// leg answered the exception both ways — ending the job at the `Err` arm and
+    /// skipping an item delete the pin performs. The gate now sits in `post`
+    /// where the pin's sits, and the pair below differs only in the framing the
+    /// responder writes, so a framing that stopped reaching the wire reddens one
+    /// half or the other rather than passing quietly.
+    ///
+    /// The bytes are `fixtures/inventory-move-reply`'s `move-truncated-chunked`,
+    /// which is `move-truncated`'s own twenty-four and the framing that suite
+    /// recorded beside it; they were recorded against the pin's connector at
+    /// `MoveItems` and not at `DeleteFolders`, and what this test holds is the
+    /// gate's answer for a reply that names no length, which is the same
+    /// dictionary at 862 for either call. The pin's answer to these bytes at
+    /// `DeleteFolders` under a declared length nothing records, and the test
+    /// above is Ferroan's strict decode rather than a recorded fact.
+    #[tokio::test]
+    async fn a_chunked_folder_reply_is_a_refusal_and_still_reaches_the_items() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-truncated-chunked"),
+            MALFORMED_MOVE_REPLY,
+            "the chunked case carries `move-truncated`'s own body, so the two \
+             framings differ in the header and not in the bytes"
+        );
+        let mock = MockMove::new();
+        *lock(&mock.folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.folder_chunked) = true;
+        // The items leg is left servable, so the only thing that could stop it is
+        // the folders call's own reply.
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal_objects(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "838 finds no header, 862 answers the empty dictionary, 131-146 reads \
+             it as a refusal and 1874 discards it, so 10589 still runs"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(bodies.len(), 2, "one request per leg, and no third");
+        assert!(
+            bodies[0].contains("METHOD=DELETEFOLDERS"),
+            "the folders leg was the one served: {}",
+            bodies[0]
+        );
+        assert!(
+            bodies[1].contains("METHOD=DELETEITEMS"),
+            "and the items leg went out after it: {}",
+            bodies[1]
         );
     }
 

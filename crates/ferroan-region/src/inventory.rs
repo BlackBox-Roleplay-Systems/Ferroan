@@ -432,13 +432,19 @@ impl InventoryClient {
     /// `true` and so sends no such key, and this client has no parameter for
     /// one. The answer is the service's `RESULT`, which the pin discards.
     ///
-    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' does:
-    /// the connector's `MakeRequest` (697–703) reaches `MakePostDicRequest`
-    /// (791), which reads every reply through the stream overload at 841 and
-    /// rethrows what it catches at 844–848, and neither `DeleteFolders` nor
-    /// `Scene.RemoveInventoryFolder` (1871–1875) catches — so a body the
-    /// reader cannot parse escapes the packet handler and the ids behind it in
-    /// the list are never attempted (Q855).
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' does, and
+    /// only where the pin reads one at all: `MakePostDicRequest` (791) hands a
+    /// body to the stream overload at 841 only when the reply names a nonzero
+    /// `Content-Length` (the gate at 838) and answers the empty dictionary at 862
+    /// when it does not, so `post` returns before any read and
+    /// [`check_return`] reads that as the refusal, which 1874 discards and which
+    /// stops nothing. What is left is the connector's own: `MakeRequest`
+    /// (697–703) reaches 791, which rethrows what it catches at 844–848, and
+    /// neither `DeleteFolders` nor `Scene.RemoveInventoryFolder` (1871–1875)
+    /// catches — so a body the reader cannot parse **under a declared length**
+    /// escapes the packet handler and the ids behind it in the list are never
+    /// attempted (Q855). A reply that names no length never reaches the reader
+    /// and cannot throw, which is the framing Q855's review posted this leg at.
     pub async fn delete_folders(
         &self,
         principal: Uuid,
@@ -624,10 +630,15 @@ impl InventoryClient {
 /// Which of `ServerUtils`'s two `ParseXmlResponse` overloads a connector
 /// reply goes through (`ServerUtils.cs` 509-526 and 537-545).
 ///
-/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads **every** reply
-/// through the stream overload at 841, which has no `catch`, so a body the
-/// reader cannot parse throws and 847 rethrows it. What that throw costs is a
-/// fact about the calling method and not about the bytes: `MoveItems`
+/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads a reply through
+/// the stream overload at 841 whenever the reply names a nonzero `Content-Length`
+/// — the gate at 838 — and answers the empty dictionary at 862 when it names
+/// none, so a body that names no length is never handed to either reader and
+/// cannot throw; `post` returns before any read and [`check_return`]
+/// reads the empty map as a refusal. What the gate lets through, the stream
+/// overload has no `catch` for, so a body the reader cannot parse throws and 847
+/// rethrows it. What that throw costs is a fact about the calling method and not
+/// about the bytes: `MoveItems`
 /// (487-514) catches nothing, so it reaches `Scene.MoveInventoryItem` and 1691
 /// exits before the read-backs at 1694; `GetItem` (536-561) catches at
 /// 550-555 and answers null, which is the same nothing its caller sends for a
