@@ -550,6 +550,7 @@ mod personal_paths;
 mod pin3_oracle;
 mod ports;
 mod profiles_compare;
+mod proxy_bypass;
 mod raw32;
 mod region_report;
 mod region_split;
@@ -609,6 +610,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask http map-generate
        cargo xtask http map-verify
+       cargo xtask http move-reply-generate
+       cargo xtask http move-reply-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
        cargo xtask login generate
@@ -768,6 +771,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask proxy-bypass-oracle generate|verify
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
@@ -803,6 +807,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask god-land generate|verify
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
+       cargo xtask temp-objects generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
        cargo xtask telehub generate|verify
@@ -816,6 +821,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask physics-sit generate|verify
        cargo xtask stand-pose generate|verify
        cargo xtask local-teleport generate|verify
+       cargo xtask lure-acceptance generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -950,6 +956,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["proxy-bypass-oracle", "generate"] => proxy_bypass::run(true),
+        ["proxy-bypass-oracle", "verify"] => proxy_bypass::run(false),
         ["object-media", "generate"] => {
             access_oracle::run("object-media", "ObjectMediaOracle", true)
         }
@@ -1100,6 +1108,12 @@ fn main() -> ExitCode {
         }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
+        ["temp-objects", "generate"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", true)
+        }
+        ["temp-objects", "verify"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
@@ -1189,6 +1203,17 @@ fn main() -> ExitCode {
         ["local-teleport", "verify"] => {
             access_oracle::run("local-teleport", "LocalTeleportOracle", false)
         }
+        // Q863: one normal within-grid lure acceptance at Pin10, taken in one run
+        // so the two halves are the same exchange - the 62 bytes packet 71 the
+        // pinned OpenMetaverse encoder writes, and the ordered
+        // `TeleportStart`/`TeleportLocal` the pin's `LureModule` handler and
+        // `EntityTransferModule` leg answer those very bytes with.
+        ["lure-acceptance", "generate"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", true)
+        }
+        ["lure-acceptance", "verify"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", false)
+        }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -1230,6 +1255,8 @@ fn main() -> ExitCode {
         ["http", "status-verify"] => http_oracle::status_verify(),
         ["http", "map-generate"] => http_oracle::map_generate(),
         ["http", "map-verify"] => http_oracle::map_verify(),
+        ["http", "move-reply-generate"] => http_oracle::move_reply_generate(),
+        ["http", "move-reply-verify"] => http_oracle::move_reply_verify(),
         ["http", "estate-generate"] => http_oracle::estate_generate(),
         ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
