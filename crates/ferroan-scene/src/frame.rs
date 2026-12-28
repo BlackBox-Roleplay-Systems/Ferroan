@@ -177,7 +177,7 @@ use crate::avatars::{
     TriggeredSound, block_rotation,
 };
 use crate::cast_ray;
-use crate::client_flags::{LinksetPermissions, PermissionMode};
+use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::controls::ControlState;
@@ -35609,8 +35609,8 @@ impl Scene {
             return Err(crate::media_write::MediaError::NoPart);
         };
         let target = ActionTarget {
-            root: &root,
-            part: &part,
+            root: TargetPart::from(&*root),
+            part: TargetPart::from(&*part),
             masks,
             // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
             attachment: false,
@@ -38153,11 +38153,7 @@ impl Scene {
         Some(best_avatar_responsiveness(&looker, &entity))
     }
 
-    fn with_target<T>(
-        &self,
-        local_id: u32,
-        body: impl FnOnce(&ActionTarget<'_>) -> T,
-    ) -> Option<T> {
+    fn with_target<T>(&self, local_id: u32, body: impl FnOnce(&ActionTarget) -> T) -> Option<T> {
         self.with_target_attachment(local_id, false, body)
     }
 
@@ -38181,12 +38177,12 @@ impl Scene {
         &self,
         local_id: u32,
         attachment: bool,
-        body: impl FnOnce(&ActionTarget<'_>) -> T,
+        body: impl FnOnce(&ActionTarget) -> T,
     ) -> Option<T> {
-        let (part, root, masks) = self.objects.linkset_target(local_id)?;
+        let (part, root, masks) = self.objects.linkset_gate_target(local_id)?;
         let target = ActionTarget {
-            root: &root,
-            part: &part,
+            root,
+            part,
             masks,
             // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
             attachment,
@@ -92967,7 +92963,7 @@ mod tests {
 
         // The group leaves through the store's own door and not through the
         // viewer's, for a reason this row does not own. `CanDeleteObject`'s
-        // target read (`StoredScene::linkset_target`, and `describe` beside it)
+        // target read (`StoredScene::linkset_gate_target`, and `describe` beside it)
         // answers the stored snapshot, so after the buy — which leaves the buyer
         // only on the posed overlay, `SetOwner` writing no taint — the buyer is
         // refused and the seller admitted, where the pin reads the live group

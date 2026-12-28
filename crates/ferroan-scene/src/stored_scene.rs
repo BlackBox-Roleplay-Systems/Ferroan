@@ -118,7 +118,7 @@ use ferroan_scripting::ItemFacts;
 use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
-use crate::client_flags::LinksetPermissions;
+use crate::client_flags::{LinksetPermissions, TargetPart};
 use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::linkset_store::{self, LinksetStore};
@@ -2103,7 +2103,7 @@ pub(crate) struct SoundTarget {
 /// A live linkset's root and the rest of it, children in link order. Owned
 /// because a runtime linkset member lives behind the runtime lock (Q71).
 /// Test builds only: the production delete and take checks resolve through
-/// `linkset_target` and `with_target`, and the link tests read this.
+/// `linkset_gate_target` and `with_target`, and the link tests read this.
 #[cfg(test)]
 pub(crate) struct LiveLinkset {
     pub root: ObjectPart,
@@ -11030,75 +11030,59 @@ impl StoredScene {
             .collect()
     }
 
-    /// One object gate's target: the addressed part, its root, and the group's
-    /// effective permission masks — with no member of the linkset but those two
-    /// copied.
+    /// The walk both of this block's readers share: the addressed part, its root
+    /// and the linkset's members, every one of them **borrowed**, with `build`
+    /// run while they are still valid.
     ///
-    /// [`LinksetPermissions::from_parts`] reads three permission columns off every
-    /// inventory item of every member (`current_permissions`,
-    /// `group_permissions`, `everyone_permissions`, behind the item type that says
-    /// whether they apply) and a handful of scalars off the root, and no other
-    /// field of any of them. A member's name, description, sale fields and
-    /// inventory are not permission fields. The method this replaces handed each
-    /// stored member to that fold as a deep copy —
-    /// `children.push((*self.with_edits(…)).clone())`, which ran `with_edits` and
-    /// then dereferenced and cloned the `Arc` it had just been given — so one
-    /// viewer opening the contents of a two-part object allocated the whole of its
-    /// child's inventory on the frame thread to answer a gate that reads three
-    /// columns of it, and the child contributes no text to the root's file at all
-    /// (Q856's review of 27 December 2026). The members are
-    /// borrowed here instead, and nothing of theirs is copied.
-    ///
-    /// [`Self::with_edits`] cannot bridge the two, and is not run over the
-    /// members: it overlays only the five runtime text and sale fields — name,
-    /// description, sale type and price, and the three sound fields — none of
-    /// which the fold reads, so the admitted snapshots answer the members'
-    /// columns exactly as they stand, and the posed overlay stays out of the
-    /// masks just as it stayed out in the method this replaces. The addressed
-    /// part and the root are still answered through [`Self::with_edits`], because
-    /// a gate reads the root's owner and group ids and the part's uuid and owner
-    /// off those two, and the runtime overlay does reach fields there.
-    ///
-    /// The runtime branch folds under the store's own lock and by reference: a
-    /// runtime member's live part is owned by `runtime.parts`, so the guard is the
-    /// only thing that can hand out a reference to it without copying it, and
+    /// A runtime member's live part is owned by `runtime.parts`, so the guard is
+    /// the only thing that can hand out a reference to it without copying it, and
     /// [`LinksetPermissions::from_part_refs`] is a pure fold over the parts it is
-    /// handed that re-enters nothing.
-    pub(crate) fn linkset_target(
+    /// handed that re-enters nothing. `build` is therefore pure in the same sense
+    /// [`Self::with_task_inventory_source`]'s is: it must take nothing that
+    /// re-acquires the store's lock, or it deadlocks against the guard it runs
+    /// inside. Both bodies handed to it here fold a slice of four scalars and
+    /// neither calls the store.
+    ///
+    /// The mask fold is the same for every reader: the root and every member of
+    /// the linkset contribute their inventory items' three permission columns and
+    /// nothing else in any of them is a permission field. No member is ever copied
+    /// to be counted. The method this replaced handed each stored member to that
+    /// fold as a deep copy — `children.push((*self.with_edits(…)).clone())`, which
+    /// ran `with_edits` and then dereferenced and cloned the `Arc` it had just been
+    /// given — so one viewer opening the contents of a two-part object allocated
+    /// the whole of its child's inventory on the frame thread to answer a gate the
+    /// child never contributes a word to (Q856's review of 27 December 2026).
+    fn with_linkset_parts<T>(
         &self,
         local_id: u32,
-    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, LinksetPermissions)> {
+        build: impl FnOnce(&ObjectPart, &ObjectPart, &[&ObjectPart]) -> T,
+    ) -> Option<T> {
         if self.hidden(local_id) {
             return None;
         }
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
-                let part = Arc::new(prim.part.clone());
                 let Some(&root_id) = runtime.link_of.get(&local_id) else {
-                    let masks = LinksetPermissions::from_parts(&part, &[]);
-                    return Some((Arc::clone(&part), part, masks));
+                    return Some(build(&prim.part, &prim.part, &[]));
                 };
                 let root = runtime.parts.get(&root_id)?;
                 let order = runtime.link_order.get(&root_id)?;
-                let masks = {
-                    let members: Vec<&ObjectPart> = order
-                        .iter()
-                        .filter(|id| **id != root_id)
-                        .filter_map(|id| runtime.parts.get(id))
-                        .map(|prim| &prim.part)
-                        .collect();
-                    LinksetPermissions::from_part_refs(&root.part, members)
-                };
-                return Some((part, Arc::new(root.part.clone()), masks));
+                let members: Vec<&ObjectPart> = order
+                    .iter()
+                    .filter(|id| **id != root_id)
+                    .filter_map(|id| runtime.parts.get(id))
+                    .map(|prim| &prim.part)
+                    .collect();
+                return Some(build(&prim.part, &root.part, &members));
             }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             let root_local = self.groups[group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
-            let part = self.with_edits(Arc::clone(&self.parts[index].snapshot));
-            let root = self.with_edits(Arc::clone(&self.parts[root_index].snapshot));
+            let stored = &*self.parts[index].snapshot;
+            let root_part = &*self.parts[root_index].snapshot;
             let members: Vec<&ObjectPart> = self
                 .parts
                 .iter()
@@ -11106,12 +11090,71 @@ impl StoredScene {
                 .filter(|prepared| !self.hidden(prepared.snapshot.local_id))
                 .map(|prepared| &*prepared.snapshot)
                 .collect();
-            let masks = LinksetPermissions::from_part_refs(&root, members);
-            return Some((part, root, masks));
+            return Some(build(stored, root_part, &members));
         }
         None
     }
 
+    /// The masks a root and the members beside it fold to, read by reference.
+    fn fold_linkset_masks(root: &ObjectPart, members: &[&ObjectPart]) -> LinksetPermissions {
+        LinksetPermissions::from_part_refs(root, members.iter().copied())
+    }
+
+    /// One object gate's target: the addressed part and its root, owned, and the
+    /// group's effective permission masks.
+    ///
+    /// [`crate::Scene::with_target_attachment`] does not read this; it reads
+    /// [`Self::linkset_gate_target`], which copies nothing. The media write does,
+    /// because it reads `animations` off the addressed part and hands the part to
+    /// [`Self::root_mesh_flags`], and both of those runs happen outside the store's
+    /// lock, so the part has to be one it can hold.
+    ///
+    /// [`Self::with_edits`] is not run over the two, and the note this replaces
+    /// claimed the overlay reaches a field a gate reads. It does not: the overlay
+    /// is the five runtime text and sale fields — name, description, sale type and
+    /// price, and the three sound fields — and neither this reader's masks nor the
+    /// media write's two reads touch any of them, so dropping it moves no answer
+    /// and the posed overlay stays out of the masks exactly as it stayed out
+    /// before. It also ran twice over the same snapshot when the addressed part
+    /// **is** the root, each run dereferencing and cloning an `Arc` it had just
+    /// been given (Q856's review of 28 December 2026).
+    pub(crate) fn linkset_target(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, LinksetPermissions)> {
+        self.with_linkset_parts(local_id, |part, root, members| {
+            let masks = Self::fold_linkset_masks(root, members);
+            (Arc::new(part.clone()), Arc::new(root.clone()), masks)
+        })
+    }
+
+    /// The same target as the four scalars a gate reads off each of the two parts,
+    /// with nothing of either copied.
+    ///
+    /// [`crate::object_permissions::ActionTarget`] carries [`TargetPart`]s and not
+    /// parts, because the contents door resolves its gate **before** the file's
+    /// byte bound runs: a target that held the part allocated the whole of the
+    /// addressed part's inventory text — up to the 16 MiB that bound allows, and
+    /// more on the request that reaches it a byte over — on every viewer's open,
+    /// admitted or refused (Q856). The runtime arm answered
+    /// `Arc::new(prim.part.clone())` for the part and `Arc::new(root.part.clone())`
+    /// for a linked root, and the stored arm ran [`Self::with_edits`] over both.
+    /// Neither is run here, and no gate reads a field either of them would have
+    /// supplied: [`LinksetPermissions::from_part_refs`] folds three permission
+    /// columns off the inventory items,
+    /// [`crate::client_flags::PartPermissions`] reads `owner_id`, `group_id` and
+    /// `owner_mask` off the addressed part,
+    /// [`crate::object_owner::can_deed_object`] reads `group_id` and `owner_id` off
+    /// the root, and the frame's own doors read `uuid`, `owner_id` and `group_id`.
+    pub(crate) fn linkset_gate_target(
+        &self,
+        local_id: u32,
+    ) -> Option<(TargetPart, TargetPart, LinksetPermissions)> {
+        self.with_linkset_parts(local_id, |part, root, members| {
+            let masks = Self::fold_linkset_masks(root, members);
+            (TargetPart::from(part), TargetPart::from(root), masks)
+        })
+    }
     /// The three fields the contents file's handler reads off the addressed part,
     /// answered without copying it.
     ///
@@ -15083,6 +15126,168 @@ mod inertia_tests {
             Some(part.uuid),
             "a worn root is still its own root"
         );
+    }
+}
+
+#[cfg(test)]
+mod gate_target_tests {
+    use super::*;
+    use ferroan_types::PERM_ALL_EFFECTIVE;
+
+    /// A stored group of one root, admitted with the shape the other stored-scene
+    /// tests use.
+    fn admit_stored(parts: Vec<ObjectPart>) -> (StoredScene, u32) {
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root = scene.groups[0].parts[0].local_id;
+        (scene, root)
+    }
+
+    /// An empty-scene store, for the runtime arm.
+    fn empty_scene() -> StoredScene {
+        let mut next = 20u32;
+        StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// One inventory item whose three permission columns are zero. The fold ANDs
+    /// them into the root's masks, so the answer differs from the root's own words
+    /// and a target that never read the store's items would answer differently.
+    fn narrowing_item() -> InventoryItem {
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(0x856_0010);
+        item.inv_type = 7;
+        item.current_permissions = 0;
+        item.group_permissions = 0;
+        item.everyone_permissions = 0;
+        item
+    }
+
+    /// One root with an owner, a group, full masks and a modern creation date,
+    /// carrying [`narrowing_item`].
+    fn gate_root() -> ObjectPart {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(0x856_0001);
+        root.owner_id = Uuid::from_u128(0x856_0002);
+        root.group_id = Uuid::from_u128(0x856_0003);
+        root.owner_mask = PERM_ALL_EFFECTIVE;
+        root.group_mask = PERM_ALL_EFFECTIVE;
+        root.everyone_mask = PERM_ALL_EFFECTIVE;
+        root.base_mask = PERM_ALL_EFFECTIVE;
+        root.creation_date = 0;
+        root.items.push(narrowing_item());
+        root
+    }
+
+    /// The six words a mask fold answers. `LinksetPermissions` derives no
+    /// `PartialEq`, and adding one to a type every gate holds is not this row's to
+    /// make, so the comparison is spelled out here.
+    fn mask_words(masks: &LinksetPermissions) -> (Uuid, bool, u32, u32, u32, u32) {
+        (
+            masks.root,
+            masks.unlocked,
+            masks.effective_owner,
+            masks.group,
+            masks.group_or_everyone,
+            masks.everyone,
+        )
+    }
+
+    /// Both of the review's paths, and the posed overlay reaches nothing.
+    ///
+    /// Q856's review named two places the contents door's gate copied the part it
+    /// was reading: the runtime arm's `Arc::new(prim.part.clone())` and
+    /// `Arc::new(root.part.clone())` for a linked root, and the stored arm's
+    /// `with_edits` run over the snapshot twice when the addressed part **is** the
+    /// root — once for the part and once for the root, the same snapshot both
+    /// times. This walks both arms and recomputes the answer from the store's own
+    /// part, so dropping the copies moves nothing: the four scalars are that part's
+    /// words, the masks are the fold over its items, and the sale and text edits —
+    /// the only fields `with_edits` overlays, and the review's own case for the
+    /// stored root — reach neither.
+    #[test]
+    fn the_gate_target_answers_both_arms_and_the_overlay_reaches_nothing() {
+        let stored = gate_root();
+        let expected_part = TargetPart::from(&stored);
+        // The stored arm folds the root as one of the group's members, as the
+        // admitted entries read; ANDing an item twice is ANDing it once, so this is
+        // the same answer the runtime arm gives over an empty member list.
+        let expected_masks = mask_words(&LinksetPermissions::from_part_refs(&stored, [&stored]));
+        let (scene, root_id) = admit_stored(vec![stored.clone()]);
+        let (part, root, masks) = scene
+            .linkset_gate_target(root_id)
+            .expect("the stored root answers");
+        assert_eq!(part, expected_part, "the stored arm's addressed part");
+        assert_eq!(root, expected_part, "the addressed part is the root");
+        assert_eq!(mask_words(&masks), expected_masks, "the stored arm's masks");
+
+        // The review's case: a stored root with a sale edit, over which the old
+        // stored arm ran `with_edits` twice.
+        assert!(scene.set_sale(root_id, 1, 250), "the sale edit lands");
+        assert!(
+            scene.set_text(root_id, Some("renamed".to_owned()), None),
+            "the text edit lands"
+        );
+        let (part, root, masks) = scene
+            .linkset_gate_target(root_id)
+            .expect("the stored root answers");
+        assert_eq!(part, expected_part, "the sale edit reaches no gate word");
+        assert_eq!(root, expected_part, "the sale edit reaches the root");
+        assert_eq!(
+            mask_words(&masks),
+            expected_masks,
+            "the overlay reaches no mask either"
+        );
+
+        // The runtime arm: the path that answered `Arc::new(prim.part.clone())`.
+        let mut live = gate_root();
+        live.uuid = Uuid::from_u128(0x856_0004);
+        live.local_id = 0x856_0004;
+        let live_part = TargetPart::from(&live);
+        let live_masks = mask_words(&LinksetPermissions::from_part_refs(&live, []));
+        let linkset = LinksetUpdateFlags::from_parts(&live, &[]);
+        let update = StoredPrimUpdate::from_rez(&live, &linkset, live.local_id, false);
+        let scene = empty_scene();
+        scene.insert_runtime(live.clone(), update, FULL_UPDATE, false);
+        let (part, root, masks) = scene
+            .linkset_gate_target(live.local_id)
+            .expect("the runtime root answers");
+        assert_eq!(part, live_part, "the runtime arm's addressed part");
+        assert_eq!(root, live_part, "the runtime root is its own root");
+        assert_eq!(mask_words(&masks), live_masks, "the runtime arm's masks");
+        // A runtime edit lands on the live part and not on an overlay, so the four
+        // scalars and the masks are the live part's and not a copy of them.
+        assert!(scene.set_sale(live.local_id, 1, 250));
+        let (part, _, masks) = scene
+            .linkset_gate_target(live.local_id)
+            .expect("the runtime root answers");
+        assert_eq!(part, live_part, "the runtime sale edit reaches nothing");
+        assert_eq!(mask_words(&masks), live_masks, "the runtime masks hold");
     }
 }
 

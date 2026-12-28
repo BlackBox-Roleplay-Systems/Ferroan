@@ -63,9 +63,9 @@ use uuid::Uuid;
 
 use crate::client_flags::{
     LinksetPermissions, OBJECT_MANIPULATE, OBJECT_SET_FOR_SALE, PartPermissions, PermissionMode,
-    ViewerPermissions,
+    TargetPart, ViewerPermissions,
 };
-use crate::{ObjectPart, parcels::Parcel};
+use crate::parcels::Parcel;
 
 const ALLOW_REZ: u64 = 1 << 25;
 const CREATE_OBJECTS: u32 = 1 << 6;
@@ -85,9 +85,16 @@ pub enum PresenceState {
 }
 
 /// The addressed part and the root of its linkset, resolved by the caller.
-pub struct ActionTarget<'a> {
-    pub root: &'a ObjectPart,
-    pub part: &'a ObjectPart,
+///
+/// Both are [`TargetPart`]s and not parts: the contents door builds this
+/// **before** the file's byte bound runs, so a target that held a
+/// [`crate::ObjectPart`] would copy every inventory name and description in the
+/// addressed part on every viewer's open, admitted or refused (Q856).
+/// [`TargetPart`]'s own doc names the gates and the four scalars they read, which
+/// is the whole of what this carries.
+pub struct ActionTarget {
+    pub root: TargetPart,
+    pub part: TargetPart,
     pub masks: LinksetPermissions,
     pub attachment: bool,
     pub deleted: bool,
@@ -160,7 +167,7 @@ impl ActionPermissions<'_> {
 
     /// Selection uses the addressed part's viewer flags, including when no
     /// permission handler is installed.
-    pub fn can_select(&self, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn can_select(&self, target: Option<&ActionTarget>) -> bool {
         target.is_some_and(|obj| {
             (self.mode == PermissionMode::NoModule || self.presence != PresenceState::Missing)
                 && PartPermissions::new(obj.part, obj.masks, obj.attachment).selectable(
@@ -184,7 +191,7 @@ impl ActionPermissions<'_> {
     /// `IsAdministrator` arm through `privileged`, as every other gate does.
     /// The entry and face halves the pin runs first live in
     /// [`crate::media_write`], which asks this only for a stored entry.
-    pub fn can_control_media(&self, target: &ActionTarget<'_>) -> bool {
+    pub fn can_control_media(&self, target: &ActionTarget) -> bool {
         self.object_mask(target, false, self.administrator, false) & PERM_MODIFY != 0
     }
 
@@ -207,7 +214,7 @@ impl ActionPermissions<'_> {
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
     /// run at different points for UUID and live-client calls.
-    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget>) -> bool {
         use ObjectAction::*;
         if self.mode == PermissionMode::NoModule {
             return true;
@@ -327,7 +334,7 @@ impl ActionPermissions<'_> {
 
     fn object_mask(
         &self,
-        obj: &ActionTarget<'_>,
+        obj: &ActionTarget,
         by_id: bool,
         privileged: bool,
         honor_lock: bool,
@@ -470,8 +477,8 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
@@ -546,8 +553,8 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,

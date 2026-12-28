@@ -692,7 +692,7 @@ pub(crate) fn visible_flags(root: &ObjectPart, children: &[ObjectPart], agent: u
     };
     let object_flags = effective_object_flags(root);
     let linkset = LinksetPermissions::from_parts(root, children);
-    PartPermissions::new(root, linkset, false).viewer_flags(
+    PartPermissions::new(root.into(), linkset, false).viewer_flags(
         object_flags,
         ViewerPermissions {
             agent,

@@ -853,12 +853,16 @@ impl Scene {
         //
         // The gate keeps its place, after the existence test and before the build,
         // because its answer decides what the build exposes. It reads the group's
-        // permission columns and nothing else, and `StoredScene::linkset_target`
-        // hands those columns to the fold by reference: the method behind it used
-        // to deep-copy every member of the linkset, so one request for one part of
-        // a two-part object allocated the whole of the other part's inventory —
-        // none of which reaches the root's file — to answer a gate that reads three
-        // columns of it.
+        // permission columns and nothing else, and
+        // `StoredScene::linkset_gate_target` hands the target to the gate as four
+        // scalars per part and those columns to the fold by reference. The method
+        // behind it used to deep-copy the addressed part, its root and every member
+        // of the linkset, so one request for one part of a two-part object
+        // allocated the whole of the other part's inventory — none of which reaches
+        // the root's file — to answer a gate that reads three columns of it, and the
+        // addressed part's own inventory text was allocated before the byte bound
+        // below had been charged and before anything knew whether a file would come
+        // of the request at all (Q856's review of 28 December 2026).
         let include_assets = self.can_edit_object_inventory(agent, local_id);
 
         // 1521-1680, with the part's own cache.
