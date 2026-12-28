@@ -127,12 +127,15 @@ fn group_owned(owner: Uuid, group: Uuid) -> bool {
 }
 
 /// [`Constants.m_MrOpenSimID`] (`Source/OpenSim.Framework/Constants.cs` 84-85),
-/// the library owner `Init` seeds as `Mr Opensim`. Written as the integer 84's
-/// literal spells: `Uuid::from_u128` reads the big-endian integer the canonical
-/// string denotes, and `the_two_seeded_ids_are_the_pins_own_literals` anchors it
-/// against that string. Crate-private so `land_console`'s tests build a parcel
-/// owned by the pin's own id rather than by a second copy of the integer.
-pub(crate) const MR_OPEN_SIM: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_0001_00bba000);
+/// the library owner `Init` seeds as `Mr Opensim`. Line 84 spells the id as the
+/// canonical string `11111111-1111-0000-0000-000100bba000` and 85 builds the
+/// UUID from it; the integer below is that string read big-endian, four digits
+/// to a group, which is the grouping clippy's `unusual_byte_groupings` accepts.
+/// `the_two_seeded_ids_are_the_pins_own_literals` anchors the integer against
+/// the string it came from. Crate-private so `land_console`'s tests build a
+/// parcel owned by the pin's own id rather than by a second copy of the
+/// integer.
+pub(crate) const MR_OPEN_SIM: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_0001_00bb_a000);
 
 /// The two ids `UserManagementModule.Init` (1344-1347) seeds into
 /// `m_userCacheByID` before any region starts, each with the pair
