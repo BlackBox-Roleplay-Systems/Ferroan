@@ -327,6 +327,23 @@ pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 /// `terrain-download`.
 pub const TERRAIN_DOWNLOAD_NAME_BYTES: &str = "terrain.download-name-bytes";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+/// The contact reports the dispatch holds for a reader of the raw door that has
+/// not taken them yet (Q842b1, P4.20d2a), counted apart from `physics.contacts`
+/// because the two bounds have different causes and different remedies. That id
+/// counts a report the *engine* could not keep — one past the resolved contact
+/// buffer or past the region scene's report ring. This one counts the other place
+/// a report can be lost: the dispatch drains the ring on every heartbeat, as the
+/// pin's `ReportStep` drains it, so what a reader of `Physics::scene_contacts`
+/// has not taken is held beside the dispatch until it does, bounded by the ring's
+/// own cap and refusing the newest past it, the end `JoltContactListener.Push`
+/// (`JoltPhysicsBackend.cs` 5351-5359 at Pin9) refuses and counts. A hit here
+/// says nobody opened the door rather than that the region's contacts outran a
+/// buffer the pin sizes, and a region that never opens it reaches the cap and
+/// then refuses every report after it, once per heartbeat, throttled to one line
+/// per interval by the diagnostics helper's own rate. The reports retained stop
+/// at the cap, so the cost is bounded and the readout names the bound reached
+/// instead of turning the ring's counter into a permanent report.
+pub const PHYSICS_CONTACT_HOLD: &str = "physics.contact-hold";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
@@ -911,6 +928,18 @@ pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// the zero key for `llName2Key` — and reports here.
 pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
 
+/// The owner identities one region's queue holds and the region's owner-name
+/// worker has not taken yet (Q368). The pin resolves `llTextBox`'s owner inside
+/// the send, blocking on the group record or the account connector, so it queues
+/// nothing; Ferroan's frame thread does no I/O (D39), so the deferred send leaves
+/// the frame and a job past the queue is answered the way a lookup miss is
+/// answered — no text box, and the script's one second still due, which is the
+/// pin's own silent false branch at `DialogModule.cs` 172 and `LSLSystemAPI.cs`
+/// 1787 — and reports here. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_OWNER_NAME_JOBS: &str = "region.owner-name-jobs";
+
 /// The places the frame holds for `llRequestUsername` and
 /// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
 /// queue of requests waiting for one (Q484b; Q485's `llRequestAgentData` and
@@ -998,6 +1027,23 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// The two `ScriptTeleportRequest` name fields (195), cut to the width the
+/// wire's one-byte count keeps. `llMapDestination`'s sim name arrives from a
+/// script call and the object name is the asking part's, and
+/// `LLClientView.SendScriptTeleportRequest` hands both to the one-argument
+/// `Utils.StringToBytes` overload, which caps nothing and sizes its array from
+/// the caller's whole text (`LLClientView.cs` 3875-3876 at Pin10
+/// `7dbaf74dd6`, reached from `LSLSystemAPI.cs` 17526). The template declares
+/// both fields `Variable 1` (`message_template.msg` 4371), so a one-byte count
+/// carries at most 255 of them and the reference's own writer is what breaks
+/// past that. Ferroan cuts the array to 255 before it allocates and reports the
+/// truncate; the cut answers the same encoded field for every input, so no
+/// recorded byte moves. The pin caps nothing here and the bound is Ferroan's,
+/// as it is for [`REGION_INFO_TEXT`], the other bound on a one-byte template
+/// length; the two are not the same rule, that one cutting the text on a
+/// character boundary and stopping it at a U+0000 where this one narrows only
+/// the array's width.
+pub const REGION_DIALOG_TELEPORT_TEXT: &str = "region.dialog-teleport-text";
 /// Region-info writes queued for the write worker and not taken yet
 /// (`region.info-writes`, Q616). Every path that writes the stored
 /// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)
@@ -1065,6 +1111,22 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachment copies whose inventory add the frame has not heard back about
+/// (`region.attach-copy-waits`, Q512). One entry is one scripted wear's
+/// take-copy job, keyed by the item id the wear named for it, and carries the
+/// ground drop's pending delete while the copy is in flight. The pin's wear
+/// copy is synchronous — `AttachmentsModule.AddSceneObjectAsNewAttachmentInInv`
+/// 1198–1205 takes the item out of `CopyToInventory`'s own returned list and
+/// only then writes `FromItemID`, so `DetachSingleAttachmentToGround`'s
+/// `DeleteItems` at 891 always runs after the add — while Ferroan's copy rides
+/// to the region's worker (`crates/ferroan-region/src/take_drive.rs`) and the
+/// drop's delete rides to a second one
+/// (`crates/ferroan-region/src/item_delete.rs`), so the two can cross. The
+/// frame holds the delete until the copy's own reply says the item is in, and
+/// this bound holds the number of copies it can hold one for. A wear past the
+/// bound admits no copy and publishes no item id, which the pin's own 844–846
+/// guard reads as a temporary attachment the drop refuses, and reports here.
+pub const REGION_ATTACH_COPY_WAITS: &str = "region.attach-copy-waits";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves
@@ -1294,11 +1356,19 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one read of a region's text may hold in the live grid harness
+/// (Q830): the pose-owner witness's read of the process capture, and the
+/// readiness read the harness makes while it waits for a region to start. Each
+/// read stops at the bound and refuses past it, so no file is allocated from in
+/// full. The `--physics` witness's evidence text - the capture and every region
+/// Serilog file it joins into - is bounded under `live.physics-log-bytes`.
+pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 /// The bytes one `--physics` witness reads as evidence (Q842c): the harness's
 /// process capture and, for a C# region, each region Serilog file its window
 /// measured, counted together because the witness concatenates them. Each read
 /// is bounded before it allocates and the refusal names this id.
 pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
+
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.
@@ -1317,6 +1387,15 @@ pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
+/// One observing circuit's pose samples for the comparator's file (Q830): the
+/// sampler keeps the first N samples, reports every refusal past the bound and
+/// counts every one of them for the file's trailer, and warns once as the list
+/// climbs past 80 percent of it.
+pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
+/// Distinct prim UUIDs one `collect_known` drain may retain (Q830): the set is
+/// built from what the region sends, so an inbox bound on one packet does not
+/// cap it, and the drain refuses past this count rather than keep growing.
+pub const BOT_KNOWN_PRIMS: &str = "bot.known-prims";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";
@@ -1353,6 +1432,34 @@ pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_HOVER_GROUND: &str = "physics.hover-ground";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
+/// Collidables one heartbeat's dispatch may hand the frame before the post is
+/// dropped (Q842b1, P4.20d2a). The pin has no such leg: `DispatchContacts`
+/// invokes `part.PhysicsCollision` synchronously on the heartbeat thread
+/// (`JoltScene.cs` 3392 → `PhysicsActor.cs` 358-361 at Pin9
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), so the frame's own tick is the
+/// only queue and it cannot grow. Ferroan's frame thread and physics worker
+/// are separate threads (D6) and the frame must not wait on a leg it did not
+/// ask a question on, so the deliveries cross a bounded post the frame drains
+/// once per tick and never waits on.
+///
+/// The bound is one heartbeat's worth and the rate that sets it is measured and
+/// not assumed. `ShouldDeliverToPart` opens the tracker's repeat window
+/// (`CollisionFrameTracker.MinRepeatSeconds`, 0.13 s, `CollisionFrameTracker.cs`
+/// 45) for an object contact only and returns a ground-only set every heartbeat,
+/// so a prim that rests on terrain is delivered on every one of them: the
+/// P4.20d1 row of `TASKS.md` records 300 resting wood boxes asking for 72,000
+/// deliveries over 240 beats, which is one per box per beat and not the 210 the
+/// 0.13 s window would give at the 11 Hz frame time. One heartbeat's worth is
+/// therefore one delivery per resting contacting prim, 2,048 covers a region of
+/// some 2,000 of them, and `region.linkset-prims` (10,000) does not fit: every
+/// prim at that cap resting on terrain asks for 10,000, and a region that fills
+/// the post drops the newest delivery it cannot hold and is counted here, which
+/// is the rule [`PHYSICS_CONTACTS`] states for the ring behind it. A post that
+/// is closed rather than full — the region's handle was dropped while the worker
+/// ran a heartbeat the region had already posted — drops its deliveries in
+/// silence and is not counted here: nobody is left to read them and no overflow
+/// happened.
+pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";

@@ -3804,15 +3804,24 @@ fn region_continue_inner(
 /// for this drive and cleared once it is, as [`region_continue`] holds
 /// them. A drive that faults reports the says it made before the fault with
 /// it ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `start_event` is the pin's own distinction between the two deliveries that
+/// reach a handler (Q509b): `true` when the event was popped against a script
+/// the scheduler holds idle, which is the `StartEvent` that folds the profiler
+/// peak, and `false` when it was queued against a running or sleeping script
+/// and is delivered by one of the two `DoEvent` drains, which fold nothing. The
+/// caller decides it from the queue the event came out of — [`super::thread`]'s
+/// held window is that queue — and the drive reads it at its entry.
 pub(crate) fn region_post(
     session: &mut RegionSession,
     kind: i32,
     arg: i32,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
+    start_event: bool,
 ) -> Result<(RegionStart, RegionDrive), RegionFault> {
     set_drive_facts(facts);
-    let result = region_post_inner(session, kind, arg, clock);
+    let result = region_post_inner(session, kind, arg, clock, start_event);
     set_drive_facts(None);
     result
 }
@@ -3822,6 +3831,7 @@ fn region_post_inner(
     kind: i32,
     arg: i32,
     clock: crate::stats::RegionClock,
+    start_event: bool,
 ) -> Result<(RegionStart, RegionDrive), RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
@@ -3860,8 +3870,9 @@ fn region_post_inner(
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
-    // the shim copies the record into `says`. `kind` and `arg` are passed
-    // by value: the shim copies the argument into the session's own fields.
+    // the shim copies the record into `says`. `kind`, `arg` and `start_event`
+    // are passed by value: the shim copies the argument into the session's own
+    // fields, and `start_event` into the flag the drive reads at its entry.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
     // call only, and does not keep the record: the host context points into
     // the session itself, never into anything the caller owns.
@@ -3882,6 +3893,7 @@ fn region_post_inner(
             arg,
             clock.sim_fps,
             clock.time_dilation,
+            i32::from(start_event),
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -6382,6 +6394,7 @@ unsafe extern "C" {
         arg: i32,
         sim_fps: f32,
         time_dilation: f32,
+        start_event: i32,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -6916,6 +6929,115 @@ pub unsafe extern "C" fn ferroan_adjust_damage(number: c_int, new_damage: f32) -
         }
     }
     ADJUST_DAMAGE_OK
+}
+
+/// The one bit `llScriptProfiler` reads (Q509b): the pin's
+/// `PROFILE_SCRIPT_MEMORY`, 1 (`SlConst.cs` 305 and `LSL_Constants.cs`
+/// 569-570 at Pin10 `7dbaf74dd6`), tested as `(flags & PROFILE_SCRIPT_MEMORY)
+/// != 0` (`LSLSystemAPI.cs` 3155). Only bit 0 is read, so a flag of 3, 5 or
+/// -1 turns profiling on and 2, 4 or -2 turns it off, and the pin never
+/// refuses a value that is neither 0 nor 1 — it just tests the bit.
+pub(crate) const PROFILE_SCRIPT_MEMORY: c_int = 1;
+
+/// `llScriptProfiler(flags)` (Q509b, P4.G12.12c), the pin's body at
+/// `LSLSystemAPI.cs` 3151-3162 at Pin10 `7dbaf74dd6`: the shim reads the
+/// engine's live counter and crosses it here, and the folding is
+/// [`SharedRuntime::note_profiler_call`](crate::runtime::SharedRuntime::note_profiler_call),
+/// which keeps the pin's own order — sample with the old flag, reset the peak
+/// when profiling turns on from off, set the flag, sample again.
+///
+/// The pin's `m_thisScript?.ScriptState` null returns without writing
+/// (3153-3154); the missing drive context and the missing runtime mark are the
+/// same absence here, and the entry answers nothing either way, as the pin's
+/// `void` does.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a drive, and both thread
+/// locals it reads through are the script thread's own: the drive installs the
+/// context around every drive and the thread installed its runtime once at its
+/// start. `flags` and `used` are plain integers: no pointer crosses the
+/// boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_script_profiler(flags: c_int, used: c_int) {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return;
+    };
+    runtime.note_profiler_call(session, (flags & PROFILE_SCRIPT_MEMORY) != 0, used);
+}
+
+/// `llGetSPMaxMemory()` (Q509b), the pin's body at `LSLSystemAPI.cs`
+/// 16974-16980 at Pin10 `7dbaf74dd6`: fold the session's live usage into its
+/// peak and answer the peak. The pin's `m_thisScript?.ScriptState` null
+/// answers 0 (16977), which is what a session with no runtime mark answers
+/// here too.
+///
+/// The figure is the pin's `RuntimeState.PeakMemoryUsed` and not a Phlox
+/// `MemoryInfo.MemoryUsed` reading, and the two cannot be equal for one script:
+/// Phlox charges the script's base size once at load, each call frame on entry
+/// and back on return (`MemoryInfo.AddCall` and `CompleteCall`), and the size
+/// delta when a stored local or global is replaced
+/// (`MemoryInfo.ReplaceStored`); `OperandStackPush` has no call site at all.
+/// This crate reads the SLua engine's `Script::getUsedMemory()`, the bytecode
+/// size plus the Luau collector's counter. What the two sides do agree on is
+/// recorded instead — that the peak only rises, that it is the high-water mark
+/// of the usage at the pin's three sample points, and the 131072 ceiling
+/// (`MemoryInfo.cs` 26) neither side passes — in `docs/found/Q509b.md`.
+///
+/// # Safety
+///
+/// As [`ferroan_script_profiler`]: the script thread inside a drive, both
+/// thread locals the script thread's own, plain integers across the boundary,
+/// nothing kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_get_sp_max_memory(used: c_int) -> c_int {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return 0;
+    };
+    runtime.memory_peak(session, used).unwrap_or(0)
+}
+
+/// The engine's event-boundary sample, the third of the pin's three sample
+/// points (Q509b), folding through
+/// [`SharedRuntime::sample_memory_peak`](crate::runtime::SharedRuntime::sample_memory_peak)
+/// at the instant a new handler starts. The pin folds in `StartEvent`,
+/// immediately before it runs
+/// the event's handler — the call commented `// Event boundary` at
+/// `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and `StartEvent`'s
+/// one call site is the event queue's pop for a script whose run state is
+/// `Waiting` (1847-1858), so the pin folds for a delivered event, and folds
+/// nowhere on the wake of a sleeping handler and nowhere for a start the two
+/// drains deliver (1545, 2204) — which is every handler of the start burst a
+/// load posts before the script first runs but its first, and every handler of
+/// a state change but the one `StateChangePrep` leaves `Waiting` for
+/// (`RuntimeState.cs` 529). The drive calls this at a handler start the pin
+/// reaches with the script `Waiting`: its first start while no handler is in
+/// flight, and the first handler of a state change. Not at a resume, and not
+/// at a start a drain delivers.
+///
+/// The drive is the only place that can take the reading: a sample taken when
+/// Rust enters a drive is one reading per drive, and one drive starts several
+/// handlers (`drive_region_start` runs `kRegionStartSlices` of them), so the
+/// later handlers would read a heap the earlier ones left, and a resume would
+/// read a high the pin never folds. The engine calls this with its own counter
+/// at the boundary, which is the same counter `llGetUsedMemory` answers.
+///
+/// An entry with no drive context folds nothing: the asset run and a document
+/// entry start no region handler, and the pin's `StartEvent` runs for a
+/// delivered event only.
+///
+/// # Safety
+///
+/// As [`ferroan_script_profiler`]: the script thread inside a drive, both
+/// thread locals the script thread's own, a plain integer across the boundary
+/// and nothing kept. The counter is the session the drive is running's, read
+/// between that drive's slices and never from another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_sample_memory_peak(used: c_int) {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return;
+    };
+    runtime.sample_memory_peak(session, used);
 }
 
 /// The shout text a killed `iwStringCodec` call parked (Q350), written
@@ -8226,7 +8348,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     let args = unsafe { &*args };
     // The pause slot belongs to the call in flight: a previous call on this
     // thread left nothing in it, and the arm below sets it only for a
-    // `ValueDelayed` answer this call reads back below.
+    // `ValueDelayed` answer or a shouted refusal this call reads back below.
     SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
@@ -8286,7 +8408,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
             }
             status
         }
-        Err(status) => status,
+        Err(status) => {
+            // A throw the frame answered with a diagnostic it had already
+            // spoken inside the call carries that shout into the slot, and the
+            // shim speaks it before it raises the kill (Q502's review). A
+            // refusal with nothing spoken before it leaves the slot empty and
+            // [`write_scene_pause`] writes nothing into it, so the gate's kill,
+            // the decode's refusal and every plain `Failed` are unchanged. The
+            // null test is the one [`encode_scene_result`] makes above: a slot
+            // this entry was never given is not one to write a block into.
+            if status == SCENE_THROW && !result.is_null() {
+                write_scene_pause(result);
+            }
+            status
+        }
     }
 }
 
@@ -8376,6 +8511,24 @@ fn scene_arm(
         }
         SceneAnswer::Failed(text) => {
             write_err(err, err_cap, &text);
+            Err(SCENE_THROW)
+        }
+        // A refusal the frame gave after the pin had already spoken inside the
+        // call: the shout goes to the thread's slot the way
+        // [`SceneAnswer::ValueDelayed`]'s does, and [`ferroan_scene_call`]
+        // writes the slot into the result on this status so the shim speaks it
+        // before it raises the kill. The order is the pin's — the projector's
+        // missing texture speaks at 7701 through 662 and `case PRIM_TYPE`'s
+        // conversion throws at 8398 — and the sleep stays zero, because the
+        // kill suspends nothing.
+        SceneAnswer::FailedShouted { shout, message } => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms: 0,
+                    shout: Some(shout.into_bytes()),
+                });
+            });
+            write_err(err, err_cap, &message);
             Err(SCENE_THROW)
         }
     }
@@ -8629,9 +8782,11 @@ fn encode_scene_result(
 /// block — written the way [`write_scene_text`] writes a text answer's, and
 /// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
 /// shout. The slot the thread's arm set is taken here, so a second read of
-/// it finds nothing. The result slot is the one [`encode_scene_result`]
-/// just wrote a value status into: it checked the null itself, and a null
-/// slot answered [`SCENE_INTERNAL`], outside the range this runs for.
+/// it finds nothing. It runs for a value status, whose slot
+/// [`encode_scene_result`] just wrote and checked the null of, and for the
+/// throw a shouted refusal answers, whose caller tests the slot for null
+/// before this runs; the two share the empty-slot return, so a refusal with
+/// nothing spoken writes nothing.
 fn write_scene_pause(result: *mut FerroanSceneResult) {
     let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
         return;
@@ -15474,5 +15629,121 @@ seen = 1
                 "the refusal of case {case} names it: {text}"
             );
         }
+    }
+
+    /// The profiler flag's one bit (Q509b): the pin tests
+    /// `(flags & PROFILE_SCRIPT_MEMORY) != 0` with the constant 1
+    /// (`SlConst.cs` 305 and `LSL_Constants.cs` 569-570 at Pin10 `7dbaf74dd6`)
+    /// and refuses nothing, so a flag that is neither 0 nor 1 is read by its
+    /// low bit — 3, 5, -1 and `i32::MAX` turn profiling on, 2, 4, -2 and
+    /// `i32::MIN` turn it off.
+    ///
+    /// Driven through the entry the C++ shim calls and not through the
+    /// expression alone: the expression's truth table is Rust's own, and what
+    /// the row asks is that the entry apply it. Every case starts from a fresh
+    /// mark, turns profiling on at a usage of 100 and back off again, so the
+    /// peak stands at 100 with the flag clear, and then calls the entry with
+    /// the case's flag and a usage of 50, below the peak standing, so the two
+    /// readings differ in both directions. A flag whose low bit is set
+    /// turns profiling on from off, which resets the peak down to the call's
+    /// own usage; one whose low bit is clear leaves it frozen at 100, the fold
+    /// of a lower usage raising nothing. A case that read the usage above the
+    /// peak would prove neither half: the fold would raise it whatever the
+    /// reset did. The reading is the peak, so the witness does not depend on
+    /// how much memory a call happens to allocate — which the recording's
+    /// flag-2 line cannot do, the deeper call after it landing in the same
+    /// memory bucket as the one before it.
+    #[test]
+    fn the_profiler_flag_is_read_by_its_low_bit_alone() {
+        let cases: &[(c_int, bool)] = &[
+            (0, false),
+            (1, true),
+            (2, false),
+            (3, true),
+            (4, false),
+            (5, true),
+            (-1, true),
+            (-2, false),
+            (i32::MIN, false),
+            (i32::MAX, true),
+        ];
+        let runtime = crate::runtime::SharedRuntime::new(std::time::Instant::now());
+        let session = SessionId::Item(Uuid::from_u128(0x509e));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        // The entry reads the drive's session and the thread's runtime, so
+        // both are installed for the length of the run. The drive's guard
+        // restores whatever the thread ran under before, and the runtime
+        // holds a mark under this test's own session id alone, so a later run
+        // on this thread publishes into no mark of it.
+        crate::scene::install_accounting(&runtime);
+        for &(flags, on) in cases {
+            runtime.mark(session, 0);
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                session,
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            // SAFETY: the entry takes two plain integers, keeps nothing past
+            // the call and crosses no pointer; this test's thread is the one
+            // that installed the drive and the runtime it reads, and the
+            // guard above outlives all three calls.
+            unsafe {
+                ferroan_script_profiler(1, 100);
+                ferroan_script_profiler(0, 0);
+                ferroan_script_profiler(flags, 50);
+            }
+            assert_eq!(
+                runtime.memory_peak(session, 10),
+                Some(if on { 50 } else { 100 }),
+                "flag {flags} is read as {on} by the pin's bit test at the entry the shim calls"
+            );
+        }
+    }
+
+    /// The boundary sample crosses from the drive and folds (Q509b). Neither
+    /// the recording nor the runtime tests witness this fold: the fixture's
+    /// second handler is drain-delivered, which is what its `sp_drop` line
+    /// measures, and the runtime tests reach
+    /// [`SharedRuntime::sample_memory_peak`](crate::runtime::SharedRuntime::sample_memory_peak)
+    /// directly, leaving the entry the drive calls undriven. So the entry is
+    /// driven here. The flag goes on through its own entry at a low reading, a
+    /// higher one arrives through the boundary entry, and a lower one after it
+    /// leaves the peak standing; drop the boundary entry's fold and the figure
+    /// answered is the flag's own reading.
+    #[test]
+    fn the_boundary_sample_entry_folds_the_drives_reading() {
+        let runtime = crate::runtime::SharedRuntime::new(std::time::Instant::now());
+        let session = SessionId::Item(Uuid::from_u128(0x509f));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        // As in the flag test above: the entry reads the drive's session and
+        // the thread's runtime, so both are installed for the length of the
+        // run and the drive's guard restores what the thread ran under before.
+        crate::scene::install_accounting(&runtime);
+        runtime.mark(session, 0);
+        let _context = crate::scene::drive_context(
+            Some(&bridge),
+            Some(SceneOwner::Part(Uuid::nil())),
+            session,
+            None,
+        )
+        .expect("the bridge and the owner are both present");
+        // SAFETY: the two entries take plain integers, keep nothing past the
+        // call and cross no pointer; this test's thread is the one that
+        // installed the drive and the runtime they read, and the guard above
+        // outlives all three calls.
+        unsafe {
+            ferroan_script_profiler(1, 100);
+            ferroan_sample_memory_peak(4_000);
+            ferroan_sample_memory_peak(500);
+        }
+        // The reader folds only while profiling is on and raises nothing at 0,
+        // so the figure it answers is the peak the two boundary samples left.
+        assert_eq!(
+            runtime.memory_peak(session, 0),
+            Some(4_000),
+            "the boundary sample the drive takes at a handler start folds into the peak"
+        );
     }
 }

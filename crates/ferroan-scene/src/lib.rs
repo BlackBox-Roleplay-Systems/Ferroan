@@ -108,6 +108,8 @@ pub mod crossing;
 mod culling;
 pub mod descendents;
 pub mod dialog;
+mod dialog_seats;
+mod dialog_wire;
 mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
@@ -166,6 +168,7 @@ mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
@@ -177,6 +180,7 @@ mod prim_appearance;
 mod prim_flags;
 mod prim_params;
 mod prim_params_faces;
+mod prim_shape;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -193,6 +197,7 @@ pub mod server_teleport;
 pub mod set_appearance;
 pub mod set_home;
 mod settings;
+pub mod shape_floats;
 mod sim_stats;
 pub mod simulator_data;
 pub mod sit;
@@ -382,6 +387,7 @@ pub use store::{
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
+    plan_bundles_named,
 };
 pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
