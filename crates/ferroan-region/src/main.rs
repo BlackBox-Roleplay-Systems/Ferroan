@@ -18422,7 +18422,9 @@ mod tests {
     /// message. The circuit-side tests walk the request off the pin's datagram
     /// and the answer onto it through their own feed adapter; this one walks
     /// the production conversion, so a dropped arm in either match fails here
-    /// rather than at a viewer.
+    /// rather than at a viewer. What neither of them can witness is the circuit
+    /// forwarding the request at all: this one builds the call by hand, and the
+    /// datagram row below sends the packet and reads the answer off a socket.
     ///
     /// Three agents, one region, each with a feed of its own so an answer is
     /// read off the viewer it belongs to. The first holds the rights level with
@@ -18566,6 +18568,223 @@ mod tests {
         let (levels, alerts) = god_answers(&mortal_side);
         assert!(levels.is_empty(), "and the mortal's feed gains nothing");
         assert!(alerts.is_empty());
+    }
+
+    /// How long `god_wire_answers` listens. Five seconds spans several
+    /// `RESEND_AFTER` periods, which is what keeps the ack honest: if it ever
+    /// stopped clearing the unacked window, the answer would come back more
+    /// than once and the row below would read the duplicate rather than pass
+    /// quietly. The grant itself lands in tens of milliseconds, so the window
+    /// is spent proving the absence and not waiting for the answer.
+    const ANSWER_WINDOW: Duration = Duration::from_secs(5);
+
+    /// The (258) and (135) datagrams that reach a socket inside a window, in
+    /// arrival order, with every reliable packet acknowledged as it lands.
+    ///
+    /// Both halves of a refusal have to be read together and inside one window.
+    /// A collector that stopped at the first alert would drop a grant sent
+    /// before it, and one that waited for the alert alone would not notice a
+    /// grant at all; the window is what makes "no level came with the denial" a
+    /// claim about the wire rather than about the order two readers happened to
+    /// run in. Every other packet is read and dropped, as `recv_alert` does,
+    /// since an arrival's packets share the socket with the answer.
+    ///
+    /// The ack is not optional. `encode_payload` marks every outgoing payload
+    /// reliable, so the region keeps the (258) in its unacked window and
+    /// resends it on `RESEND_AFTER`'s cadence — one copy a second, ten inside a
+    /// ten-second window — until a viewer acknowledges the sequence, which is
+    /// what `UnackedPacketCollection.GetExpiredPackets` and the pin's
+    /// `LLUDPServer.SendAcks` exist for. A count taken without acking therefore
+    /// reads the resend timer and not the answer: "exactly one grant" would be
+    /// false of a correct region and true of a region that never forwarded
+    /// anything twice.
+    async fn god_wire_answers(
+        socket: &tokio::net::UdpSocket,
+        window: Duration,
+    ) -> (
+        Vec<ferroan_protocol::msgs::GrantGodlikePowers>,
+        Vec<ferroan_protocol::msgs::AgentAlertMessage>,
+    ) {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, GrantGodlikePowers, PacketAck, packet_ack,
+        };
+        let mut grants = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 4096];
+        // The ack's own sequence, kept clear of the three this test's viewer
+        // spends on the circuit code, the movement and the request. A
+        // `PacketAck` is answered before the circuit notes a received sequence,
+        // so the two never meet; the counter advances anyway so a later
+        // reordering cannot read one ack as the resend of another.
+        let mut sequence = 100;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(socket, &ack, sequence).await;
+                    }
+                    if packet.id == GrantGodlikePowers::ID {
+                        grants.push(packet.decode::<GrantGodlikePowers>().unwrap());
+                    } else if packet.id == AgentAlertMessage::ID {
+                        alerts.push(packet.decode::<AgentAlertMessage>().unwrap());
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (grants, alerts)
+    }
+
+    /// Q858 FIX 2: the join the two tests above cannot witness. One builds the
+    /// scene call the region binary builds and reads the answer off a feed
+    /// adapter; the other substitutes a recording callback for the scene and
+    /// pushes the outgoing packet in by hand. Either passes with the production
+    /// circuit not forwarding the request at all. This one sends real (257)
+    /// datagrams over real sockets to the `CircuitServer` the harness binds,
+    /// through the production `dispatch_circuits` closure and the `scene_call`
+    /// fallthrough it reaches for a call no arm intercepts, into a real frame,
+    /// and reads the (258) and (135) the region answers back off the same
+    /// sockets.
+    ///
+    /// Two viewers, because the pin's two answers need two rights levels and
+    /// this harness's account service answers 200 for every agent. The first is
+    /// the estate owner the harness's `[Estates]` default names — the agent the
+    /// login fixture admits — so `CalcRightsGodLevel`'s owner branch (145-147)
+    /// gives it 220 and its request is authorized. The second is not, so with
+    /// the grid flag off its rights level is 0, `UpdateGodLevels` (162-170)
+    /// moves nothing and `RequestGodMode`'s guard (215-217) is already closed;
+    /// `GodsModule.cs` 169-170 sends the denial instead of a level.
+    ///
+    /// Neither answer is compared with a literal. The level is what
+    /// `estate-owner-as-admin` recorded for its request step — a case whose grid
+    /// flag and account level differ from this harness's, and neither of which
+    /// reaches the owner branch that sets the 220 both record — and the alert is
+    /// what a rights-zero case records for its own, which is also the case that
+    /// records no level beside it. The recorded text is the one
+    /// `DialogModule.SendAlertToUser` (94-98) hands `SendAgentAlertMessage`, so
+    /// the "/" on the wire is the one `LLClientView.cs` 3237-3238 prepends to a
+    /// non-modal message and is not part of the recording.
+    #[tokio::test]
+    async fn a_god_powers_datagram_answers_the_owner_and_alerts_the_mortal_over_the_circuit() {
+        use ferroan_protocol::msgs::RequestGodlikePowers;
+
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        assert_eq!(fixture["cases"].as_array().unwrap().len(), 97);
+        let request_step = |name: &str| {
+            fixture["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["input"]["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the fixture carries {name}"))["expected"]["god"]["on"]
+                .clone()
+        };
+        let authorized = request_step("estate-owner-as-admin");
+        let want_level = authorized["sent"][0]["level"].as_i64().unwrap() as u8;
+        assert_eq!(
+            authorized["sent"][0]["token"].as_str().unwrap(),
+            "00000000-0000-0000-0000-000000000000",
+            "the token `SendAdminResponse` carries (219)"
+        );
+        let refused = request_step("grid-gods-disabled");
+        let recorded_alerts = refused["alerts"].as_array().unwrap();
+        assert_eq!(recorded_alerts.len(), 1, "the recording carries one denial");
+        let want_text = recorded_alerts[0]["message"].as_str().unwrap().to_owned();
+        assert!(
+            !recorded_alerts[0]["modal"].as_bool().unwrap(),
+            "and `SendAlertToUser`'s UUID overload sends it non-modally (94-98)"
+        );
+        assert!(
+            refused["sent"].as_array().unwrap().is_empty(),
+            "and no level came with it"
+        );
+
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::new(TerrainFrame::start_without_map().unwrap())),
+            // The account service has to be reachable: `serve_agent` awaits the
+            // viewer-god fetch before it attaches, and that is where the rights
+            // level comes from.
+            GodAccount {
+                enabled: true,
+                land_owner: None,
+            },
+            // The grid flag off and the estate-owner flag on, which is the pair
+            // that leaves the admitted agent a god at the owner's level and
+            // everyone else at none. `automatic_gods` off keeps both arrivals
+            // silent, so a (258) on a socket can only have come from the
+            // request sent below it.
+            "[Permissions]\nallow_grid_gods=false\nregion_owner_is_god=true\nregion_manager_is_god=false\nforce_grid_gods_only=false\nautomatic_gods=false\nimplicit_gods=false\n"
+                .to_owned(),
+        )
+        .await;
+
+        let (owner, socket) = seated_viewer(&harness).await;
+        let mut request = RequestGodlikePowers::default();
+        request.agent_data.agent_id = owner.agent_id;
+        request.agent_data.session_id = owner.session_id;
+        request.request_block.godlike = true;
+        send(&socket, &request, 3).await;
+
+        let (grants, alerts) = god_wire_answers(&socket, ANSWER_WINDOW).await;
+        assert!(
+            alerts.is_empty(),
+            "169: an authorized request is not a refusal"
+        );
+        assert_eq!(grants.len(), 1, "one (258) for the authorized request");
+        assert_eq!(grants[0].agent_data.agent_id, owner.agent_id);
+        assert_eq!(grants[0].agent_data.session_id, owner.session_id);
+        assert_eq!(
+            grants[0].grant_data.god_level, want_level,
+            "the level the pin recorded for this viewer's rights"
+        );
+        assert_eq!(
+            grants[0].grant_data.token,
+            Uuid::nil(),
+            "and the nil token 219 asks for"
+        );
+
+        let other = harness.admit_other().await;
+        let mortal_socket = open(&harness, other).await;
+        movement(&mortal_socket, other, 2).await;
+        wait_arrival(&mortal_socket).await;
+
+        let mut request = RequestGodlikePowers::default();
+        request.agent_data.agent_id = other.agent_id;
+        request.agent_data.session_id = other.session_id;
+        request.request_block.godlike = true;
+        send(&mortal_socket, &request, 3).await;
+
+        let (grants, alerts) = god_wire_answers(&mortal_socket, ANSWER_WINDOW).await;
+        assert!(
+            grants.is_empty(),
+            "167-170: a refusal sends the alert and no level"
+        );
+        assert_eq!(alerts.len(), 1, "the denial is the whole answer");
+        assert_eq!(alerts[0].agent_data.agent_id, other.agent_id);
+        assert!(!alerts[0].alert_data.modal, "and it is not modal");
+        assert_eq!(
+            ferroan_protocol::field_str(&alerts[0].alert_data.message),
+            format!("/{want_text}"),
+            "the recorded text with the slash 3237 prepends"
+        );
+        harness.finish().await.unwrap();
     }
 
     /// P3.61 (Q181): the feed's `SendAgentAlertMessage` turn — the viewer's
