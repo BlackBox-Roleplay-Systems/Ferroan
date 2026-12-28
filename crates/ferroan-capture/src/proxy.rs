@@ -30,9 +30,11 @@
 //! Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/ at Tranquillity
 //! 858321883f5487a5d192d36ea9d7b90fa468310c: polls can be held for 58 seconds.
 
+use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -53,6 +55,36 @@ const MAX_REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_EXCHANGES: usize = 256;
 const MAX_INTERIM_RESPONSES: usize = 16;
 const MAX_FINISH_TIMEOUT: Duration = Duration::from_secs(320);
+
+/// What one connect step answers with.
+type ConnectFuture = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
+
+/// The one step of an exchange that reaches the network: connect to the
+/// upstream.
+///
+/// The product's step is `TcpStream::connect`, and every public function in
+/// this file uses it through [`Connect::default`]. A test supplies its own, so
+/// the test that is about the refusal itself can be about this proxy's answer
+/// to a refusal and not about a port. Asking for a refused port instead asks a
+/// host for a promise it does not make: a number with nothing bound can be
+/// taken by another process between the draw and the connect (#297's race),
+/// and a socket held and never listened on is not refused on every host
+/// (TASKS.md's R41 row carries #311's record of macOS, where the connect ran
+/// to the host's timeout).
+///
+/// The seam is not public API. It is a parameter of this module's own private
+/// functions, and the crate's public exports carry nothing that reaches it; the
+/// tests below are the only caller that supplies one.
+#[derive(Clone)]
+struct Connect(Arc<dyn Fn(SocketAddr) -> ConnectFuture + Send + Sync>);
+
+impl Default for Connect {
+    fn default() -> Self {
+        Self(Arc::new(|upstream| -> ConnectFuture {
+            Box::pin(async move { TcpStream::connect(upstream).await })
+        }))
+    }
+}
 
 /// `TCP_NODELAY`, as `HttpListener.cs` does after accept and
 /// `OutboundUrlFilter.cs` does before connect. The same call as
@@ -231,11 +263,33 @@ pub async fn serve_on_with_status(
     reply_timeout: Duration,
     status: ProxyStatus,
 ) -> io::Result<()> {
+    serve_with_connect(
+        listener,
+        upstream,
+        path,
+        reply_timeout,
+        status,
+        Connect::default(),
+    )
+    .await
+}
+
+/// [`serve_on_with_status`] with the connect step supplied, which is the only
+/// difference between it and the public entry point. Private, and the tests
+/// below are its only caller with anything other than [`Connect::default`].
+async fn serve_with_connect(
+    listener: TcpListener,
+    upstream: SocketAddr,
+    path: &Path,
+    reply_timeout: Duration,
+    status: ProxyStatus,
+    connect: Connect,
+) -> io::Result<()> {
     let mut guard = RunGuard {
         status: status.clone(),
         completed: false,
     };
-    let result = serve_inner(listener, upstream, path, reply_timeout, &status).await;
+    let result = serve_inner(listener, upstream, path, reply_timeout, &status, &connect).await;
     if result.is_err() && status.failures() == 0 {
         status.failed();
     }
@@ -249,6 +303,7 @@ async fn serve_inner(
     path: &Path,
     reply_timeout: Duration,
     status: &ProxyStatus,
+    connect: &Connect,
 ) -> io::Result<()> {
     validate_timeout(reply_timeout)?;
     let mut file = std::fs::OpenOptions::new()
@@ -278,8 +333,10 @@ async fn serve_inner(
                 }
                 let capture = Arc::clone(&capture);
                 let status = status.clone();
+                let connect = connect.clone();
                 exchanges.spawn(async move {
-                    let result = forward(client, upstream, capture, reply_timeout, &status).await;
+                    let result =
+                        forward(client, upstream, capture, reply_timeout, &status, &connect).await;
                     if result.is_err() { status.failed(); }
                     result
                 });
@@ -479,6 +536,7 @@ async fn forward(
     capture: Arc<Capture>,
     reply_timeout: Duration,
     status: &ProxyStatus,
+    connect: &Connect,
 ) -> io::Result<()> {
     let Some(request) = read_message_or_unused(&mut client, true, IO_WAIT).await? else {
         // A connection pool may preconnect and close without sending HTTP.
@@ -500,7 +558,7 @@ async fn forward(
         time_ms: request_ms,
         bytes: forwarded.clone(),
     }])?;
-    let response = match exchange(&mut client, upstream, &forwarded, reply_timeout).await {
+    let response = match exchange(&mut client, upstream, &forwarded, reply_timeout, connect).await {
         Ok(Reply::Response(response)) => response,
         Ok(Reply::Gone(error)) => {
             if status.note_upstream_gone(upstream_stopping) {
@@ -571,8 +629,9 @@ async fn exchange(
     upstream: SocketAddr,
     forwarded: &[u8],
     reply_timeout: Duration,
+    connect: &Connect,
 ) -> io::Result<Reply> {
-    let connected = timeout(IO_WAIT, TcpStream::connect(upstream))
+    let connected = timeout(IO_WAIT, (connect.0)(upstream))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timed out"))?;
     let mut server = match connected {
@@ -980,13 +1039,29 @@ mod tests {
         tokio::task::JoinHandle<io::Result<()>>,
         std::path::PathBuf,
     ) {
+        track_with(listener, upstream, wait, Connect::default())
+    }
+
+    /// [`track`] with the proxy's connect step supplied, which is how a test
+    /// that is about the refusal itself asks for one without drawing a port.
+    fn track_with(
+        listener: TcpListener,
+        upstream: SocketAddr,
+        wait: Duration,
+        connect: Connect,
+    ) -> (
+        SocketAddr,
+        ProxyStatus,
+        tokio::task::JoinHandle<io::Result<()>>,
+        std::path::PathBuf,
+    ) {
         let address = listener.local_addr().unwrap();
         let (_, path) = capture_file();
         let status = ProxyStatus::default();
         let child_status = status.clone();
         let child_path = path.clone();
         let task = tokio::spawn(async move {
-            serve_on_with_status(listener, upstream, &child_path, wait, child_status).await
+            serve_with_connect(listener, upstream, &child_path, wait, child_status, connect).await
         });
         (address, status, task, path)
     }
@@ -1206,216 +1281,54 @@ mod tests {
         }
     }
 
-    /// A port with nothing listening, and the socket that keeps it so.
+    /// A connect step that answers every connect with a refusal, so the test
+    /// below is about this proxy's answer to a refusal and not about a port.
     ///
-    /// The number this family asks for used to be a bind of port 0 whose
-    /// socket was dropped, and an operating system offers a dropped number to
-    /// the next bind: another test of this binary, or another process on a host
-    /// busy enough to interleave the two (#297's race). Whoever takes it is
-    /// listening, so the proxy's connect succeeds and the refusal the test
-    /// names never arrives. A connection left waiting in that listener's
-    /// backlog ends at the reply deadline and reads as `UnexpectedEof`, and one
-    /// that is accepted and closed reads the same, so the proxy fails for a
-    /// reason that is not the one under test.
-    ///
-    /// Holding the socket shuts both doors. A socket that bound and never
-    /// listens answers a connect with a refusal, and no other bind is given the
-    /// number while it is held, so the port stays refused for the whole exchange
-    /// the test makes.
-    ///
-    /// [`probe_refusal`] asks this host what a connect to the held number is
-    /// answered with, and the draw acts on the answer rather than on the
-    /// silence: **stops** where the host answers with something other than a
-    /// refusal, because an answer means something else holds the number and
-    /// listens on it, and **draws again** where the host has not answered inside
-    /// its waits, because the proxy is about to make the same connect to the
-    /// same endpoint and a number this host has just refused to answer is a
-    /// number whose refusal has not been seen.
-    ///
-    /// A number the host has not refused is not handed out **held**: its holder
-    /// goes with it and a fresh number is drawn, which is not #297's race,
-    /// because no exchange of this test draws on a number nothing of this test's
-    /// uses, so a stranger taking it cannot answer for the refusal the test asks
-    /// for. Handing one out held anyway left the exchange dependent on the host
-    /// refusing after all, and it then ended at the proxy's deadline as
-    /// `TimedOut` where `ConnectionRefused` was asked for, a failure whose name
-    /// does not give its reason.
-    ///
-    /// A host that refuses **nothing** it is asked about is not one the draw
-    /// stops on, because holding is what makes such a number unrefusable: a
-    /// socket bound and never listened on is not a closed port on every host,
-    /// and TASKS.md's R41 row records macOS as one, where that row's own connect
-    /// timed out while a port with nothing bound was refused on Linux, macOS and
-    /// Windows alike. So once the draws are exhausted the number comes back with
-    /// **nothing holding it** — the shape this family used before the port was
-    /// held, and the one that row records as refused on all three. The window
-    /// that leaves is a stranger taking the number between the drop and the
-    /// proxy's connect: #297's race, which R41's order already closes for every
-    /// listener in the run, and which no held socket can close on a host that
-    /// will not refuse it.
-    ///
-    /// The number comes back beside its holder, which is `None` on that path,
-    /// and the caller keeps the holder to the end of its test, past every connect
-    /// that draws on the number. The port is none of `excluded`, the listeners
-    /// already bound.
-    fn closed_port(excluded: &[SocketAddr]) -> (SocketAddr, Option<tokio::net::TcpSocket>) {
-        closed_port_where(excluded, probe_refusal)
+    /// The refusal is the one a host gives a connect to a port with nothing
+    /// bound, which is the answer the product's own arm is written for. Supplying
+    /// it is what keeps the test off a host's promise: a drawn closed port can be
+    /// taken by another process between the draw and the connect (#297's race),
+    /// and a socket held and never listened on is not refused on every host
+    /// (TASKS.md's R41 row carries #311's record of macOS).
+    fn refusing_connect() -> Connect {
+        Connect(Arc::new(|_| -> ConnectFuture {
+            Box::pin(async {
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "this test's upstream refuses the connect",
+                ))
+            })
+        }))
     }
 
-    /// The draw with what the host answers supplied, so that both paths that
-    /// hand a number out are proved and not only the first: the number handed
-    /// out held, and the number handed out with nothing holding it.
-    /// [`closed_port`] is this with [`probe_refusal`], which on every host CI
-    /// runs per pull request refuses at once and so never reaches the second.
-    fn closed_port_where(
-        excluded: &[SocketAddr],
-        refused: impl Fn(SocketAddr) -> bool,
-    ) -> (SocketAddr, Option<tokio::net::TcpSocket>) {
-        for _ in 0..32 {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let address = socket.local_addr().unwrap();
-            if excluded.contains(&address) {
-                continue;
-            }
-            if refused(address) {
-                return (address, Some(socket));
-            }
-            // Not handed out held, and the holder goes with it: nothing of this
-            // test's draws on a number this host did not refuse.
-            drop(socket);
-        }
-        // The host refused none of them, so holding is what keeps a number from
-        // being refused on it, and the draw gives the holder up rather than hand
-        // out an endpoint its own connect would run out of time on.
-        for _ in 0..32 {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let address = socket.local_addr().unwrap();
-            if excluded.contains(&address) {
-                continue;
-            }
-            drop(socket);
-            return (address, None);
-        }
-        panic!(
-            "every number the host offered in 32 draws was one of the proxy's listeners, and \
-             the draw has no closed port left to hand out, held or not"
-        );
-    }
-
-    /// How many times a connect that has not answered inside its wait is asked
-    /// again before the draw stops asking. The first connect to a number this
-    /// process has just bound can be spent on the bind still being seen by the
-    /// host, so one unanswered probe is not yet an answer, and a host that has
-    /// still not answered by the last one is one this helper will not hand out
-    /// held: the draw takes a fresh number, and a host that will not refuse any
-    /// of them is given a number nothing holds.
-    const PROBE_ATTEMPTS: usize = 3;
-
-    /// Ask this host what a connect to `address` is answered with: `true` where
-    /// it refused, which is the answer this family's exchanges are asked to end
-    /// on, and `false` where it had not answered inside its waits.
+    /// The refusal arm and its counters, with the refusal supplied.
     ///
-    /// A refusal comes back at once from the loopback. The wait is short and is
-    /// only ever spent on a host that does not answer at once; it is not a bound
-    /// on anything that comes from outside.
-    ///
-    /// A host that answers otherwise is not worked around. Something else holds
-    /// the number and may be listening on it, so the draw fails here and names
-    /// the address and the answer instead. A host that does not answer at all is
-    /// `false`, and its caller draws a fresh number rather than handing out an
-    /// endpoint it has watched fail to answer: the connect the proxy makes is the
-    /// same connect, and a number that has not refused once is not a number whose
-    /// refusal is on offer. A host that answers that way to every draw is one
-    /// whose holder is given up, because on it holding is what keeps the number
-    /// from being refused.
-    fn probe_refusal(address: SocketAddr) -> bool {
-        let wait = Duration::from_secs(1);
-        for attempt in 1..=PROBE_ATTEMPTS {
-            match std::net::TcpStream::connect_timeout(&address, wait) {
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => return true,
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-                answered => panic!(
-                    "the closed port {address} was answered with {answered:?} on probe \
-                     attempt {attempt} of {PROBE_ATTEMPTS}, so something other than a held \
-                     socket answers a connect to a number this process bound, and the draw \
-                     will not hand out a number it cannot reserve"
-                ),
-            }
-        }
-        false
-    }
-
-    /// A host that refuses none of the numbers it is asked about is not stopped:
-    /// it is given a number with nothing holding it, because holding is what
-    /// makes such a number unrefusable, and the unheld number is the shape
-    /// TASKS.md's R41 row records as refused on every platform.
-    #[test]
-    fn a_host_that_refuses_nothing_is_given_a_number_nothing_holds() {
-        let asked = std::sync::Mutex::new(Vec::new());
-        let (address, hold) = closed_port_where(&[], |candidate| {
-            asked
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(candidate);
-            false
-        });
-        assert_eq!(
-            asked
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .len(),
-            32,
-            "the draw gave the holder up before it ran out of numbers"
-        );
-        assert!(
-            hold.is_none(),
-            "a host that refuses none was given a number something holds"
-        );
-        // Free, which is what the fallback promises and what makes the number a
-        // refused one where a held socket draws silence: nothing holds it, so a
-        // connect to it is answered with a refusal and not with nothing at all.
-        // Given up at once, so this proof is not the number's next holder.
-        let free = std::net::TcpListener::bind(address)
-            .expect("the number the fallback handed out is not free");
-        drop(free);
-    }
-
-    /// The number handed out is the one this host refused, and a number it did
-    /// not refuse is passed over for a fresh draw and not given out.
-    #[tokio::test]
-    async fn the_draw_passes_over_a_number_the_host_did_not_refuse() {
-        let asked = std::sync::Mutex::new(Vec::new());
-        let (address, hold) = closed_port_where(&[], |candidate| {
-            let mut asked = asked.lock().unwrap_or_else(|poison| poison.into_inner());
-            asked.push(candidate);
-            asked.len() > 1
-        });
-        let asked = asked
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        assert_eq!(asked.len(), 2, "the silent number was asked for again");
-        assert_eq!(
-            address, asked[1],
-            "the number handed out is not the refused one"
-        );
-        assert_ne!(address, asked[0]);
-        let error = std::net::TcpStream::connect(address).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        drop(hold);
-    }
-
+    /// The upstream is a service that is there and answers, and the connect step
+    /// refuses, so the two are told apart by the assertion and not by a port: a
+    /// product that stopped reaching its upstream through the step would be
+    /// answered here, the client would get a response, and this test would fail
+    /// rather than pass on a stranger's port. The request is still queued as
+    /// evidence, which is the arm's whole claim.
     #[tokio::test]
     async fn a_refused_upstream_that_is_meant_to_be_up_fails_the_proxy() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = upstream.accept().await.unwrap();
+            read_message(&mut socket, true, IO_WAIT).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen = listener.local_addr().unwrap();
-        // Held to the end of the test, so the number stays refused while the
-        // proxy connects to it and no bind of this test is given it.
-        let (upstream, _hold) = closed_port(&[listen]);
-        let (address, status, task, path) = track(listener, upstream, Duration::from_secs(1));
-        assert_ne!(address, upstream);
+        let (address, status, task, path) = track_with(
+            listener,
+            upstream_addr,
+            Duration::from_secs(1),
+            refusing_connect(),
+        );
+        assert_ne!(address, upstream_addr);
         assert!(request(address).await.is_empty());
         assert_eq!(
             timeout(IO_WAIT, task)
@@ -1429,12 +1342,33 @@ mod tests {
         assert_eq!(status.failures(), 1);
         assert_eq!(status.refused_after_stop(), 0);
         assert!(status.finish(IO_WAIT).await.is_err());
+        assert!(
+            !server.is_finished(),
+            "the upstream was reached, so the connect step was not what refused"
+        );
+        server.abort();
         let records = read_capture(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, Kind::HttpRequest);
         std::fs::remove_file(path).unwrap();
     }
 
+    /// The one test in this family that still sees a real refusal, and the reason
+    /// it can: the upstream is the test's own listener and the test stops it
+    /// itself. It asks a host for no promise about a socket it holds — which
+    /// macOS does not refuse (#311's record, carried in TASKS.md's R41 row) —
+    /// only about a port with nothing bound, which that row records as refused
+    /// on Linux, macOS and Windows alike.
+    ///
+    /// It also accepts every error a stopped upstream can give, because its
+    /// assertions are on the product's counting and not on a kind: a refusal, a
+    /// reset, a close or a break before any response byte all reach the same
+    /// arm, all are counted by `refused_after_stop`, and none is a failure. The
+    /// one thing it would not survive is an error that arm does not classify,
+    /// and a loopback with nothing bound gives none. Should another process take
+    /// the stopped listener's number and listen on it, the late request would be
+    /// answered, the count below would stay at zero and the test would redden
+    /// rather than pass on a stranger's service.
     #[tokio::test]
     async fn a_request_after_the_upstream_was_stopped_is_not_a_failure() {
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1450,11 +1384,16 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 .await
                 .unwrap();
+            // Handed back rather than dropped here, so the test is what stops
+            // the upstream and the moment it stops it is the test's own.
+            upstream
         });
         assert!(request(address).await.starts_with(b"HTTP/1.1 200 OK"));
-        server.await.unwrap();
-        // Now nothing listens there: the late request (C#'s CloseAgent from a
-        // neighbour still running) is refused and kept, and the proxy goes on.
+        let upstream = server.await.unwrap();
+        // The test stops its own upstream: from here the number is nothing's, and
+        // the late request (C#'s CloseAgent from a neighbour still running) meets
+        // a connect that is refused and is kept, and the proxy goes on.
+        drop(upstream);
         assert!(request(address).await.is_empty());
         assert!(request(address).await.is_empty());
         assert!(!task.is_finished());
@@ -1709,6 +1648,7 @@ mod tests {
                     capture,
                     Duration::from_millis(100),
                     &ProxyStatus::default(),
+                    &Connect::default(),
                 )
                 .await
             });
@@ -1760,6 +1700,7 @@ mod tests {
                     capture.clone(),
                     IO_WAIT,
                     &ProxyStatus::default(),
+                    &Connect::default(),
                 )
                 .await
                 .unwrap();

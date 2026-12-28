@@ -402,200 +402,91 @@ mod tests {
         body: String,
     }
 
-    /// A loopback URL with nothing listening on it, and the socket that keeps it
-    /// so.
+    /// A service that is there and gives no answer: it takes each connection,
+    /// reads what the client sent and closes without a reply byte, and keeps
+    /// doing so for as long as the test holds it.
     ///
-    /// Two tests here ask for a service that is not there. The missing-service
-    /// face is the one with no stub, so the only way to ask for it is a number
-    /// nobody listens on, and that number used to be a bind of port 0 whose
-    /// socket was dropped — port 0 on every test, on the reasoning that keeps
-    /// the stubs apart. It does not keep two draws apart: an operating system
-    /// offers a dropped number to the next bind, and a run of this binary runs its
-    /// tests at the same time (#297's race, and a loaded host makes it common).
+    /// Two tests below ask for a service that is not there. The way to ask for
+    /// one used to be a bind of port 0 whose socket was dropped, and that draw
+    /// does not keep tests apart: an operating system offers a dropped number to
+    /// the next bind, and a run of this binary runs its tests at the same time
+    /// (#297's race, and a loaded host makes it common). It went wrong from
+    /// either end — a stub of another test could be given the drawn number, so
+    /// the missing-service face read the stranger's answer instead of the
+    /// transport text of a connect nothing accepted, and a stub of this test
+    /// could be given a number another test had dropped, so the client of that
+    /// test connected here and a stub owed one posted form kept two.
     ///
-    /// It goes wrong from either end. A stub of another test can be given the
-    /// drawn number, so the connect succeeds and the missing-service face reads
-    /// whatever that stranger answers instead of the transport text of a connect
-    /// nothing accepted. And a stub of this test can be given a number another
-    /// test had drawn and dropped, so the client of that test connects here and
-    /// a stub owed one request keeps two.
+    /// Holding the socket closes both doors, but it asks the host for a promise
+    /// it does not make: a connect to a port the process is holding and does not
+    /// listen on is refused on Linux and Windows and runs to the host's timeout
+    /// on macOS (#311's record, carried in TASKS.md's R41 row). So the service
+    /// is there and silent instead of nowhere. The product gives the two the
+    /// same answer — `HttpError::Transport`, the throw at `WebUtil.cs`
+    /// 1288-1292 — and what the tests assert is that face and what the log
+    /// carries, not the transport text, so nothing here depends on what a host
+    /// promises about a port. The listener stays bound for the whole test, which
+    /// is what keeps another test's stub from being given its number, and
+    /// `Drop` ends it as [`Stub`]'s does.
     ///
-    /// Holding the socket closes both doors. A socket that bound and never
-    /// listens answers a connect with a refusal, and no bind is given the number
-    /// while it is held.
-    ///
-    /// [`probe_refusal`] asks this host what a connect to the held number is
-    /// answered with, and the draw acts on the answer rather than on the
-    /// silence: **stops** where the host answers with something other than a
-    /// refusal, because an answer means something else holds the number and
-    /// listens on it, and **draws again** where the host has not answered inside
-    /// its waits, because the client this test points at the URL is about to make
-    /// the same connect to the same endpoint, and a number this host has just
-    /// refused to answer is a number whose refusal has not been seen.
-    ///
-    /// A number the host has not refused is not handed out **held**: its holder
-    /// goes with it and a fresh number is drawn, which is not #297's race,
-    /// because no connect of this test draws on a number nothing of this test's
-    /// uses, so a stranger taking it cannot answer for the refusal the test asks
-    /// for. Handing one out held anyway left the exchange dependent on the host
-    /// refusing after all, and the two tests then read whatever the silent
-    /// endpoint gave them at their own deadlines rather than the transport text
-    /// of a connect nothing accepted.
-    ///
-    /// A host that refuses **nothing** it is asked about is not one the draw
-    /// stops on, because holding is what makes such a number unrefusable: a
-    /// socket bound and never listened on is not a closed port on every host,
-    /// and TASKS.md's R41 row records macOS as one, where that row's own connect
-    /// timed out while a port with nothing bound was refused on Linux, macOS and
-    /// Windows alike. So once the draws are exhausted the number comes back with
-    /// **nothing holding it** — the shape this family used before the port was
-    /// held, and the one that row records as refused on all three. The window
-    /// that leaves is a stranger taking the number between the drop and the
-    /// test's connect: #297's race, and the one no held socket can close on a
-    /// host that will not refuse it.
-    ///
-    /// The caller keeps the holder, which is `None` on that path, to the end of
-    /// its test, past every connect that draws on the URL.
-    fn closed_upstream() -> (String, Option<tokio::net::TcpSocket>) {
-        closed_upstream_where(probe_refusal)
+    /// What it took is counted, so a test can tell a call that was made at a
+    /// service which gave nothing from a call that never left the process. The
+    /// bytes themselves are not asserted on: a request can be read in pieces,
+    /// and a check that depended on the pieces arriving whole would be the
+    /// loaded-host flakiness this row exists to remove.
+    struct SilentService {
+        base: String,
+        /// Connections the service took, one per accept.
+        taken: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        serving: tokio::task::JoinHandle<()>,
     }
 
-    /// The draw with what the host answers supplied, so that both paths that
-    /// hand a number out are proved and not only the first: the number handed
-    /// out held, and the number handed out with nothing holding it.
-    /// [`closed_upstream`] is this with [`probe_refusal`], which on every host
-    /// CI runs per pull request refuses at once and so never reaches the second.
-    fn closed_upstream_where(
-        refused: impl Fn(std::net::SocketAddr) -> bool,
-    ) -> (String, Option<tokio::net::TcpSocket>) {
-        for _ in 0..32 {
-            let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
-            socket
-                .bind("127.0.0.1:0".parse().expect("a loopback address"))
-                .expect("a bound port");
-            let address = socket.local_addr().expect("the bound address");
-            if refused(address) {
-                return (format!("http://{address}"), Some(socket));
-            }
-            // Not handed out held, and the holder goes with it: nothing of this
-            // test's draws on a number this host did not refuse.
-            drop(socket);
-        }
-        // The host refused none of them, so holding is what keeps a number from
-        // being refused on it, and the draw gives the holder up rather than hand
-        // out an endpoint its own connect would run out of time on.
-        let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
-        socket
-            .bind("127.0.0.1:0".parse().expect("a loopback address"))
-            .expect("a bound port");
-        let address = socket.local_addr().expect("the bound address");
-        drop(socket);
-        (format!("http://{address}"), None)
-    }
-
-    /// How many times a connect that has not answered inside its wait is asked
-    /// again before the draw stops asking. The first connect to a number this
-    /// process has just bound can be spent on the bind still being seen by the
-    /// host, so one unanswered probe is not yet an answer, and a host that has
-    /// still not answered by the last one is one this helper will not hand out
-    /// held: the draw takes a fresh number, and a host that will not refuse any
-    /// of them is given a number nothing holds.
-    const PROBE_ATTEMPTS: usize = 3;
-
-    /// Ask this host what a connect to `address` is answered with: `true` where
-    /// it refused, which is the answer this family's tests are asked to end on,
-    /// and `false` where it had not answered inside its waits.
-    ///
-    /// A refusal comes back at once from the loopback. The wait is short and is
-    /// only ever spent on a host that does not answer at once; it is not a bound
-    /// on anything that comes from outside.
-    ///
-    /// A host that answers otherwise is not worked around. Something else holds
-    /// the number and may be listening on it, so the draw fails here and names
-    /// the address and the answer instead. A host that does not answer at all is
-    /// `false`, and its caller draws a fresh number rather than handing out an
-    /// endpoint it has watched fail to answer: the connect the test's client
-    /// makes is the same connect, and a number that has not refused once is not
-    /// a number whose refusal is on offer. A host that answers that way to every
-    /// draw is one whose holder is given up, because on it holding is what keeps
-    /// the number from being refused.
-    fn probe_refusal(address: std::net::SocketAddr) -> bool {
-        let wait = Duration::from_secs(1);
-        for attempt in 1..=PROBE_ATTEMPTS {
-            match std::net::TcpStream::connect_timeout(&address, wait) {
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return true,
-                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
-                answered => panic!(
-                    "the closed port {address} was answered with {answered:?} on probe \
-                     attempt {attempt} of {PROBE_ATTEMPTS}, so something other than a held \
-                     socket answers a connect to a number this process bound, and the draw \
-                     will not hand out a number it cannot reserve"
-                ),
+    impl SilentService {
+        async fn start() -> Self {
+            let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = std::sync::Arc::clone(&taken);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            let base = format!(
+                "http://{}",
+                listener.local_addr().expect("the bound address")
+            );
+            let serving = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    counted.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    // Take what the client sent, then close without answering.
+                    // The read is best effort and its result is not asserted:
+                    // its only work is to leave the client with an end of
+                    // stream to read rather than a write it lost.
+                    let mut buffer = [0u8; 1024];
+                    let _ = socket.read(&mut buffer).await;
+                    drop(socket);
+                }
+            });
+            Self {
+                base,
+                taken,
+                serving,
             }
         }
-        false
+
+        /// How many connections the service took.
+        fn connections(&self) -> usize {
+            self.taken.load(std::sync::atomic::Ordering::Acquire)
+        }
     }
 
-    /// A host that refuses none of the numbers it is asked about is not stopped:
-    /// it is given a number with nothing holding it, because holding is what
-    /// makes such a number unrefusable, and the unheld number is the shape
-    /// TASKS.md's R41 row records as refused on every platform.
-    #[test]
-    fn a_host_that_refuses_nothing_is_given_a_number_nothing_holds() {
-        let asked = std::sync::Mutex::new(Vec::new());
-        let (url, hold) = closed_upstream_where(|candidate| {
-            asked
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(candidate);
-            false
-        });
-        assert_eq!(
-            asked
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .len(),
-            32,
-            "the draw gave the holder up before it ran out of numbers"
-        );
-        assert!(
-            hold.is_none(),
-            "a host that refuses none was given a number something holds"
-        );
-        // Free, which is what the fallback promises and what makes the number a
-        // refused one where a held socket draws silence. Given up at once, so
-        // this proof is not the number's next holder.
-        let port = url
-            .strip_prefix("http://127.0.0.1:")
-            .expect("the URL is a loopback address and a port");
-        let free = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
-            .expect("the number the fallback handed out is not free");
-        drop(free);
-    }
-
-    /// The URL handed out names the number this host refused, and a number it did
-    /// not refuse is passed over for a fresh draw and not given out.
-    #[test]
-    fn the_draw_passes_over_a_number_the_host_did_not_refuse() {
-        let asked = std::sync::Mutex::new(Vec::new());
-        let (url, hold) = closed_upstream_where(|candidate| {
-            let mut asked = asked.lock().unwrap_or_else(|poison| poison.into_inner());
-            asked.push(candidate);
-            asked.len() > 1
-        });
-        let asked = asked
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        assert_eq!(asked.len(), 2, "the silent number was asked for again");
-        assert_eq!(
-            url,
-            format!("http://{}", asked[1]),
-            "the URL is not the refused one"
-        );
-        let error = std::net::TcpStream::connect(asked[1]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
-        drop(hold);
+    /// `Drop` ends the silent service's task, so a test needs no teardown call
+    /// and its port is released when the service goes out of scope.
+    impl Drop for SilentService {
+        fn drop(&mut self) {
+            self.serving.abort();
+        }
     }
 
     /// A one-path stub that answers what a queue hands it and keeps every
@@ -603,9 +494,10 @@ mod tests {
     /// with the task that serves it, so the number it drew is not released
     /// while that task runs.
     ///
-    /// That does not keep two *draws* apart. A test which binds port 0 and
-    /// drops the socket hands its number to the next bind, and this stub can be
-    /// given one: [`closed_upstream`] holds against both ends of that.
+    /// That does not keep two *draws* apart, and nothing here draws one: a test
+    /// which binds port 0 and drops the socket hands its number to the next
+    /// bind, which is what [`SilentService`] is for on the face that needs no
+    /// answer.
     struct Stub {
         base: String,
         posted: std::sync::Arc<std::sync::Mutex<Vec<Posted>>>,
@@ -918,27 +810,28 @@ mod tests {
         );
     }
 
-    /// A service that is not there, a service that is slow and a service that
+    /// A service that gives no answer, a service that is slow and a service that
     /// answers a non-2xx are the pin's throw, and none of the three puts the
     /// password anywhere but the posted form.
     #[tokio::test]
     async fn a_missing_slow_or_refusing_service_throws_and_logs_no_password() {
-        // A port nothing listens on: the pin's `new Uri` accepts it and the
-        // connect fails, which is the throw at WebUtil.cs 1288-1292. The holder
-        // is kept to the end of the test, past the connect and past the stub
-        // started below it, so neither can be given the number.
-        let (closed, _hold) = closed_upstream();
+        // A service that is there and gives nothing back: the pin's `new Uri`
+        // accepts the URL, the call is made, and no reply arrives, which is the
+        // throw at WebUtil.cs 1288-1292. The service is held to the end of the
+        // test, past the call and past the stub started below it, so neither can
+        // be given its number and neither's posted form is owed by the other.
+        let silent = SilentService::start().await;
         let stub = Stub::start(vec![(503, String::new())]).await;
         let client = AuthClient::new(&stub.base);
-        let missing = AuthClient::new(&closed);
+        let missing = AuthClient::new(&silent.base);
 
         let logs = captured_logs(|| async {
             assert!(
                 matches!(
                     missing.authenticate(principal(), SECRET, 30).await,
-                    Err(AuthError::Http(_))
+                    Err(AuthError::Http(HttpError::Transport(_)))
                 ),
-                "a service that is not there throws"
+                "a service that gives no answer throws the transport face"
             );
             assert!(
                 matches!(
@@ -995,6 +888,13 @@ mod tests {
         assert!(
             requests[0].body.contains(SECRET),
             "the password reached the wire and nowhere else"
+        );
+        // The throw came from a call that was made: the service took the
+        // connection and gave nothing back, so the face above is the product's
+        // answer to a service and not to a URL it never left.
+        assert!(
+            silent.connections() >= 1,
+            "the silent service was never reached, so the throw is not about it"
         );
     }
 
@@ -1053,18 +953,18 @@ mod tests {
     /// measured and not printed on failure, because printing it would put the
     /// password in the test's own output.
     ///
-    /// The missing-service face is the one with no stub, so nothing records its
-    /// body; what it witnesses is the transport text `ferroan_http`'s `scrub`
-    /// answers from a driver's own error. The log capture is the same one
+    /// The service that gives no answer is the one face with no stub, so nothing
+    /// records its body; what it witnesses is the transport text `ferroan_http`'s
+    /// `scrub` answers from a driver's own error. The log capture is the same one
     /// `a_missing_slow_or_refusing_service_throws_and_logs_no_password` takes,
     /// over all seven faces: a password in no line at `TRACE`, ours or a
     /// dependency's.
     #[tokio::test]
     async fn no_error_text_carries_the_password() {
-        // The service that is not there, drawn before any stub of this test so
-        // that the stubs below cannot be given a number this test had already
-        // dropped. The holder is kept to the end of the test.
-        let (closed, _hold) = closed_upstream();
+        // The service that is there and gives nothing back, started before any
+        // stub of this test so that the stubs below cannot be given its number.
+        // It is held to the end of the test.
+        let silent = SilentService::start().await;
         // Seventy levels of nesting against a depth bound of 64, well formed
         // and well inside the reply bound, so the refusal is the parse's own
         // and not the reader's. The nesting is `type="List"` at every level
@@ -1122,16 +1022,21 @@ mod tests {
         ];
 
         let logs = captured_logs(|| async {
-            let missing = AuthClient::new(&closed)
+            let missing = AuthClient::new(&silent.base)
                 .authenticate(principal(), SECRET, 30)
                 .await
-                .expect_err("a service that is not there is not an answer");
+                .expect_err("a service that gives no answer is not an answer");
             assert_eq!(
                 face(&missing),
                 "transport",
-                "a service that is not there is the transport face"
+                "a service that gives no answer is the transport face"
             );
-            no_password_in(&missing, "a service that is not there");
+            no_password_in(&missing, "a service that gives no answer");
+            assert!(
+                silent.connections() >= 1,
+                "the silent service was never reached, so the transport face is \
+                 not about a service that gave nothing"
+            );
 
             for (label, reply, expected) in cases {
                 let stub = Stub::start_raw(Duration::ZERO, vec![reply]).await;
