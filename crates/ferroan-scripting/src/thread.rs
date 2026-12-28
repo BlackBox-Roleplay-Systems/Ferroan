@@ -2526,6 +2526,22 @@ fn validate_object_post(post: &ObjectPost) -> Result<(), ScheduleError> {
 /// for what each holds.
 fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
     let mut dropped = Vec::new();
+    // The minimum-delay wake's release mark leaves with the head it was set
+    // for (Q844a). The mark says the next drive's first handler start arms no
+    // floor, because the pin's `DeliverNextQueuedEvent` runs that event
+    // through `DoEvent` and not `StartEvent` (2189-2216 at Pin10
+    // `7dbaf74dd6`); a head that never reaches that drive has no release to
+    // honour, and a mark left standing would exempt the first start of a
+    // later, unrelated event instead. The pin holds no mark and cannot orphan
+    // one, its one queue delivering the wake's event inside the sleep-heap
+    // switch, so this is Ferroan's own carry of the rule across the posted
+    // queue's split from it (P4.6). Nothing reaches the orphan today: the
+    // wake's nudge and the drive that delivers are consecutive in one pass,
+    // and a reset's clear runs either before the mark is set — the queue is
+    // then empty, the nudge finds nothing to mark — or after the delivery has
+    // taken it. The clear keeps the mark's life inside the session's queues
+    // rather than an invariant of the pass order.
+    held.wake_delivery = false;
     while let Some((kind, _)) = held.delay.held.pop() {
         // The window carries the two posted stimulus codes, `RAN_TOUCH_START`
         // (7) and `RAN_CHANGED` (3); a code outside them never waits there,
@@ -16102,6 +16118,71 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(thread.region_state(item(18)).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
+    }
+
+    /// A clear takes the minimum-delay wake's release mark with the head it
+    /// was set for (Q844a). The mark exempts the next drive's first handler
+    /// start from arming the floor, and a head the queue has already dropped
+    /// has no release to honour, so a mark left standing would exempt a later,
+    /// unrelated event's first start instead. No pass reaches that orphan —
+    /// the wake's nudge and the drive that delivers are consecutive in one —
+    /// so the invariant is witnessed here on the clear itself and not end to
+    /// end, and the test says so rather than implying a run it does not drive.
+    #[test]
+    fn a_clear_takes_the_wake_release_mark_with_the_head() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let (session, state, _drive) = executor::region_open(
+            b"default { state_entry() { } }",
+            executor::CHANGED_REGION_START,
+            false,
+            0,
+            true,
+            clock,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut held = RegionHeld {
+            session,
+            held_id: 1,
+            paused: false,
+            asset: asset(61),
+            owner: None,
+            local: None,
+            sink: none(),
+            state,
+            facts: None,
+            posted: PostedQueue::new(),
+            timer: TimerState::default(),
+            delay: DelayState::new(),
+            // The mark [`min_delay_wake`] sets when it nudges an idle
+            // session's posted queue runnable.
+            wake_delivery: true,
+            touch: TouchState::default(),
+            posted_log: PostedLog::default(),
+            pending_post: None,
+            pending_damage: None,
+            throttle: ResetThrottle::default(),
+        };
+        assert!(
+            held.posted.push(SessionPost::Timer),
+            "the queue admits one post"
+        );
+        let dropped = clear_session_queues(&mut held);
+        assert_eq!(
+            dropped,
+            vec![(RanEvent::Timer, false)],
+            "the clear reports the post it dropped"
+        );
+        assert!(held.posted.is_empty(), "the clear emptied the posted queue");
+        assert!(
+            !held.wake_delivery,
+            "the clear took the wake's release with the head it released"
+        );
     }
 
     /// A start whose first drive says and then faults hands the say to the
