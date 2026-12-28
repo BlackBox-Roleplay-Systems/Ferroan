@@ -114,21 +114,21 @@ use ferroan_protocol::msgs::{
     GroupActiveProposalsRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
     GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
     LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
-    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
-    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, OfflineNotification, OnlineNotification, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
+    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
     agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
     logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
     uuid_group_name_reply,
@@ -589,6 +589,15 @@ pub enum SceneCall {
     /// `TaskInventoryAccepted` (10) or `TaskInventoryDeclined` (11) (Q665).
     /// One post, no answer.
     InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket),
+    /// `MoveInventoryItem` (268) (Q854): the blocks a viewer asked to move, in
+    /// packet order, each with the folder it goes to and the new name. One
+    /// post, no answer. The mover is the `agent` the circuit posts with — the
+    /// circuit's own authenticated agent, which is what
+    /// `LLClientView.HandleMoveInventoryItem` (10525-10545) passes to the
+    /// `InventoryItemBase` it builds and what `Scene.MoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1685-1700) gives to `MoveItems` and to every
+    /// `GetItem` read-back — and no block carries an agent id of its own.
+    InventoryMove(ferroan_scene::inventory_ops::MoveItems),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -4778,6 +4787,42 @@ impl State {
                         }),
                     );
                 }
+            }
+        } else if packet.id == MoveInventoryItem::ID {
+            // `HandleMoveInventoryItem` (LLClientView.cs 10525-10545) reads
+            // every `InventoryData` block into an `InventoryItemBase` built
+            // with `c.m_agentId` as its owner and raises `OnMoveInventoryItem`
+            // once for the whole list; `Scene` subscribes it (`Scene.cs`
+            // 3670-3690) and `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+            // 1685-1700) makes the one `MoveItems` call and the read-backs
+            // (Q854). `NeedValidateIDs` already compared the packet's two
+            // `AgentData` ids with this circuit's, so the agent below is
+            // `expect.agent_id` and no block carries an agent id of its own.
+            //
+            // Both counts are the wire format's: `InventoryData` is a variable
+            // block list whose count is one byte (`Reader::block_count`), so a
+            // packet holds at most 255 blocks, and each `NewName` is a
+            // `Variable 1` field whose length is one byte (`Reader::var1`), so
+            // at most 255 bytes. Neither needs a bound of its own and neither
+            // gets a limit id. The name goes through `Util.FieldToString`
+            // (`Util.cs` 1680-1740) the way the pin's handler reads it, and the
+            // pin's own comment at 10540 records that a block with no name
+            // yields the empty string, which the move still carries.
+            if let Ok(request) = packet.decode::<MoveInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryMove(ferroan_scene::inventory_ops::MoveItems {
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::MoveItem {
+                                id: block.item_id,
+                                folder: block.folder_id,
+                                name: ferroan_protocol::field_to_string(&block.new_name),
+                            })
+                            .collect(),
+                    }),
+                );
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -10069,6 +10114,7 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::InventoryOffer(_)
                 | SceneCall::InventoryResponse(_)
+                | SceneCall::InventoryMove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
