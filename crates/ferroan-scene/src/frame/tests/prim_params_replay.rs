@@ -86,9 +86,10 @@
 //! gone host's null-host answers (D181), which a recording cannot drive
 //! because a part derezzed before its script rezzes never runs it at all, and
 //! the walks' bounds (Q501's review round: the setter's application cap, the
-//! getter's answer charge and its read cap), which no recording reaches
-//! because the widest captured selection answers under the budget and no
-//! captured script applies or reads fifty-two thousand rules — and the walk's
+//! getter's answer charge and its read cap; Q504's review round: the setter's
+//! shout cap), which no recording reaches because the widest captured selection
+//! answers under the budget and no captured script applies or reads fifty-two
+//! thousand rules or misses a name a thousand times in one call — and the walk's
 //! own shapes (the rule counter, the stops, the re-point, the count tables
 //! and the conversions) by the module's unit tests beside
 //! [`crate::prim_params`].
@@ -2127,6 +2128,243 @@ fn the_setter_answer_refuses_past_the_application_cap() {
         pp_state(&frame, host).name.as_deref(),
         Some("Capped".as_bytes()),
         "the capped setter did not keep the rules before it applied"
+    );
+}
+
+/// `count` collision-sound rules, each naming a sound no inventory holds: the
+/// pin's miss (`PrimSetCollisionSound`'s `ShoutError`, 9895-9899), which the
+/// frame's writer answers as a line and stores the rule's volume past. The
+/// name is distinct per rule so a collection that reordered or dropped one
+/// reads as the wrong text rather than a duplicate.
+fn pp_shout_rules(count: usize) -> Vec<ListValue> {
+    let mut rules = Vec::with_capacity(count * 3);
+    for index in 0..count {
+        rules.push(ListValue::Int(crate::prim_params::PRIM_COLLISION_SOUND));
+        rules.push(ListValue::Text(format!("bell {index}").into_bytes()));
+        rules.push(ListValue::Float(0.5));
+    }
+    rules
+}
+
+/// The setter walk's shout cap, both sides of it, through the frame's own
+/// answer (Q504's review round): the answer now carries every line the pin
+/// spoke inside the call rather than the first of them, so the walk collects
+/// `script.prim-params-set-shouts` of those lines and counts every miss past
+/// that. The host-alone form of the call selects one part, so the miss count is
+/// the rule count and the walk stays far below its own application bound —
+/// which is what makes these two the shout cap's witness and not the cap above's.
+/// The harness cannot reach either from a recording: no captured script misses
+/// a thousand times in one call, and the pin holds no lines at all, speaking
+/// each inside the rule that raised it (docs/found/Q504.md).
+///
+/// At the cap the call is not refused. The block one answer holds is the cap
+/// times the pin's own chat cut, which is the bound, and every line rides it.
+/// One rule past refuses on that id with the count the walk met, and the walk
+/// ran to its end anyway — the cap bounds the answer and not the work — which
+/// the name the last rule writes is the witness of.
+#[test]
+fn the_setter_answer_holds_every_line_up_to_its_shout_cap() {
+    let cap = crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP;
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![pp_shout_rules(cap as usize)],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    match answer {
+        SceneAnswer::ValueSpoken {
+            value,
+            sleep_ms,
+            shouts,
+        } => {
+            assert_eq!(value, SceneValue::Void, "the setter answered a value");
+            assert_eq!(sleep_ms, 0, "the setter's answer sleeps");
+            assert_eq!(
+                shouts.len(),
+                cap as usize,
+                "the answer did not carry every line the pin spoke"
+            );
+            let first = "Script error: Could not find sound 'bell 0'";
+            let last = format!("Script error: Could not find sound 'bell {}'", cap - 1);
+            assert_eq!(
+                shouts.first().map(String::as_str),
+                Some(first),
+                "the first line is not the rule the walk met first"
+            );
+            assert_eq!(
+                shouts.last().map(String::as_str),
+                Some(last.as_str()),
+                "the last line is not the rule the walk ended on"
+            );
+        }
+        other => panic!("the setter at its cap is not the frame's spoken answer: {other:?}"),
+    }
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS
+        ) - before,
+        0,
+        "a setter at its cap reported a refusal it did not hit"
+    );
+}
+
+/// The refusal side of the pair above: one rule past the cap, and the count the
+/// readout names is the one the walk met rather than the cap.
+#[test]
+fn the_setter_answer_refuses_past_the_shout_cap() {
+    let cap = crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP;
+    let mut rules = pp_shout_rules(cap as usize + 1);
+    // The rule the walk ends on, past every miss: a name write the refusal
+    // cannot have stopped, so the part carries it however the call answers.
+    rules.push(ListValue::Int(crate::prim_params::PRIM_NAME));
+    rules.push(ListValue::Text(b"Past the cap".to_vec()));
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("prim-params setter walk past its shout cap".into()),
+        "the setter past its cap is not the frame's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS
+        ) - before,
+        1,
+        "the capped setter did not report the refusal on its id"
+    );
+    assert_eq!(
+        pp_state(&frame, host).name.as_deref(),
+        Some("Past the cap".as_bytes()),
+        "the capped setter stopped the walk instead of the collection"
+    );
+}
+
+/// The review's own reproduction (Q504's FIX, its second clause): two
+/// collision-sound misses and then a `PRIM_TYPE` whose type-code conversion the
+/// pin's `Convert.ToInt32` refuses (8398), all in one list. The pin spoke both
+/// misses inside the rules that raised them and only then let the exception out
+/// of the syscall, so both diagnostics precede the termination, and the answer
+/// carries both ahead of the kill's text on `FailedSpoken`. The shape this
+/// replaces carried the first line and posted the rest, and a thrown rule posted
+/// them nowhere — the script the kill terminates holds no item to receive them —
+/// so the second miss was lost. The call carries no item, which is the rezzed
+/// script's shape the clause names beside it: under the posted repeat that lost
+/// every line past the first with a warning instead.
+///
+/// The kill's own text is the recording's and not this run's: `type-throw-int`'s
+/// own `terminated=` line, which the pin's `TerminateWithError` carried and
+/// which `the_type_throw_int_section_matches_the_phlox_recording` already binds
+/// the lone answer to. The list runs that same throwing rule alone first, so
+/// what this witnesses is that the misses ride ahead of the kill's text and
+/// leave it alone, with both halves able to fail: the tie to the recording when
+/// the rule's own refusal drifts from the pin, and the answer when the misses
+/// stop riding it. Taking the text from the alone run instead would have
+/// compared the implementation to itself and could never have failed.
+#[test]
+fn the_setter_answer_carries_every_miss_ahead_of_a_later_throws_kill() {
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    // `type-throw-int`'s rule: the string where the type code is read, so the
+    // conversion throws at the rule's first read and the walk ends before any
+    // shape write.
+    let throwing = || {
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_TYPE),
+            ListValue::Text(b"abc".to_vec()),
+            ListValue::Int(0),
+            ListValue::Vector([0.5, 0.5, 0.5]),
+            ListValue::Float(0.0),
+            ListValue::Vector([0.0; 3]),
+            ListValue::Vector([0.0; 3]),
+            ListValue::Vector([0.0; 3]),
+        ]
+    };
+    let alone = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![throwing()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    let SceneAnswer::Failed(text) = alone else {
+        panic!("the throwing rule alone did not refuse the call: {alone:?}")
+    };
+    // The recording's own text for the same rule, which is what the compared
+    // shape carries: the pin's `TerminateWithError` line for `type-throw-int`,
+    // read out of the capture rather than written a second time here.
+    let expected: std::borrow::Cow<'static, str> = prim_params_recording()
+        .section("type-throw-int")
+        .stop_text()
+        .into();
+    assert_eq!(
+        text, expected,
+        "the throwing rule's own refusal is not the text the pin's status carries"
+    );
+    let mut rules = pp_shout_rules(2);
+    rules.extend(throwing());
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::FailedSpoken {
+            shouts: vec![
+                "Script error: Could not find sound 'bell 0'".to_owned(),
+                "Script error: Could not find sound 'bell 1'".to_owned(),
+            ],
+            message: expected,
+        },
+        "the two misses did not ride the refusal ahead of the kill 8398 raises"
     );
 }
 
