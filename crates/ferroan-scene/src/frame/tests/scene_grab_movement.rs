@@ -70,6 +70,13 @@ const MOVE_PRIM_PCODE: u8 = 9;
 /// (`Scene.cs` 3074–3085) refuses.
 const MOVE_AT: [f32; 3] = [120.0, 64.0, 25.0];
 const MOVE_TO: [f32; 3] = [123.0, 64.0, 25.0];
+/// A second place, 3 m past `MOVE_TO`, for the drag that follows an admitted
+/// one. An admitted move writes the packet's absolute position (4936–4937, over
+/// `UpdateGroupPosition` 5857–5888), so a drag asking for the place the group is
+/// already in answers the same whether it was refused or admitted; a case that
+/// drags twice to one place cannot tell the two apart, and the restart below
+/// drags somewhere the group is not.
+const MOVE_FURTHER: [f32; 3] = [126.0, 64.0, 25.0];
 const MOVE_CHILD_OFFSET: [f32; 3] = [6.0, 0.0, 0.0];
 const MOVE_STRANGER_AT: [f32; 3] = [124.0, 64.0, 25.0];
 const MOVE_OVER: [f32; 3] = [300.0, 64.0, 25.0];
@@ -889,7 +896,22 @@ fn an_item_alone_neither_stamps_the_touch_nor_holds_the_drag() {
 /// Every drag here clears the window first, so what moves the answer is the
 /// subscription and not the 250 ms arithmetic: the first reads a 10 s old region
 /// against `lastTouchTime` 0, the second 500 ms past the stamp the first
-/// refusal wrote, and the third past the 0 the admitted drag reset (4936).
+/// refusal wrote, and the third past the 0 the admitted drag reset (4936). The
+/// third drag also asks for [`MOVE_FURTHER`] and not for `MOVE_TO` again: an
+/// admitted move writes the packet's absolute position, so a drag to the place
+/// the group already holds leaves it there whether it was refused or admitted,
+/// and the restart half would have proved nothing.
+///
+/// What the restart half does prove is the behaviour and not the hunk. Once the
+/// session is enabled again the next drive publishes the declared word at
+/// `drive_held` (`crates/ferroan-scripting/src/thread.rs` 3908) as well as the
+/// enable change does, and a disabled session is never driven at all — the
+/// guard at 3754 — so the two publications cannot be told apart from here. The
+/// mutation that takes the enable change's own publication out and leaves the
+/// drive's in leaves this case green; the place that measures the change alone
+/// is `a_stop_clears_the_published_subscription_and_a_start_restores_it`
+/// (`crates/ferroan-scripting/src/thread.rs` 16094), whose start half reads the
+/// word before any drive can put it back.
 #[test]
 fn a_stopped_touch_script_lets_the_drag_through_and_a_restart_holds_it_again() {
     let owner = move_agent(MOVE_OWNER);
@@ -937,7 +959,9 @@ fn a_stopped_touch_script_lets_the_drag_through_and_a_restart_holds_it_again() {
 
     // Restarted: the declared word comes back, and with the stamp the admitted
     // drag reset to 0 the window is clear at once, so the drag is refused and
-    // the group stays where the admitted drag put it.
+    // the group stays where the admitted drag put it. The target is a place the
+    // group is not in, so staying is a refusal and not a second visit to the
+    // place it already holds.
     assert!(
         thread
             .region_set_enabled(item, true)
@@ -946,7 +970,7 @@ fn a_stopped_touch_script_lets_the_drag_through_and_a_restart_holds_it_again() {
     );
     move_wait_enabled(&thread, item, true);
     frame.set_collision_clock_override(Some(MOVE_AGE_MS + 1_000));
-    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    move_grab_update(&frame, owner, uuid, MOVE_FURTHER);
     let (again, _rotation) = move_pose(&frame, root);
     assert_eq!(
         again, MOVE_TO,
