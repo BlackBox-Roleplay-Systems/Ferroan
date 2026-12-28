@@ -1067,7 +1067,7 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
     let mut refused = 0usize;
     let mut skipped = 0usize;
     for case in modify.iter() {
-        let label = case["label"].as_str().expect("a label");
+        let label = case["label"].as_str().expect("a label").to_owned();
         let state = &case["state"];
         if !state["persistent"].as_bool().expect("a flag") {
             skipped += 1;
@@ -1082,21 +1082,37 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         // The recording's own call names the estate, so the seed carries the
         // name it carries and not one this file invents.
         let recorded_call = match calls.as_slice() {
-            [call] => Some(recorded_estate_call(call, label)),
+            [call] => Some(recorded_estate_call(call, &label)),
             [] => None,
             other => panic!("{label}: the recording carries {other:?}"),
         };
         let estate_name = recorded_call
             .as_ref()
-            .map_or("Lifecycle Estate", |(_, name, _, _)| name.as_str());
+            .map_or("Lifecycle Estate", |(_, name, _, _)| name.as_str())
+            .to_owned();
 
         // Q886: the folder is this run's own. The guard names it with the
         // process id, a nanosecond stamp and a sequence, so two runs sharing
         // one `TMPDIR` never reach the same path, and it removes the folder
-        // when it drops — on the panic paths below as well as on this one. A
-        // fixed `ferroan-q690-estate-{index}` let the second run's stale
-        // removal delete the first's folder while its database was open, and
-        // the schema statement then answered `disk I/O error`.
+        // when it drops. A fixed `ferroan-q690-estate-{index}` let the second
+        // run's stale removal delete the first's folder while its database was
+        // open, and the schema statement then answered `disk I/O error`.
+        //
+        // The guard is the case's first local and the closer its second, taken
+        // straight after the connect and before the pool moves into the context
+        // below, so both outlive the body on every path out of it. That is the
+        // ordering `docs/TESTING.md`'s scratch-space section asks for and the
+        // `caught` pattern the auth and account database tests use, and it is
+        // what the failure path needs: an assertion that fails anywhere in the
+        // body used to skip the awaited close, and the guard's drop then
+        // retried the removal for its five seconds against the pool's open
+        // handles and gave up. Windows refuses to delete a file a handle still
+        // holds, so there the folder stayed behind; Linux hides it by
+        // unlinking a file a handle still holds, which is why the strace of the
+        // unfixed test shows `unlinkat` on `estate.sqlite` before any `close`
+        // of the descriptor the pool opened it with. `finish` below awaits the
+        // close first and only then re-raises the body's own assertion, so the
+        // test fails with the assertion's message and not with the folder's.
         let scratch = ferroan_testkit::TempDir::new("ferroan-q690-estate");
         let root = scratch.path().to_path_buf();
         let db_path = root.join("estate.sqlite");
@@ -1105,96 +1121,122 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
         let pool = Pool::connect(Backend::Sqlite, &connection)
             .await
             .unwrap_or_else(|error| panic!("{label}: {error:?}"));
-        {
-            let sqlite = pool.sqlite().expect("a SQLite pool");
-            for statement in SCHEMA {
-                sqlx::query(statement)
-                    .execute(sqlite)
-                    .await
-                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let closer = pool.closer();
+        // The body owns what it uses, because `caught` boxes the future as
+        // `'static`: the fixture's case and the pin's region are cloned for it,
+        // and the pool moves in.
+        let case_owned = (*case).clone();
+        let region_owned = region.clone();
+        // Whether the recording wrote a `StoreEstateSettings` line. The census
+        // after the loop counts the two outcomes and the body's own assertions
+        // decide which one this case is, so the choice is read here and the
+        // count added once the body has answered.
+        let stores = recorded_call.is_some();
+        let outcome = ferroan_testkit::caught(async move {
+            {
+                let sqlite = pool.sqlite().expect("a SQLite pool");
+                for statement in SCHEMA {
+                    sqlx::query(statement)
+                        .execute(sqlite)
+                        .await
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                }
             }
-        }
-        seed_estate(&pool, estate_id, estate_name, estate_owner, public).await;
-        ferroan_scene::link_region(&pool, region_id, estate_id)
-            .await
-            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+            seed_estate(&pool, estate_id, &estate_name, estate_owner, public).await;
+            ferroan_scene::link_region(&pool, region_id, estate_id)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error:?}"));
 
-        let world = build(region, label);
-        // The context owns the pool the way `serve` builds it, so the store the
-        // body writes is reached through the context and not a second handle.
-        let context = Arc::new(CreateContext::new(
-            SceneRegistry::new(Vec::new()),
-            Some(pool),
-            String::new(),
-            std::path::PathBuf::new(),
-            None,
-            None,
-            None,
-            None,
-        ));
-        let store = context.estate.as_ref().expect("the store");
-        let admin = RemoteAdmin::new(&settings(PASSWORD))
-            .unwrap_or_else(|error| panic!("{label}: {error:?}"))
-            .with_create_context(Some(Arc::clone(&context)))
-            .with_region(AdminRegion {
-                id: region_id,
-                name: region["name"].as_str().expect("a name").to_owned(),
-                frame: Some(Arc::clone(&world.frame)),
-                stop: Arc::clone(&world.slot),
-            });
+            let world = build(&region_owned, &label);
+            // The context owns the pool the way `serve` builds it, so the store the
+            // body writes is reached through the context and not a second handle.
+            let context = Arc::new(CreateContext::new(
+                SceneRegistry::new(Vec::new()),
+                Some(pool),
+                String::new(),
+                std::path::PathBuf::new(),
+                None,
+                None,
+                None,
+                None,
+            ));
+            let store = context.estate.as_ref().expect("the store");
+            let admin = RemoteAdmin::new(&settings(PASSWORD))
+                .unwrap_or_else(|error| panic!("{label}: {error:?}"))
+                .with_create_context(Some(Arc::clone(&context)))
+                .with_region(AdminRegion {
+                    id: region_id,
+                    name: region_owned["name"].as_str().expect("a name").to_owned(),
+                    frame: Some(Arc::clone(&world.frame)),
+                    stop: Arc::clone(&world.slot),
+                });
 
-        let request = case["request"].as_str().expect("a request");
-        let caller = "127.0.0.1".parse().expect("the recorded caller");
-        let reply = admin.handle(request.as_bytes(), caller, false).await;
-        let Reply::Xml { body, cors: true } = reply else {
-            panic!("{label}: the body answers the XML reply");
-        };
-        assert_eq!(
-            body,
-            hex(case["reply_hex"].as_str().expect("hex")),
-            "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
-        );
+            let request = case_owned["request"].as_str().expect("a request");
+            let caller = "127.0.0.1".parse().expect("the recorded caller");
+            let reply = admin.handle(request.as_bytes(), caller, false).await;
+            let Reply::Xml { body, cors: true } = reply else {
+                panic!("{label}: the body answers the XML reply");
+            };
+            assert_eq!(
+                body,
+                hex(case_owned["reply_hex"].as_str().expect("hex")),
+                "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
+            );
 
-        let row = ferroan_scene::load_estate(store, region_id)
-            .await
-            .unwrap_or_else(|error| panic!("{label}: {error:?}"))
-            .expect("{label}: the linked estate is stored");
-        match recorded_call {
-            Some((id, name, owner, stored_public)) => {
-                assert_eq!(id, estate_id, "{label}: the recording's estate id");
-                assert_eq!(name, row.name, "{label}: the recording's estate name");
-                assert_eq!(owner, row.owner, "{label}: the recording's estate owner");
-                assert_eq!(
-                    stored_public, row.public_access,
-                    "{label}: the recording's public access"
-                );
-                assert_eq!(
-                    stored_public,
-                    state["public_access"].as_bool().expect("a flag"),
-                    "{label}: the recording's two readings of the estate agree"
-                );
-                stored += 1;
+            let row = ferroan_scene::load_estate(store, region_id)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error:?}"))
+                .expect("{label}: the linked estate is stored");
+            match recorded_call {
+                Some((id, name, owner, stored_public)) => {
+                    assert_eq!(id, estate_id, "{label}: the recording's estate id");
+                    assert_eq!(name, row.name, "{label}: the recording's estate name");
+                    assert_eq!(owner, row.owner, "{label}: the recording's estate owner");
+                    assert_eq!(
+                        stored_public, row.public_access,
+                        "{label}: the recording's public access"
+                    );
+                    assert_eq!(
+                        stored_public,
+                        case_owned["state"]["public_access"]
+                            .as_bool()
+                            .expect("a flag"),
+                        "{label}: the recording's two readings of the estate agree"
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        row.public_access, public,
+                        "{label}: a refusal leaves the stored estate where it stood"
+                    );
+                }
             }
-            None => {
-                assert_eq!(
-                    row.public_access, public,
-                    "{label}: a refusal leaves the stored estate where it stood"
-                );
-                refused += 1;
-            }
-        }
-        // `admin` holds an `Arc` clone of the context, so dropping the local
-        // drops one reference and leaves the context, and the pool inside it,
-        // alive; and a plain drop of a sqlx pool does not wait for its
-        // connection tasks either. The closer closes every holder, the drops
-        // then release the context itself, and the removal's own result
-        // reddens the test if the folder survives them.
-        let closer = store.closer();
-        drop(world);
-        drop(admin);
-        drop(context);
+            // `admin` holds an `Arc` clone of the context, so dropping the local
+            // drops one reference and leaves the context, and the pool inside it,
+            // alive; and a plain drop of a sqlx pool does not wait for its
+            // connection tasks either. The three drops run at the end of the
+            // body, so the closer below closes a pool no holder still
+            // references. A body that panicked never reaches them: `caught`
+            // drops the body's state when its own temporary ends, which is
+            // before the close below, so the handles are released on the
+            // unwind path too.
+            drop(world);
+            drop(admin);
+            drop(context);
+        })
+        .await;
+        // The close is awaited here, after the body has answered and before the
+        // guard drops, on the failing path as well as the passing one: the
+        // runtime is still the test's own and drives sqlx's connection-return
+        // tasks. `finish` then re-raises the body's own assertion once the
+        // folder is gone, or reddens the test if the folder survived the close.
         closer.close().await;
-        scratch.assert_removed();
+        scratch.finish(outcome);
+        if stores {
+            stored += 1;
+        } else {
+            refused += 1;
+        }
     }
     // The census: every modify case is stored, refused or the one non-persistent
     // skip, and the skip and the refusals are the counts this file claims, so a
