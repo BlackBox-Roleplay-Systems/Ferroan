@@ -22337,9 +22337,16 @@ impl Scene {
                     return;
                 }
                 // `SetOwner(buyer, ActiveGroupId)` (133): the pin's client
-                // here holds no active group and Ferroan's frame tracks
-                // none, so the group id is zero (docs/found). The commit
-                // carries the propagate and bypass the region resolved.
+                // here holds no active group, so the zero group id rides every
+                // original buy's transfer and the oracle records it
+                // (docs/found/Q711.md). Ferroan's frame has tracked the
+                // buyer's group since Q451's review FIX B -- the circuit posts
+                // it with the 387 and `Scene::active_group` stores it on the
+                // presence -- but this row still passes nil: the oracle's
+                // client holds no group either, so carrying a real one would
+                // part company with the recording. That is Q711's call and not
+                // this row's. The commit carries the propagate and bypass the
+                // region resolved.
                 let propagated = self.objects.propagate_permissions();
                 let bypass = self.objects.bypass_permissions();
                 if self
