@@ -220,7 +220,39 @@ pub struct FrameOutput {
 #[derive(Clone)]
 struct EventSet {
     colliders: BTreeMap<u32, KeptContact>,
+    /// The collider ids in the order the frame's contact reports first named
+    /// them, which is the enumeration order of the pin's own
+    /// `CollisionEventUpdate.m_objCollisionList`: `AddCollider`
+    /// (`PhysicsActor.cs` 137-155 at Pin9) reaches it through
+    /// `CollectionsMarshal.GetValueRefOrAddDefault`, so a first report inserts
+    /// and a repeat keeps its place, and nothing removes an entry.
+    ///
+    /// The map above answers the lookups; this list answers the order. Both
+    /// doors build their stored list by appending while they walk that
+    /// enumeration — `RaiseCollisionScriptEvents` (`ScenePresence.cs` 7257 and
+    /// 7281 at Pin9, 7267 and 7291 at Pin10, stored at 7355 and 7365) and
+    /// `SceneObjectPart.PhysicsCollision` (`SceneObjectPart.cs` 3027 and 3050
+    /// at both pins, stored at 3127) — and `CreateColliderArgs`
+    /// (`ScenePresence.cs` 7153 at Pin9, 7163 at Pin10) then fills an
+    /// attachment's detect entries in the stored list's order, so a set
+    /// delivered in id order would answer a different `llDetected*` index from
+    /// the one the pin answers. Q842b2.
+    order: Vec<u32>,
     identity: u64,
+}
+
+impl EventSet {
+    /// The kept contacts in the order the frame's reports first named them,
+    /// which is the order the pin's dictionary enumerates in. `order` and the
+    /// map's keys are the same set by construction: `add_point` is the only
+    /// inserter, it appends to both on a first report and to neither on a
+    /// repeat, and `hold_all` clones the pair.
+    fn contacts(&self) -> impl Iterator<Item = (u32, KeptContact)> + '_ {
+        debug_assert_eq!(self.order.len(), self.colliders.len());
+        self.order
+            .iter()
+            .filter_map(|id| self.colliders.get(id).map(|contact| (*id, *contact)))
+    }
 }
 
 /// The tracker's accumulate, hold and end decisions, plus one dispatch frame.
@@ -522,6 +554,7 @@ impl ActorSets {
                 prim,
                 EventSet {
                     colliders: BTreeMap::new(),
+                    order: Vec::new(),
                     identity,
                 },
             );
@@ -529,7 +562,7 @@ impl ActorSets {
         let Some(set) = self.current.get_mut(&prim) else {
             return;
         };
-        add_point(&mut set.colliders, collider, contact);
+        add_point(set, collider, contact);
     }
 
     fn hold_all(&mut self, prim: u32, last: &EventSet) {
@@ -555,9 +588,13 @@ impl ActorSets {
                 self.hold_all(prim, &last);
                 continue;
             }
-            for (collider, contact) in &last.colliders {
-                if !self.touches(prim, *collider) && still_asleep(actors, prim, *collider) {
-                    self.hold(prim, *collider, *contact);
+            // The pin walks last frame's `m_objCollisionList` in its own
+            // enumeration order (`JoltScene.cs` 3379 at Pin9, 3537 at Pin10),
+            // so the held contacts land in this set in that order and not in id
+            // order.
+            for (collider, contact) in last.contacts() {
+                if !self.touches(prim, collider) && still_asleep(actors, prim, collider) {
+                    self.hold(prim, collider, contact);
                 }
             }
         }
@@ -845,24 +882,24 @@ fn still_asleep(actors: &BTreeMap<u32, Actor>, prim: u32, collider: u32) -> bool
     actor.physical || other.physical
 }
 
-fn add_point(colliders: &mut BTreeMap<u32, KeptContact>, id: u32, contact: KeptContact) {
-    if let Some(current) = colliders.get_mut(&id) {
+fn add_point(set: &mut EventSet, id: u32, contact: KeptContact) {
+    if let Some(current) = set.colliders.get_mut(&id) {
+        // A repeat of a collider the set already names keeps its place, as
+        // `GetValueRefOrAddDefault` keeps it (`PhysicsActor.cs` 139 at both
+        // pins) and as the pin's own `AddCollider` keeps it.
         if current.relative_speed.abs() < contact.relative_speed.abs() {
             current.relative_speed = contact.relative_speed;
         }
         return;
     }
-    colliders.insert(id, contact);
+    set.colliders.insert(id, contact);
+    set.order.push(id);
 }
 
 fn delivery(prim: u32, set: &EventSet, avatar: bool) -> Delivery {
     Delivery {
         prim,
-        colliders: set
-            .colliders
-            .iter()
-            .map(|(id, contact)| (*id, *contact))
-            .collect(),
+        colliders: set.contacts().collect(),
         avatar,
     }
 }
@@ -969,9 +1006,10 @@ mod tests {
         // Q152 adds the avatar block and the top-collider query on the same rule:
         // `avatar-pair` and `avatar-pair-one-sided` are the two recipients,
         // `avatar-feet-threshold` the strict −0.49/−0.50/−0.51 test,
-        // `avatar-two-points` the lowest qualifying contact, `avatar-no-feet`
-        // unit W, `avatar-root-naming` land and root naming, `avatar-repeat-window`
-        // the every-heartbeat gate an avatar gets and a prim does not,
+        // `avatar-two-points` the lowest qualifying contact, `avatar-descending`
+        // the order a set is delivered in (Q842b2), `avatar-no-feet` unit W,
+        // `avatar-root-naming` land and root naming, `avatar-repeat-window` the
+        // every-heartbeat gate an avatar gets and a prim does not,
         // `avatar-sleeps` the hold that refuses a character, the three
         // protected-avatar cases the branch before damage, and the two
         // top-collider cases its ordering.
@@ -987,6 +1025,7 @@ mod tests {
             "avatar-pair-one-sided",
             "avatar-feet-threshold",
             "avatar-two-points",
+            "avatar-descending",
             "avatar-repeat-window",
             "avatar-no-feet",
             "avatar-root-naming",
@@ -1002,6 +1041,84 @@ mod tests {
                 "the recording lost case {required}"
             );
         }
+    }
+
+    /// Q842b2's order leg, on a frame this module builds rather than one the
+    /// recording carries.
+    ///
+    /// The pin's `CollisionEventUpdate.m_objCollisionList` is filled by
+    /// `AddCollider` (`PhysicsActor.cs` 137-155 at both pins) through
+    /// `CollectionsMarshal.GetValueRefOrAddDefault` (139), which inserts on a
+    /// first report and keeps a repeat's place, and nothing removes an entry, so
+    /// it enumerates in first-reported order. Both doors append to the list they
+    /// store while walking that enumeration — `RaiseCollisionScriptEvents`
+    /// (`ScenePresence.cs` 7257 and 7281 at Pin9, 7267 and 7291 at Pin10,
+    /// stored at 7355 and 7365) and `SceneObjectPart.PhysicsCollision`
+    /// (`SceneObjectPart.cs` 3027 and 3050 at both, stored at 3127) — and
+    /// `CreateColliderArgs` (`ScenePresence.cs` 7153 at Pin9, 7163 at Pin10)
+    /// fills an attachment's detect entries in the stored order, so which object
+    /// answers `llDetected0` is the order's first name.
+    ///
+    /// The reports here descend, 72 then 31, which is the case that tells the
+    /// two orders apart: an id-ordered delivery stores `[31, 72]` and answers
+    /// index zero from 31. The third report repeats 31 faster, and a repeat keeps
+    /// its place while taking the faster of the two speeds, which is
+    /// `AddCollider`'s own `ex` branch at 140-152. The recorded case
+    /// `avatar-descending` carries the same frame through the pin.
+    #[test]
+    fn the_delivery_keeps_the_order_the_reports_first_named() {
+        let mut replay = ActorSets::new();
+        let output = replay.dispatch(&FrameInput {
+            time: 0.0,
+            merge_substeps: false,
+            overflow: false,
+            capacity: 8,
+            actors: vec![avatar(100), actor(72), actor(31)],
+            contacts: vec![
+                avatar_contact(100, 72, 3.0, 0.1),
+                avatar_contact(100, 31, 10.0, 0.25),
+                avatar_contact(100, 31, 10.0, 0.75),
+            ],
+        });
+        let send = output
+            .sends
+            .iter()
+            .find(|send| send.prim == 100)
+            .expect("the avatar's delivery");
+        assert!(
+            send.avatar,
+            "a character's delivery was flagged for the part door"
+        );
+        assert_eq!(
+            send.colliders.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![72, 31],
+            "the avatar's colliders were put in id order rather than report order"
+        );
+        let speed = |id: u32| {
+            send.colliders
+                .iter()
+                .find(|(other, _)| *other == id)
+                .expect("collider")
+                .1
+                .relative_speed
+        };
+        assert_eq!(
+            (speed(72), speed(31)),
+            (0.1, 0.75),
+            "the repeat of 31 moved, or lost the faster of the two speeds"
+        );
+        // The held snapshot carries the same order, because it is the same set
+        // and the frame's next drain reads it back.
+        let held = output
+            .current
+            .iter()
+            .find(|set| set.prim == 100)
+            .expect("the avatar's held set");
+        assert_eq!(
+            held.colliders.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![72, 31],
+            "the held set lost the report order the delivery kept"
+        );
     }
 
     /// The plane's selection (`ScenePresence.cs` 5717-5733), on values whose
@@ -1480,6 +1597,40 @@ mod tests {
             awake: true,
             volume_detect: false,
             avatar: false,
+        }
+    }
+
+    /// A subscribed character, which `_frameAvatars` resolves and `_framePrims`
+    /// does not (`JoltScene.cs` 3285-3293 at Pin9), so it is told through the
+    /// avatar's door. Not physical, as the engine's character is.
+    fn avatar(id: u32) -> Actor {
+        Actor {
+            id,
+            subscribed: true,
+            physical: false,
+            awake: true,
+            volume_detect: false,
+            avatar: true,
+        }
+    }
+
+    /// One of the avatar's own contacts. The backend reports the character as
+    /// side A with no body and the touched body as side B
+    /// (`JoltScene.cs` 3351-3353 at Pin9), so the avatar is the recipient and
+    /// names the body, and its feet flag is the report's own strict test on the
+    /// normal's Z (3353) rather than the prim constructor's true.
+    fn avatar_contact(avatar: u32, body: u32, z: f32, speed: f32) -> ContactReport {
+        ContactReport {
+            phase: ContactPhase::Persist,
+            child_a: avatar,
+            user_a: avatar,
+            child_b: body,
+            user_b: body,
+            body_a: false,
+            body_b: true,
+            point: [1.0, 0.0, z],
+            normal: [0.0, 0.0, -1.0],
+            relative_speed: speed,
         }
     }
 

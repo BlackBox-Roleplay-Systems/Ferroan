@@ -375,6 +375,35 @@ static class CollisionOracle
                 AvatarBody(1, 2, 2, 6f, 7f, 10f, 0f, 0f, -1f, 0.1f)),
         });
 
+        // Q842b2: the order a set is delivered in, and the descending case that
+        // tells the two orders apart. The pin's
+        // CollisionEventUpdate.m_objCollisionList is filled by AddCollider
+        // (PhysicsActor.cs 137-155) through
+        // CollectionsMarshal.GetValueRefOrAddDefault (139), which inserts on a
+        // first report and keeps a repeat's place, and nothing removes an entry,
+        // so it enumerates in first-reported order. Both doors append to the
+        // list they store while walking that enumeration — ScenePresence.cs 7257
+        // and 7281 at Pin9, 7267 and 7291 at Pin10, stored at 7355 and 7365;
+        // SceneObjectPart.cs 3027 and 3050 at both, stored at 3127 — and
+        // CreateColliderArgs (7153 at Pin9, 7163 at Pin10) fills an attachment's
+        // detect entries in the stored order. The first two contacts are reported
+        // 72 then 31, so the avatar's stored list is [72, 31] and detect index
+        // zero is 72; a set delivered in id order would store [31, 72] and answer
+        // index zero from 31. The third contact repeats 31 faster, which keeps
+        // 31's place and takes its speed — AddCollider's own `ex` branch at
+        // 140-152, penetration equal on both paths so the speed comparison is the
+        // one that runs. The plane is not a D239 tie here and does not depend on
+        // either order: 72's contact is the only one at Z 3, against two at Z 10,
+        // so the lowest-Z walk names 72 whichever order it walks in.
+        Run(text, "avatar-descending", new[]
+        {
+            Frame.Make(0, false, false,
+                new[] { Avatar(1), Prim(72), Prim(31) },
+                AvatarBody(1, 72, 72, 1f, 0f, 3f, 0f, 0f, -1f, 0.1f),
+                AvatarBody(1, 31, 31, 2f, 0f, 10f, 0f, 0f, -1f, 0.25f),
+                AvatarBody(1, 31, 31, 3f, 0f, 10f, 0f, 0f, -1f, 0.75f)),
+        });
+
         // The avatar's update goes every heartbeat, and this is the case that
         // shows it. JoltScene.cs 3385-3395 gives a part the collision event's
         // documented repeat rate through ShouldDeliverToPart and an avatar
@@ -842,11 +871,19 @@ static class CollisionOracle
         {
             var update = (CollisionEventUpdate)current[id];
             text.Append("current ").Append(id.ToString(CultureInfo.InvariantCulture)).Append('\n');
-            var colliders = new List<Collider>();
+            // Q842b2: in the dictionary's own enumeration order, which is the
+            // order this frame's reports first named these colliders. The order
+            // is a value the recording carries and not a presentation choice:
+            // both doors append to the list they store while walking this
+            // enumeration (ScenePresence.cs 7257 and 7281 at Pin9, 7267 and
+            // 7291 at Pin10; SceneObjectPart.cs 3027 and 3050 at both), and
+            // CreateColliderArgs (7153 at Pin9, 7163 at Pin10) fills an
+            // attachment's detect entries in the stored order, so which object
+            // answers llDetected0 depends on it. Sorting these lines hid that.
+            // The plane below is the one place the pin's order is deliberately
+            // not followed, and D239 records it.
             foreach (KeyValuePair<uint, ContactPoint> kv in update.m_objCollisionList)
-                colliders.Add(Collider.From(kv.Key, kv.Value));
-            foreach (Collider collider in colliders.OrderBy(collider => collider.Id))
-                collider.Write(text, "held");
+                Collider.From(kv.Key, kv.Value).Write(text, "held");
         }
 
         // Q152: the plane each avatar this frame told now carries, read off the
@@ -878,7 +915,16 @@ static class CollisionOracle
                 continue;
             }
             text.Append('\n');
-            foreach (Collider collider in sent.Colliders.OrderBy(collider => collider.Id))
+            // Q842b2: `Sent.Copy` already took these in
+            // `m_objCollisionList`'s enumeration order, and the order is a
+            // recorded value rather than a presentation one — the pin's two
+            // doors append to the list they store in that order and
+            // `CreateColliderArgs` reads the stored order to fill an
+            // attachment's detect entries. Sorting by id here hid the difference
+            // between a set reported 72 then 31 and one reported 31 then 72.
+            // The sends themselves stay ordered by recipient, which is the one
+            // order both sides sort on.
+            foreach (Collider collider in sent.Colliders)
             {
                 // Penetration is 0 on both paths: DispatchContacts takes the
                 // three- and four-argument ContactPoint constructors, which pass

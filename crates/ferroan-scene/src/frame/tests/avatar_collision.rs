@@ -1,14 +1,19 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The avatar door of the frame's collision drain (Q842b2), over a real Jolt
-//! worker and the real post, not over a hand-built delivery.
+//! The avatar door of the frame's collision drain (Q842b2). Its routing and its
+//! two deferred fields are proved over a real Jolt worker and the real post, not
+//! over a hand-built delivery. One leg a worker cannot be asked for — the order
+//! the colliders arrive in, which is the order Jolt's contact buffer happened to
+//! report them — is proved over a hand-built delivery at the foot of this file,
+//! and against the pin by the recorded case `avatar-descending`, which
+//! `ferroan-physics` replays byte for byte.
 
 use super::{
     FRAME_TIME, REGION_SIZE, Scene, arrive_in, hand_to_physics, object_scene, sync_prim_bodies,
     take_physics_heartbeat, tick,
 };
-use crate::frame::character::{PoseOwner, region_extent};
+use crate::frame::character::{CharacterSeat, PoseOwner, region_extent};
 use crate::height::Heightmap;
 use ferroan_config::Config;
 use ferroan_physics::Physics;
@@ -245,5 +250,80 @@ fn the_frame_runs_the_avatar_door_over_what_the_worker_delivered() {
         cleared_again,
         second_clear.len(),
         seen(&second_clear)
+    );
+}
+
+/// One delivery for a character, carrying the collider ids in the order given
+/// and nothing else. The flag is the door the drain routes on; the door under
+/// test reads the order and not the flag.
+fn character_delivery(prim: u32, colliders: &[u32]) -> ferroan_physics::Delivery {
+    ferroan_physics::Delivery {
+        prim,
+        colliders: colliders
+            .iter()
+            .map(|id| {
+                (
+                    *id,
+                    ferroan_physics::KeptContact {
+                        position: [0.0, 0.0, 0.0],
+                        normal: [0.0, 0.0, 1.0],
+                        relative_speed: 0.0,
+                        feet: true,
+                    },
+                )
+            })
+            .collect(),
+        avatar: true,
+    }
+}
+
+/// Q842b2's order leg at the state door: the presence stores the colliders in
+/// the order the delivery carries them, and the delivery carries them in the
+/// order the worker's contact reports first named them.
+///
+/// The delivery is hand-built and not taken off a worker, because the order is
+/// a property of the reports and Jolt's contact-buffer order is not something a
+/// rig can ask for: two colliders under one avatar arrive in an order the engine
+/// chooses, so a test that waited for a descending pair would be waiting for
+/// luck, and a rig that rezzed two platforms and asserted whatever came back
+/// would assert nothing about the order. The near end of it is proved against
+/// the pin instead — the recorded case `avatar-descending` reports 72 then 31
+/// and the pin stores `[72, 31]`, which `collision.rs` replays byte for byte.
+/// What this test adds is the far end: the copy at the bottom of the post, which
+/// is the line the review found storing `[31, 72]`. Sorting the ids in that copy
+/// reddens it, which is the mutation this test exists to catch; the delivery's
+/// own order is proved at the other end, in `ferroan-physics` and in the
+/// recording, because this test builds the delivery itself.
+///
+/// The two ids descend, which is the half that tells the orders apart: `[31, 72]`
+/// is what an id-ordered copy stores and what the pin does not. Neither id is
+/// the terrain, so the land flag stays down and the pair is told apart from the
+/// landing the worker test above proves.
+#[test]
+fn the_avatar_door_stores_the_colliders_in_the_order_they_arrived() {
+    let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+    scene.pose_owner = PoseOwner::Characters;
+    let agent = Uuid::from_u128(0x842b_0003);
+    arrive_in(&mut scene, agent, [128.0, 128.0, 30.0]);
+    // The seat the worker would hold. The delivery is addressed by the local id
+    // the frame's own allocator gave it, so the door resolves it the way it
+    // resolves one off a real post.
+    let seat = 100;
+    scene
+        .characters
+        .insert(agent, CharacterSeat::asked(seat, [128.0, 128.0, 30.0]));
+
+    scene.avatar_collision_update(&character_delivery(seat, &[72, 31]));
+
+    let (colliders, land) = state(&scene, agent);
+    assert_eq!(
+        colliders,
+        vec![72, 31],
+        "the presence reordered the delivery's colliders into id order, so the \
+         next row cannot recover which object occupied detect index zero"
+    );
+    assert!(
+        !land,
+        "neither collider is the terrain, whose id is 0, so the land flag is up: {land}"
     );
 }

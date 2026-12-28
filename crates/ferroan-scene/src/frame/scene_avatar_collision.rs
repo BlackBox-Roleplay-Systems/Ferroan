@@ -179,6 +179,16 @@ impl Scene {
                 // (`Scene::collision_sound`, 3021-3072); the difference is that this
                 // one has no sound-type gate of its own, an avatar carrying no
                 // `CollisionSoundType`.
+                //
+                // The delivery's order is the order the worker's contact reports
+                // first named these colliders, and both loops below copy it rather
+                // than sorting it. `RaiseCollisionScriptEvents` appends to
+                // `thisHitColliders` while it walks `coldata.Keys` in the
+                // dictionary's enumeration order (7267 and 7291 at Pin10, 7257 and
+                // 7281 at Pin9) and stores the list at 7365, and `CreateColliderArgs`
+                // (7163 at Pin10, 7153 at Pin9) fills an attachment's detect entries
+                // in the stored order, so index zero is the first collider the frame
+                // reported and not the lowest id. Q842b2.
                 for (id, contact) in &delivery.colliders {
                     if *id == 0 {
                         this_hit_land = true;
