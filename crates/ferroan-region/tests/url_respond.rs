@@ -1513,7 +1513,10 @@ fn say_text(say: &HostSay) -> String {
 /// pin's `permission denied`. Each section runs on the ini its own `config` line
 /// recorded, in a prim owned by the key it recorded and under the asset it
 /// recorded, and every observation is compared: both says with their channels,
-/// the start's outcome, the reason the stop carries, and the queue.
+/// the start's outcome and the reason the stop carries. The recording's own
+/// `on-run-queue` line is asserted to read `false` in all three and is not
+/// matched against a Ferroan answer, because the region holds no run-queue
+/// state a test can read.
 ///
 /// The three stances are read apart before any of them is driven, so a recording
 /// that collapsed them into one stance would fail here rather than pass three

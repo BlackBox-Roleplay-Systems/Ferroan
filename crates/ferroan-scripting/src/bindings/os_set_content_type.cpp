@@ -19,10 +19,14 @@
 // handler runs the per-function half at the pin's `Severe` threat level. The
 // pin's own shipped configuration carries `Allow_osSetContentType = false`
 // (`config-include/osslDefaultEnable.ini` 230), so on a stock region the gate
-// refuses and the script stops before the module is reached. The recording
-// holds the one under the line set true, where the mime string is stored as
-// given; no case of it is refused, so the gate's refusal of this name is left
-// to the gate's own tests and not witnessed here.
+// refuses and the script stops before the module is reached. The recording now
+// holds that refusal three times over, in the three gate sections that follow
+// its run of sixteen requests: the shipped `false`, which stops the script with
+// `osSetContentType disabled in region configuration`; the calling part's own
+// owner key, which the gate accepts and the script runs on; and a stranger's
+// key, which stops it with `osSetContentType permission denied`. The sixteen
+// requests are all under the line set true, where the mime string is stored as
+// given, and not one of them is refused.
 //
 // `scene=write` because the call changes the module's stored request. The
 // trampoline is a fragment of the shim's one translation unit, included by the
