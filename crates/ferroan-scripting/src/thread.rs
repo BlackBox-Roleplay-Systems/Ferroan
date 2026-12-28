@@ -1944,6 +1944,19 @@ struct RegionHeld {
     /// state: the payload carries no queue, and the next drive's report
     /// mirrors the engine's floor back.
     delay: DelayState,
+    /// Whether the next drive delivers a posted head the minimum-delay wake
+    /// released (Q844a): [`min_delay_wake`] sets it when it nudges an idle
+    /// session's posted queue runnable, and the drive that delivers the head
+    /// takes it and exempts that head's handler start from arming the floor,
+    /// as the pin's `DeliverNextQueuedEvent` does (`DoEvent`, not
+    /// `StartEvent`, `PhloxExecutionScheduler.cs` 2189-2216 at Pin10
+    /// `7dbaf74dd6`). The pin's one queue delivers the wake's event inside
+    /// [`Host::tick`]'s switch; the posted queue is Ferroan's own split from
+    /// it (P4.6) and its head is delivered by the next drive, so the
+    /// exemption has to cross that gap as a mark on the session rather than
+    /// as an argument. A drive that resumes a handler in flight takes nothing
+    /// and leaves the mark for the drive that delivers.
+    wake_delivery: bool,
     /// The session's touch sequence state (Q272): whether a `touch_start`
     /// opened the repeat, the detect variables the repeats carry and whether
     /// the repeat's wake is armed.
@@ -3109,6 +3122,42 @@ fn drive_held(
         sim_fps: account.region_fps(),
         time_dilation: account.region_time_dilation(),
     };
+    // The floor holds a queued head as much as a fresh post (Q844a). The
+    // pin reads the deadline when it takes the queued event, restores the
+    // event at the front and goes idle with the wake armed when the floor
+    // still holds it (`TransitionToWait`,
+    // `PhloxExecutionScheduler.cs` 1535-1545 at Pin10 `7dbaf74dd6`), and
+    // this drive's delivery point is where it takes one: handing the head to
+    // the executor without reading the deadline ran a second request posted
+    // during a sleep at the first request's timestamp, where the pin holds it
+    // for the window the first one's start armed.
+    //
+    // A handler in flight is not a queued head and is not held here: this
+    // drive resumes it, and the pin's sleeping script neither queues nor
+    // starts (1866-1868) — the resume is the sleep's own wake, which the
+    // floor says nothing about. The review's repro posted its two requests
+    // inside a sleep precisely so that neither met the admission's floor
+    // check (`Command::PostHttpRequest`) and both waited here.
+    if held.posted.front().is_some() && !session_handler_active(&held.session) {
+        let hold_at = runtime.now_ms();
+        if held.delay.holds(hold_at) {
+            // The event goes back at the front and the session goes idle with
+            // the wake armed: a wake already on the heap is left alone, as
+            // `TrackMinDelayWake`'s once-guard reads (3169-3176), and the
+            // heap's own entry carries the session off the run queue.
+            if !host.min_delay_armed(held.held_id)
+                && host
+                    .sleep(held.held_id, held.delay.next_allowed_on, Wake::MinDelay)
+                    .is_err()
+            {
+                // The heap refused the wake: the session goes back on the run
+                // queue and retries on its next drive, as a refused sleep
+                // does in [`drain_held`].
+                let _ = host.enqueue(held.held_id);
+            }
+            return;
+        }
+    }
     // The posted head: the front of the session's queue, which the drive
     // delivers at its delivery point and reports the outcome of.
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
@@ -3186,11 +3235,17 @@ fn drive_held(
     // The clone is bounded by the cap `post_object` checked before it
     // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
     // the session where `runtime.forget` runs.
+    let mut wake_delivery = false;
     if let Some(head) = held.posted.front()
         // The engine's own flag the drive's delivery point tests: a handler
         // in flight means this drive resumes it and delivers no head.
         && !session_handler_active(&held.session)
     {
+        // This drive delivers a head, so a minimum-delay wake's release of it
+        // is this drive's to fold (Q844a): the mark is taken here and not at
+        // the fold below, so a drive that resumes a handler in flight leaves
+        // it for the drive that delivers.
+        wake_delivery = std::mem::take(&mut held.wake_delivery);
         match head {
             PostRef::Object(object) => {
                 runtime.publish_detect(SessionId::Item(item), object.detect.clone());
@@ -3264,6 +3319,15 @@ fn drive_held(
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
+    };
+    // The floor fold's exemption for this drive (Q844a): a head the
+    // minimum-delay wake released arms nothing for its handler start, as the
+    // pin's `DeliverNextQueuedEvent` leaves the deadline at the wake's own
+    // reading, and every other drive's starts arm as `StartEvent` does.
+    let exempt = if wake_delivery {
+        Exempt::First
+    } else {
+        Exempt::None
     };
     // The drive is the scheduler's timeslice, so its elapsed folds into the
     // session's decaying execution time as the pin's slice-end write does
@@ -3456,7 +3520,7 @@ fn drive_held(
                 // queue clear's drops, the sleep heap or the run queue — in
                 // the pin's order, and the session goes where it left it.
                 hand_ran(&mut held.sink, &state);
-                sync_delay(&mut held.delay, &state, &drive, now);
+                sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
                 // The reset destroys a sliced damage handler too, and the
                 // pin's `Reset` nulls `RunningEvent` without signalling it
                 // (`RuntimeState.cs` 429) — the queue's own events are
@@ -3471,7 +3535,7 @@ fn drive_held(
             // The drive's minimum event delay observations fold in (P4.10):
             // the floor the script left and the deadline its handler starts
             // armed. A state change's cleared queue handed over above.
-            sync_delay(&mut held.delay, &state, &drive, now);
+            sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
             let idle = state.finished;
             let sleep = state.sleep;
             let mut lane_fault: Option<String> = None;
@@ -3636,24 +3700,56 @@ fn close_faulted(
 /// the drives: the floor the script left, the deadline its handler starts
 /// armed, the trace's lines and a state change's cleared window.
 fn sync_delay(delay: &mut DelayState, state: &RegionStart, drive: &RegionDrive, now: u64) {
-    sync_delay_from(delay, state, drive, now, None);
+    sync_delay_from(delay, state, drive, now, Exempt::None);
+}
+
+/// Which of a drive's handler starts a minimum-delay delivery exempts from
+/// arming the floor.
+///
+/// The pin's `DeliverNextQueuedEvent` — the one delivery its
+/// `CheckSleepingScripts` MinDelay case makes — runs the event's handler
+/// through `DoEvent` and not `StartEvent`, so `ArmMinDelay` never runs for
+/// it and the deadline stays where the last handler start left it
+/// (`PhloxExecutionScheduler.cs` 2189-2216 and 3138-3147 at Pin10
+/// `7dbaf74dd6`; TB258 and [D237](../../../docs/DECISIONS.md)). Every other
+/// delivery the pin makes arms: `StartEvent` from `ProcessEventQueue`'s idle
+/// branch, and `TransitionToWait`'s drain of the queue behind it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Exempt {
+    /// Every start arms, as `StartEvent` and the drain do.
+    None,
+    /// The first start carrying this ran code arms nothing; the rest arm.
+    /// The window's delivery names its own event, so a drive that also
+    /// completes another start arms for that one.
+    Code(i32),
+    /// The first start of the drive arms nothing whatever its code; the rest
+    /// arm. The posted queue's head is the wake's release the same way the
+    /// window's is, and a head carries no ran code the drive reports before
+    /// it delivers — the queue's kinds and the ran vocabulary are not one
+    /// list — so the mark is on the start's position and not its name.
+    First,
 }
 
 /// [`sync_delay`] for a delivery, where the pin's `DeliverNextQueuedEvent`
 /// runs the event's handler without arming the floor (TB258): `exempt` is
-/// the delivered event's ran code, and the first start carrying it arms
-/// nothing. Every other start in the drive arms as `ArmMinDelay` does.
+/// the delivery's exemption, and the start or starts it names arm nothing.
+/// Every other start in the drive arms as `ArmMinDelay` does.
 fn sync_delay_from(
     delay: &mut DelayState,
     state: &RegionStart,
     drive: &RegionDrive,
     now: u64,
-    exempt: Option<i32>,
+    exempt: Exempt,
 ) {
     delay.floor_ms = drive.min_delay_ms;
     let mut exempted = false;
     for &(code, floor) in &drive.starts {
-        if exempt == Some(code) && !exempted {
+        let skip = match exempt {
+            Exempt::None => false,
+            Exempt::Code(wanted) => wanted == code && !exempted,
+            Exempt::First => !exempted,
+        };
+        if skip {
             exempted = true;
             continue;
         }
@@ -3764,7 +3860,7 @@ fn run_delivery(
     item: Uuid,
     kind: i32,
     arg: i32,
-    exempt: Option<i32>,
+    exempt: Exempt,
     start_event: bool,
     runtime: &SharedRuntime,
 ) -> bool {
@@ -4010,7 +4106,17 @@ fn drain_held(
         // a session that was not idle, and the pin's `TransitionToWait` delivers
         // one through `DoEvent` with no sample (Q509b).
         if !run_delivery(
-            lane, started, host, account, bridge, item, event.0, event.1, None, false, runtime,
+            lane,
+            started,
+            host,
+            account,
+            bridge,
+            item,
+            event.0,
+            event.1,
+            Exempt::None,
+            false,
+            runtime,
         ) {
             return;
         }
@@ -4040,6 +4146,14 @@ fn min_delay_wake(
     let holds = started
         .get(&item)
         .is_some_and(|held| held.state.finished && !held.delay.held.is_empty());
+    // Whether this wake delivered the window's own event. The pin's one
+    // queue makes the two deliveries below one and `DeliverNextQueuedEvent`
+    // runs a single event, so a wake that delivered from the window leaves
+    // whatever else waits to the transition behind it — which arms, as
+    // `TransitionToWait`'s drain does — and a wake whose window was empty
+    // leaves the posted queue's head to the nudge, and that head is the
+    // release the mark below is for.
+    let mut window_delivered = false;
     if holds && let Some((kind, arg)) = pop_deliverable(started, &item) {
         // The wake's delivery runs the event without arming the floor —
         // the pin's TB258: `DeliverNextQueuedEvent` goes through
@@ -4058,10 +4172,11 @@ fn min_delay_wake(
             item,
             kind,
             arg,
-            Some(kind),
+            Exempt::Code(kind),
             false,
             runtime,
         ) {
+            window_delivered = true;
             drain_held(lane, started, host, account, bridge, item, runtime);
         }
     }
@@ -4072,13 +4187,26 @@ fn min_delay_wake(
     // the MinDelay entry the heap just consumed. A wake that left an
     // idle session's posted queue non-empty nudges it runnable, and the
     // next drive's head delivers the event.
-    if let Some(held) = started.get(&item)
+    //
+    // That drive is the wake's delivery for the floor's sake too (Q844a):
+    // the head it releases is the pin's `DeliverNextQueuedEvent` event, so
+    // the mark says the drive arms nothing for it and the deadline stays at
+    // the wake's own reading. Without it the next post arriving at that same
+    // reading met a deadline a window later and waited it out, where the
+    // pin's `MinDelayHolds` reads false at `now == NextEventAllowedOn`
+    // (3157-3159) and its `ProcessEventQueue` starts the post at once
+    // (1846-1857) — the review's second finding, and the reason the drive's
+    // hold check and this mark are one rule seen from two queues.
+    if let Some(held) = started.get_mut(&item)
         && held.state.finished
         && !held.paused
         && !held.posted.is_empty()
         && !host.asleep(held_id)
         && !host.running.contains(&held_id)
     {
+        if !window_delivered {
+            held.wake_delivery = true;
+        }
         let _ = host.enqueue(held_id);
     }
 }
@@ -4186,7 +4314,7 @@ fn post_region_event(
             item,
             event.kind(),
             event.arg(),
-            None,
+            Exempt::None,
             true,
             runtime,
         )
@@ -7737,6 +7865,7 @@ fn script_main(
                                             posted,
                                             timer,
                                             delay,
+                                            wake_delivery: false,
                                             throttle: ResetThrottle::default(),
                                             touch: TouchState::default(),
                                             posted_log: PostedLog::default(),
@@ -8169,6 +8298,7 @@ fn script_main(
                                                 posted,
                                                 timer,
                                                 delay,
+                                                wake_delivery: false,
                                                 // A document start is a fresh
                                                 // session, so its reset
                                                 // throttle starts empty (Q245),
@@ -8522,6 +8652,7 @@ fn script_main(
                                             // next drive's report mirrors
                                             // the engine's floor back.
                                             delay: DelayState::new(),
+                                            wake_delivery: false,
                                             // A restored session carries no
                                             // touch sequence: the pin's save
                                             // payload holds the engine state,
@@ -8679,14 +8810,16 @@ fn script_main(
                             // floor into the deadline and arms nothing, so
                             // without this the second request runs at the
                             // first one's timestamp. The delivery's own start
-                            // then re-arms the deadline, where the pin's wake
-                            // leaves it — TB258 exempts the window's
-                            // `DeliverNextQueuedEvent` and not this drive's
-                            // head — so a third request arriving at the same
-                            // instant waits one window longer here than the
-                            // pin holds it. That is the posted queue's own
-                            // split from the pin's one queue (P4.6), not this
-                            // row's.
+                            // arms nothing either (Q844a): the wake's release
+                            // of a posted head is the pin's
+                            // `DeliverNextQueuedEvent`, and
+                            // [`RegionHeld`]'s `wake_delivery` mark carries
+                            // that exemption to the drive that delivers, so a
+                            // third request arriving at the same instant
+                            // starts at once where the pin's `MinDelayHolds`
+                            // reads false (3157-3159). The drive's hold check
+                            // is the rule's other half: a post that arrives
+                            // while the session is not idle meets it there.
                             if !region_host.min_delay_armed(held.held_id)
                                 && region_host
                                     .sleep(held.held_id, held.delay.next_allowed_on, Wake::MinDelay)
@@ -16056,6 +16189,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                wake_delivery: false,
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
                 pending_post: None,
@@ -16078,6 +16212,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                wake_delivery: false,
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
                 pending_post: None,
