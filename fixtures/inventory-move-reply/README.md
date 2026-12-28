@@ -13,7 +13,7 @@ Each file has four objects:
 
 ## The nine cases
 
-The six `MoveItems` cases are the roads a move's answer can take, and the findings Q854's review raised are that Ferroan took two of them for one and read a third where the pin reads none.
+The six `MoveItems` cases are the roads a move's answer can take. The two findings Q854's review raised are that Ferroan took a failure for a refusal, and read a reply the pin never reads.
 
 - `move-truncated` — `<ServerResponse><RESULT>`, the 24 bytes the review posted at a healthy move: a `ServerResponse` whose `RESULT` is opened and never closed. `ReadElementContentAsString` (`ServerUtils.cs` 477) meets the end of the stream where `</RESULT>` should be and throws; the stream overload (537–545) has no `catch`, so it leaves `MoveItems`, which catches nothing, and the connector rethrows at 847. Recorded: `threw: true`, `exception: XmlException`.
 - `move-refused` — `<ServerResponse><RESULT>False</RESULT></ServerResponse>`, a valid refusal. `CheckReturn` (131–146) reads it as false and `MoveItems` returns false without throwing. This is the road the read-backs still run down, and the one a decoder that raised on every unusable answer would break.
