@@ -386,6 +386,7 @@ pub(super) async fn serve(
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut inventory_ops_drive,
         &mut owner_name_drive,
         &mut landmark_drive,
         &mut start_chat,
@@ -1193,6 +1194,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<ferroan_region::attachment_save::SaveWorker>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -3266,6 +3268,7 @@ async fn stage_shutdown(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
@@ -3417,6 +3420,17 @@ async fn stage_shutdown(
     }
     // The account lookup worker goes with it (Q484b), as the notecard one does.
     if let Some(task) = account_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The inventory operations worker goes with it (Q854), as the account one
+    // does. It is not the only worker that holds something across a wait: this
+    // task owns the frame while it waits for the next job and the frame owns the
+    // sender the queue comes from, so a start that left it running kept both for
+    // the life of the runtime, and `main.rs` shares one runtime across the
+    // starts `region_restart::run_starts` loops over. Each restart therefore
+    // retained the generation before it.
+    if let Some(task) = inventory_ops_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
