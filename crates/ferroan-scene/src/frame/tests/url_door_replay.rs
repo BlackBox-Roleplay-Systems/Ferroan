@@ -37,7 +37,7 @@
 //! the same row and carries no fixture of its own.
 
 use super::*;
-use ferroan_scripting::{RegionNote, UrlHost, UrlHostSource, UrlRequestAnswer, UrlSeat};
+use ferroan_scripting::{RanEvent, RegionNote, UrlHost, UrlHostSource, UrlRequestAnswer, UrlSeat};
 
 /// The root's UUID, the member's, the item's and the owner's, beside every
 /// other run's ids so no two runs' items collide.
@@ -57,6 +57,14 @@ const URL_DOOR_CODE: &str = "0b1c0ded-0000-4000-8000-000000000001";
 /// minus the map's count (`UrlModule.cs` 453-456), and the stub keeps the same
 /// relation by counting the grants it has answered.
 const URL_DOOR_FREE: i32 = 3;
+
+/// The longest the drain waits for the state entry's completion note. The start
+/// answer itself is the region start's own wait; the notes ride the same
+/// channel, and the handler spans several drives at `ChatSleep`'s 15 ms each, so
+/// the bound is the wake latency the scheduler owes between them and not the
+/// handler's work. The same figure `position_replay.rs`'s `POSITION_WAIT`
+/// carries for the same reason.
+const URL_DOOR_WAIT: Duration = Duration::from_secs(30);
 
 /// The stub region source: it records every seat the frame boxes a bridge over
 /// and answers one bridge per seat, the two things this run reads.
@@ -151,20 +159,32 @@ const URL_DOOR_SCRIPT: &[u8] = b"default\n\
         }\n\
     }\n";
 
-/// Starts the script and returns its three say lines, waiting for them the way
-/// the fan-out run waits for its own: the sink's notes arrive a drive at a time
-/// and the last can still be in flight.
+/// Starts the script and returns its three say lines.
 ///
-/// One drive is not the whole run, and this handler spans three: P4.23 (Q275)
-/// puts `ChatSleep` at the say (`executor.cpp`'s `ll_start_say` adds what
+/// One drive is not the whole run, and this handler spans more than one: P4.23
+/// (Q275) puts `ChatSleep` at the say (`executor.cpp`'s `ll_start_say` adds what
 /// `LSLSystemAPI.cs` 257-261 at Pin10 adds, `ScriptSleep(15)`), so each `llSay`
 /// parks the handler behind its 15 ms wake and the scheduler drives the rest —
 /// the shape `position_replay.rs`'s `start_position_script` carries for a pause
-/// of its own. `ran_state_entry` and `finished` are therefore that first drive's
-/// readout and are asserted as such below; a drive the engine does not park
-/// still reads `true` for both and loses nothing. What the three readings prove
-/// unconditionally is that the handler ran to its end, the third leaving only
-/// after the second's wake.
+/// of its own, and the reason this drains the sink instead of reading the first
+/// drive's answer and returning on the three says.
+///
+/// `ran_state_entry` and `finished` are that first drive's readout, and this
+/// script's first statement is an `llSay`, so the first drive always parks and
+/// neither is a verdict on the run: `ran_state_entry` is "`state_entry` ran to
+/// completion" (`executor.rs` 692-693) and `finished` is "no pending event, no
+/// handler in flight and no sleep" (`executor.rs` 709-711), and a handler held
+/// 15 ms at its first say is neither. Both are therefore asserted as what they
+/// are — `ran_state_entry` or a non-empty first drive, and `finished` only
+/// where `ran_state_entry` — and the end of the run is proved by the state
+/// entry's own completion note, which the drain waits for inside
+/// `URL_DOOR_WAIT`. A resumed handler keeps the event it started, so
+/// `(StateEntry, true)` lands on the drive that finished it (`RanEvent`'s own
+/// doc, `executor.rs` 357-359), and that note is the loop's only exit. The
+/// three readings alone would prove only that the handler reached its third
+/// statement; a fault or a kill between that say and the handler's return would
+/// pass over them, and this run exists to prove the door serves all of the
+/// engine's URL calls inside one script.
 fn url_door_says(frame: &TerrainFrame) -> Vec<String> {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(URL_DOOR_ITEM),
@@ -189,6 +209,28 @@ fn url_door_says(frame: &TerrainFrame) -> Vec<String> {
         } => (says, ran_state_entry, finished),
         other => panic!("the run did not start: {other:?}"),
     };
+    let mut notes: Vec<HostSay> = Vec::new();
+    let mut done = false;
+    while !done {
+        match rx.recv_timeout(URL_DOOR_WAIT) {
+            Ok(RegionNote::Says(more)) => notes.extend(more),
+            Ok(RegionNote::Ran(ran)) => {
+                done = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok);
+            }
+            Ok(RegionNote::Fault(reason)) => {
+                panic!("a drive faulted before the state entry completed: {reason}")
+            }
+            Ok(RegionNote::Killed { message }) => {
+                panic!("the run was killed before the state entry completed: {message}")
+            }
+            Err(error) => panic!(
+                "the run did not reach the end of its state entry within {URL_DOOR_WAIT:?}: \
+                 {error}; the readings it did say: {notes:?}"
+            ),
+        }
+    }
     assert!(
         ran_state_entry || !first_says.is_empty(),
         "state_entry did not run: the first drive left it unrun and said nothing"
@@ -196,25 +238,17 @@ fn url_door_says(frame: &TerrainFrame) -> Vec<String> {
     if ran_state_entry {
         assert!(finished, "the region start did not finish");
     }
-    let mut says: Vec<String> = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while says.len() < 3 {
-        while let Ok(note) = rx.try_recv() {
-            if let RegionNote::Says(more) = note {
-                for say in more {
-                    says.push(String::from_utf8_lossy(&say.message).into_owned());
-                }
-            }
-        }
-        assert!(
-            says.len() >= 3 || Instant::now() < deadline,
-            "the run never said the three readings: {says:?}"
-        );
-        if says.len() < 3 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    says
+    // The sink is handed the first drive's says and then every later drive's, so
+    // the drive's own list is a prefix of the sink's. A park that dropped one or
+    // reordered the two would fail here rather than as a say count.
+    assert!(
+        notes.starts_with(&first_says),
+        "the sink's says do not begin with the first drive's: the two paths disagree"
+    );
+    notes
+        .into_iter()
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect()
 }
 
 /// An installed source reaches the engine's calls: the grant runs, the free
