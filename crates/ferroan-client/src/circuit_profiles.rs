@@ -366,10 +366,10 @@ impl State {
     /// on [`super::pick_order::compare`], which answers the culture's own order for
     /// the code points the Q860 probe recorded and is Equal only for two names of
     /// one text, so the instability has nothing to act on and the answer is
-    /// deterministic. Three things that recorded order cannot see are measured and
+    /// deterministic. Two things that recorded order cannot see are measured and
     /// named in
     /// `docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md`,
-    /// and the four cuts the probe recorded are reproduced through this method by
+    /// and the five cuts the probe recorded are reproduced through this method by
     /// `the_picks_leave_in_the_pins_order` below.
     pub(super) fn send_picks_reply(
         &mut self,
@@ -719,14 +719,17 @@ mod tests {
     }
 
     /// The (178)'s sort on the pick name (4387), the cut at 4389 and the per-pick
-    /// name width (4390-4392), over the four cuts the Q860 probe recorded from the
+    /// name width (4390-4392), over the five cuts the Q860 probe recorded from the
     /// pin's own runtime: each case's names go in unsorted, in the order the probe
     /// gave them, and leave in the order the runtime answered, twenty of them where
-    /// the case holds more. All four answer a different order than UTF-8 byte order
-    /// does — the first sends `Zoo` from last to first, and the fourth puts `Zebra`,
-    /// the name differing from `zebra` only in its first letter's case, at the
-    /// twentieth position and keeps it while `Zoo` is cut — so this is the
-    /// measurement the sort's divergence turns on and not a restatement of it.
+    /// the case holds more. The first four answer a different order than UTF-8 byte
+    /// order does — the first sends `Zoo` from last to first, and the fourth puts
+    /// `Zebra`, the name differing from `zebra` only in its first letter's case, at
+    /// the twentieth position and keeps it while `Zoo` is cut — so those are the
+    /// measurement the sort's divergence turns on and not a restatement of it. The
+    /// fifth answers the same twenty under bytes and under the culture, and what it
+    /// turns on is the fold: each name leaves with the id it came in with, so the
+    /// case is witnessed as an id and not only as a name.
     ///
     /// The widths come with it: nine names take the cap's 128, which is
     /// `(1400 - 128) / 9 - 1 = 140` taken down by the cap at 4392, and twenty take
@@ -818,10 +821,63 @@ mod tests {
         }
     }
 
+    /// The boundary the second review of Q860 named, and the id it asked to have
+    /// asserted: twenty-one stored picks, `01` to `19` and then `Alpine` and
+    /// `azalea`, so the cut at 4389 lands between the two mixed-case names and the
+    /// question is which pick id a viewer is still shown. The two differ in the case
+    /// of their initial *and* in the primary weight of their second letter, and the
+    /// pin answers on the second — `Alpine` against `azalea` is -1 measured in the
+    /// recording's `pairs` — so `Alpine` leaves in the twentieth place with the id it
+    /// came in with and `azalea`, the twenty-first, does not leave at all. A
+    /// comparator that answered at the first unequal code point ranks `A` above `a`,
+    /// puts `azalea` in the twentieth place and cuts `Alpine`: the wrong id in the
+    /// packet, and not a different order of the same twenty.
+    #[test]
+    fn the_reviewed_boundary_case_leaves_the_id_the_pin_leaves() {
+        let agent = Uuid::from_u128(0x01);
+        let alpine = Uuid::from_u128(0x113);
+        let azalea = Uuid::from_u128(0x114);
+        let mut picks: Vec<(Uuid, String)> = (1..=19)
+            .map(|index| {
+                (
+                    Uuid::from_u128(0x100 + index as u128),
+                    format!("{index:02}"),
+                )
+            })
+            .collect();
+        picks.push((alpine, "Alpine".to_owned()));
+        picks.push((azalea, "azalea".to_owned()));
+        let mut state = state(agent);
+        state
+            .send_picks_reply(&expect(agent), Uuid::from_u128(0x02), picks)
+            .unwrap();
+        let packet = queued::<AvatarPicksReply>(&state);
+        assert_eq!(packet.data.len(), MAX_PROFILE_PICKS);
+        let names: Vec<String> = packet
+            .data
+            .iter()
+            .map(|row| field_str(&row.pick_name))
+            .collect();
+        assert_eq!(names.last().map(String::as_str), Some("Alpine"));
+        assert_eq!(
+            packet.data.last().map(|row| row.pick_id),
+            Some(alpine),
+            "the twentieth place carries the id `Alpine` came in with"
+        );
+        assert!(
+            !packet.data.iter().any(|row| row.pick_id == azalea),
+            "the twenty-first pick does not leave"
+        );
+        assert!(
+            names.iter().all(|name| name != "azalea"),
+            "and its name does not either"
+        );
+    }
+
     /// The cut at 4389: `Constants.MaxProfilePicks` names leave and no more, so a
     /// dictionary of twenty-one answers with the twenty the sort puts first and
     /// the twenty-first is gone. The name width follows the cut, not the count. The
-    /// four cuts the probe recorded are the test above; this one is the cap alone,
+    /// five cuts the probe recorded are the tests above; this one is the cap alone,
     /// over twenty-one names whose order byte order and the recorded culture agree
     /// on, so what it witnesses is the count and not the sort.
     #[test]

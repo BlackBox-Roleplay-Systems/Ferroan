@@ -18,24 +18,38 @@
 //          sorted singly, the runtime's own tie broken by the code point. The
 //          pairs are in code-point order so a lookup is a binary search, and the
 //          position is the rank `compare` orders by.
+//   FOLDS  the 476 of those code points whose case the installed culture changes,
+//          each beside the code point `char.ToLower` answers for it under that
+//          culture, and nothing else: a code point the culture leaves alone is not
+//          in it and neither is one outside the blocks. This is the second table
+//          `compare` weighs by, and the reason is measured rather than assumed —
+//          the runtime compares two names across their whole length and answers
+//          `Alpine` against `azalea` -1, decided at the `l` against the `z`, while
+//          `RANKS` alone ranks `A` above `a` and would answer at the initial.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The order [`super::circuit_profiles`] gives the stored picks before it cuts
-//! them to twenty, and the recorded table that order reads.
+//! them to twenty, and the two recorded tables that order reads.
 //!
 //! `LLClientView.SendAvatarPicksReply` sorts on the name and then cuts
 //! (`LLClientView.cs` 4387 `spicks.Sort((a, b) => string.Compare(a.Value,
 //! b.Value))`, 4389 the cut to `Constants.MaxProfilePicks` 41, 4390-4392 the name
 //! width), so which twenty names a viewer is shown is decided by the host's
 //! collation and not by the bytes of the name. [`compare`] answers that order for
-//! the code points the probe recorded.
+//! the code points the probe recorded, by weighing the whole of both names on the
+//! culture's own case fold first and their recorded ranks only where the fold
+//! leaves them equal — the shape the runtime's answer has, measured over the
+//! recorded faces, and the one a comparison that answers at the first unequal code
+//! point does not.
 //!
 //! `List.Sort` is an unstable introsort, so where the culture calls two names
 //! equal either order is the pin's answer and neither is wrong. [`compare`]
 //! answers Equal only for two names that are the same text, which leaves the
-//! instability nothing to act on and makes a stable Rust sort enough. Three things
-//! it cannot see are recorded in
+//! instability nothing to act on and makes a stable Rust sort enough: the second
+//! walk holds one recorded rank per code point and no two code points share one,
+//! so the first walk's equality is equality of text and not of collation. Two
+//! things it cannot see are recorded in
 //! `docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md`
 //! with the measurements that name them.
 
@@ -1980,6 +1994,492 @@ static RANKS: &[(u32, u32)] = &[
     (0x00FFEF, 0x00078B),
 ];
 
+/// The recorded case fold: one `(code point, lowercased code point)` pair for each
+/// of the code points the probe sorted whose case the installed culture changes, in
+/// code-point order. A code point the culture leaves alone is not in the table, and
+/// neither is one outside the blocks — so the twenty-three pairs whose answer is
+/// outside them, every one of them U+0181 to U+0245, are the only folds that lead
+/// somewhere [`rank`] holds no rank for, and [`primary`] names what it does with
+/// them. No fold's answer is itself a source, so one lookup is the whole fold.
+static FOLDS: &[(u32, u32)] = &[
+    (0x000041, 0x000061),
+    (0x000042, 0x000062),
+    (0x000043, 0x000063),
+    (0x000044, 0x000064),
+    (0x000045, 0x000065),
+    (0x000046, 0x000066),
+    (0x000047, 0x000067),
+    (0x000048, 0x000068),
+    (0x000049, 0x000069),
+    (0x00004A, 0x00006A),
+    (0x00004B, 0x00006B),
+    (0x00004C, 0x00006C),
+    (0x00004D, 0x00006D),
+    (0x00004E, 0x00006E),
+    (0x00004F, 0x00006F),
+    (0x000050, 0x000070),
+    (0x000051, 0x000071),
+    (0x000052, 0x000072),
+    (0x000053, 0x000073),
+    (0x000054, 0x000074),
+    (0x000055, 0x000075),
+    (0x000056, 0x000076),
+    (0x000057, 0x000077),
+    (0x000058, 0x000078),
+    (0x000059, 0x000079),
+    (0x00005A, 0x00007A),
+    (0x0000C0, 0x0000E0),
+    (0x0000C1, 0x0000E1),
+    (0x0000C2, 0x0000E2),
+    (0x0000C3, 0x0000E3),
+    (0x0000C4, 0x0000E4),
+    (0x0000C5, 0x0000E5),
+    (0x0000C6, 0x0000E6),
+    (0x0000C7, 0x0000E7),
+    (0x0000C8, 0x0000E8),
+    (0x0000C9, 0x0000E9),
+    (0x0000CA, 0x0000EA),
+    (0x0000CB, 0x0000EB),
+    (0x0000CC, 0x0000EC),
+    (0x0000CD, 0x0000ED),
+    (0x0000CE, 0x0000EE),
+    (0x0000CF, 0x0000EF),
+    (0x0000D0, 0x0000F0),
+    (0x0000D1, 0x0000F1),
+    (0x0000D2, 0x0000F2),
+    (0x0000D3, 0x0000F3),
+    (0x0000D4, 0x0000F4),
+    (0x0000D5, 0x0000F5),
+    (0x0000D6, 0x0000F6),
+    (0x0000D8, 0x0000F8),
+    (0x0000D9, 0x0000F9),
+    (0x0000DA, 0x0000FA),
+    (0x0000DB, 0x0000FB),
+    (0x0000DC, 0x0000FC),
+    (0x0000DD, 0x0000FD),
+    (0x0000DE, 0x0000FE),
+    (0x000100, 0x000101),
+    (0x000102, 0x000103),
+    (0x000104, 0x000105),
+    (0x000106, 0x000107),
+    (0x000108, 0x000109),
+    (0x00010A, 0x00010B),
+    (0x00010C, 0x00010D),
+    (0x00010E, 0x00010F),
+    (0x000110, 0x000111),
+    (0x000112, 0x000113),
+    (0x000114, 0x000115),
+    (0x000116, 0x000117),
+    (0x000118, 0x000119),
+    (0x00011A, 0x00011B),
+    (0x00011C, 0x00011D),
+    (0x00011E, 0x00011F),
+    (0x000120, 0x000121),
+    (0x000122, 0x000123),
+    (0x000124, 0x000125),
+    (0x000126, 0x000127),
+    (0x000128, 0x000129),
+    (0x00012A, 0x00012B),
+    (0x00012C, 0x00012D),
+    (0x00012E, 0x00012F),
+    (0x000130, 0x000069),
+    (0x000132, 0x000133),
+    (0x000134, 0x000135),
+    (0x000136, 0x000137),
+    (0x000139, 0x00013A),
+    (0x00013B, 0x00013C),
+    (0x00013D, 0x00013E),
+    (0x00013F, 0x000140),
+    (0x000141, 0x000142),
+    (0x000143, 0x000144),
+    (0x000145, 0x000146),
+    (0x000147, 0x000148),
+    (0x00014A, 0x00014B),
+    (0x00014C, 0x00014D),
+    (0x00014E, 0x00014F),
+    (0x000150, 0x000151),
+    (0x000152, 0x000153),
+    (0x000154, 0x000155),
+    (0x000156, 0x000157),
+    (0x000158, 0x000159),
+    (0x00015A, 0x00015B),
+    (0x00015C, 0x00015D),
+    (0x00015E, 0x00015F),
+    (0x000160, 0x000161),
+    (0x000162, 0x000163),
+    (0x000164, 0x000165),
+    (0x000166, 0x000167),
+    (0x000168, 0x000169),
+    (0x00016A, 0x00016B),
+    (0x00016C, 0x00016D),
+    (0x00016E, 0x00016F),
+    (0x000170, 0x000171),
+    (0x000172, 0x000173),
+    (0x000174, 0x000175),
+    (0x000176, 0x000177),
+    (0x000178, 0x0000FF),
+    (0x000179, 0x00017A),
+    (0x00017B, 0x00017C),
+    (0x00017D, 0x00017E),
+    (0x000181, 0x000253),
+    (0x000182, 0x000183),
+    (0x000184, 0x000185),
+    (0x000186, 0x000254),
+    (0x000187, 0x000188),
+    (0x000189, 0x000256),
+    (0x00018A, 0x000257),
+    (0x00018B, 0x00018C),
+    (0x00018E, 0x0001DD),
+    (0x00018F, 0x000259),
+    (0x000190, 0x00025B),
+    (0x000191, 0x000192),
+    (0x000193, 0x000260),
+    (0x000194, 0x000263),
+    (0x000196, 0x000269),
+    (0x000197, 0x000268),
+    (0x000198, 0x000199),
+    (0x00019C, 0x00026F),
+    (0x00019D, 0x000272),
+    (0x00019F, 0x000275),
+    (0x0001A0, 0x0001A1),
+    (0x0001A2, 0x0001A3),
+    (0x0001A4, 0x0001A5),
+    (0x0001A6, 0x000280),
+    (0x0001A7, 0x0001A8),
+    (0x0001A9, 0x000283),
+    (0x0001AC, 0x0001AD),
+    (0x0001AE, 0x000288),
+    (0x0001AF, 0x0001B0),
+    (0x0001B1, 0x00028A),
+    (0x0001B2, 0x00028B),
+    (0x0001B3, 0x0001B4),
+    (0x0001B5, 0x0001B6),
+    (0x0001B7, 0x000292),
+    (0x0001B8, 0x0001B9),
+    (0x0001BC, 0x0001BD),
+    (0x0001C4, 0x0001C6),
+    (0x0001C5, 0x0001C6),
+    (0x0001C7, 0x0001C9),
+    (0x0001C8, 0x0001C9),
+    (0x0001CA, 0x0001CC),
+    (0x0001CB, 0x0001CC),
+    (0x0001CD, 0x0001CE),
+    (0x0001CF, 0x0001D0),
+    (0x0001D1, 0x0001D2),
+    (0x0001D3, 0x0001D4),
+    (0x0001D5, 0x0001D6),
+    (0x0001D7, 0x0001D8),
+    (0x0001D9, 0x0001DA),
+    (0x0001DB, 0x0001DC),
+    (0x0001DE, 0x0001DF),
+    (0x0001E0, 0x0001E1),
+    (0x0001E2, 0x0001E3),
+    (0x0001E4, 0x0001E5),
+    (0x0001E6, 0x0001E7),
+    (0x0001E8, 0x0001E9),
+    (0x0001EA, 0x0001EB),
+    (0x0001EC, 0x0001ED),
+    (0x0001EE, 0x0001EF),
+    (0x0001F1, 0x0001F3),
+    (0x0001F2, 0x0001F3),
+    (0x0001F4, 0x0001F5),
+    (0x0001F6, 0x000195),
+    (0x0001F7, 0x0001BF),
+    (0x0001F8, 0x0001F9),
+    (0x0001FA, 0x0001FB),
+    (0x0001FC, 0x0001FD),
+    (0x0001FE, 0x0001FF),
+    (0x000200, 0x000201),
+    (0x000202, 0x000203),
+    (0x000204, 0x000205),
+    (0x000206, 0x000207),
+    (0x000208, 0x000209),
+    (0x00020A, 0x00020B),
+    (0x00020C, 0x00020D),
+    (0x00020E, 0x00020F),
+    (0x000210, 0x000211),
+    (0x000212, 0x000213),
+    (0x000214, 0x000215),
+    (0x000216, 0x000217),
+    (0x000218, 0x000219),
+    (0x00021A, 0x00021B),
+    (0x00021C, 0x00021D),
+    (0x00021E, 0x00021F),
+    (0x000220, 0x00019E),
+    (0x000222, 0x000223),
+    (0x000224, 0x000225),
+    (0x000226, 0x000227),
+    (0x000228, 0x000229),
+    (0x00022A, 0x00022B),
+    (0x00022C, 0x00022D),
+    (0x00022E, 0x00022F),
+    (0x000230, 0x000231),
+    (0x000232, 0x000233),
+    (0x00023A, 0x002C65),
+    (0x00023B, 0x00023C),
+    (0x00023D, 0x00019A),
+    (0x00023E, 0x002C66),
+    (0x000241, 0x000242),
+    (0x000243, 0x000180),
+    (0x000244, 0x000289),
+    (0x000245, 0x00028C),
+    (0x000246, 0x000247),
+    (0x000248, 0x000249),
+    (0x00024A, 0x00024B),
+    (0x00024C, 0x00024D),
+    (0x00024E, 0x00024F),
+    (0x000370, 0x000371),
+    (0x000372, 0x000373),
+    (0x000376, 0x000377),
+    (0x00037F, 0x0003F3),
+    (0x000386, 0x0003AC),
+    (0x000388, 0x0003AD),
+    (0x000389, 0x0003AE),
+    (0x00038A, 0x0003AF),
+    (0x00038C, 0x0003CC),
+    (0x00038E, 0x0003CD),
+    (0x00038F, 0x0003CE),
+    (0x000391, 0x0003B1),
+    (0x000392, 0x0003B2),
+    (0x000393, 0x0003B3),
+    (0x000394, 0x0003B4),
+    (0x000395, 0x0003B5),
+    (0x000396, 0x0003B6),
+    (0x000397, 0x0003B7),
+    (0x000398, 0x0003B8),
+    (0x000399, 0x0003B9),
+    (0x00039A, 0x0003BA),
+    (0x00039B, 0x0003BB),
+    (0x00039C, 0x0003BC),
+    (0x00039D, 0x0003BD),
+    (0x00039E, 0x0003BE),
+    (0x00039F, 0x0003BF),
+    (0x0003A0, 0x0003C0),
+    (0x0003A1, 0x0003C1),
+    (0x0003A3, 0x0003C3),
+    (0x0003A4, 0x0003C4),
+    (0x0003A5, 0x0003C5),
+    (0x0003A6, 0x0003C6),
+    (0x0003A7, 0x0003C7),
+    (0x0003A8, 0x0003C8),
+    (0x0003A9, 0x0003C9),
+    (0x0003AA, 0x0003CA),
+    (0x0003AB, 0x0003CB),
+    (0x0003CF, 0x0003D7),
+    (0x0003D8, 0x0003D9),
+    (0x0003DA, 0x0003DB),
+    (0x0003DC, 0x0003DD),
+    (0x0003DE, 0x0003DF),
+    (0x0003E0, 0x0003E1),
+    (0x0003E2, 0x0003E3),
+    (0x0003E4, 0x0003E5),
+    (0x0003E6, 0x0003E7),
+    (0x0003E8, 0x0003E9),
+    (0x0003EA, 0x0003EB),
+    (0x0003EC, 0x0003ED),
+    (0x0003EE, 0x0003EF),
+    (0x0003F4, 0x0003B8),
+    (0x0003F7, 0x0003F8),
+    (0x0003F9, 0x0003F2),
+    (0x0003FA, 0x0003FB),
+    (0x0003FD, 0x00037B),
+    (0x0003FE, 0x00037C),
+    (0x0003FF, 0x00037D),
+    (0x000400, 0x000450),
+    (0x000401, 0x000451),
+    (0x000402, 0x000452),
+    (0x000403, 0x000453),
+    (0x000404, 0x000454),
+    (0x000405, 0x000455),
+    (0x000406, 0x000456),
+    (0x000407, 0x000457),
+    (0x000408, 0x000458),
+    (0x000409, 0x000459),
+    (0x00040A, 0x00045A),
+    (0x00040B, 0x00045B),
+    (0x00040C, 0x00045C),
+    (0x00040D, 0x00045D),
+    (0x00040E, 0x00045E),
+    (0x00040F, 0x00045F),
+    (0x000410, 0x000430),
+    (0x000411, 0x000431),
+    (0x000412, 0x000432),
+    (0x000413, 0x000433),
+    (0x000414, 0x000434),
+    (0x000415, 0x000435),
+    (0x000416, 0x000436),
+    (0x000417, 0x000437),
+    (0x000418, 0x000438),
+    (0x000419, 0x000439),
+    (0x00041A, 0x00043A),
+    (0x00041B, 0x00043B),
+    (0x00041C, 0x00043C),
+    (0x00041D, 0x00043D),
+    (0x00041E, 0x00043E),
+    (0x00041F, 0x00043F),
+    (0x000420, 0x000440),
+    (0x000421, 0x000441),
+    (0x000422, 0x000442),
+    (0x000423, 0x000443),
+    (0x000424, 0x000444),
+    (0x000425, 0x000445),
+    (0x000426, 0x000446),
+    (0x000427, 0x000447),
+    (0x000428, 0x000448),
+    (0x000429, 0x000449),
+    (0x00042A, 0x00044A),
+    (0x00042B, 0x00044B),
+    (0x00042C, 0x00044C),
+    (0x00042D, 0x00044D),
+    (0x00042E, 0x00044E),
+    (0x00042F, 0x00044F),
+    (0x000460, 0x000461),
+    (0x000462, 0x000463),
+    (0x000464, 0x000465),
+    (0x000466, 0x000467),
+    (0x000468, 0x000469),
+    (0x00046A, 0x00046B),
+    (0x00046C, 0x00046D),
+    (0x00046E, 0x00046F),
+    (0x000470, 0x000471),
+    (0x000472, 0x000473),
+    (0x000474, 0x000475),
+    (0x000476, 0x000477),
+    (0x000478, 0x000479),
+    (0x00047A, 0x00047B),
+    (0x00047C, 0x00047D),
+    (0x00047E, 0x00047F),
+    (0x000480, 0x000481),
+    (0x00048A, 0x00048B),
+    (0x00048C, 0x00048D),
+    (0x00048E, 0x00048F),
+    (0x000490, 0x000491),
+    (0x000492, 0x000493),
+    (0x000494, 0x000495),
+    (0x000496, 0x000497),
+    (0x000498, 0x000499),
+    (0x00049A, 0x00049B),
+    (0x00049C, 0x00049D),
+    (0x00049E, 0x00049F),
+    (0x0004A0, 0x0004A1),
+    (0x0004A2, 0x0004A3),
+    (0x0004A4, 0x0004A5),
+    (0x0004A6, 0x0004A7),
+    (0x0004A8, 0x0004A9),
+    (0x0004AA, 0x0004AB),
+    (0x0004AC, 0x0004AD),
+    (0x0004AE, 0x0004AF),
+    (0x0004B0, 0x0004B1),
+    (0x0004B2, 0x0004B3),
+    (0x0004B4, 0x0004B5),
+    (0x0004B6, 0x0004B7),
+    (0x0004B8, 0x0004B9),
+    (0x0004BA, 0x0004BB),
+    (0x0004BC, 0x0004BD),
+    (0x0004BE, 0x0004BF),
+    (0x0004C0, 0x0004CF),
+    (0x0004C1, 0x0004C2),
+    (0x0004C3, 0x0004C4),
+    (0x0004C5, 0x0004C6),
+    (0x0004C7, 0x0004C8),
+    (0x0004C9, 0x0004CA),
+    (0x0004CB, 0x0004CC),
+    (0x0004CD, 0x0004CE),
+    (0x0004D0, 0x0004D1),
+    (0x0004D2, 0x0004D3),
+    (0x0004D4, 0x0004D5),
+    (0x0004D6, 0x0004D7),
+    (0x0004D8, 0x0004D9),
+    (0x0004DA, 0x0004DB),
+    (0x0004DC, 0x0004DD),
+    (0x0004DE, 0x0004DF),
+    (0x0004E0, 0x0004E1),
+    (0x0004E2, 0x0004E3),
+    (0x0004E4, 0x0004E5),
+    (0x0004E6, 0x0004E7),
+    (0x0004E8, 0x0004E9),
+    (0x0004EA, 0x0004EB),
+    (0x0004EC, 0x0004ED),
+    (0x0004EE, 0x0004EF),
+    (0x0004F0, 0x0004F1),
+    (0x0004F2, 0x0004F3),
+    (0x0004F4, 0x0004F5),
+    (0x0004F6, 0x0004F7),
+    (0x0004F8, 0x0004F9),
+    (0x0004FA, 0x0004FB),
+    (0x0004FC, 0x0004FD),
+    (0x0004FE, 0x0004FF),
+    (0x002160, 0x002170),
+    (0x002161, 0x002171),
+    (0x002162, 0x002172),
+    (0x002163, 0x002173),
+    (0x002164, 0x002174),
+    (0x002165, 0x002175),
+    (0x002166, 0x002176),
+    (0x002167, 0x002177),
+    (0x002168, 0x002178),
+    (0x002169, 0x002179),
+    (0x00216A, 0x00217A),
+    (0x00216B, 0x00217B),
+    (0x00216C, 0x00217C),
+    (0x00216D, 0x00217D),
+    (0x00216E, 0x00217E),
+    (0x00216F, 0x00217F),
+    (0x002183, 0x002184),
+    (0x0024B6, 0x0024D0),
+    (0x0024B7, 0x0024D1),
+    (0x0024B8, 0x0024D2),
+    (0x0024B9, 0x0024D3),
+    (0x0024BA, 0x0024D4),
+    (0x0024BB, 0x0024D5),
+    (0x0024BC, 0x0024D6),
+    (0x0024BD, 0x0024D7),
+    (0x0024BE, 0x0024D8),
+    (0x0024BF, 0x0024D9),
+    (0x0024C0, 0x0024DA),
+    (0x0024C1, 0x0024DB),
+    (0x0024C2, 0x0024DC),
+    (0x0024C3, 0x0024DD),
+    (0x0024C4, 0x0024DE),
+    (0x0024C5, 0x0024DF),
+    (0x0024C6, 0x0024E0),
+    (0x0024C7, 0x0024E1),
+    (0x0024C8, 0x0024E2),
+    (0x0024C9, 0x0024E3),
+    (0x0024CA, 0x0024E4),
+    (0x0024CB, 0x0024E5),
+    (0x0024CC, 0x0024E6),
+    (0x0024CD, 0x0024E7),
+    (0x0024CE, 0x0024E8),
+    (0x0024CF, 0x0024E9),
+    (0x00FF21, 0x00FF41),
+    (0x00FF22, 0x00FF42),
+    (0x00FF23, 0x00FF43),
+    (0x00FF24, 0x00FF44),
+    (0x00FF25, 0x00FF45),
+    (0x00FF26, 0x00FF46),
+    (0x00FF27, 0x00FF47),
+    (0x00FF28, 0x00FF48),
+    (0x00FF29, 0x00FF49),
+    (0x00FF2A, 0x00FF4A),
+    (0x00FF2B, 0x00FF4B),
+    (0x00FF2C, 0x00FF4C),
+    (0x00FF2D, 0x00FF4D),
+    (0x00FF2E, 0x00FF4E),
+    (0x00FF2F, 0x00FF4F),
+    (0x00FF30, 0x00FF50),
+    (0x00FF31, 0x00FF51),
+    (0x00FF32, 0x00FF52),
+    (0x00FF33, 0x00FF53),
+    (0x00FF34, 0x00FF54),
+    (0x00FF35, 0x00FF55),
+    (0x00FF36, 0x00FF56),
+    (0x00FF37, 0x00FF57),
+    (0x00FF38, 0x00FF58),
+    (0x00FF39, 0x00FF59),
+    (0x00FF3A, 0x00FF5A),
+];
+
 /// The rank of one code point, or `None` for a code point the probe did not
 /// record. The table is in code-point order, so the search is a binary search.
 fn rank(code_point: u32) -> Option<u32> {
@@ -1987,6 +2487,15 @@ fn rank(code_point: u32) -> Option<u32> {
         .binary_search_by_key(&code_point, |&(point, _)| point)
         .ok()
         .map(|index| RANKS[index].1)
+}
+
+/// The code point the installed culture lowercases this one to, and the code point
+/// itself where the recording holds no change for it.
+fn fold(code_point: u32) -> u32 {
+    FOLDS
+        .binary_search_by_key(&code_point, |&(point, _)| point)
+        .ok()
+        .map_or(code_point, |index| FOLDS[index].1)
 }
 
 /// One code point as the key [`compare`] walks: the recorded rank for a code point
@@ -2008,18 +2517,32 @@ fn key(code_point: char) -> (u8, u32) {
     }
 }
 
-/// The order `LLClientView.cs` 4387 gives two pick names, for the cut at 4389 to
-/// take its twenty from.
+/// One code point as the key the first walk [`compare`] orders by: the recorded rank
+/// of the code point the installed culture lowercases it to, so that `A` and `a`
+/// carry one key and the walk reaches the letters after them before it reaches the
+/// case.
 ///
-/// A name is walked as the sequence of its code points, each as [`key`]'s pair, and
-/// the two sequences compare lexicographically; where one runs out the shorter is
-/// the less, which is what the runtime answers for `""` against `"a"` (measured -1
-/// in the recording's `pairs`). The walk is per code point and not per UTF-8 byte,
-/// so a name holding a multi-byte letter is compared as the letter and not as its
-/// bytes — which is the difference between this and the byte order it replaces:
-/// `Zoo` sorts before `apple` in bytes, because `Z` is 0x5A and `a` is 0x61, and
-/// after it here, because the culture puts every `a` letter ahead of every `z`.
-pub(super) fn compare(left: &str, right: &str) -> Ordering {
+/// A fold the table holds no rank for keeps the code point's own key rather than
+/// the unranked class, and that is the twenty-three folds of [`FOLDS`] whose answer
+/// is outside the twenty blocks. Putting them in the unranked class would demote a
+/// code point the table *does* rank — U+0181, ranked 598 — to after every code point
+/// it does not, on the strength of a case difference, which is the answer this pass
+/// exists to stop giving; a rank the recording does not hold cannot weigh, so those
+/// keep their own and the gap stays the one the decision entry already names.
+fn primary(code_point: char) -> (u8, u32) {
+    match rank(fold(code_point as u32)) {
+        Some(rank) => (0, rank),
+        None => key(code_point),
+    }
+}
+
+/// Two names walked as the sequence of their code points, each code point as `order`
+/// answers for it, the two sequences comparing lexicographically and the shorter
+/// name the less where one runs out.
+fn walk<F>(left: &str, right: &str, order: F) -> Ordering
+where
+    F: Fn(char) -> (u8, u32),
+{
     let mut left = left.chars();
     let mut right = right.chars();
     loop {
@@ -2027,7 +2550,7 @@ pub(super) fn compare(left: &str, right: &str) -> Ordering {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(left), Some(right)) => match key(left).cmp(&key(right)) {
+            (Some(left), Some(right)) => match order(left).cmp(&order(right)) {
                 Ordering::Equal => continue,
                 other => return other,
             },
@@ -2035,11 +2558,39 @@ pub(super) fn compare(left: &str, right: &str) -> Ordering {
     }
 }
 
+/// The order `LLClientView.cs` 4387 gives two pick names, for the cut at 4389 to
+/// take its twenty from.
+///
+/// A name is walked twice and the order of the two walks is the whole of the answer.
+/// The first weighs the whole of both names by [`primary`], because that is what the
+/// runtime does: `Alpine` against `azalea` is -1 measured in the recording's
+/// `pairs`, decided by the `l` against the `z` at the second position, and the case
+/// of the two initials is never reached — a walk that answered at the first unequal
+/// code point would decide on the `A` against the `a` and stop. A pair the first
+/// walk leaves equal, which is a pair of the same length whose code points fold to
+/// the same ones throughout, is then walked by [`key`], and that second walk is
+/// where case is answered: `apple` against `Apple` is -1 measured, the two fold
+/// equal, and the `a`'s rank against the `A`'s decides.
+///
+/// Where one name runs out the shorter is the less, which is what the runtime
+/// answers for `""` against `"a"` (measured -1 in the recording's `pairs`), and the
+/// walk is per code point and not per UTF-8 byte, so a name holding a multi-byte
+/// letter is compared as the letter and not as its bytes — which is the difference
+/// between this and the byte order it replaces: `Zoo` sorts before `apple` in bytes,
+/// because `Z` is 0x5A and `a` is 0x61, and after it here, because the culture puts
+/// every `a` letter ahead of every `z`.
+pub(super) fn compare(left: &str, right: &str) -> Ordering {
+    match walk(left, right, primary) {
+        Ordering::Equal => walk(left, right, key),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
 
-    use super::{RANKS, compare, rank};
+    use super::{FOLDS, RANKS, compare, fold, key, primary, rank, walk};
 
     /// The recording the table is generated from, and the faces the tests below
     /// compare against. It is read through `include_str!` rather than through the
@@ -2050,15 +2601,19 @@ mod tests {
     }
 
     /// The faces the sample tests walk. Every one of them is a name a pick list can
-    /// hold: the four the review named, the case pair the fourth recorded case puts
-    /// at the twentieth position, the two spellings of one accented letter, the
-    /// sharp s, a script the blocks hold, a space, the highest ranked code point,
-    /// the lowest unranked one and one outside the BMP.
+    /// hold: the four the review named, the pair the fifth recorded case puts at the
+    /// cut and which differ in the case of their initial *and* in the primary weight
+    /// of their second letter, the case pair the fourth recorded case puts at the
+    /// twentieth position, the two spellings of one accented letter, the sharp s, a
+    /// script the blocks hold, a space, the highest ranked code point, the lowest
+    /// unranked one and one outside the BMP.
     const NAMES: &[&str] = &[
         "",
         " ",
         "A",
         "a",
+        "Alpine",
+        "azalea",
         "apple",
         "Apple",
         "Zebra",
@@ -2118,12 +2673,85 @@ mod tests {
         );
     }
 
-    /// The four recorded cuts, reproduced name for name and in order, and the twenty
-    /// each one cuts. All four answer a different twenty under UTF-8 byte order,
-    /// which is the order this replaces: the first sends `Zoo` from last to first,
-    /// the second and third keep `apple` and the `p` names and cut `Zebra`, `Zoo`
-    /// and `zebra`, and the fourth keeps `Zebra` and `Zoo` and cuts `zebra`. A
+    /// The fold table is the recording and not a copy of it that has drifted: every
+    /// pair is the pair the recording holds at the same position, [`fold`] answers
+    /// each one, and the two lengths are the recording's own count, so a widening of
+    /// the blocks and a fold nobody regenerated cannot pass together.
+    #[test]
+    fn the_fold_is_the_recorded_lowercase() {
+        let ranks = &recording()["ranks"];
+        let folded = ranks["folded"].as_array().expect("the folded array");
+        assert_eq!(
+            folded.len(),
+            FOLDS.len(),
+            "the recording holds {} folds and the table {}",
+            folded.len(),
+            FOLDS.len()
+        );
+        for (position, row) in folded.iter().enumerate() {
+            let from = row[0].as_u64().expect("the folded code point") as u32;
+            let to = row[1].as_u64().expect("the lowercased code point") as u32;
+            assert_eq!(
+                FOLDS[position],
+                (from, to),
+                "the recording's fold at {position}"
+            );
+            assert_eq!(fold(from), to, "the table answers its own recording");
+        }
+        assert_eq!(
+            FOLDS.len(),
+            ranks["folded_count"].as_u64().expect("the fold count") as usize,
+            "the table and the recording's own fold count"
+        );
+    }
+
+    /// The twenty-three folds whose answer is outside the twenty blocks keep the code
+    /// point's own rank in the first walk, and a code point the table ranks is never
+    /// put in the unranked class by its case. U+0181 lowercases to U+0253, which no
+    /// block lists: sending U+0181 to the unranked class would sort it after every
+    /// ranked code point on the strength of a case difference, which is the answer
+    /// the first walk exists to stop giving.
+    #[test]
+    fn a_fold_outside_the_blocks_keeps_its_own_rank() {
+        let outside = FOLDS.iter().filter(|(_, to)| rank(*to).is_none()).count();
+        assert_eq!(
+            outside, 23,
+            "the folds whose answer is outside the twenty recorded blocks"
+        );
+        assert_eq!(fold(0x0181), 0x0253);
+        assert!(rank(0x0181).is_some(), "U+0181 is in a recorded block");
+        assert!(rank(0x0253).is_none(), "U+0253 is in no recorded block");
+        assert_eq!(primary('\u{181}'), key('\u{181}'));
+        assert_eq!(
+            primary('\u{181}').0,
+            0,
+            "a ranked code point is not demoted by a case the table cannot rank"
+        );
+        assert_eq!(compare("\u{181}", "z"), Ordering::Less, "by its own rank");
+        assert_eq!(
+            fold(0x00DF),
+            0x00DF,
+            "the sharp s has no case and is not in the recording's folds"
+        );
+        assert_eq!(
+            fold(0x0130),
+            0x0069,
+            "the Turkish dotted capital folds to i, which is why `istanbul` against \
+             `İSTANBUL` reaches the second walk and answers the -1 measured"
+        );
+    }
+
+    /// The five recorded cuts, reproduced name for name and in order, and the twenty
+    /// each one cuts. The first four answer a different twenty under UTF-8 byte
+    /// order, which is the order this replaces: the first sends `Zoo` from last to
+    /// first, the second and third keep `apple` and the `p` names and cut `Zebra`,
+    /// `Zoo` and `zebra`, and the fourth keeps `Zebra` and `Zoo` and cuts `zebra`. A
     /// comparator that kept the bytes dies here rather than in a count.
+    ///
+    /// The fifth does not — bytes and the culture agree on `01` to `19`, `Alpine`,
+    /// `azalea` — and what it witnesses is the other half of the walk: a comparator
+    /// that answered at the first unequal code point ranks `A` above `a`, puts
+    /// `azalea` at the twentieth and cuts `Alpine`, and dies here instead.
     #[test]
     fn the_comparator_reproduces_every_recorded_order() {
         for case in recording()["order"].as_array().expect("the order array") {
@@ -2170,25 +2798,65 @@ mod tests {
         }
     }
 
+    /// The two walks and what each one gets right alone, which is the whole of the
+    /// shape and the reason there are two. The first, on the fold, answers
+    /// `Alpine` against `azalea` the -1 the recording holds and cannot answer
+    /// `apple` against `Apple` at all — the two fold equal, and a walk with nothing
+    /// left to decide with answers Equal for two different names. The second, on the
+    /// recorded rank, answers `apple` against `Apple` the -1 the recording holds and
+    /// answers `Alpine` against `azalea` the other way, because it ranks `A` at 547
+    /// and `a` at 543 and reaches the initial before the `l` against the `z`. Only
+    /// the two together answer both, and the cut at 4389 is where a name the wrong
+    /// walk puts twentieth stops being shown to a viewer.
+    #[test]
+    fn the_two_walks_answer_what_neither_walk_alone_answers() {
+        assert_eq!(walk("Alpine", "azalea", primary), Ordering::Less);
+        assert_eq!(walk("Alpine", "azalea", key), Ordering::Greater);
+        assert_eq!(walk("apple", "Apple", primary), Ordering::Equal);
+        assert_eq!(walk("apple", "Apple", key), Ordering::Less);
+        assert_eq!(compare("Alpine", "azalea"), Ordering::Less);
+        assert_eq!(compare("apple", "Apple"), Ordering::Less);
+        assert_eq!(compare("Alpine", "apple"), Ordering::Less);
+        assert_eq!(
+            compare("Stra\u{00df}e", "STRASSE"),
+            Ordering::Greater,
+            "the face the decision entry's third gap named, now answered: the first \
+             walk reaches the sharp s against the s at the fifth position"
+        );
+        assert!(
+            key('A') > key('a'),
+            "the recorded rank puts the capital after the letter, which is why the \
+             first walk folds and the second does not"
+        );
+    }
+
     /// The faces the recorded order and the runtime's collation answer apart, each
     /// one measured and each one named: the two spellings of one accented letter,
-    /// which the runtime calls equal in both directions and the table cannot see
-    /// because it ranks one code point at a time, and `Straße` against `STRASSE`,
-    /// where the runtime weighs the whole name's letters before its case and the
-    /// table holds one merged weight per code point, so Ferroan's answer at the
-    /// second position stands and the runtime's at the fifth does.
+    /// which the runtime calls equal in both directions and neither table can see,
+    /// because a fold and a rank are both answers about one code point and the
+    /// question is about a sequence — the mark has to be weighed with the letter it
+    /// follows, which is a per-name model and not a per-code-point one.
+    ///
+    /// `Straße` against `STRASSE` was a third face here and is not any more. It
+    /// stood apart because the runtime weighs the whole name's letters before its
+    /// case and the table held one merged weight per code point, so Ferroan answered
+    /// at the second position where the runtime answered at the fifth; the fold now
+    /// gives the first walk the letters and the second the case, and the measured
+    /// 1 is the answer. It stays out of this list and the test below still asserts
+    /// the pair, so putting it back would fail.
     const APART: &[(&str, &str)] = &[
         ("\u{e9}clair", "e\u{301}clair"),
         ("e\u{301}clair", "\u{e9}clair"),
-        ("Stra\u{00df}e", "STRASSE"),
     ];
 
     /// Every recorded face, one pair at a time: the comparator answers the sign the
-    /// runtime answered, or the pair is one of the three named above. Both halves
-    /// are asserted, so a fourth divergence fails and so does one of the three being
-    /// repaired without the entry being rewritten. The recording's other two
-    /// columns — the ordinal answer and the ignore-case one — are the two answers
-    /// this does not reproduce and are not the comparator `List.Sort` runs.
+    /// runtime answered, or the pair is one of the two named above. Both halves are
+    /// asserted, so a third divergence fails and so does one of the two being
+    /// repaired without the entry being rewritten. The recording's other two columns
+    /// — the ordinal answer and the ignore-case one — are the two answers this does
+    /// not reproduce and are not the comparator `List.Sort` runs; the ignore-case one
+    /// is also not the fold, measured: it leaves `i` against `İ` at -1 where the
+    /// culture's own mapping answers `i` for U+0130.
     #[test]
     fn the_comparator_agrees_with_the_recorded_faces_or_is_named_apart() {
         // The recording is bound once and borrowed twice below, so the rows and the
