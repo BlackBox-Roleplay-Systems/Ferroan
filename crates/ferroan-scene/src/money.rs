@@ -74,7 +74,7 @@
 // which the frame subscribes to the two events behind the same `if (m_enabled)`
 // guard (132); `requestPayPrice` 667–680 is P5.36b, ported as
 // [`MoneyModule::request_pay_price`].
-// `MoneyTransferAction` 736–738 is P5.38's too and its body is empty at the
+// `MoneyTransferAction` 736–739 is P5.38's too and its body is empty at the
 // pin, so a pay-avatar and a pay-object change nothing: no debit, no balance
 // reply and no `OnObjectPaid` (107 declares the event and nothing raises it).
 // Ferroan reaches the same outcome without a handler to leave empty — the
@@ -108,7 +108,7 @@
 //! too, and the two paths do not agree about a price of 0 — TB220.
 //!
 //! A pay-avatar and a pay-object change nothing. `MoneyTransferAction`
-//! (736–738), subscribed at 164, has an empty body, and `ObjectGiveMoney`
+//! (736–739), subscribed at 164, has an empty body, and `ObjectGiveMoney`
 //! (212–222) returns `doMoneyTransfer`'s `true` (314–317) over a balance of 0
 //! (`GetFundsForAgentID` 579–584, `GetBalance` 780–783) without raising
 //! `OnObjectPaid` (107). Ferroan holds no `MoneyTransferRequest` handler and no
@@ -402,8 +402,27 @@ impl MoneyModule {
         true
     }
 
-    /// `doMoneyTransfer` (314–317): always true, and moves nothing. The give
-    /// row (P5.47a) calls it through `ObjectGiveMoney` (212–222).
+    /// `doMoneyTransfer` (314–317): always true, and moves nothing.
+    ///
+    /// **The give row (P5.47a, Q637) does not reach this.** `NPCAvatar.GiveMoney`
+    /// (`NPCAvatar.cs` 163–166) raises `OnMoneyTransferRequest`, which the scene
+    /// subscribes at `Scene.cs` 3714 and handles in
+    /// `Scene.PacketHandlers.cs` 292–299 through `EventManager.TriggerMoneyTransfer`
+    /// (`EventManager.cs` 1468) — an event chain, and not a call into the module.
+    /// This module's own subscriber is `MoneyTransferAction` (736–739,
+    /// subscribed at 164) and its body is empty, so nothing calls
+    /// `doMoneyTransfer` from a give. The tree ships a second subscriber to the
+    /// same event and it is not this module's: `DTLNSLMoneyModule` subscribes its
+    /// own `MoneyTransferAction` at 487, and that handler (1098–1144) reaches the
+    /// currency module's `TransferMoney` (1740) at 1142 once selling is enabled
+    /// (1102) and the sender and the receiver differ (1105–1108) — another module
+    /// and another money path, a balance query against a money server (1755) and
+    /// an XML-RPC transfer request in place of it, and one a region registers
+    /// only when `[Economy]` names it. The route that does reach
+    /// `doMoneyTransfer` is the object-pays one, `ObjectGiveMoney` (212–222),
+    /// which passes transaction type 2 and is not a bot door; the avatar's own
+    /// give passes 1. [`crate::npc::BotGiveVerdict`] carries what the give raises
+    /// and nothing is posted here.
     pub fn do_money_transfer(
         &self,
         _sender: Uuid,

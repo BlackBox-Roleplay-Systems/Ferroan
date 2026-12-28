@@ -1126,6 +1126,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // The circuit posts the title it took off the activate's answer to
             // the frame (Q758), and a post with no answer reads as `Applied`.
             SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
+            // Q862's `GenericMessage` door posts a presence query this stub has no
+            // connector for, so it answers with nothing — the shape a region whose
+            // presence module is off answers with.
+            SceneCall::RequestOnlineNotification(_) => Ok(SceneReply::Missing),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
@@ -5770,6 +5774,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 names: None,
                 world_map: None,
                 groups_module: false,
+                presence_module: true,
                 caps: None,
                 teleport_hub: None,
                 home: None,
@@ -20372,4 +20377,491 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
             "dialog {want}: im.imSessionID is MessageBlock.ID"
         );
     }
+}
+
+/// The answer the stub scene gives for one record — a case or one of
+/// `uuid-ladder`'s rows, which carry the same three fields: the two lists the
+/// pin's handler built, or the refusal the pin's own exception produces.
+///
+/// The refusal is the region bridge's, not this test's invention. `service-
+/// answers-null` is the connector's null (322-326), `service-throws` the stub
+/// service's exception, and `echo-user-id-unparseable` the `new UUID(pi.UserID)`
+/// at `PresenceModule.cs` 131 throwing on a row the constructor will not read.
+/// All three send nothing, and `presence_bridge.rs`'s replay is what ties that
+/// decision to `split` itself. A ladder row whose *parameter* the constructor
+/// will not read is not a refusal here: its two recorded lists are both empty,
+/// and two empty lists send nothing, which is what the pin sent.
+fn recorded_notices(case: &serde_json::Value) -> Option<ScenePresenceNotifications> {
+    let rows = match &case["answer"] {
+        serde_json::Value::Null => return None,
+        serde_json::Value::String(text) if text == "throws" => return None,
+        serde_json::Value::Array(rows) => rows,
+        other => panic!("the recording's answer is rows, null or throws, not {other}"),
+    };
+    for row in rows {
+        let text = row.as_str().expect("a recorded UserID is text");
+        if Uuid::parse_str(text).is_err() {
+            return None;
+        }
+    }
+    let lists = |key: &str| -> Vec<Uuid> {
+        case[key]
+            .as_array()
+            .expect("the recorded lists are arrays")
+            .iter()
+            .map(|id| {
+                Uuid::parse_str(id.as_str().expect("a recorded id is text")).expect("it parses")
+            })
+            .collect()
+    };
+    Some(ScenePresenceNotifications {
+        online: lists("online"),
+        offline: lists("offline"),
+    })
+}
+
+/// One recorded datagram through the door, end to end: `parse_packet`, then
+/// `State::handle`, then the post the circuit makes and the answer the stub
+/// scene gives it, then the packets off the task outbox compared byte for byte
+/// with the recording's own `sent` rows, flags and all but the four sequence
+/// bytes the circuit's counter supplies.
+///
+/// `record` is a case or one of `uuid-ladder`'s rows, and both carry the six
+/// fields this reads: the datagram the pin's send path wrote (`in`), the service
+/// call that came of it (`calls`), the rows the stub service answered (`answer`),
+/// the two lists the pinned handler built (`online`, `offline`) and the packets
+/// it sent (`sent`).
+async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &serde_json::Value) {
+    let pinned = hex_bytes(record["in"].as_str().unwrap());
+    // The recording is the datagram the send path wrote, so it decodes: a
+    // `ToBytes()` recording with the flag set and the body unencoded would
+    // not, and would prove nothing about the door.
+    let parsed = parse_packet(&pinned).unwrap();
+    assert_eq!(parsed.id, GenericMessage::ID, "{name}: the message");
+    // The pin's own encoder leaves the sequence at zero and writes no acks;
+    // the circuit's counter supplies its own, so those four bytes are the
+    // part not compared below.
+    assert_eq!(parsed.sequence, 0, "{name}: the recording carries none");
+    assert!(parsed.acks.is_empty(), "{name}: the recording carries none");
+
+    let wanted_calls: Vec<Vec<String>> = record["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            call.as_array()
+                .unwrap()
+                .iter()
+                .map(|term| term.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect();
+    // A record the circuit does not post for has no answer to compare: the
+    // recorded call list is empty, so what the stub would have answered
+    // says nothing about the channel.
+    let stubbed = if wanted_calls.is_empty() {
+        None
+    } else {
+        recorded_notices(record)
+    };
+
+    let posted: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let recorder = Arc::clone(&posted);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    let notices = stubbed.clone();
+    // The case's own module state. `no-module` ran with the pin's module
+    // configuration not naming `PresenceModule`, which is `[Modules]
+    // Setup_PresenceModule = disabled` here, so the method is unregistered and
+    // `request_generic`'s guard sends the packet to its `_` arm. A ladder row
+    // carries no `module` field: the ladder ran with the module loaded, as every
+    // case but that one did.
+    state.presence_module = record["module"].as_bool().unwrap_or(true);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        let mut posted = recorder.lock().unwrap_or_else(|poison| poison.into_inner());
+        let SceneCall::RequestOnlineNotification(args) = call else {
+            posted.push(vec!["(a post this row does not answer)".to_string()]);
+            return Ok(SceneReply::Missing).into();
+        };
+        posted.push(args);
+        match notices.clone() {
+            Some(notices) => Ok(SceneReply::PresenceNotifications(notices)).into(),
+            None => Err(SceneRefused).into(),
+        }
+    });
+    state.login_scene = Some(Arc::clone(&scene));
+    // The real worker and not a stand-in: the queue and the one task that drains
+    // it are what keeps two requests for one agent in arrival order, and a replay
+    // that built its own bridges would not be exercising that.
+    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
+        .expect("a circuit with a login scene has a worker");
+    let inflight = state
+        .generic_requests
+        .as_ref()
+        .expect("the worker installed the bridges")
+        .inflight
+        .clone();
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, expect, &pinned).await;
+    // Admission is synchronous and the settling is not. The bridge raises
+    // `inflight` and queues the job on this task, so a packet that posted
+    // anything has left the count raised when the call above returns; the worker
+    // lowers it as its last instruction, after the post and after the send. So
+    // the wait below is for the count to fall back to zero *and* the post list to
+    // reach the recorded length, which is what makes a negative result negative:
+    // an erroneous post is in the count before the first yield and the assertion
+    // after the loop reads it, where a wait on the post list alone breaks out
+    // before the worker has run and passes over it.
+    let mut answer = None;
+    for _ in 0..256 {
+        let queued = posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len();
+        if queued >= wanted_calls.len() && inflight.load(Ordering::Acquire) == 0 {
+            if let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+                answer = Some(notices);
+            }
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        inflight.load(Ordering::Acquire),
+        0,
+        "{name}: the work this packet admitted settled"
+    );
+    // Scoped rather than dropped by hand, so the guard is provably gone before
+    // the await below and `await_holding_lock` has nothing to read.
+    {
+        let queued = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(*queued, wanted_calls, "{name}: what the circuit posted");
+    }
+    match (&stubbed, &answer) {
+        (Some(_), None) => panic!("{name}: the region answered and nothing came back"),
+        (None, Some(_)) => panic!("{name}: an answer came back the pin threw on"),
+        _ => {}
+    }
+
+    if let Some(notices) = answer {
+        state.apply_generic_answer(notices).unwrap();
+    }
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let notifications: Vec<(&'static str, &Vec<u8>)> = sent
+        .iter()
+        .filter_map(|bytes| match parse_packet(bytes).unwrap().id {
+            id if id == OnlineNotification::ID => Some(("OnlineNotification", bytes)),
+            id if id == OfflineNotification::ID => Some(("OfflineNotification", bytes)),
+            _ => None,
+        })
+        .collect();
+    let wanted = record["sent"].as_array().unwrap();
+    assert_eq!(
+        notifications.len(),
+        wanted.len(),
+        "{name}: {} notification for {} recorded",
+        notifications.len(),
+        wanted.len()
+    );
+    for ((sent_name, raw), row) in notifications.iter().zip(wanted) {
+        let recorded = hex_bytes(row["bytes"].as_str().unwrap());
+        assert_eq!(
+            *sent_name,
+            row["name"].as_str().unwrap(),
+            "{name}: the message"
+        );
+        // The flags and everything after the sequence, on the same
+        // exception the pinned-datagram tests above make.
+        assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
+        assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
+    }
+}
+
+/// Q862's door from the datagram to the two notifications, over the recording
+/// `tools/presence-module-oracle` writes from the pinned `PresenceModule`
+/// (`fixtures/presence-module/observations.json`).
+///
+/// Each replayed case's `in` is the datagram the pin's own send path produced —
+/// the zero-coded body where the coded form fitted the raw one and the flag
+/// cleared where it did not — so it goes through `parse_packet` and
+/// `State::handle`, the real inbound path with `valid_packet_ids` in it, and
+/// not through a message assembled here. The stub scene records what the
+/// circuit posted and answers with the case's own two lists, and the packets
+/// that come back off the task outbox are compared byte for byte with the
+/// case's `sent` rows, flags and all but the four sequence bytes.
+///
+/// Of the twenty cases, eighteen are replayed here. `no-module` is one of them
+/// and not a skipped one: it ran with the pin's module configuration not naming
+/// `PresenceModule`, so nothing was registered, nothing was posted and nothing
+/// went out, and Ferroan reads that configuration as `[Modules]
+/// Setup_PresenceModule = disabled` (`RegionConfig::presence_module`), which
+/// leaves the method unregistered and the guard in `request_generic` sends the
+/// packet to its `_` arm. The last two cases carry no case-level datagram:
+/// `uuid-ctor`'s thirty rows probe the constructor and are replayed in
+/// `ferroan-protocol`'s `presence_module_uuid`, and `uuid-ladder`'s fourteen rows
+/// each carry one, which is replayed below after the cases — thirty-two
+/// datagrams in all.
+///
+/// The one substituted piece in a replayed record is the serve loop's read of the
+/// answer channel: this takes the answer off it and calls
+/// `apply_generic_answer`, which is that arm's whole body. The worker that drains
+/// the request queue is the production one.
+/// `a_group_chat_session_dialog_posts_the_scene_call` stops at the post; this
+/// goes past it, because the (322) and (323) are the row's answer.
+#[tokio::test(start_paused = true)]
+async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/presence-module/observations.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        fixture["env"]["openmetaverse"].as_str(),
+        Some("1.2.0.0"),
+        "the recording's libopenmetaverse, which is where the uuid constructor \
+         the two probe cases measure comes from"
+    );
+
+    // The circuit's own ids are the recording's. The packet carries them in
+    // AgentData and `valid_packet_ids` compares the two, so a circuit built
+    // from `identity` would drop every recorded datagram at the door.
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str(fixture["env"]["agent"].as_str().unwrap()).unwrap(),
+        session_id: Uuid::parse_str(fixture["env"]["session"].as_str().unwrap()).unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 20, "the recording carries twenty cases");
+    let mut replayed = 0;
+    for case in cases {
+        let name = case["case"].as_str().unwrap();
+        if case["in"].as_str().is_none() {
+            // The two constructor probes: no case-level datagram, so nothing to
+            // replay here. The ladder's rows carry one each, below.
+            assert!(
+                matches!(name, "uuid-ladder" | "uuid-ctor"),
+                "{name} carries neither a datagram nor a probe's name"
+            );
+            continue;
+        }
+        replayed += 1;
+        replay_recorded_datagram(&expect, name, case).await;
+    }
+    assert_eq!(replayed, 18, "cases carried a datagram");
+
+    // The ladder's fourteen rows are fourteen more datagrams of the same shape,
+    // each carrying one parameter spelling instead of a whole scenario. The eight
+    // whose text the constructor will not read are the ones worth here: the
+    // circuit posts the text anyway, because the pin's handler does, and what
+    // comes back off the outbox is nothing, which is what the pin sent.
+    let rows = cases
+        .iter()
+        .find(|case| case["case"].as_str() == Some("uuid-ladder"))
+        .expect("the recording carries the ladder")["rows"]
+        .as_array()
+        .expect("the ladder's rows");
+    for row in rows {
+        let name = format!("uuid-ladder/{}", row["row"].as_str().expect("the row name"));
+        replayed += 1;
+        replay_recorded_datagram(&expect, &name, row).await;
+    }
+    assert_eq!(rows.len(), 14, "the recording carries fourteen ladder rows");
+    assert_eq!(
+        replayed, 32,
+        "datagrams ran end to end: the eighteen cases and the ladder's rows"
+    );
+}
+
+/// One `GenericMessage` (261) datagram carrying the method and the parameters,
+/// built the way the pin's send path builds one: the method text with its NUL
+/// and each parameter with its own, which `Util.FieldToString` (`Util.cs`
+/// 1680-1740) reads back as the text without it.
+///
+/// `sequence` is the viewer's own counter and every datagram on a circuit carries
+/// a different one: a reliable packet whose sequence the circuit has already
+/// noted is a retransmission and is dropped at `circuit.rs` 3760 before the door
+/// is reached, so two requests at one sequence would be one request.
+fn generic_datagram(expect: &CircuitExpect, args: &[Uuid], sequence: u32) -> Vec<u8> {
+    use ferroan_protocol::msgs::generic_message::ParamList;
+    let mut message = GenericMessage::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"requestonlinenotification\0".to_vec();
+    message.param_list = args
+        .iter()
+        .map(|id| ParamList {
+            parameter: format!("{id}\0").into_bytes(),
+        })
+        .collect();
+    wire(&message, sequence, &[])
+}
+
+/// Q862's order on one circuit: two requests, the first lookup held open.
+///
+/// The pin queues each method on the client's own job engine
+/// (`LLClientView.cs` 786) and builds that queue with the single-worker default
+/// (`JobEngine.cs` 71 and 75), running one action to completion (246) before it
+/// takes the next. So the second request's lookup does not begin until the first
+/// has finished, and the two answers reach the serve loop in the order the viewer
+/// posted them. A task per request lets a slow first lookup land after a newer
+/// one and overwrite the status it supersedes.
+///
+/// The hold is a gate the test opens and not a delay, so the overlap is the real
+/// thing: the second request is admitted and queued while the first is still
+/// running. The three assertions below are the three things a concurrent pair
+/// gets in the wrong order — what started, what finished, and what the serve
+/// loop's channel carries.
+#[tokio::test(start_paused = true)]
+async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000862").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000863").unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let asked = [
+        Uuid::parse_str("00000000-0000-4000-8000-000000000870").unwrap(),
+        Uuid::parse_str("00000000-0000-4000-8000-000000000871").unwrap(),
+        Uuid::parse_str("00000000-0000-4000-8000-000000000872").unwrap(),
+    ];
+
+    let started: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let finished: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let gate = Arc::new(Notify::new());
+    let hold = Arc::clone(&gate);
+    let seen_started = Arc::clone(&started);
+    let seen_finished = Arc::clone(&finished);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        let SceneCall::RequestOnlineNotification(args) = call else {
+            return Ok(SceneReply::Missing).into();
+        };
+        let label = if args.len() == 1 { "a" } else { "b" };
+        seen_started
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(label);
+        let hold = Arc::clone(&hold);
+        let seen_finished = Arc::clone(&seen_finished);
+        SceneAnswer::wait(async move {
+            // The first lookup is the slow one. It holds the worker until the
+            // test opens the gate, by which time the second request is queued
+            // behind it and admitted against the bound.
+            if label == "a" {
+                hold.notified().await;
+            }
+            let ids = args
+                .iter()
+                .map(|text| Uuid::parse_str(text).expect("the test's own text"))
+                .collect();
+            seen_finished
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(label);
+            Ok(SceneReply::PresenceNotifications(
+                ScenePresenceNotifications {
+                    online: ids,
+                    offline: Vec::new(),
+                },
+            ))
+        })
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
+        .expect("a circuit with a login scene has a worker");
+    let inflight = state
+        .generic_requests
+        .as_ref()
+        .expect("the worker installed the bridges")
+        .inflight
+        .clone();
+
+    let io = FakeIo::default();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram(&expect, &asked[..1], 4),
+    )
+    .await;
+    for _ in 0..256 {
+        if started.lock().unwrap().len() == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["a"],
+        "the first lookup is running"
+    );
+
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram(&expect, &asked[1..], 5),
+    )
+    .await;
+    // Yield past the point where a second task would have started its own
+    // lookup. A queued job cannot: the worker is inside the first one.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["a"],
+        "the second request is queued behind the first and not running beside it"
+    );
+    assert_eq!(
+        inflight.load(Ordering::Acquire),
+        2,
+        "both requests are admitted against the bound"
+    );
+
+    gate.notify_one();
+    let mut answers = Vec::new();
+    for _ in 0..256 {
+        while let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+            answers.push(notices);
+        }
+        if answers.len() == 2 && inflight.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        inflight.load(Ordering::Acquire),
+        0,
+        "both lookups settled before the wait ended"
+    );
+    assert_eq!(
+        *finished.lock().unwrap(),
+        ["a", "b"],
+        "the pin's one worker finishes an action before it takes the next"
+    );
+    assert_eq!(answers.len(), 2, "both answers reached the channel");
+    assert_eq!(
+        answers[0].online,
+        asked[..1].to_vec(),
+        "the first request's answer is first"
+    );
+    assert_eq!(
+        answers[1].online,
+        asked[1..].to_vec(),
+        "the second request's answer is second"
+    );
 }
