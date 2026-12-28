@@ -8762,10 +8762,9 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
     let recorded: Vec<Vec<u8>> = (0..4)
         .map(|index| {
             std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!(
-                        "../../fixtures/oracle/split/EstateOwnerMessage-256-{index}.bin"
-                    )),
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                    "../../fixtures/oracle/split/EstateOwnerMessage-256-{index}.bin"
+                )),
             )
             .expect("the split oracle fixture")
         })
@@ -9460,7 +9459,12 @@ async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successo
         .pending_task
         .iter()
         .map(|payload| super::wire(payload, 0, payload.reliable, false))
-        .map(|raw| parse_packet(&raw).expect("the send path's own framing").body.to_vec())
+        .map(|raw| {
+            parse_packet(&raw)
+                .expect("the send path's own framing")
+                .body
+                .to_vec()
+        })
         .collect();
     assert_eq!(
         expected_wire.len(),
@@ -9490,10 +9494,7 @@ async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successo
         state.pending_task.is_empty(),
         "the outbox emptied within the frames the drain was given"
     );
-    let on_the_wire: Vec<Vec<u8>> = io
-        .sent
-        .lock()
-        .unwrap()[drained_at..]
+    let on_the_wire: Vec<Vec<u8>> = io.sent.lock().unwrap()[drained_at..]
         .iter()
         .filter_map(|bytes| {
             let packet = parse_packet(bytes).ok()?;
@@ -9651,8 +9652,7 @@ fn the_splitter_stops_at_the_window_and_refuses_a_section_it_cannot_carry() {
 /// stops to keep the order, here it does not, because a message no window can
 /// carry is not waiting for one.
 #[tokio::test(start_paused = true)]
-async fn a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_goes_on(
-) {
+async fn a_reply_past_the_whole_window_is_refused_by_the_splitter_and_the_batch_goes_on() {
     let estate = |count: usize| {
         let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
         message.method_data.method = b"setexperience".to_vec();

@@ -405,9 +405,7 @@ mod tests {
         let prefix = vec![0u8; 4];
         // fixed = 6 + 4 + 1 = 11, so each datagram carries 1189 one-byte
         // blocks under the 1200 split size and this section needs three.
-        let section: Vec<Vec<u8>> = (0..3 * (PACKET_MTU - 11) + 1)
-            .map(|_| vec![0u8])
-            .collect();
+        let section: Vec<Vec<u8>> = (0..3 * (PACKET_MTU - 11) + 1).map(|_| vec![0u8]).collect();
         let err = pack(&prefix, &[section], 2).unwrap_err();
         assert_eq!(err, SplitError::TooManyDatagrams { max: 2 });
         // The budget is the reliable window's, so nothing the packing
@@ -422,8 +420,9 @@ mod tests {
         // before it rather than after `pack` has allocated the datagrams that
         // would carry the section.
         let blocks = vec![vec![0u8]; MAX_SECTION_BLOCKS + 1];
-        let encoded =
-            section_bytes(&blocks, MAX_SECTION_BLOCKS, |block, w| w.buf.extend_from_slice(block));
+        let encoded = section_bytes(&blocks, MAX_SECTION_BLOCKS, |block, w| {
+            w.buf.extend_from_slice(block)
+        });
         assert_eq!(
             encoded,
             Err(SplitError::SectionTooLong {
