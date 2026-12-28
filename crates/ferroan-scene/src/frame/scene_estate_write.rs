@@ -146,8 +146,12 @@ impl Scene {
     /// from. The copy here is bounded by that same figure because it is a copy
     /// and not a new length: one batch holds one triple, assigned and never
     /// appended, so the row this admits cannot be longer than the row the model
-    /// was loaded from, and `push_estate_row` runs the same `within_write` test
-    /// over all seven lists before the job reaches the driver.
+    /// was loaded from. `push_estate_row` does **not** run that test - it builds
+    /// the `EstateWriteJob` and `try_send`s it - so the row's lengths reach the
+    /// test through the region's writer, which calls `ferroan_scene::write_estate`
+    /// (`crates/ferroan-region/src/estate_write.rs` 278) and that runs
+    /// `within_write` over all seven lists (`crates/ferroan-scene/src/estate_store.rs`
+    /// 366-384, called at 177) before it dispatches to any backend.
     pub(super) fn admit_estate_experience_write(
         &mut self,
         notify: bool,
