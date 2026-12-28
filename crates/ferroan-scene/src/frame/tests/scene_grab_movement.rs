@@ -50,6 +50,12 @@ const MOVE_ITEM: u128 = 0x859_0021;
 /// byte with no append bit and the one `attach.rs` wears the real door with.
 const MOVE_WORN_POINT: u8 = 1;
 
+/// `PCodeEnum.Primitive`, the pcode the pin's own attachment term names beside
+/// the state byte (`SceneObjectGroup.cs` 816–820). The crate's shape tests read
+/// the pair as a bare `9` (`arrival.rs` 189, `compressed_update.rs` 86); named
+/// here so the case below reads as that term and not as a magic number.
+const MOVE_PRIM_PCODE: u8 = 9;
+
 /// The group's place before the drag, the place the packet asks for, the
 /// stranger's own place, the child's offset from the root, and a destination
 /// past the region's east edge — `stored_scene.rs` 1559 gives the region as
@@ -1067,6 +1073,76 @@ fn a_physical_root_takes_neither_direct_write() {
     assert!(
         move_turn_matches(rotation, MOVE_UNTURNED),
         "the turn wrote a physical root's rotation: {rotation:?}"
+    );
+}
+
+/// An arriving attachment-shaped physical root takes neither direct write.
+/// `has_physical_actor` asks whether the pin would have given the root an actor,
+/// and the pin's term for that is `ParentGroup.IsAttachment` — the property,
+/// `SceneObjectPart.cs` 4974–4983 — and not `IsAttachmentCheckFull`'s shape half.
+/// An arriving group never carries the property: the deserializer does not set it
+/// and `ObjectAdd` never does, which is why `arrival.rs` 181–184 has
+/// `attachment_shaped` read the byte alone and why the OAR placement gates on it
+/// (`oar_objects.rs` 590). The pin answers the actor question with the property,
+/// so 4974's term is false for an arrival, the else at 4987 adds an actor to a
+/// physical root, and 4904 takes the physical branch that steers and writes no
+/// pose.
+///
+/// The case is the disagreement and nothing else. The worn cases above mark the
+/// group through `set_attachment`, which writes the registry and the state byte
+/// together (`stored_scene.rs` 10874–10884, "so the registry and the state byte
+/// move together as the pin's setter moves them"), so both sources agree there
+/// and neither can show which one the guard reads. Here they part — the byte
+/// says attachment, the registry does not carry it — and the group holds. Reading
+/// the byte would answer no actor, clear the guard, and let both handlers write a
+/// pose under a body the pin never handed one.
+#[test]
+fn an_arriving_attachment_shaped_root_takes_neither_direct_write() {
+    let owner = move_agent(MOVE_OWNER);
+    let mut part = move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false);
+    part.flags |= crate::prim_flags::PHYSICS;
+    part.shape.pcode = MOVE_PRIM_PCODE;
+    part.shape.state = MOVE_WORN_POINT;
+    let frame = move_frame(owner, vec![part]);
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    // The disagreement the case rests on, read back off the store rather than
+    // assumed: the shape kept the archived byte and the registry carries no mark
+    // for it, which is the state an arrival arrives in.
+    let shape = frame
+        .objects
+        .script_part(root)
+        .map(|part| part.shape)
+        .expect("the root the frame was built with is gone");
+    assert_eq!(
+        shape.pcode, MOVE_PRIM_PCODE,
+        "the archived pcode did not land"
+    );
+    assert_ne!(shape.state, 0, "the archived state byte did not land");
+    assert!(
+        !frame.objects.is_attachment(root),
+        "the registry carries the arrival's mark, or this proves nothing"
+    );
+    assert!(
+        frame.objects.has_physical_actor(root),
+        "the root holds no actor, or this proves nothing"
+    );
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(
+        position, MOVE_AT,
+        "the drag wrote an arriving attachment-shaped root's pose"
+    );
+    assert!(
+        move_turn_matches(rotation, MOVE_UNTURNED),
+        "the turn wrote its rotation: {rotation:?}"
     );
 }
 

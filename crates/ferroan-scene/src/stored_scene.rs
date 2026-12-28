@@ -3271,11 +3271,34 @@ impl StoredScene {
     /// ([`Self::track_actor_edits`]): held nonphysical while `physical_prim`
     /// is off, or removed by a cleared physics flag. An unresolvable or hidden
     /// part answers false, the null actor's stand-in.
+    ///
+    /// The attachment half reads [`Self::is_attachment`] and not the root's
+    /// state byte, because the pin's half of the same question does: whether an
+    /// actor exists is `SceneObjectPart.cs` 4974–4983, whose attachment term is
+    /// `ParentGroup.IsAttachment` — the property (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331), the one [`Self::is_attachment`] ports —
+    /// and not `IsAttachmentCheckFull` (816–820), whose shape half this reads.
+    /// The two differ for a group that arrived: an arriving group never carries
+    /// the property, since the deserializer does not set it and `ObjectAdd`
+    /// never does (`arrival.rs` 181–184, which is why `attachment_shaped` reads
+    /// the byte alone), so an archived attachment-shaped root answers attached
+    /// to the byte and not attached to the registry. The pin gives that root an
+    /// actor — 4974's term is false, so the else at 4987 adds one — and takes
+    /// the physical branch at 4904, which steers and writes no pose. Reading the
+    /// byte here would answer no actor for the same root and let both callers
+    /// take the direct write the branch selection exists to refuse.
+    ///
+    /// [`Self::track_actor_edits`] still reads the byte for its own attachment
+    /// term, and the divergence is inert: that reader only suppresses an
+    /// override, `keeps_actor` false taking the `forget` and `continue` at
+    /// 3223–3226, and `Actor::actor`'s gate is `!has_actor || removed` (708), so
+    /// a suppressed override leaves the flags to decide rather than contradicting
+    /// them.
     pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
         let Some(root) = self.script_part(local_id) else {
             return false;
         };
-        let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+        let attachment = self.is_attachment(root.local_id);
         let had_actor =
             actor_clamps_scale(&root, true, root.flags, attachment, self.collidable_prims);
         let overrides = self.actor_overrides();
