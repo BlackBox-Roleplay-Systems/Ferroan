@@ -753,8 +753,16 @@ fn seen_of(seen: &Seen) -> Vec<(Uuid, ServerTeleport)> {
 
 /// A door row's world: the rule row's world plus the script's part aboard, the
 /// door's sink installed and the presence seated where the recording says the
-/// avatar stood.
+/// avatar stood.  The part is the avatar's own, which is what keeps
+/// `OsslAgentTeleportAllowed`'s first leg out of every recorded row; the one
+/// case that turns that leg on is [`door_world_owned`].
 fn door_world(row: &Row, config: &Config, seen: &Seen) -> Scene {
+    door_world_owned(row, config, seen, the_agent())
+}
+
+/// [`door_world`] with the script's part given to `part_owner` instead of to the
+/// avatar it moves.
+fn door_world_owned(row: &Row, config: &Config, seen: &Seen, part_owner: Uuid) -> Scene {
     let start = *row.start.as_ref().expect("a door row carries its seat");
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(PART);
@@ -762,8 +770,12 @@ fn door_world(row: &Row, config: &Config, seen: &Seen) -> Scene {
     // The pin's rig calls `LocalTeleport` on the presence and runs no permission
     // leg at all, so this is the one part of the door the recording does not
     // witness; giving it the avatar itself keeps the leg out of the way and the
-    // four rows below witness the land rule and the move.
-    part.owner_id = the_agent();
+    // five rows below witness the land rule and the move. The pin's own recorder
+    // names the part's owner after neither agent: `LocalTeleports.cs` 457 gives
+    // it `LtHost` on all thirteen sections, and its `permission-refused` section
+    // (383) refuses by withdrawing the estate exemption that admits the other
+    // twelve.
+    part.owner_id = part_owner;
     let group = crate::ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
@@ -928,11 +940,16 @@ fn every_recorded_door_matches_the_pin() {
         let mut scene = door_world(&row, &config, &seen);
         let stood = {
             let avatar = scene.presences.get(&the_agent()).expect("the presence");
-            [avatar.pose.position[0], avatar.pose.position[1]]
+            avatar.pose.position
         };
         assert_eq!(
-            stood, start,
+            [stood[0], stood[1]],
+            start,
             "the {name} row's seat: the recording says the avatar stood at {start:?}"
+        );
+        assert_eq!(
+            stood[2], SEAT_Z,
+            "the {name} row's rig: the recording carries no Z column, so the seat's height is this file's own and the comparison below reads it"
         );
         let answer = scene.scene_call(&door_call(&row, &config), None, None);
         assert_eq!(
@@ -941,8 +958,32 @@ fn every_recorded_door_matches_the_pin() {
             "the {name} row's answer: the pin's body answers void on every leg"
         );
         let avatar = scene.presences.get(&the_agent()).expect("the presence");
-        let stood = [avatar.pose.position[0], avatar.pose.position[1]];
-        assert_eq!(stood, row.end, "the {name} row's position after the call");
+        let after = avatar.pose.position;
+        assert_eq!(
+            [after[0], after[1]],
+            row.end,
+            "the {name} row's position after the call"
+        );
+        if row.flags.is_none() {
+            // No packet went out, so 1941 returned before 1991's write and the
+            // avatar has not moved at all — which is the row's pass condition
+            // (`TASKS.md` 734: "a target position the land rule refuses, the
+            // avatar unmoved"). The comparison is over all three components and
+            // not over the two the recording carries, because on every door row
+            // the request's X and Y **are** the seat's: `door-refused` asks for
+            // (50, 128, 40) from a seat at (50, 128, 2), so a handler that wrote
+            // the destination and suppressed the packet would answer these two
+            // columns exactly and only the Z would show it. The oracle records
+            // `before.X, before.Y, after.X, after.Y` and no height
+            // (`LandRestrictionOracle/Program.cs` 887-890), so the Z half of this
+            // witness is the rig's own seat rather than a recorded figure, and it
+            // is the one thing the pin's control flow settles: 1941 returns
+            // before any write, so there is no figure for it to disagree with.
+            assert_eq!(
+                after, stood,
+                "the {name} row's pose after a refusal: nothing is written at 1941, so the avatar has not moved"
+            );
+        }
         let sent = seen_of(&seen);
         match (row.flags, row.look, sent.as_slice()) {
             (None, None, []) => {
@@ -1118,5 +1159,355 @@ fn a_non_finite_velocity_is_refused_and_counted() {
     assert!(
         after.unwrap_or(0) > before,
         "the refusal counted: the readout held {before} and holds {after:?}"
+    );
+}
+
+/// The script's permission leg, which no row on this side witnesses.
+///
+/// `OsslAgentTeleportAllowed` (`LSLSystemAPI.cs` 4500-4504) is the binding's
+/// fourth exit and the only one whose answer turns on **who owns the script's
+/// part** rather than on where the avatar stands: the part's own owner (4501), a
+/// `PERMISSION_TELEPORT` grant on the script's item (4502), or the land under the
+/// seat read against that owner, the estate and the part's group
+/// (`OsslLandOwnerAllows` 12607-12617). Every recorded door row here owns its
+/// part to the avatar it moves, so 4501 answers true on all five and the leg is
+/// never the reason a row refuses; deleting the call at
+/// `scene_local_teleport.rs` 365 left `every_recorded_door_matches_the_pin` and
+/// every other case in this file green, which is a vacuity and not a coverage.
+///
+/// The rig is the recording's `permission-refused` section
+/// (`fixtures/script-oracle/local-teleports.txt` 205-219), the one section of the
+/// thirteen whose refusal is this leg and not the land rule. The pin refused it
+/// at 13128 and left the avatar at (128, 128, 25) with no packet, and the way it
+/// did so is recorded: the part's owner is `LtHost` on all thirteen sections
+/// (`LocalTeleports.cs` 457), neither agent, and that section alone gives the
+/// estate to the stranger (383), so `IsEstateManagerOrOwner` — the conjunct that
+/// admits the other twelve — answers false and the seat's NO LAND parcel falls
+/// through to 12616's `!IsGroupOwned`.
+///
+/// Ferroan cannot seat a NO LAND parcel: `ossl_land_owner_allows` answers **true**
+/// where no parcel exists (`frame.rs` 34748-34755), which is the pin's
+/// `landdata == null` leg at 12610-12611 and not the harness's land channel
+/// answering a fresh nobody-owned parcel (`TestLandChannel.cs` 78-83, 110-112).
+/// So this rig seeds the three clean bands instead and refuses at the same
+/// 12616 conjunct: the seat's parcel is the middle band, whose owner is neither
+/// the part's nor the estate's, and whose group is nil. The stranger is the
+/// recording's own (`...511c002`, 177) and owns the part here, where the
+/// recording's part owner is the host.
+///
+/// Both halves run on one world that differs only in the part's owner, and the
+/// first is what makes the second a refusal of the permission and not of the
+/// destination: with the avatar owning the part the same call moves it onto the
+/// middle band's clean ground and sends the packet, so 1940 admits the position
+/// on both sides and only 13128 separates them.
+#[test]
+fn the_script_permission_leg_refuses_a_part_the_avatar_does_not_own() {
+    let config = Config {
+        name: "permission",
+        bands: all_clean(),
+        estate_manager: false,
+        tax_free: false,
+        // 8: bit 3, the `Flying` leg at 1957, which opens the gate at 1955 and
+        // leaves 1993's momentum leg shut — the same word the rule rows pass.
+        // The seat holds no physics actor, so `Body::set_flying` writes and
+        // `Body::flying` still answers false and the packet carries
+        // `ViaLocation` alone.
+        flags: 8,
+        look_at: LOOK,
+    };
+    let row = Row {
+        kind: Kind::Door,
+        name: "permission".to_owned(),
+        god: false,
+        // Inside the middle band and on clean ground, so 1940 admits the
+        // position and its march has no banned parcel to move it onto.
+        at: [150.0, 150.0],
+        allowed: None,
+        reason: String::new(),
+        flags: None,
+        look: None,
+        start: Some([128.0, 128.0]),
+        end: [150.0, 150.0],
+    };
+
+    // The half that admits: the avatar owns the part, so 4501 answers true.
+    let seen = recorder();
+    let mut scene = door_world_owned(&row, &config, &seen, the_agent());
+    let stood = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    let answer = scene.scene_call(&door_call(&row, &config), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the pin's body answers void on every leg, admitted or refused"
+    );
+    let moved = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    assert_eq!(
+        [moved[0], moved[1]],
+        row.at,
+        "the avatar owning the part admits the call, and the clean band moves it nowhere, so the destination is what it asked for"
+    );
+    assert_ne!(
+        moved, stood,
+        "the rig is live: the admitting half wrote a pose, so the refusing half's unchanged pose below is a refusal and not a world nothing happens in"
+    );
+    assert_eq!(
+        seen_of(&seen).len(),
+        1,
+        "the admitting half's packet: 1955's gate opened on bit 3"
+    );
+
+    // The half that refuses: the recorded stranger owns the part.
+    let seen = recorder();
+    let mut scene = door_world_owned(&row, &config, &seen, stranger());
+    let stood = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    assert_eq!(
+        [stood[0], stood[1]],
+        [128.0, 128.0],
+        "the rig seats the avatar where the refusing half must leave it"
+    );
+    let answer = scene.scene_call(&door_call(&row, &config), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "13128 answers nothing: no value, no sleep, no marker"
+    );
+    let after = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .pose
+        .position;
+    assert_eq!(
+        after, stood,
+        "the stranger's call wrote nothing at all: 13128 returns before 1940, so no pose, no flight, no momentum"
+    );
+    assert!(
+        seen_of(&seen).is_empty(),
+        "and no packet: the circuit was never asked, which is what separates this refusal from one 1940 would have made"
+    );
+}
+
+/// 1963's `Flying` is the getter, and the packet carries what the getter
+/// answers after the two legs wrote — which is not what the call asked for on a
+/// presence with no physics actor.
+///
+/// `ScenePresence.Flying`'s getter (330) is `PhysicsActor != null &&
+/// PhysicsActor.Flying` and its setter (331-335) is
+/// `if (PhysicsActor != null) PhysicsActor.Flying = value`, so a force-fly on a
+/// presence with no actor writes nothing and 1963 reads false: the packet
+/// carries `TeleportFlags.ViaLocation` alone. Ferroan keeps the same split —
+/// `Body::set_flying` stores the word and `Body::flying` gates it on the actor
+/// (motion.rs 874-876 and 991-993) — but the leg used to hand the packet the
+/// **local** the bit set, which is the request and not the state. The review
+/// measured it: 8208 on this side against 16 on Pin10 for the same admitted
+/// force-fly with the actor removed.
+///
+/// Both halves run on one rig and one configuration. The first is the recorded
+/// `door-moved` row's own, whose seat does hold an actor and whose 8208 the
+/// fixture carries; the second removes the actor and nothing else, so the pair
+/// witnesses the getter rather than merely the absence of a bit.
+#[test]
+fn the_packet_carries_the_flight_state_and_not_the_requested_bit() {
+    let config = Config {
+        name: "fly",
+        bands: all_clean(),
+        estate_manager: false,
+        tax_free: false,
+        // 8: bit 3, `Flying = true` at 1958, which also opens the gate at 1955.
+        flags: 8,
+        look_at: LOOK,
+    };
+    let row = Row {
+        kind: Kind::Door,
+        name: "fly".to_owned(),
+        god: false,
+        at: [150.0, 150.0],
+        allowed: None,
+        reason: String::new(),
+        flags: None,
+        look: None,
+        start: Some([128.0, 128.0]),
+        end: [150.0, 150.0],
+    };
+
+    // With the actor: the setter writes, the getter answers, and the packet
+    // carries `ViaLocation | IsFlying` — 16 and 8192, the word the fixture's
+    // `door-moved` row records in decimal.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    let answer = scene.scene_call(&door_call(&row, &config), None, None);
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let sent = seen_of(&seen);
+    let [
+        (
+            _,
+            ServerTeleport::RequestLocalTeleport {
+                flags: sent_flags, ..
+            },
+        ),
+    ] = sent.as_slice()
+    else {
+        panic!("an admitted force-fly sends one packet and this rig sent {sent:?}");
+    };
+    assert_eq!(
+        *sent_flags, 8208,
+        "a seat that holds an actor flies, and 1963 reads it: 8208 is the word the fixture records for door-moved"
+    );
+
+    // Without: the setter stores the word, the getter refuses it, and the packet
+    // drops the bit.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    scene
+        .presences
+        .get_mut(&the_agent())
+        .expect("the presence")
+        .body
+        .set_actor(false);
+    let answer = scene.scene_call(&door_call(&row, &config), None, None);
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let avatar = scene.presences.get(&the_agent()).expect("the presence");
+    assert!(
+        avatar.body.view().flying,
+        "1958 asked for flight and Ferroan's setter stores the word even with no actor, as the pin's property does not: the divergence is in the getter and not here"
+    );
+    assert!(
+        !avatar.body.flying(),
+        "and the getter gates it on the actor, which is `PhysicsActor != null` at 330"
+    );
+    let sent = seen_of(&seen);
+    let [
+        (
+            _,
+            ServerTeleport::RequestLocalTeleport {
+                flags: sent_flags, ..
+            },
+        ),
+    ] = sent.as_slice()
+    else {
+        panic!("the actor-less force-fly still sends one packet and this rig sent {sent:?}");
+    };
+    assert_eq!(
+        *sent_flags, 16,
+        "`ViaLocation` alone: 1963 read the getter and the getter answered false, which is the 16 the review measured on Pin10"
+    );
+}
+
+/// 1993-1997 writes the momentum and clears nothing the viewer was holding.
+///
+/// `PhysicsActor?.SetMomentum(newvel)` (1995) reaches `JoltCharacter.SetMomentum`
+/// (378) and `CarryOn` (390-400), which stores `_velocity` (392), hands the
+/// momentum to the backend as a carry (397-398) and then calls `PushMovement()`
+/// (399) — and `PushMovement` (239-248) re-sends `ToS(DesiredVelocity())` (245),
+/// `DesiredVelocity` (254-265) scaling the **still-held** `_targetVelocity`. An
+/// avatar holding forward keeps holding forward across a momentum write.
+///
+/// Ferroan's `_targetVelocity` is `motion.target_velocity`, the field
+/// [`Body::request_velocity`] reads (motion.rs 1384-1386) and Q153c's character
+/// owner feeds to `SetCharacterMovement`. This leg used to call
+/// [`Body::halt_command`], which is the port of the **viewer's** door —
+/// `sp.Velocity = Vector3.Zero` at `EntityTransferModule.cs` 764, with a new
+/// actor at rest — and it zeroes that field (motion.rs 953-956), so a held
+/// forward request came back as (0, 0, 0) and the stand-in stepped from nothing
+/// while the pin re-sent the request. The call is gone; this is its witness.
+///
+/// The held command is put there the way the pin's own is — a move-to target
+/// with a speed, then the movement half that forms the request from it
+/// (`ScenePresence.cs` 3296-3300 and the walk the target drives) — and read
+/// before the call and after it. The two velocities the pin **does** write are
+/// compared against the momentum, so the test does not pass by writing nothing.
+#[test]
+fn a_held_movement_request_survives_a_momentum_write() {
+    const MOMENTUM: [f32; 3] = [4.0, -2.0, 0.0];
+    /// The speed the held command carries: the figure the review's frame probe
+    /// measured a held forward request at, and the one `DesiredVelocity` would
+    /// scale from.
+    const HELD_SPEED: f32 = 2.4576;
+    let config = Config {
+        name: "momentum",
+        bands: all_clean(),
+        estate_manager: false,
+        tax_free: false,
+        // 1: bit 0, the momentum leg at 1993. The gate at 1955 stays shut on
+        // `0x1e`, so nothing is sent and the pose is the whole of what the call
+        // leaves behind.
+        flags: 1,
+        look_at: LOOK,
+    };
+    let row = Row {
+        kind: Kind::Door,
+        name: "momentum".to_owned(),
+        god: false,
+        at: [150.0, 150.0],
+        allowed: None,
+        reason: String::new(),
+        flags: None,
+        look: None,
+        start: Some([128.0, 128.0]),
+        end: [150.0, 150.0],
+    };
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    {
+        let avatar = scene.presences.get_mut(&the_agent()).expect("the presence");
+        avatar
+            .body
+            .set_move_to_target([160.0, 128.0, 2.0], HELD_SPEED, false);
+        avatar.body.add_move_to_target_movement([1.0, 0.0, 0.0], 0);
+    }
+    let held = scene
+        .presences
+        .get(&the_agent())
+        .expect("the presence")
+        .body
+        .request_velocity();
+    assert_eq!(
+        held,
+        [HELD_SPEED, 0.0, 0.0],
+        "the rig holds a forward command, normalised and scaled by the move-to target's speed"
+    );
+    // The binding's own call with the momentum vector in the velocity slot.
+    let mut driven = door_call(&row, &config);
+    driven.args.vectors[1] = MOMENTUM;
+    let answer = scene.scene_call(&driven, None, None);
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let avatar = scene.presences.get(&the_agent()).expect("the presence");
+    assert_eq!(
+        avatar.body.request_velocity(),
+        held,
+        "1993-1997 does not clear the movement request: `CarryOn` ends in `PushMovement()`, which re-sends the held `_targetVelocity`"
+    );
+    assert_ne!(
+        avatar.body.request_velocity(),
+        [0.0, 0.0, 0.0],
+        "the command the leg used to zero is the one the pin re-sends"
+    );
+    assert_eq!(
+        avatar.pose.velocity, MOMENTUM,
+        "1996's `m_velocity = newvel`, which is the pose's velocity and the wire-facing word"
+    );
+    assert_eq!(
+        avatar.body.step_velocity(),
+        MOMENTUM,
+        "392's `_velocity`, which is what the stand-in's next step walks from"
+    );
+    assert!(
+        seen_of(&seen).is_empty(),
+        "flags 1 leaves the 1955 gate shut, so no packet and nothing for this test to confuse with the pose"
     );
 }
