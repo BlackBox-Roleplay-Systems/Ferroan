@@ -474,12 +474,22 @@ impl Scene {
         // the rezzed object from the detach.
         self.objects.stamp_rezzed(root);
         // 891: `m_scene.InventoryService.DeleteItems(sp.UUID, uuids)` — the
-        // worn item leaves the wearer's inventory.
-        self.post_item_delete(agent, from_item);
-        // 892: `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`,
-        // which the pin writes without a null check, unlike the camera clear
-        // at 913.
-        self.send_remove_inventory_item(agent, from_item);
+        // worn item leaves the wearer's inventory — and 892:
+        // `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`, which the
+        // pin writes without a null check, unlike the camera clear at 913.
+        //
+        // Q512: the pin's 891 always runs after the wear's own copy finished,
+        // because 1198–1205 takes the item out of `CopyToInventory`'s returned
+        // list before it writes the id 842 reads. Ferroan's copy rides to the
+        // region's worker, so a drop the same script raises can reach the delete
+        // worker first and leave the wearer holding the copy and the object on
+        // the ground; while that copy is unanswered both halves wait on its
+        // reply, and the wearer's packet stays behind the delete as the pin's
+        // two calls are ordered.
+        if !self.park_worn_item_delete(from_item) {
+            self.post_item_delete(agent, from_item);
+            self.send_remove_inventory_item(agent, from_item);
+        }
         // 898: `so.RemoveScriptsPermissions(4 | 2048)`, past the lock as the
         // pin runs it, over every part of the group.
         self.objects
@@ -515,6 +525,43 @@ impl Scene {
             save: None,
         });
         timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+    }
+
+    /// Hold a ground drop's 891–892 while the wearer's copy of the item is still
+    /// in flight (Q512), and answer whether the drop is held so the caller posts
+    /// nothing. The frame arms one entry per scripted wear it named an item for
+    /// (`scene_attachments.rs`), and the pin needs no hold because its wear copy
+    /// is synchronous (`AttachmentsModule.cs` 1198–1205), so 891's row is always
+    /// already added when a drop reads 842. False — no entry for this item — is
+    /// every drop the frame is not holding: a viewer's `ObjectDrop` of a group
+    /// that arrived with an id, and a wear whose copy was refused.
+    ///
+    /// A second drop of one item cannot reach here: 866's `FromItemID` clear
+    /// leaves the group reading nil at 844–846, so the entry's flag is this
+    /// drop's alone.
+    fn park_worn_item_delete(&mut self, item: Uuid) -> bool {
+        let Some(wait) = self.attach_copy_waits.get_mut(&item) else {
+            return false;
+        };
+        wait.drop_asked = true;
+        true
+    }
+
+    /// One attachment copy's answer (Q512): the item is in the wearer's
+    /// inventory, so a ground drop this frame held its 891–892 for now posts
+    /// both, in the pin's order — the service delete and then the viewer's
+    /// packet. An id the frame never armed is every other copy's reply, which
+    /// posts its own packet through [`Self::deliver_create_update`] and holds no
+    /// delete.
+    pub(super) fn attach_copy_answered(&mut self, item: Uuid) {
+        let Some(wait) = self.attach_copy_waits.remove(&item) else {
+            return;
+        };
+        if !wait.drop_asked {
+            return;
+        }
+        self.post_item_delete(wait.agent, item);
+        self.send_remove_inventory_item(wait.agent, item);
     }
 
     /// `InventoryService.DeleteItems` (891) as one job to the region's delete

@@ -545,6 +545,15 @@ mod scene_attachment_save;
 // adds is in `scene_attachments.rs`; the detach's inventory form is Q571h's
 // module above, landed by this merge for the row's call.
 mod scene_script_attach;
+// Q512's (P4.G14.2) own module, not a Q795 move: the row adds no banner group
+// to this file, so the seven `os` attachment bodies it delivers live in their
+// own `impl Scene` from the start, and this file carries only the declaration
+// and the dispatch arms below. The attach rides Q571c's door, the detach to
+// inventory Q571h's and the two ground drops Q571d's; the row writes no second
+// attach path. The two `osForceAttach...FromInventory` names are not here and
+// have no binding: the prim-to-avatar inventory move their bodies need has no
+// counterpart, and `docs/found/Q512.md` names the gap.
+mod scene_os_attach;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -2929,6 +2938,17 @@ pub(crate) enum Request {
         agent: Uuid,
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
+    },
+    /// The region's copy worker's notice that a take-copy job which named this
+    /// item made no item at all — its XML would not serialize, which stops the
+    /// job as C#'s throw does (`InventoryAccessModule.cs` 123–146) — so no
+    /// [`Request::InventoryCreateUpdate`] reply will come for it. The frame
+    /// releases the wear's hold on the item's ground drop, which would otherwise
+    /// wait for an answer that cannot arrive (Q512). No answer: the worker does
+    /// not wait on the delivery, as [`Self::inventory_create_update`] does not.
+    AttachmentCopyUnmade {
+        agent: Uuid,
+        item: Uuid,
     },
     /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
     /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
@@ -5366,6 +5386,19 @@ pub const REZ_REQUESTS: usize = 64;
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
 
+/// Attachment copies the frame has named an item for and the region's copy
+/// worker has not answered yet (`region.attach-copy-waits`, Q512). One entry is
+/// one admitted wear copy holding a ground drop's pending delete: the pin's wear
+/// copy is synchronous (`AttachmentsModule.cs` 1198–1205) so its drop always
+/// deletes after the add, while Ferroan's copy and its delete ride to two
+/// workers that can cross. The depth is the take queue's own bound plus the job
+/// the worker holds — the take channel is sized [`TAKE_JOBS`] and the worker
+/// runs one job at a time — and a reply the frame has not drained yet still
+/// occupies its entry. A wear past the bound admits no copy and publishes no
+/// item id, which the pin's own 844–846 nil guard reads as a temporary
+/// attachment and refuses the drop of, and reports here.
+pub const ATTACH_COPY_WAITS: usize = TAKE_JOBS + 1;
+
 /// Buy jobs the frame has accepted and the region's buy worker has not taken
 /// yet (`region.buy-jobs`). One job is one admitted Copy or Contents block;
 /// C#'s `BuyObject` runs on the packet's own handler thread with no queue, so
@@ -6040,6 +6073,15 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// The region's copy worker's notice that a take-copy job which named this
+    /// item made no item, so no reply will come to release the frame's hold on a
+    /// ground drop of it (Q512). The worker posts one only for a job that named
+    /// an item; a stopped frame refuses the post, as
+    /// [`Self::inventory_create_update`] does.
+    pub fn attachment_copy_unmade(&self, agent: Uuid, item: Uuid) -> Result<(), TerrainError> {
+        self.request(Request::AttachmentCopyUnmade { agent, item })
     }
 
     /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
@@ -11448,6 +11490,13 @@ fn answer(
             );
             let _ = reply.send(local_id);
         }
+        Request::AttachmentCopyUnmade { agent, item } => {
+            // Q512: the job made no item, so no reply will come to release the
+            // wear's hold on a ground drop of it. The held delete is not posted
+            // here: the pin's 891 deletes the row 1205 already named, and with no
+            // item there is no row to delete.
+            scene.attach_copy_unmade(agent, item);
+        }
         Request::AttachmentWalk { agent, reply } => {
             // `AttachmentsModule.RezAttachments`'s gates (399–544) with
             // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
@@ -12179,7 +12228,14 @@ fn answer(
             let _ = reply.send(());
         }
         Request::InventoryCreateUpdate { deleter, item } => {
+            // The packet first, as the pin sends it: 623–640's reply goes out
+            // inside the wear's own copy, before any drop can run.
             scene.deliver_create_update(deleter, &item);
+            // Q512: the row is in now, so a ground drop this frame held behind
+            // the wear's copy posts its 891–892 here — the delete to the service
+            // and the viewer's packet behind it, the pin's own order. An id the
+            // frame never armed is every other copy's reply and passes.
+            scene.attach_copy_answered(item.item_id);
         }
         Request::Invulnerable {
             agent,
@@ -14682,7 +14738,14 @@ fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
         return;
     }
     for delivery in &deliveries {
-        scene.collision_sound(delivery);
+        if delivery.avatar {
+            // Q842b2 (P4.20d2b): avatar deliveries go to PhysicsCollisionUpdate,
+            // which raises collision script events for the avatar's attachments.
+            scene.avatar_collision_update(delivery);
+        } else {
+            // Prim deliveries go to PhysicsCollision (the sound gate).
+            scene.collision_sound(delivery);
+        }
     }
 }
 
@@ -15845,6 +15908,97 @@ impl Scene {
         final_state.last_land_collide = this_hit_land;
         self.objects
             .set_part_sound_state(delivery.prim, final_state);
+    }
+
+    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5797 at
+    /// Pin10 `7dbaf74dd6`): the avatar's collision door. It receives the collision
+    /// set the physics worker dispatched for this avatar, updates the avatar's
+    /// collision state, and raises collision script events for the avatar's
+    /// attachments.
+    ///
+    /// Q842b2 (P4.20d2b). The pin's method is subscribed to the physics actor's
+    /// `OnCollisionUpdate` event and runs synchronously on the heartbeat thread.
+    /// Ferroan's frame and physics worker are two threads (D6), so the collision
+    /// data crosses a bounded post and the frame drains it on its own tick.
+    ///
+    /// The collision plane is already applied by `character::apply` from the
+    /// `CharacterAnswer.planes` field; this method will handle the script events and
+    /// damage. The pin's empty `catch` at 7367 is not copied — when the script
+    /// events are wired, a fault that can happen will go to the diagnostics helper,
+    /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
+    ///
+    /// The pin gates this door twice and Ferroan defers both gates: the
+    /// `IsChildAgent || IsInTransit` return at 5707-5711 and the
+    /// `!ParcelAllowThisAvatarSounds && m_attachments.Count == 0` return at
+    /// 7222-7224. [D-Q842b2](../../../docs/decisions/D-Q842b2-the-avatar-door-s-two-deferred-gates.md)
+    /// is the register of the deferral.
+    fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
+        // Find the avatar by local id. The characters map is keyed by agent UUID
+        // and carries the local id the worker knows the avatar by.
+        let agent = self
+            .characters
+            .iter()
+            .find(|(_, seat)| seat.local_id == delivery.prim)
+            .map(|(agent, _)| *agent);
+
+        let Some(agent) = agent else {
+            // An avatar the frame does not hold. The worker answered only what it
+            // was given, so this is a bug on this side; the delivery is dropped.
+            return;
+        };
+
+        let Some(avatar) = self.presences.get_mut(&agent) else {
+            // The avatar left between the worker's dispatch and this drain.
+            return;
+        };
+
+        // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
+        // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
+        // already computed the plane and applied it via character::apply, so this
+        // method does not recompute it. The pin's damage block (5747-5796) is
+        // not built yet; that is a later row.
+
+        if delivery.colliders.is_empty() {
+            // 7231-7251 at Pin10: the empty-update path. If the last state was
+            // also empty, nothing to do. Otherwise, send collision_end and
+            // land_collision_end events to the attachments, then clear the state.
+            if avatar.last_colliders.is_empty() && !avatar.last_land_collide {
+                return;
+            }
+
+            // The pin sends the end events to the attachments here. Q842b2 will
+            // wire the script events; for now, just clear the state.
+            avatar.last_colliders.clear();
+            avatar.last_land_collide = false;
+            return;
+        }
+
+        // 7254-7365 at Pin10: the non-empty path. The pin computes which colliders
+        // started, ended, or continued, then raises collision events for each group.
+        // This method tracks the state for now; the script event wiring is a later
+        // part of this row.
+
+        let mut this_hit_land = false;
+        let mut this_hit_colliders: Vec<u32> = Vec::new();
+
+        // The delivery's order is the order the worker's contact reports first
+        // named these colliders, and this loop copies it rather than sorting it.
+        // `RaiseCollisionScriptEvents` appends to `thisHitColliders` while it
+        // walks `coldata.Keys` in the dictionary's enumeration order (7267 and
+        // 7291 at Pin10, 7257 and 7281 at Pin9) and stores the list at 7365, and
+        // `CreateColliderArgs` (7163 at Pin10, 7153 at Pin9) fills an
+        // attachment's detect entries in the stored order, so index zero is the
+        // first collider the frame reported and not the lowest id. Q842b2.
+        for (id, _contact) in &delivery.colliders {
+            if *id == 0 {
+                this_hit_land = true;
+            } else {
+                this_hit_colliders.push(*id);
+            }
+        }
+
+        avatar.last_colliders = this_hit_colliders;
+        avatar.last_land_collide = this_hit_land;
     }
 
     /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
@@ -23439,6 +23593,19 @@ impl Scene {
             SCENE_GET_ATTACHED_LIST_FILTERED_LIST => {
                 self.scene_get_attached_list_filtered_list(call)
             }
+            // Q512's seven `os` attachment calls, in their own module
+            // `scene_os_attach`: the force attach over Q571c's door, the force
+            // detach over Q571h's, the four ground drops over Q571d's and the
+            // count over the presence-side registry. Each body runs the pin's
+            // own levelled `OsslCheck` through `scene_ossl_check`, so no
+            // `scene_gated` wrapper is needed and the arms carry no gate.
+            SCENE_DROP_ATTACHMENT => self.scene_drop_attachment(call),
+            SCENE_DROP_ATTACHMENT_AT => self.scene_drop_attachment_at(call),
+            SCENE_FORCE_ATTACH_TO_AVATAR => self.scene_force_attach_to_avatar(call),
+            SCENE_FORCE_DETACH_FROM_AVATAR => self.scene_force_detach_from_avatar(call),
+            SCENE_FORCE_DROP_ATTACHMENT => self.scene_force_drop_attachment(call),
+            SCENE_FORCE_DROP_ATTACHMENT_AT => self.scene_force_drop_attachment_at(call),
+            SCENE_GET_NUMBER_OF_ATTACHMENTS => self.scene_get_number_of_attachments(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -38273,19 +38440,34 @@ impl Scene {
     /// every copied group's store row once the copy ran
     /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
     /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
+    ///
+    /// `named_item` is [`crate::take::TakeJob::named_item`], which the packet's
+    /// two callers never have: only the attachment copy at
+    /// `scene_attachments.rs` names the item id the group will carry.
+    ///
+    /// The bool answers whether an admitted group's copy job rode, which is the
+    /// attachment copy's whole question: that caller publishes the id it named
+    /// only when the copy was admitted, because the pin's
+    /// `AddSceneObjectAsNewAttachmentInInv` (1198–1205) takes its id out of the
+    /// item `CopyToInventory` returned and never writes one for a copy that did
+    /// not run. False therefore covers every way no job went: no viewer, no
+    /// candidate past the describe or rights guard, a snapshot that kept nothing,
+    /// and a queue that refused or found itself closed. The packet's two callers
+    /// name no item and discard the answer, as they did before.
     fn derez_objects(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         local_ids: &[u32],
-    ) {
+        named_item: Option<Uuid>,
+    ) -> bool {
         let Some(rights) = self
             .viewers
             .get(&agent)
             .map(|viewer| viewer.link.rights.clone())
         else {
-            return;
+            return false;
         };
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
@@ -38332,14 +38514,16 @@ impl Scene {
         if !denied.is_empty() {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
+        let mut rode = false;
         if !admitted.is_empty() {
-            self.enqueue_derez_copies(agent, action, destination, admitted);
+            rode = self.enqueue_derez_copies(agent, action, destination, admitted, named_item);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
         for root in plain {
             self.delete_without_trash(root);
         }
+        rode
     }
 
     /// The job half of [`Self::derez_objects`]: reserve the slot, snapshot the
@@ -38358,6 +38542,7 @@ impl Scene {
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
+        named_item: Option<Uuid>,
     ) -> bool {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
@@ -38390,6 +38575,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
+            named_item,
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
@@ -38665,6 +38851,7 @@ impl Scene {
             crate::take::DerezAction::Return,
             Uuid::nil(),
             admitted,
+            None,
         ) {
             ReturnOutcome::Rode
         } else {
@@ -39308,10 +39495,12 @@ mod tests {
     mod animation_replay;
     mod apparent_time_replay;
     mod attach;
+    mod attach_copy_handoff;
     mod attach_gates;
     mod attach_replay;
     mod attachment_save;
     mod attachments;
+    mod avatar_collision;
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
@@ -39412,6 +39601,10 @@ mod tests {
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
+    // Q512's attachment row: the seven `os*` attachment calls driven through the
+    // `ossl-attach` recording, on a raw scene because the worn count the
+    // recording keeps has no reader on a frame thread.
+    mod ossl_attach_replay;
     // Q532's health row's own tests: the six `os*` health and damage calls'
     // refusals and bounds. The name is the row's and not the fixture's, which
     // the replay module beside it carries, as `health_damage` and
@@ -39734,6 +39927,7 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -64846,6 +65040,7 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
