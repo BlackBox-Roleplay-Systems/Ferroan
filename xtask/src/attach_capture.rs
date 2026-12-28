@@ -568,7 +568,7 @@ impl Walk {
         packet: &IncomingPacket,
         record: &Record,
     ) -> Result<Vec<Published>, String> {
-        let mut update = decode_original::<ObjectUpdate>(&packet, &record.bytes)?;
+        let mut update = decode_original::<ObjectUpdate>(packet, &record.bytes)?;
         update.region_data.region_handle = 0;
         update.region_data.time_dilation = u16::MAX;
         // One rule, not two. `Walk::avatar_locals` has already registered
@@ -1294,10 +1294,10 @@ mod tests {
         if knobs.lose {
             blocks.pop();
         }
-        if knobs.mutate {
-            if let Some(block) = blocks.first_mut() {
-                block.state ^= 0x01;
-            }
+        if knobs.mutate
+            && let Some(block) = blocks.first_mut()
+        {
+            block.state ^= 0x01;
         }
         if knobs.divided {
             // The pin's batcher put both blocks in one datagram; this side's rez
