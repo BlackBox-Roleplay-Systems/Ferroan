@@ -68,8 +68,10 @@ one push stands in for a check-time read. Sixty seconds is not Ferroan's number:
 every `GroupMembershipData` with `GROUPS_CACHE_TIMEOUT = 1 * 60`
 (`RemoteConnectorCacheWrapper.cs` 49, written at 83), which
 `ExpiringCacheOS.AddOrUpdate(key, value, expireSeconds)` turns into 60000 ms at
-168–170 and clamps upward to that cache's own 30000 ms purge interval at 61 and
-184 — so at the pin a membership answer is already up to sixty seconds old
+168–170 and clamps upward to that cache's own 30000 ms purge interval at 184
+(`ExpiringCacheOS.cs` 61 is the constructor's own floor of 500 ms on that
+interval, not the floor an entry is clamped to) — so at the pin a membership
+answer is already up to sixty seconds old
 between reads of the service. A copy past its age still answers and reports
 [`region.group-powers-age`](../../../docs/limits/region.group-powers-age.md)
 once per entry through `ferroan_diag::refuse` at `Kind::Soft`, because dropping
