@@ -59,13 +59,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -130,13 +143,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -201,13 +227,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -276,13 +315,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -347,13 +399,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -418,13 +483,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -489,13 +567,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -560,13 +651,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -631,13 +735,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -702,13 +819,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -773,13 +903,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -844,13 +987,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -915,13 +1071,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -986,13 +1155,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1057,13 +1239,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1128,13 +1323,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1199,13 +1407,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1270,13 +1491,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1341,6 +1575,12 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [
               {
@@ -1348,6 +1588,7 @@
                 "level": 220
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1358,6 +1599,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1422,13 +1664,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1493,6 +1748,12 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [
               {
@@ -1500,6 +1761,7 @@
                 "level": 210
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1510,6 +1772,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1574,13 +1837,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 210
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1591,6 +1861,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1655,13 +1926,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1672,6 +1950,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1736,13 +2015,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1753,6 +2039,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1817,6 +2104,12 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [
               {
@@ -1824,6 +2117,7 @@
                 "level": 200
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -1834,6 +2128,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": false
           }
@@ -1898,13 +2193,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -1969,13 +2277,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2040,6 +2361,12 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [
               {
@@ -2047,6 +2374,7 @@
                 "level": 200
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -2057,6 +2385,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2121,13 +2450,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -2138,6 +2474,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2202,6 +2539,12 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [
               {
@@ -2209,6 +2552,7 @@
                 "level": 200
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -2219,6 +2563,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": false
           }
@@ -2283,13 +2628,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2354,13 +2712,20 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -2371,6 +2736,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2435,13 +2801,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2506,13 +2885,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2577,13 +2969,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2648,13 +3053,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2719,13 +3137,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2790,13 +3221,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2861,13 +3305,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -2932,13 +3389,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3003,13 +3473,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3074,13 +3557,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3145,13 +3641,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3216,13 +3725,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3287,13 +3809,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3358,13 +3893,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3429,13 +3977,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3500,13 +4061,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3571,13 +4145,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3642,13 +4229,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3713,13 +4313,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3784,13 +4397,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3855,13 +4481,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -3926,13 +4565,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -3943,6 +4589,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4007,13 +4654,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4078,13 +4738,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4149,13 +4822,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4220,13 +4906,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4295,13 +4994,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4371,13 +5083,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4443,13 +5168,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4515,13 +5253,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4596,13 +5347,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4677,13 +5441,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4766,13 +5543,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4855,13 +5645,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -4939,13 +5742,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5023,13 +5839,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5094,13 +5923,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5165,13 +6007,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5236,13 +6091,20 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
-          "on": {
+          "arrival": {
             "sent": [
               {
                 "token": "00000000-0000-0000-0000-000000000000",
                 "level": 200
               }
             ],
+            "alerts": [],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "on": {
+            "sent": [],
+            "alerts": [],
             "isGod": true,
             "isViewerUIGod": true
           },
@@ -5253,6 +6115,7 @@
                 "level": 0
               }
             ],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5331,13 +6194,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5415,13 +6291,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5486,13 +6375,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5557,13 +6459,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5628,13 +6543,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5712,13 +6640,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5796,13 +6737,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5880,13 +6834,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -5964,13 +6931,21 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6048,13 +7023,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6132,13 +7120,21 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6216,13 +7212,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6287,13 +7296,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6371,13 +7393,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6443,13 +7478,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6527,13 +7575,26 @@
         "canSelectObject": false,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6611,13 +7672,26 @@
         "canSelectObject": true,
         "deedCanDeed": null,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6687,13 +7761,26 @@
         "canSelectObject": true,
         "deedCanDeed": true,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6763,13 +7850,26 @@
         "canSelectObject": true,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6839,13 +7939,26 @@
         "canSelectObject": true,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -6915,13 +8028,26 @@
         "canSelectObject": true,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -7004,13 +8130,26 @@
         "canSelectObject": true,
         "deedCanDeed": true,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -7080,13 +8219,26 @@
         "canSelectObject": true,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -7169,13 +8321,26 @@
         "canSelectObject": false,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -7258,13 +8423,26 @@
         "canSelectObject": false,
         "deedCanDeed": false,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
@@ -7334,13 +8512,26 @@
         "canSelectObject": true,
         "deedCanDeed": true,
         "god": {
+          "arrival": {
+            "sent": [],
+            "alerts": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
           "on": {
             "sent": [],
+            "alerts": [
+              {
+                "message": "Request for god powers denied",
+                "modal": false
+              }
+            ],
             "isGod": false,
             "isViewerUIGod": false
           },
           "off": {
             "sent": [],
+            "alerts": [],
             "isGod": false,
             "isViewerUIGod": false
           }
