@@ -118,7 +118,7 @@ use ferroan_scripting::ItemFacts;
 use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
-use crate::client_flags::{LinksetPermissions, TargetPart};
+use crate::client_flags::LinksetPermissions;
 use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::linkset_store::{self, LinksetStore};
@@ -11480,7 +11480,8 @@ impl StoredScene {
     /// cannot share an address with a part the store still holds, so the case
     /// reddens.
     ///
-    /// [`crate::object_permissions::ActionTarget`] carries [`TargetPart`]s and not
+    /// [`crate::object_permissions::ActionTarget`] carries
+    /// [`crate::client_flags::TargetPart`]s and not
     /// parts, because the contents door resolves its gate **before** the file's
     /// byte bound runs: a target that held the part allocated the whole of the
     /// addressed part's inventory text — up to the 16 MiB that bound allows, and
@@ -15528,6 +15529,7 @@ mod inertia_tests {
 #[cfg(test)]
 mod gate_target_tests {
     use super::*;
+    use crate::client_flags::TargetPart;
     use ferroan_types::PERM_ALL_EFFECTIVE;
 
     /// A stored group of one root, admitted with the shape the other stored-scene
