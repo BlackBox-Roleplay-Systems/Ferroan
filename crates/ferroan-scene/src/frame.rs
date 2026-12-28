@@ -38922,11 +38922,15 @@ impl Scene {
     /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
     /// as its own root, and the stored group through its parts.
     ///
-    /// Both refusals of a worn group land here now rather than only at the
-    /// attach request's own pre-check: the take's `sog.IsAttachment` (1974)
-    /// sits ahead of the owner at 1977, and the copy's `sog.IsAttachment &&
-    /// !sp.IsGod` (2014), and [`Self::with_target`] carries the flag the pin
-    /// reads (Q876). This gate reads no `DeleteRights` of its own since then;
+    /// Both refusals of a worn group land here and nowhere else: the take's
+    /// `sog.IsAttachment` (1974) sits ahead of the owner at 1977, and the copy's
+    /// `sog.IsAttachment && !sp.IsGod` (2014), and [`Self::with_target`] carries
+    /// the flag the pin reads (Q876). The attach request's own read of that flag
+    /// is gone, because 1479 asks the *installed* module and the module's answer
+    /// precedes 1974: a bypassing region returns `m_bypassPermissionsValue` at
+    /// 1967 and a handlerless facade answers true (`Scene.Permissions.cs` 339),
+    /// so neither refuses a worn group and the alert 1481 sends is this gate's
+    /// alone. This gate reads no `DeleteRights` of its own since then;
     /// the facts come from [`Self::permission_facts`], and its hand-rolled
     /// friends' closure compared the grantee against the root's own UUID and
     /// the owner against the root's own owner, which are always the two
