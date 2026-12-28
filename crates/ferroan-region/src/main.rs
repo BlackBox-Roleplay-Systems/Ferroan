@@ -19205,7 +19205,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
