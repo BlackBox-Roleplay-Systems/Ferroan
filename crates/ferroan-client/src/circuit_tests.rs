@@ -20260,10 +20260,12 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(label);
-            Ok(SceneReply::PresenceNotifications(ScenePresenceNotifications {
-                online: ids,
-                offline: Vec::new(),
-            }))
+            Ok(SceneReply::PresenceNotifications(
+                ScenePresenceNotifications {
+                    online: ids,
+                    offline: Vec::new(),
+                },
+            ))
         })
     });
 
@@ -20296,7 +20298,11 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         }
         tokio::task::yield_now().await;
     }
-    assert_eq!(*started.lock().unwrap(), ["a"], "the first lookup is running");
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["a"],
+        "the first lookup is running"
+    );
 
     handle_packet(
         &mut state,

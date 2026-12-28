@@ -412,6 +412,28 @@ pub struct RegionConfig {
     /// physics worker; with it disabled the stored flags still land and the
     /// worker keeps stepping, as P3.58 records.
     pub scene_commands_module: bool,
+    /// Whether the region loaded `PresenceModule`, the shared module that
+    /// registers `requestonlinenotification` (`PresenceModule.cs` 111-114) (Q862).
+    /// True unless `[Modules] Setup_PresenceModule` is exactly `disabled`:
+    /// `RegionModulesControllerPlugin.cs` 259-260 reads
+    /// `modulesConfig.GetString("Setup_" + node.ID, string.Empty)` for every
+    /// discovered node and 265-266 skips the module on that one word, compared
+    /// ordinally, and the module is registered under the id `PresenceModule`
+    /// (`Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60). A stock
+    /// region names no key and has the module, so the (322) and (323) notices go
+    /// out; with it disabled the method is unregistered,
+    /// `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 before it
+    /// reads the packet, and the presence service is asked nothing.
+    ///
+    /// `CheckModuleEnabled`'s third branch (268-280) is not carried, as at the
+    /// three other `Setup_` gates in this crate — `Setup_DefaultPermissionsModule`
+    /// and `Setup_PrimLimitsModule` (`StaffPermissions::read`) and
+    /// `Setup_GroupsModule` (`GroupsClient::from_config`, `groups.rs` 243): a
+    /// value that is neither absent, empty nor exactly `disabled` leaves the
+    /// module loaded here and unloads it at the pin, because the pin also
+    /// compares the value's class part against `node.Type.ToString()`, the full
+    /// type name. [Q862](../../../docs/found/Q862.md) records that.
+    pub presence_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
     /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
     /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
@@ -1108,6 +1130,7 @@ impl RegionConfig {
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             scene_commands_module: server.get("Modules", "Setup_SceneCommandsModule")
                 != Some("disabled"),
+            presence_module: server.get("Modules", "Setup_PresenceModule") != Some("disabled"),
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
@@ -6825,6 +6848,52 @@ mod tests {
                     .unwrap()
                     .scene_commands_module,
                 "{value:?} is not the word the pin refuses"
+            );
+        }
+    }
+
+    /// The presence module's presence (Q862). `RegionModulesControllerPlugin.cs`
+    /// 259-266 reads `[Modules] Setup_PresenceModule` with an empty default and
+    /// skips the module only on the one word `disabled`, compared ordinally, so a
+    /// region that names no key loads it — the stock region — and the (322) and
+    /// (323) notices go out.
+    ///
+    /// The last three values are where this reading and the pin's part.
+    /// `CheckModuleEnabled` 268-280 also compares the value's class part against
+    /// `node.Type.ToString()`, the module's full type name, so `Disabled` and `no`
+    /// unload the module at the pin and load it here. The field's own comment
+    /// records that, and the three other `Setup_` gates in this crate read the
+    /// same one word.
+    #[test]
+    fn the_presence_module_loads_unless_its_key_says_disabled() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            config.presence_module,
+            "a region that names no key loads the module"
+        );
+        let mut source = server();
+        source.set("Modules", "Setup_PresenceModule", "disabled");
+        assert!(
+            !RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module
+        );
+        // Another module's key leaves this one alone.
+        let mut source = server();
+        source.set("Modules", "Setup_GroupsModule", "disabled");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module
+        );
+        for value in ["Disabled", "no", ""] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} is not the one word, and this gate reads no further branch"
             );
         }
     }

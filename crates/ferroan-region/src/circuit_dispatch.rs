@@ -162,14 +162,21 @@ pub(super) async fn dispatch_circuits(
     // Q862: the presence connector the `requestonlinenotification` method
     // answers from. Built here and not inside the terrain block below because
     // the login-scene closure is `move`, and because `config` moves into the
-    // dispatch context further down. The pin loads `PresenceModule` only when a
-    // region's module configuration names it (`PluginRegistration.cs` 60), and
-    // its `PresenceService` is then an interface the scene may not have;
-    // Ferroan builds its connector from the required
-    // `[PresenceService] PresenceServerURI`, so there is nothing to gate on and
-    // a connector that cannot answer refuses the post instead.
-    // `docs/found/Q862.md` records the difference.
+    // dispatch context further down.
     let presence = PresenceClient::new(&config.presence_server_uri);
+    // The module that registers the method gates the request one layer earlier,
+    // the way `GroupsModule` gates the 207 deed packet above:
+    // `PresenceModule.OnNewClient` (`PresenceModule.cs` 111-114) registers
+    // `requestonlinenotification` only from a loaded module, and a region whose
+    // `[Modules]` section says `Setup_PresenceModule = disabled`
+    // (`RegionModulesControllerPlugin.cs` 104 and 259-266) never loads it, so
+    // `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 before it
+    // reads the packet and the service is asked nothing. The flag rides every
+    // later serve. A stock region names no key and loads the module, so the
+    // connector is built and the method is answered; the connector itself is not
+    // gated, because `[PresenceService] PresenceServerURI` is required and a
+    // connector that cannot answer refuses the post instead.
+    circuit.set_presence_module(config.presence_module);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with

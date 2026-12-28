@@ -50,17 +50,27 @@
 //! crate root had before the move: the whole binary, and no one outside it.
 //!
 //! The pin loads `PresenceModule` only when a region's module configuration
-//! names it (`PluginRegistration.cs` 60 registers it by name), and its
-//! `PresenceService` is then a module interface the scene may not have, which
-//! throws into `HandleGenericMessage`'s try and catch
-//! (`LLClientView.cs` 9003-9012) and sends nothing. Ferroan has no module
-//! configuration for it: the presence connector is built from the required
+//! leaves it loaded: `RegionModulesControllerPlugin.cs` 104 asks
+//! `CheckModuleEnabled` (256-284) about every shared module it discovered,
+//! which reads `[Modules] Setup_PresenceModule` (259-260) and skips the module
+//! on the one word `disabled`, and
+//! `Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60 registers the
+//! module under that id. Ferroan reads the same key, as
+//! `RegionConfig::presence_module`, and the circuit's guard in
+//! `request_generic` sends the packet to its `_` arm when the module is not
+//! loaded — `HandleGenericMessage` returning at `LLClientView.cs` 8985-8986 with
+//! nothing registered, so the service is asked nothing and nothing is sent.
+//!
+//! What that gate does not stand in for is the pin's other way to send nothing:
+//! its `PresenceService` is a module interface the scene may not have, and the
+//! throw lands in `HandleGenericMessage`'s try and catch
+//! (`LLClientView.cs` 9003-9012). Ferroan builds its connector from the required
 //! `[PresenceService] PresenceServerURI` (`ferroan-region`'s config), so there
-//! is no unregistered state to gate on. What stands in its place is the two
-//! shapes `PresenceClient::get_agents` answers: a reply that arrived and was
-//! empty is the pin's null and refuses the post below, and every other failure
-//! answers no row, which sends the (323) naming every requested id — the pin's
-//! own answer and not a refusal. `docs/found/Q862.md` records the difference.
+//! is no unregistered service to meet, and the two shapes
+//! `PresenceClient::get_agents` answers stand in its place: a reply that arrived
+//! and was empty is the pin's null and refuses the post below, and every other
+//! failure answers no row, which sends the (323) naming every requested id — the
+//! pin's own answer and not a refusal. `docs/found/Q862.md` records both.
 
 use super::*;
 use ferroan_client::ScenePresenceNotifications;
