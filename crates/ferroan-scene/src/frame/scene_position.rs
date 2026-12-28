@@ -18,22 +18,6 @@
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 
 use super::*;
-use crate::sleeps::MOVE_SLEEP_MS;
-
-/// The answer the pin's three pose writes give: the void they return, with the
-/// `ScriptSleep(200)` each runs after its write sitting behind it
-/// (`LSLSystemAPI.cs` 1992, 2017 and 2024 at Pin10). The sleep is outside
-/// every branch inside the write — an object in transit, an attachment's root,
-/// a capped move — so a call that got past the pin's null host (and, for
-/// `llSetRot`, its null or deleted group) answers this whether or not the part
-/// moved. The null-host answers do not: those return before the sleep.
-fn moved() -> SceneAnswer {
-    SceneAnswer::ValueDelayed {
-        value: SceneValue::Void,
-        sleep_ms: MOVE_SLEEP_MS,
-        shout: None,
-    }
-}
 
 impl Scene {
     // ── The Q497 position and rotation bindings ────────────────────────────
@@ -536,5 +520,25 @@ impl Scene {
         let dz = rest[2] - position[2];
         let distance_squared = dx * dx + dy * dy + dz * dz;
         SceneAnswer::Value(SceneValue::Int(i32::from(distance_squared <= 0.01)))
+    }
+}
+
+/// The answer the pin's three pose writes give: the void they return, with the
+/// `ScriptSleep(200)` each runs after its write sitting behind it
+/// (`LSLSystemAPI.cs` 1992, 2017 and 2024 at Pin10). The sleep is outside
+/// every branch inside the write — an object in transit, an attachment's root,
+/// a capped move — so a call that got past the pin's null host (and, for
+/// `llSetRot`, its null or deleted group) answers this whether or not the part
+/// moved. The null-host answers do not: those return before the sleep.
+///
+/// Below the block and reached by its full path rather than by an import at the
+/// head: the module keeps `use super::*;` beside its `impl Scene`, which
+/// `frame_split`'s guard on the shipped rows reads, and the split left no line
+/// between the two for an import to sit in.
+fn moved() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Void,
+        sleep_ms: crate::sleeps::MOVE_SLEEP_MS,
+        shout: None,
     }
 }
