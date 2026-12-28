@@ -16622,6 +16622,194 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// Two postings for one item leave the second standing behind the first's
+    /// refusal, which is the reason [`SharedRuntime::posted`] is a count and
+    /// not a flag.
+    ///
+    /// Q841's second self-review pass raised this and it is real: both existing
+    /// witnesses post at most one load per item — the FIX 1 probe posts
+    /// [`PROBE`] distinct admissions and the FIX 2 probe posts one replacement
+    /// — so the count never passes one and the `*count > 1` arm of
+    /// [`SharedRuntime::un_admit_posted`] had no run that would go red if it
+    /// were replaced by a first-wins record. The field's own note states the
+    /// reason the cell counts, and this is the run that drives it.
+    ///
+    /// The shape is the reviewer's. The held limit is filled so every load
+    /// below is refused by the hold and neither reaches the engine; the worker
+    /// is parked; **two** loads are posted for one item, the first recording
+    /// the mark and the second recording nothing, because
+    /// [`SharedRuntime::admit_posted`] inserts only where no mark stands; and a
+    /// second park is posted *between* the two, so the worker can be released
+    /// through the first alone and the state read in the gap. Commands ride one
+    /// channel in order and the holds take mailbox slots rather than queue
+    /// slots, so the order below is the order the worker runs.
+    ///
+    /// The gap is the case the count exists for. The first poster recorded the
+    /// mark, so a cell holding one record per item would have its refusal run
+    /// [`SharedRuntime::forget`] here and take back both things the reads
+    /// below check: the mark the second posting is standing behind, and the
+    /// item's retirement entry, which the second posting still owes because the
+    /// object left while both loads waited.
+    ///
+    /// The probe stops in that gap and not at the end of the second refusal.
+    /// What the second posting leaves behind it is a different question — see
+    /// `docs/found/Q841.md` — and a read whose answer the design has not
+    /// settled is not an assertion.
+    #[test]
+    fn two_postings_for_one_item_leave_the_second_standing_behind_the_first() {
+        let id = 0x841_0414u128;
+        let item_id = item(id);
+        let mut thread = ScriptThread::start().unwrap();
+        let runtime = thread.shared_runtime();
+        let source = b"default { state_entry() { } }";
+
+        // The held limit, filled with parcel-paused starts. A paused session
+        // occupies `started` like any other and runs no slice, so the fillers
+        // say nothing and both probe loads below are refused by the hold.
+        for n in 0..REGION_HELD as u128 {
+            thread
+                .region_start(
+                    item(700_000 + n),
+                    asset(700_000 + n),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    false,
+                    none(),
+                    test_routing(),
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("filler {n} was not admitted: {error:?}"));
+        }
+        assert!(
+            held_limit_is_full(&thread, source),
+            "the held limit is full before the probe"
+        );
+
+        // Park 1: the worker is inside a command, so both postings below wait
+        // their turn and neither completion runs until the release.
+        let (entered1_tx, entered1_rx) = mpsc::channel();
+        let (release1_tx, release1_rx) = mpsc::channel();
+        thread
+            .hold_worker(entered1_tx, release1_rx)
+            .expect("the first hold is admitted on the mailbox, not the command queue");
+        entered1_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the worker reaches the first park");
+
+        // Posting one. The item is fresh, so this poster records the mark and
+        // `recorded` is `true` for its guard.
+        let (done1_tx, done1_rx) = mpsc::channel();
+        thread
+            .region_start_async(
+                item_id,
+                asset(id),
+                source,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                none(),
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done1_tx.send(result);
+                }),
+            )
+            .expect("the first posting is admitted while the worker is parked");
+
+        // Park 2, queued behind the first posting: releasing the first park
+        // runs the first load and no more, and the worker then waits here.
+        let (entered2_tx, entered2_rx) = mpsc::channel();
+        let (release2_tx, release2_rx) = mpsc::channel();
+        thread
+            .hold_worker(entered2_tx, release2_rx)
+            .expect("the second hold is admitted behind the first posting");
+
+        // Posting two, queued behind the second park. The mark stands, so this
+        // poster records nothing of its own and the count is the only record
+        // its start has — the same `false` the FIX 2 witness posts for.
+        let (done2_tx, done2_rx) = mpsc::channel();
+        thread
+            .region_start_async(
+                item_id,
+                asset(id),
+                source,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                none(),
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done2_tx.send(result);
+                }),
+            )
+            .expect("the second posting is admitted behind the first");
+
+        // The object leaves while both postings wait their turn, which is the
+        // condition the pin's `OnRemoveScript` marks under
+        // (`PhloxEngine.cs` 855 at Pin10 `7dbaf74dd6`).
+        runtime.let_go(item_id);
+        assert!(
+            runtime.has_let_go(item_id),
+            "the departure kept nothing for the two postings"
+        );
+
+        // The worker runs the first load, is refused by the hold, and reaches
+        // the second park. The refusal runs inside the command the guard rides
+        // and the guard drops at the end of that arm, so by the time the park
+        // answers the count has left once and not twice.
+        release1_tx.send(()).expect("the worker is released");
+        match done1_rx.recv_timeout(NOTE_WAIT) {
+            Ok(Err(ScheduleError::Held)) => {}
+            Ok(other) => panic!("the first posting was not refused by the hold: {other:?}"),
+            Err(error) => panic!("the first posting's completion never ran: {error}"),
+        }
+        entered2_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the worker reaches the second park");
+
+        // The reads below are direct ones on the shared cells, not commands, and
+        // the park's arrival is what orders them: one channel carries the
+        // commands, so a worker inside the second park has finished the first
+        // load's command and dropped its guard to get there. A read command
+        // posted here would instead queue behind the park and never answer,
+        // which is what the first run of this probe did before it was stopped by
+        // its recorded pid.
+
+        // One witness carrying both readings and not two asserts: the first
+        // assert's panic ends the test, so a second one's flip would be claimed
+        // here and never witnessed. Both flip under a first-wins record — the
+        // count's `> 1` arm removed from `un_admit_posted`, so the first posting
+        // to leave takes the entry back whoever stands behind it — and both are
+        // read out together below.
+        let mark_stood = runtime.runtime_s(SessionId::Item(item_id)).is_some();
+        let retired_stood = runtime.has_let_go(item_id);
+        assert!(
+            mark_stood && retired_stood,
+            "the first poster's refusal took back both things the second posting \
+             stands behind: the record is {mark_stood} and the retirement entry it \
+             still owes is {retired_stood}"
+        );
+
+        // The second park is released and the second load refused the same way,
+        // so the count's last leave runs on the posting that recorded nothing:
+        // it is the posting that stands and not the one that recorded, and
+        // nothing is taken back on its account.
+        release2_tx.send(()).expect("the second worker is released");
+        match done2_rx.recv_timeout(NOTE_WAIT) {
+            Ok(Err(ScheduleError::Held)) => {}
+            Ok(other) => panic!("the second posting was not refused by the hold: {other:?}"),
+            Err(error) => panic!("the second posting's completion never ran: {error}"),
+        }
+        thread.stop().unwrap();
+    }
+
     /// Q841's review FIX 3 at the document door. The rule is the region start's
     /// and the flag is the same one: a marked item leaves the run queue before
     /// it executes (`PhloxExecutionScheduler.DoTimeslices`,
