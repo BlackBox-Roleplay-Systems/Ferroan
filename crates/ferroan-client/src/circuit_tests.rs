@@ -8394,6 +8394,270 @@ async fn an_estate_reply_of_251_ids_leaves_as_four_datagrams() {
     }
 }
 
+/// A variable list past the one-byte count on a message the pin does not split,
+/// driven through the circuit's own send path. `SimStats` (Low 140) keeps the
+/// default splitter — its `PidStat` Single follows the first `Variable`, the
+/// shape `Packet.ToBytesMultiple` cannot represent and whose class at the pin is
+/// the trivial `ToBytes()` — so `Msg::split_datagrams` answers the single
+/// datagram and refuses a list past the 255 the count byte carries instead of
+/// writing that count wrapped, which is what the pin does to the estate
+/// message's parameters ([TB455](../../../docs/tranquillity-bugs/
+/// tb455-the-count-byte-wraps.md)). `encode_payload` maps the refusal through
+/// `split_refusal`, which reports `udp.count-byte` with the list's own length
+/// against `split::COUNT_MAX` before the circuit drops the message.
+///
+/// What the refusal costs is the message and not the circuit: `State.peer`
+/// survives it, the limit is counted once, nothing of the refused message
+/// reaches the socket, and the next `maintain` still carries the feed — the
+/// 255-stat list leaving whole behind it.
+#[tokio::test(start_paused = true)]
+async fn a_list_past_the_count_byte_reports_the_count_byte_and_keeps_the_circuit() {
+    use ferroan_protocol::msgs::{SimStats, sim_stats};
+
+    let fed = |count: u32| -> SimStats {
+        SimStats {
+            region: Default::default(),
+            stat: (0..count)
+                .map(|i| sim_stats::Stat {
+                    stat_id: i,
+                    stat_value: i as f32,
+                })
+                .collect(),
+            pid_stat: Default::default(),
+            region_info: Vec::new(),
+            omitted_trailing_blocks: 0,
+        }
+    };
+    // The refusal is the count and not the message: the list the count byte
+    // carries answers the one datagram the default writes.
+    assert_eq!(
+        fed(255)
+            .split_datagrams()
+            .expect("255 stats fit the count")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fed(256).split_datagrams().expect_err("past the count byte"),
+        split::SplitError::ListTooLong {
+            field: "stat",
+            count: 256
+        },
+        "the default splitter refuses the list instead of writing the wrapped count"
+    );
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SimStats(Box::new(fed(256))));
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    let before = limit_hits(UDP_COUNT_BYTE, "refuse");
+    let error = state
+        .maintain(&io)
+        .await
+        .expect_err("the refusal reaches the caller");
+    assert!(
+        matches!(
+            error,
+            CircuitError::Split(split::SplitError::ListTooLong { count: 256, .. })
+        ),
+        "the circuit carries the splitter's own refusal: {error:?}"
+    );
+    assert_eq!(
+        limit_hits(UDP_COUNT_BYTE, "refuse"),
+        before + 1,
+        "the refusal reported udp.count-byte once"
+    );
+    let refused: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == SimStats::ID))
+        .cloned()
+        .collect();
+    assert!(refused.is_empty(), "the refused message left no datagram");
+    assert!(state.peer.is_some(), "the circuit is still seated");
+
+    // The circuit keeps serving: the list the count byte carries leaves whole.
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SimStats(Box::new(fed(255))));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let left: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == SimStats::ID))
+        .cloned()
+        .collect();
+    assert_eq!(left.len(), 1, "the 255-stat list left as one datagram");
+    assert_eq!(
+        parse_packet(&left[0])
+            .unwrap()
+            .decode::<SimStats>()
+            .unwrap()
+            .stat
+            .len(),
+        255,
+        "and it carried the whole list, nothing cut"
+    );
+}
+
+/// The fixed part's refusal, through the same send path. `ScriptDialog` (Low
+/// 190) has the shape the pin auto-splits — a `Data` Single and two `Variable`
+/// sections with nothing after one — so `build.rs` generates the
+/// `Packet.ToBytesMultiple` override for it, and a dialog whose `Data.Message`
+/// alone pushes the fixed part to `Packet.MTU` (1200) is one C# sends as
+/// zero-count datagrams for ever: `fixedLength` is already at the MTU before
+/// `while (fixedLength + variableLength < Packet.MTU)` runs, its count stays 0
+/// and its `do … while` repeats. Ferroan refuses with
+/// `split::SplitError::PrefixTooLarge`, reports `udp.split-prefix` with the
+/// fixed length and sends nothing.
+///
+/// The number is the template's arithmetic and not one typed to fit the answer:
+/// the six-byte header, the four bytes `Low` spends on its number, the `Data`
+/// Single — a 16-byte id, three names under one-byte counts, the 1401-byte
+/// `Message` under its two-byte count, a 4-byte channel and a 16-byte image —
+/// and one count byte per `Variable` section. The dialog one message shorter
+/// stays under `SendPacket`'s trigger and leaves as the one datagram, so the
+/// refusal is the fixed part and not the message being large.
+#[tokio::test(start_paused = true)]
+async fn a_fixed_part_at_the_split_size_reports_the_split_prefix_and_keeps_the_circuit() {
+    use ferroan_protocol::msgs::{ScriptDialog, script_dialog};
+
+    let dialog = |message: Vec<u8>| {
+        let mut dialog = ScriptDialog::default();
+        dialog.data.object_id = Uuid::from_u128(0x190);
+        dialog.data.first_name = ferroan_protocol::str_field("Test");
+        dialog.data.last_name = ferroan_protocol::str_field("User");
+        dialog.data.object_name = ferroan_protocol::str_field("Dialog Object");
+        dialog.data.message = message;
+        dialog.data.chat_channel = 3;
+        dialog.data.image_id = Uuid::nil();
+        dialog.owner_data = vec![script_dialog::OwnerData {
+            owner_id: Uuid::nil(),
+        }];
+        dialog
+    };
+    assert_eq!(
+        dialog(ferroan_protocol::str_field("Press a button"))
+            .split_datagrams()
+            .expect("under the trigger")
+            .len(),
+        1,
+        "the control: the same dialog one message shorter leaves whole"
+    );
+    let refused = dialog(ferroan_protocol::str_field(&"m".repeat(1400)));
+    assert_eq!(
+        refused
+            .split_datagrams()
+            .expect_err("the fixed part reaches the split size"),
+        split::SplitError::PrefixTooLarge { fixed: 1478 },
+        "6-byte header + 4-byte number + the 1466-byte Data Single + 2 count bytes"
+    );
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ScriptDialog(Box::new(refused)));
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    let before = limit_hits(UDP_SPLIT_PREFIX, "refuse");
+    let error = state
+        .maintain(&io)
+        .await
+        .expect_err("the refusal reaches the caller");
+    assert!(
+        matches!(
+            error,
+            CircuitError::Split(split::SplitError::PrefixTooLarge { fixed: 1478 })
+        ),
+        "the circuit carries the splitter's own refusal: {error:?}"
+    );
+    assert_eq!(
+        limit_hits(UDP_SPLIT_PREFIX, "refuse"),
+        before + 1,
+        "the refusal reported udp.split-prefix once"
+    );
+    let refused_datagrams: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == ScriptDialog::ID))
+        .cloned()
+        .collect();
+    assert!(
+        refused_datagrams.is_empty(),
+        "the refused dialog left no datagram"
+    );
+    assert!(state.peer.is_some(), "the circuit is still seated");
+
+    // The circuit keeps serving: the control dialog leaves as one 190.
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ScriptDialog(Box::new(dialog(
+            ferroan_protocol::str_field("Press a button"),
+        ))));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let dialogs: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == ScriptDialog::ID))
+        .cloned()
+        .collect();
+    assert_eq!(dialogs.len(), 1, "the control dialog left as one datagram");
+    assert_eq!(
+        parse_packet(&dialogs[0])
+            .unwrap()
+            .decode::<ScriptDialog>()
+            .unwrap()
+            .data
+            .object_id,
+        Uuid::from_u128(0x190),
+        "and it carried the dialog the script sent"
+    );
+}
+
 /// The scene's reply budget and the encoder's split boundary, measured in both
 /// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
 /// `MAX_REPLY_ENTRIES` before it copies the rows, and that number used to be
