@@ -8189,10 +8189,12 @@ async fn the_parcel_media_packets_leave_on_the_task_outbox_as_the_pinned_sender_
 /// What each datagram carries is the pin's, not this crate's: `fixedLength` is
 /// 10 + 28 + 1 and a `List` block is 24, so 48 blocks fill one datagram to 1191
 /// bytes and the 26 left follow at 663 (`_Packets_.cs`
-/// `ParcelAccessListReplyPacket.ToBytesMultiple`). The probe off the pinned
-/// assembly recorded the same four segments for a 169-block bucket, 1191, 1191,
-/// 1191 and 639, and the first split at 56 blocks falls on the trigger and not
-/// on the packing.
+/// `ParcelAccessListReplyPacket.ToBytesMultiple`). The recorded fixture witnesses
+/// both widths: `fixtures/access-list`'s five wire packets run 63, 63, 87, 87 and
+/// 135 plain bytes for one, one, two, two and four entries, and
+/// `the_access_list_reply_bytes_match_the_pinned_packets` compares Ferroan's own
+/// datagram against each recorded `zero`. The first split at 56 blocks falls on
+/// the trigger and not on the packing.
 ///
 /// This test reads the block counts off the wire rather than the byte lengths,
 /// because the 216 leaves zero-coded — `Trusted Zerocoded` in the template, so
@@ -9080,21 +9082,28 @@ async fn a_split_task_reply_needs_the_whole_message_to_fit_the_window() {
     assert!(state.peer.is_some(), "the circuit is still seated");
 }
 
-/// The scene's reply budget and the encoder's split boundary, measured in both
-/// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
-/// `MAX_REPLY_ENTRIES` before it copies the rows, and that number used to be
-/// the encoder's own refusal; the encoder splits now (Q884), so what this pins
-/// is the boundary the wire has. A `Low` id is four bytes (`FF FF` and a
-/// big-endian `u16`), `Data` is 28 and the variable list's count is one, so
-/// `fixedLength` is 39 and a `List` block is 24: 48 blocks fill a datagram to
-/// 1191 bytes at `Packet.MTU` 1200. Where a bucket splits is the trigger's and
-/// not the packing's — `Length + 20` against the 1400 wire MTU — and both the
-/// boundary and the share are pinned here. The guard's byte count and the
-/// encoder's own charge have to agree at that boundary, so a change to
-/// `MAX_DATAGRAM`, the header size or the template's block widths turns this red
-/// instead of leaving the two to disagree in silence.
+/// The split boundary and the share for the one avatar packet whose size depends
+/// on stored state (Q651, Q884). The scene hands a reply the whole stored bucket
+/// now: the pin places no bound on it — `LandObject.cs` 1083-1096 buckets the
+/// stored rows and 1098-1112 hands each complete list to
+/// `SendLandAccessListData`, which caps nothing at 6895-6918 — and the 169-row
+/// copy bound Q651 recorded was removed by Q884. What decides where a bucket
+/// leaves is the pin's two numbers and nothing else.
+///
+/// The block arithmetic is the pin's and the fixture witnesses it:
+/// `fixtures/access-list`'s five recorded packets run 63, 63, 87, 87 and 135
+/// plain bytes for one, one, two, two and four entries, which is 39 fixed and 24
+/// a block, and `the_access_list_reply_bytes_match_the_pinned_packets` compares
+/// Ferroan's zero-coded datagram against each of those recordings byte for byte.
+/// Of the 39, ten are the header and the `Low` id, `Data` is 28 and the variable
+/// list's count is one byte, so 48 blocks fill a datagram to 1191 at
+/// `Packet.MTU` 1200 and a 49th reaches 1215. Where a bucket splits is the
+/// trigger's and not the packing's — `Length + 20` against the 1400 wire MTU
+/// (`LLUDPServer.cs` 691-692) — so a bucket stays whole to 55 blocks and 56 is
+/// the pin's first split, after which the packing repeats the fixed part in each
+/// datagram.
 #[test]
-fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
+fn the_access_list_reply_splits_where_the_trigger_and_the_packing_decide() {
     let reply = |count: usize| {
         let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
         message.data.agent_id = Uuid::from_u128(1);
@@ -9111,22 +9120,13 @@ fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
         }
         message
     };
-    let budget = ferroan_scene::parcels::access::MAX_REPLY_ENTRIES;
-    assert_eq!(budget, 169, "the rows the scene copies before it refuses");
-
     // The exact counts and not only two inequalities: the encoder charges the
-    // payload it wrote plus the header, and the guard's number has to be that
-    // number. 48 blocks are what one datagram carries, so this is the bucket
-    // that leaves whole and the count the guard reports for it.
+    // payload it wrote plus the header. 48 blocks are what one datagram carries,
+    // so this is the bucket that leaves whole.
     assert_eq!(
         one_payload(&reply(48)).bytes.len() + ferroan_protocol::packet::HEADER_SIZE,
         1191,
         "48 blocks fill a datagram at the split size"
-    );
-    assert_eq!(
-        ferroan_scene::parcels::access::reply_datagram_bytes(48),
-        1191,
-        "the guard's own count for that bucket"
     );
     // Where the bucket splits is the trigger's and not the packing's: `Length +
     // 20` has to pass the 1400 wire MTU (`LLUDPServer.cs` 691-692), so a bucket
@@ -9150,23 +9150,16 @@ fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
         "the pin's first split, then the packing"
     );
 
-    // The budget leaves as the four segments the probe off the pinned assembly
-    // recorded for a 169-block bucket, and the pin's first split at 56 blocks
-    // (`LLUDPServer.cs` 691-701) is the trigger and not this packing.
+    // A bucket four datagrams deep leaves as 1191, 1191, 1191 and 639, and every
+    // one of those is the share above: 48 blocks are the most a datagram carries,
+    // so three carry 144 and the fourth the 25 that remain at 39 + 25 * 24 = 639,
+    // the fixed part repeated in each as `ToBytesMultiple` repeats it. 169 is the
+    // count Q651's bound stopped at and nothing here depends on it being that
+    // number; it is kept because it is the bucket the old refusal refused.
     assert_eq!(
-        datagram_lengths(&reply(budget)),
+        datagram_lengths(&reply(169)),
         vec![1191, 1191, 1191, 639],
-        "the probe's four segments"
-    );
-    assert_eq!(
-        ferroan_scene::parcels::access::reply_datagram_bytes(budget),
-        4095,
-        "169 blocks, the budget, are 4095 bytes"
-    );
-    assert!(
-        ferroan_scene::parcels::access::reply_datagram_bytes(budget)
-            <= ferroan_protocol::packet::MAX_DATAGRAM,
-        "the reported byte count fits the datagram"
+        "four datagrams, the packing's own share"
     );
 }
 

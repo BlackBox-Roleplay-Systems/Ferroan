@@ -3255,11 +3255,13 @@ impl State {
             // Variable section and nothing after it, so it is
             // split-capable and `encode_payload` answers a payload per
             // datagram, each counted on its own. Q651 recorded the
-            // divergence and Q884 closes it; what is left is the scene's
-            // own bound, `ferroan_scene::parcels::access::MAX_REPLY_ENTRIES`,
-            // which refuses a bucket before it copies the rows and so never
-            // reaches this arm. TB123 and D93 are the full and compressed
-            // update parts, not this packet, and `SendPacketData`'s
+            // divergence and Q884 closes it on both sides: the scene hands the
+            // whole stored bucket over now, so what bounds a reply here is the
+            // window — a bucket whose datagrams outnumber `MAX_UNACKED` is
+            // refused whole with `udp.unacked` and leaves nothing queued — and
+            // the stored list's own cap, `MAX_PARCEL_ACCESS` at 65,536 rows,
+            // bounds what the scene copies. TB123 and D93 are the full and
+            // compressed update parts, not this packet, and `SendPacketData`'s
             // zero-encode catch clears the flag and sends the raw body
             // rather than dropping (`LLUDPServer.cs` 786-793, the clear at
             // 792).
