@@ -56,6 +56,7 @@ const Q637_ANIM_TWO: u128 = 0x637_0006;
 const Q637_HOST: u128 = 0x637_0007;
 const Q637_THIRD: u128 = 0x637_0008;
 const Q637_SEAT: u128 = 0x637_0009;
+const Q637_ANIM_FOUR: u128 = 0x637_000a;
 
 // ── the five doors, over `answer`, as [`npc_sit`] and [`npc_chat`] read theirs ──
 
@@ -1591,15 +1592,24 @@ fn a_bot_s_animation_carries_the_sequence_number_a_bot_client_answers() {
     }
 
     // The other half, without which the three assertions above would also pass
-    // on an animator that answered 1 to everybody: the same wrapper on the
-    // owner, whose presence's controlling client is an `LLClientView`, spends
-    // the clock-masked counter and carries a number above it.
-    scene
-        .presences
-        .get_mut(&owner)
-        .expect("the owner's presence")
-        .body
-        .add_scripted_animation(third, Uuid::nil());
+    // on an animator that answered 1 to everybody. It is the same wrapper twice
+    // on the owner, whose presence's controlling client is an `LLClientView`
+    // and spends `NextAnimationSequenceNumber`'s counter (`LLClientView.cs`
+    // 455–460 at Pin10): `Interlocked.Increment` over a start the clock masks,
+    // so the first add carries 1 whenever that mask reads zero and the value
+    // itself witnesses nothing. The step does. Two successive adds carry
+    // numbers one apart, and an animator answering a constant to everybody
+    // advances nothing, so this is the half that tells the two presences
+    // apart at any instant of the clock.
+    let fourth = Uuid::from_u128(Q637_ANIM_FOUR);
+    for animation in [third, fourth] {
+        scene
+            .presences
+            .get_mut(&owner)
+            .expect("the owner's presence")
+            .body
+            .add_scripted_animation(animation, Uuid::nil());
+    }
     let owner_held = scene
         .presences
         .get(&owner)
@@ -1609,10 +1619,20 @@ fn a_bot_s_animation_carries_the_sequence_number_a_bot_client_answers() {
         .animations()
         .others()
         .to_vec();
-    let viewer_add = owner_held.last().expect("the owner's add landed");
-    assert_ne!(
-        viewer_add.sequence, 1,
-        "a viewer's presence spends the clock-masked counter the bot's does not"
+    assert_eq!(owner_held.len(), 2, "both viewer adds landed");
+    assert_eq!(
+        owner_held[0].animation, third,
+        "in the order they were added"
+    );
+    assert_eq!(
+        owner_held[1].animation, fourth,
+        "in the order they were added"
+    );
+    assert_eq!(
+        owner_held[1].sequence,
+        owner_held[0].sequence.wrapping_add(1),
+        "two successive viewer adds advance the clock-masked counter by one, \
+         the step a constant never takes"
     );
 }
 
