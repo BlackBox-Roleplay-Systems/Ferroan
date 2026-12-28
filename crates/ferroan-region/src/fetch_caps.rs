@@ -7640,7 +7640,16 @@ mod tests {
                 .map(recorded_row);
             rig.mock.forget();
             // What the previous case queued on the viewer, so this case
-            // compares only the alerts of its own.
+            // compares only the alerts of its own. Settle before draining: the
+            // previous case's alerts sit on the frame's request channel until
+            // its loop has sent them, and a drain of the feed alone misses one
+            // still queued there -- this case's own first settled read would
+            // then deliver it into this case's window and read it as this case's
+            // alert. The frame's channel is ordered and answered one request at
+            // a time, so settling here proves every request the previous case
+            // queued was sent before the feeds are cleared, as the rig's own
+            // `settled` helper documents.
+            rig.settled().await;
             rig.feed.take_avatar_packets(usize::MAX);
             rig.stranger_feed.take_avatar_packets(usize::MAX);
             // The offer reads the item, the module reads it again at 324-334, and
