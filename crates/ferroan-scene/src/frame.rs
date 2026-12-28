@@ -67021,6 +67021,85 @@ mod tests {
         assert_eq!(queued.len(), 1);
     }
 
+    /// 2398's `sp.IsGod` and 129's `IsViewerUIGod` part company under
+    /// `implicit_gods`: the constructor's first branch (`GodController.cs`
+    /// 116-120) fills `m_godlevel` with the rights level and leaves
+    /// `m_viewergodlevel` at zero, so the agent is a god on the flag the mark
+    /// reads and not on the flag it does not. Every other mark row seats a
+    /// viewer whose two flags agree — `open_viewer_god` for both true,
+    /// `open_viewer_flags` for both false, and the toggled-off agent in
+    /// `the_mark_refuses_a_grid_administrator_who_has_not_toggled` for both
+    /// false at its mark — so a gate reading the viewer-ui half instead of
+    /// 2398's would pass all of them. This row seats the disagreeing shape,
+    /// the one `fixtures/permissions/objects.json`'s `grid-god-implicit` case
+    /// attaches, and drives a passing mark: the viewer-ui gate answers 2400's
+    /// alert and writes nothing, while the god flag the pin reads lets the
+    /// mark through to the store. It is the frame-side twin of the region's
+    /// `the_mirror_pair_disagrees_and_each_region_reader_takes_its_own_half`,
+    /// which closes the same hole for the mirror's two readers.
+    #[tokio::test]
+    async fn the_mark_admits_a_viewer_who_is_god_outside_god_mode() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(76);
+        let map = god_mark_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        // The attach `serve_agent` makes in `circuit_dispatch.rs`, in the
+        // `grid-god-implicit` shape: the rights level with `implicit_gods` on
+        // and `automatic_gods` off, which leaves IsGod true and IsViewerUIGod
+        // false (116-120).
+        scene.viewers.get_mut(&god).unwrap().link.god =
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, true, false);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        let controller = scene.viewers.get(&god).unwrap().link.god;
+        assert!(
+            controller.is_god() && !controller.viewer_ui_god(),
+            "the premise: 116-120 left IsGod true and IsViewerUIGod false"
+        );
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let config = crate::parcels::god::LandManagementConfig {
+            god_parcel_owner: Uuid::from_u128(0xc0),
+            god_parcel_group: Uuid::nil(),
+            god_parcel_name: "Admin Parcel".into(),
+        };
+
+        apply(
+            Inbound::ParcelGodMark {
+                agent: god,
+                local_id,
+                config,
+                owner_exists: true,
+                group_exists: false,
+            },
+            &mut scene,
+        );
+
+        let (chunks, texts) = drain(&feed);
+        assert!(
+            texts.is_empty(),
+            "2398 reads m_godlevel, which implicit_gods fills, so no 2400 alert"
+        );
+        assert!(
+            !chunks.is_empty(),
+            "2486's overlay reaches the god, which the alert's return would not"
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.owner, Uuid::from_u128(0xc0), "2468: the mark stored");
+        let queued = sent.lock().unwrap();
+        assert!(
+            queued.iter().all(|(to, _)| *to == god),
+            "the properties go to the god alone"
+        );
+        assert_eq!(queued.len(), 1);
+    }
+
     /// An unknown local id: both handlers return before they store and before
     /// they send, and the mark returns *before* its configuration gate. The
     /// force owner is 1737-1738 (`TryGetValue` and a silent return, after the
