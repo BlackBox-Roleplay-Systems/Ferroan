@@ -370,7 +370,13 @@ pub struct SharedRuntime {
     ///
     /// The count is a count and not a set because two posters can stand behind
     /// one item — a re-rez racing the previous start's refusal — and the first
-    /// to drop must not read the second's absence as its own.
+    /// to drop must not read the second's absence as its own. The flag beside
+    /// the count is what the reclaim then reads, and reading *which* poster
+    /// recorded the mark instead is what left the growth Q841's third
+    /// self-review pass names: two refused loads for one item, the last
+    /// count-out recording nothing, returned without reclaiming and left
+    /// [`Self::marks`] one entry richer per such event with no session and no
+    /// posting behind it.
     ///
     /// It carries no bound of its own and adds no limit id: an entry stands
     /// only between a poster's admission and that load's completion, and a
@@ -379,7 +385,28 @@ pub struct SharedRuntime {
     /// more items than the command queue and the mailbox hold commands
     /// (`COMMAND_QUEUE`, `MAILBOX` — `script.command-queue` and
     /// `script.thread-mailbox` in docs/LIMITS.md).
-    posted: Mutex<HashMap<Uuid, usize>>,
+    posted: Mutex<HashMap<Uuid, PostedLoads>>,
+}
+
+/// One item's outstanding posted loads, and whether any of them was admitted
+/// (Q841's review FIX 1 and FIX 2, with the flag the third self-review pass
+/// added). The two fields answer the two questions [`SharedRuntime::posted`]'s
+/// readers ask, and neither is derivable from the other: the count says how
+/// many postings are still to be settled, the flag says whether one of them
+/// became a session.
+struct PostedLoads {
+    /// Loads posted and not yet counted out. Two posters can stand behind one
+    /// item, so the first to leave must not read the second's absence as its
+    /// own, and the entry is removed only where this reaches zero.
+    outstanding: usize,
+    /// A posting for this item was admitted, so a session stands and the mark
+    /// under [`SharedRuntime::marks`] is that session's own record and not a
+    /// placeholder for one. Latched rather than read off the last count-out,
+    /// because the poster that admits is not always the last to leave: an
+    /// admitted load counts out through [`PostedAdmission::admitted`] and a
+    /// refused one through its guard's drop, and the two run in whichever order
+    /// the worker took the commands up.
+    admitted: bool,
 }
 
 /// The handoff a running damage event publishes (Q474): which of the two
@@ -458,11 +485,16 @@ impl SharedRuntime {
     /// session — and wrong for a poster that may find the item already held:
     /// the replacement would reset a live session's run time, and taking the
     /// record back on a refusal the hold itself caused would retire that
-    /// session's mark. So this inserts only where no mark stands and answers
-    /// whether it did, and the poster takes back only what it put.
+    /// session's mark. So this inserts only where no mark stands, and a poster
+    /// that finds one standing leaves it alone: the mark is the held session's
+    /// own record, and this poster stands behind it in [`Self::posted`] instead
+    /// of replacing it.
     ///
-    /// `false` therefore means the item was already admitted, and the caller
-    /// leaves the record alone.
+    /// What a poster owes is therefore the item's posting count and not "the
+    /// record it put", which is why this answers nothing. The reclaim on the
+    /// last count-out reads [`PostedLoads::admitted`] and not which poster put
+    /// the mark in — the rule Q841's third self-review pass settled, the entry
+    /// below naming what reading the poster instead left standing.
     ///
     /// The posting is counted either way, and counted here rather than by the
     /// caller: a poster whose item the thread already holds still has a load
@@ -473,10 +505,10 @@ impl SharedRuntime {
     /// [`Self::posted`] — so nothing inverts [`Self::forget`]'s; a departure
     /// landing between the two still finds the mark this call has just put,
     /// which is the answer the second read would have given.
-    pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) -> bool {
+    pub(crate) fn admit_posted(&self, item: Uuid, start_ms: u64) {
         let id = SessionId::Item(item);
         let mut marks = self.lock_marks();
-        let recorded = if let std::collections::hash_map::Entry::Vacant(slot) = marks.entry(id) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = marks.entry(id) {
             slot.insert(RuntimeMark {
                 // The same fresh record [`Self::mark`] publishes, the two Q509b
                 // profiler figures at their fresh-session zero: a posted admission
@@ -490,49 +522,73 @@ impl SharedRuntime {
                 profiling: false,
                 peak_memory: 0,
             });
-            true
-        } else {
-            false
-        };
+        }
         drop(marks);
         let mut posted = self.lock_posted();
-        *posted.entry(item).or_insert(0) += 1;
+        posted
+            .entry(item)
+            .or_insert_with(|| PostedLoads {
+                outstanding: 0,
+                admitted: false,
+            })
+            .outstanding += 1;
         drop(posted);
-        recorded
     }
 
     /// Take one posting's count out of [`Self::posted`] (Q841's review FIX 1
-    /// and FIX 2), where its load's completion runs or its queued command is
-    /// dropped.
+    /// and FIX 2, and the third self-review pass's reclaim rule), where its
+    /// load's completion runs or its queued command is dropped.
     ///
-    /// `recorded` is what [`Self::admit_posted`] answered for this posting:
-    /// whether it put the mark in. Where it did and no other posting for the
-    /// item stands, [`Self::forget`] runs and takes the retirement entry with
-    /// it, which is the bound the review names — a load the queue refuses
-    /// leaves no session and no pending load, and the id the frame let go for
-    /// it must not stay in the set its sweep copies (FIX 1). Where another
-    /// posting for the same item still stands, nothing is taken back: that
-    /// posting may be the one the mark now belongs to, and the id may have
-    /// been let go behind it while the item was held (FIX 2).
-    pub(crate) fn un_admit_posted(&self, item: Uuid, recorded: bool) {
-        let last = {
+    /// `admitted` is whether this posting's load ran: [`PostedAdmission::admitted`]
+    /// answers true for a load the thread took up, and the guard's drop answers
+    /// false for one the queue refused or the command was dropped with. It is
+    /// latched into [`PostedLoads::admitted`], and the last count-out runs
+    /// [`Self::forget`] only where the latch is still false. A load that was
+    /// admitted published a session, so the mark under [`Self::marks`] is that
+    /// session's own record and no count-out takes it back however many
+    /// posters stand behind the item or whatever order they leave in.
+    ///
+    /// The latch is what the third self-review pass settled, and reading
+    /// *which* poster put the mark in instead is what left the growth it names.
+    /// Two refused loads for one item: the first records the mark and the
+    /// second records nothing, so under the old rule the last count-out — the
+    /// second one's, which recorded nothing — returned without reclaiming, and
+    /// the first poster had already left with `last` false. The mark then stood
+    /// with no session and no posting behind it; a sweep could take the
+    /// retirement entry but not the mark, because [`Self::let_go_unloaded`]
+    /// clears the entry and [`Self::forget`] is the only call that removes the
+    /// mark and nothing was left that would make it for this item.
+    /// [`Self::marks`] grew by one entry per such event, which is the growth
+    /// FIX 1 bounded for [`Self::retired`] and not bounded here.
+    ///
+    /// Where another posting for the same item still stands, nothing is taken
+    /// back either way: that posting may be the one the mark now belongs to,
+    /// and the id may have been let go behind it while the item was held
+    /// (FIX 2).
+    pub(crate) fn un_admit_posted(&self, item: Uuid, admitted: bool) {
+        let reclaim = {
             let mut posted = self.lock_posted();
-            match posted.get_mut(&item) {
-                Some(count) if *count > 1 => {
-                    *count -= 1;
-                    false
+            let mut last = false;
+            let mut session = false;
+            // A count that is already gone is not this posting's to take back,
+            // and forgetting on its account would retire an id another posting
+            // still stands behind, so the `None` case runs nothing here and
+            // reclaims nothing below.
+            if let Some(loads) = posted.get_mut(&item) {
+                loads.admitted |= admitted;
+                if loads.outstanding > 1 {
+                    loads.outstanding -= 1;
+                } else {
+                    last = true;
+                    session = loads.admitted;
                 }
-                Some(_) => {
-                    posted.remove(&item);
-                    true
-                }
-                // A count that is already gone is not this posting's to take
-                // back, and forgetting on its account would retire an id
-                // another posting still stands behind.
-                None => false,
             }
+            if last {
+                posted.remove(&item);
+            }
+            last && !session
         };
-        if !last || !recorded {
+        if !reclaim {
             return;
         }
         self.forget(SessionId::Item(item));
@@ -1041,7 +1097,7 @@ impl SharedRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_posted(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, usize>> {
+    fn lock_posted(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, PostedLoads>> {
         self.posted
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

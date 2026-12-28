@@ -4355,13 +4355,16 @@ fn close_faulted(
 /// dropping this without [`Self::admitted`] does, a command the queue drops
 /// carrying its guard with it.
 ///
-/// An item the thread already holds is not recorded, so dropping this does
-/// nothing for its mark: the record would stand over a live session's run-time
-/// mark, and the refusal a hold causes must not retire that session's mark.
-/// The posting is still counted, and still counted out here, because the frame
-/// lets an item go behind a start queued for an item it holds and the record
-/// has to survive the held session's cleanup for that start (Q841's review FIX
-/// 2).
+/// An item the thread already holds is not recorded a second time, so dropping
+/// this does nothing for its mark: the record would stand over a live session's
+/// run-time mark, and the refusal a hold causes must not retire that session's
+/// mark. The posting is still counted, and still counted out here, because the
+/// frame lets an item go behind a start queued for an item it holds and the
+/// record has to survive the held session's cleanup for that start (Q841's
+/// review FIX 2). Which poster recorded the mark is therefore not what the
+/// count-out reads: the runtime latches that an item was admitted at all, so a
+/// refused load takes back the placeholder the first of two posters put and an
+/// admitted one never does (Q841's third self-review pass).
 ///
 /// `settled` keeps the two routes to one count-out: the completion runs
 /// [`Self::admitted`] and this guard is then dropped, so the count leaves once
@@ -4370,11 +4373,6 @@ fn close_faulted(
 struct PostedAdmission {
     runtime: Arc<SharedRuntime>,
     item: Uuid,
-    /// Whether this posting put the mark in, as [`SharedRuntime::admit_posted`]
-    /// answered: a load that fails takes its own record and its item's
-    /// retirement entry back (Q841's review FIX 1), and a load posted behind a
-    /// session the thread holds takes nothing back.
-    recorded: bool,
     /// Whether the count has already left, by [`Self::admitted`] or by this
     /// guard's own drop.
     settled: bool,
@@ -4383,15 +4381,16 @@ struct PostedAdmission {
 impl PostedAdmission {
     /// The load was admitted, so the thread published the record itself and it
     /// stays: this is the session's own mark now and not a placeholder for one.
-    /// The posting is settled either way — its count leaves here, and neither
-    /// the mark nor the item's retirement entry is taken back, because a
-    /// session now stands and the unload has not run.
+    /// The posting is settled either way — its count leaves here, and the
+    /// `admitted` it carries is what tells the runtime that no count-out may
+    /// take the mark or the item's retirement entry back, because a session now
+    /// stands and the unload has not run.
     fn admitted(&mut self) {
         if self.settled {
             return;
         }
         self.settled = true;
-        self.runtime.un_admit_posted(self.item, false);
+        self.runtime.un_admit_posted(self.item, true);
     }
 }
 
@@ -4401,7 +4400,10 @@ impl Drop for PostedAdmission {
             return;
         }
         self.settled = true;
-        self.runtime.un_admit_posted(self.item, self.recorded);
+        // The load never ran, so nothing was admitted for this item and the
+        // runtime reclaims the placeholder where this is the last posting for
+        // it (Q841's review FIX 1, and the third self-review pass).
+        self.runtime.un_admit_posted(self.item, false);
     }
 }
 
@@ -6220,9 +6222,9 @@ impl ScriptThread {
         let admission = PostedAdmission {
             runtime: Arc::clone(&self.runtime),
             item,
-            recorded: self.runtime.admit_posted(item, self.runtime.now_ms()),
             settled: false,
         };
+        self.runtime.admit_posted(item, self.runtime.now_ms());
         guard_admission(admission, done)
     }
 
@@ -16469,7 +16471,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// worker is parked inside one command; the unload is posted; a second park
     /// is queued behind the unload; and the replacement start is posted while
     /// the first session is **still held**, which is the case
-    /// [`SharedRuntime::admit_posted`] answers `false` for — the item is
+    /// [`SharedRuntime::admit_posted`] puts no mark under — the item is
     /// admitted, so the poster records no mark of its own and the only record
     /// the start has is the posting. The worker is then let run the unload,
     /// which retires the held session's mark, and the object leaves for good
@@ -16651,10 +16653,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// item's retirement entry, which the second posting still owes because the
     /// object left while both loads waited.
     ///
-    /// The probe stops in that gap and not at the end of the second refusal.
-    /// What the second posting leaves behind it is a different question — see
-    /// `docs/found/Q841.md` — and a read whose answer the design has not
-    /// settled is not an assertion.
+    /// The probe reads that gap and then reads the end of the second refusal,
+    /// and the two readings witness different things. The gap is the count's own
+    /// reason: the first poster's refusal must not take back what the second
+    /// still stands behind. The end is the reclaim Q841's third self-review pass
+    /// settled — the rule it replaced left both cells standing there with no
+    /// session and no posting behind them, which is the growth that entry names
+    /// and `docs/found/Q841.md` records.
     #[test]
     fn two_postings_for_one_item_leave_the_second_standing_behind_the_first() {
         let id = 0x841_0414u128;
@@ -16696,8 +16701,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .recv_timeout(NOTE_WAIT)
             .expect("the worker reaches the first park");
 
-        // Posting one. The item is fresh, so this poster records the mark and
-        // `recorded` is `true` for its guard.
+        // Posting one. The item is fresh, so this poster puts the mark in and
+        // the count stands at one behind it.
         let (done1_tx, done1_rx) = mpsc::channel();
         thread
             .region_start_async(
@@ -16728,8 +16733,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .expect("the second hold is admitted behind the first posting");
 
         // Posting two, queued behind the second park. The mark stands, so this
-        // poster records nothing of its own and the count is the only record
-        // its start has — the same `false` the FIX 2 witness posts for.
+        // poster puts none of its own in and the count is the only record its
+        // start has — the shape the FIX 2 witness posts for.
         let (done2_tx, done2_rx) = mpsc::channel();
         thread
             .region_start_async(
@@ -16797,16 +16802,56 @@ print(ll.UnescapeURL(\"%FF%41\"))
              still owes is {retired_stood}"
         );
 
+        // A third park, posted while the second still holds and so queued behind
+        // the second load in the one channel that carries commands. It is a
+        // fence and not a second reading: `done2_rx` answers while the refusal's
+        // completion is still running, and the posting's count leaves when its
+        // guard drops at the end of that arm, a few instructions later on the
+        // worker. The park's arrival says the arm has finished, exactly as
+        // `entered2_rx` says the first one had.
+        let (entered3_tx, entered3_rx) = mpsc::channel();
+        let (release3_tx, release3_rx) = mpsc::channel();
+        thread
+            .hold_worker(entered3_tx, release3_rx)
+            .expect("the third hold is admitted behind the second posting");
+
         // The second park is released and the second load refused the same way,
-        // so the count's last leave runs on the posting that recorded nothing:
-        // it is the posting that stands and not the one that recorded, and
-        // nothing is taken back on its account.
+        // so the count's last leave runs on the posting that put no mark in.
         release2_tx.send(()).expect("the second worker is released");
         match done2_rx.recv_timeout(NOTE_WAIT) {
             Ok(Err(ScheduleError::Held)) => {}
             Ok(other) => panic!("the second posting was not refused by the hold: {other:?}"),
             Err(error) => panic!("the second posting's completion never ran: {error}"),
         }
+        entered3_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the worker reaches the third park");
+
+        // The same two cells read again, and both must have flipped: the last
+        // count-out runs the reclaim because nothing was admitted for the item,
+        // so no session stands and the mark is the placeholder the first poster
+        // put and not a live session's record. This is the half the third
+        // self-review pass turned red. With the reclaim keyed to which poster
+        // put the mark in, this last count-out recorded nothing, returned
+        // without reclaiming, and both readings stood here with no session and
+        // no posting behind them — one entry of growth in `marks` per such
+        // event, which no sweep, no departure and no `end_session` could take
+        // back. The pin reaches the same place, a refused load never having
+        // become a session so that nothing is owed and nothing stands
+        // (`PhloxEngine.LetGo` 858-863 and `LetGoUnloaded` 887-895 at Pin10
+        // `7dbaf74dd6`, the engine's unload route dropping a request for an item
+        // it never registered). Both readings are asserted together for the
+        // reason above: a panic in the first ends the test and leaves the second
+        // claimed and not seen.
+        let mark_left = runtime.runtime_s(SessionId::Item(item_id)).is_some();
+        let retired_left = runtime.has_let_go(item_id);
+        assert!(
+            !mark_left && !retired_left,
+            "the last refusal left the first poster's placeholder standing: the \
+             record is {mark_left} and the retirement entry is {retired_left}"
+        );
+
+        release3_tx.send(()).expect("the third worker is released");
         thread.stop().unwrap();
     }
 
