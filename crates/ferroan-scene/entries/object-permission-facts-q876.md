@@ -99,7 +99,7 @@ closures this replaced compared the grantee against the root's own UUID and the
 owner against the root's own owner, which are always the two arguments TB96's
 presence arm passes (1275, 1986), so neither comparison ever decided anything.
 
-The evidence is `src/frame/tests/permission_facts.rs`, seven cases over hand
+The evidence is `src/frame/tests/permission_facts.rs`, eight cases over hand
 built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and the
 `Request::Attach` post, with no frame thread running, so one post is one gate
 call — each of which turns red when the fact it names reverts to the one the
@@ -107,8 +107,9 @@ handlers had: the region's mode switching the object gates off, the service
 copy answering the rez gate and not the login map, the copy dying with its
 viewer, a copy past its age still answering and reporting once, the friends'
 grant on the addressed part answering the by-id delete, and a worn object
-refusing a stranger before the group rights.
-The seventh replays eleven cases of
+refusing a stranger before the group rights, and the client's membership cache
+answering the duplicate gate where the group service's copy does not.
+The eighth replays eleven cases of
 [fixtures/permissions/objects.json](../../../fixtures/permissions/objects.json)
 — the table [P2.7a](../../../TASKS.md) opened and the
 [permissions oracle](../../../tools/permissions-oracle/README.md) has kept, whose
@@ -124,10 +125,11 @@ regression the copy's own guard exists for: without the attach stamp every
 production check would read no service answer at all. One case lives beside the
 code rather than in the test file, `the_group_powers_age_is_the_pins_own_cache_life`
 in `scene_permission_facts.rs`, pinning the constant to sixty seconds so the two
-drift apart nowhere. Each of six was driven red in turn by reverting the fact it
-names, one mutation at a time and each restored before the next ran, and the
-seventh — the matrix — reddened in four of those six and stayed green in the
-other two, for the two reasons the table records; the table of sites and verdicts
+drift apart nowhere. Each of thirteen was driven red in turn by reverting the fact it
+names, one mutation at a time, each restored before the next ran and the tree
+read back clean after the last, and the
+eighth — the matrix — reddened in seven of those thirteen and stayed green in the
+other six, for the two reasons the table records; the table of sites and verdicts
 is in [docs/found/Q876.md](../../../docs/found/Q876.md).
 
 No viewer has run against this branch and the two-server compare stays pending,
