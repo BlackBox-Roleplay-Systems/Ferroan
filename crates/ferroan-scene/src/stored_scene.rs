@@ -480,6 +480,35 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
+/// `AddToPhysics` → `ClampScale` for one part that would receive an actor, with
+/// the **group's** flags and attachment state. `ApplyPhysicsToParts`
+/// (`SceneObjectGroup.cs` 3163–3188 at Pin10 `7dbaf74dd6`) hands a group of
+/// more than one part `m_rootPart.GetEffectiveObjectFlags()` to the root and to
+/// every member, and `ClampScale` (`SceneObjectPart.cs` 3252, reached at 5042)
+/// picks its bound from that same flag, so a child's own physics flag never
+/// reaches the choice: a physical root clamps a collidable child with the
+/// physical bounds whether or not the child is physical itself. `is_root` is
+/// the part's role in the group, not a fact about its shape.
+fn clamp_actor_scale(
+    part: &mut ObjectPart,
+    is_root: bool,
+    root_flags: u32,
+    attachment: bool,
+    collidable: bool,
+    physics: PhysicsScaleLimits,
+) {
+    if !actor_clamps_scale(part, is_root, root_flags, attachment, collidable) {
+        return;
+    }
+    let physical = root_flags & PHYSICS != 0;
+    let (min, max) = if physical {
+        (physics.phys_min, physics.phys_max)
+    } else {
+        (physics.nonphys_min, physics.nonphys_max)
+    };
+    clamp_scale(&mut part.shape.scale, min, max);
+}
+
 /// `SceneObjectPart.ApplyPhysics` then `AddPrimShape` for one part, with
 /// what `CookPrimShape` builds (`JoltScene.cs` 1217–1290). A part that gets
 /// no actor has no body. An uncut box, sphere or cylinder is the analytic
@@ -1103,6 +1132,19 @@ struct RuntimeObjects {
     /// one region-wide allocator and are never reused, so an entry that
     /// outlived its root could only mark the next group handed that id. (Q571d)
     from_item_zeroed: HashSet<u32>,
+    /// `FromItemID` an attach's inventory copy set on an admitted root
+    /// (`AttachmentsModule.cs` 1205), keyed by the root's local id. The pin
+    /// writes the field on the group object whatever kind of group it holds, so
+    /// a fresh scripted attach has to read its own item back on the next call —
+    /// which is what the two ground-drop doors test at 844–846 before they will
+    /// lift one — and an admitted group's row is immutable, so the set lands as
+    /// [`Self::from_item_zeroed`]'s overlay in the other direction. The two are
+    /// mutually exclusive by construction: each writer retires the other's entry
+    /// on the same root, so a reader takes whichever overlay is there and the row
+    /// behind it, and a set after a clear reads the set and a clear after a set
+    /// reads the clear. Retired where `from_item_zeroed` is retired, for the same
+    /// reason: local ids come from one region-wide allocator. (Q512)
+    from_item_named: HashMap<u32, Uuid>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
@@ -2721,6 +2763,27 @@ pub(crate) enum ScriptFieldEdit {
     /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
+    /// `llSetVelocity` (Q465): `SceneObjectPart.Velocity`'s setter
+    /// (`SceneObjectPart.cs` 1062-1072 at Pin10 7dbaf74dd6), which assigns
+    /// `m_velocity` and writes the actor only while its actor is physical. The
+    /// caller — `frame/scene_velocity_mass.rs` — has already run the pin's
+    /// five `SetVelocity` guards (2241-2260) and its
+    /// `Util.IsNanOrInfinity` replacement, so the value arrives finite, turned
+    /// into the frame the call asked for, and aimed at the group's root. The
+    /// setter marks the group nothing and schedules nothing, so this carries
+    /// the same three empties as Q480d's plain part writes. The column is
+    /// `VelocityX`/`VelocityY`/`VelocityZ` and the outbound encoders read it
+    /// (`prim_update.rs` 234-236, `terse.rs` 462, `xml.rs` 412,
+    /// `persist_pgsql.rs` 350).
+    Velocity { velocity: [f32; 3] },
+    /// `llSetAngularVelocity` (Q465): `SceneObjectPart.AngularVelocity`'s
+    /// setter (`SceneObjectPart.cs` 1108-1120), the velocity setter's twin
+    /// with the actor write narrowed to the root — `actor != null &&
+    /// actor.IsPhysical && ParentGroup.RootPart == this` — which the caller's
+    /// guard already holds, since it aims at the root. Same three empties, and
+    /// the same two readers as its twin — `xml.rs` 413's `AngularVelocity`
+    /// element and `persist_pgsql.rs` 353-355's three bindings.
+    AngularVelocity { angular: [f32; 3] },
     /// `osSetSitActiveRange` and `osSetLinkSitActiveRange` (Q542, P4.G21.3): the
     /// addressed part's `SitActiveRange`, a plain auto-property
     /// (`SceneObjectPart.cs` 1469 at Pin10 7dbaf74dd6) with no setter body, no
@@ -2959,15 +3022,14 @@ impl StoredScene {
                 if let Some(limits) = limits {
                     limits.apply(&mut part.shape.scale);
                 }
-                if actor_clamps_scale(part, index == 0, root_flags, attachment, collidable_prims) {
-                    let physical = root_flags & PHYSICS != 0;
-                    let (min, max) = if physical {
-                        (physics.phys_min, physics.phys_max)
-                    } else {
-                        (physics.nonphys_min, physics.nonphys_max)
-                    };
-                    clamp_scale(&mut part.shape.scale, min, max);
-                }
+                clamp_actor_scale(
+                    part,
+                    index == 0,
+                    root_flags,
+                    attachment,
+                    collidable_prims,
+                    physics,
+                );
                 let (mesh_flags, probe) =
                     crate::xml::shape_update_entries(&part.shape.extra_params);
                 if index == 0 {
@@ -5485,6 +5547,17 @@ impl StoredScene {
         let temporary = part.flags & TEMPORARY_ON_REZ != 0;
         let window = self.persist_sample();
         let mut runtime = self.runtime();
+        // The pin assigns the part's store when it reads the asset and not when
+        // it reads the region store's cell, so a part installed here brings
+        // whatever its asset carried; [`Self::seed_root_linkset`] records the
+        // two figures and why only the root is seeded. This is the door a
+        // **one**-part group takes: `Scene::rez_inventory` sends a group of more
+        // than one part through `commit_link` and keeps a group of one on its own
+        // arm, and without the seed a single prim rezzed out of an item that
+        // holds a key answers every `llLinksetData*` call with an empty store and
+        // writes a null cell for it. A part built here rather than read from an
+        // asset carries no payload and the seed is a no-op.
+        self.seed_root_linkset(&mut runtime, local_id, &part);
         if temporary {
             runtime.changed.insert(local_id, self.clock.now());
         } else {
@@ -5506,6 +5579,74 @@ impl StoredScene {
             },
         );
         mark_physics_dirty(&mut runtime.physics_dirty, local_id, PhysicsDirty::Flags);
+    }
+
+    /// The live store one arriving root carries, seeded from the `LinksetData`
+    /// element its asset XML held.
+    ///
+    /// The pin turns that element into the part's store when it reads the XML,
+    /// not when it reads the region store's cell:
+    /// `SceneObjectSerializer.ProcessLinksetData` 923–936 at Pin10
+    /// `7dbaf74dd6` calls `SceneObjectPart.DeserializeLinksetData` 6209–6215,
+    /// which assigns `LinksetData` on the part, and every script read then goes
+    /// to the root's (`LSL_Api.cs` 21401, `m_host.ParentGroup.RootPart`). A part
+    /// that arrives by asset therefore already holds what the asset carried, and
+    /// the overlay is where the read looks — so a commit that installed the
+    /// parsed parts and left the overlay empty lost the key to every
+    /// `llLinksetData*` call, and the backup wrote a null cell for it
+    /// (`SQLiteSimulationData.cs` 2391–2394, which serialises the live field).
+    ///
+    /// Only the root is seeded. A script read resolves to the root
+    /// ([`Self::linkset_root`]), so a member's own payload is unreachable
+    /// through any call, and the backup stamps the root's cell alone for the
+    /// reason [`Self::stamp_linkset_column`] gives: a member's cell is not
+    /// addressable, and seeding members would move their keys onto the root
+    /// through the merge below — a merge the pin runs on `LinkObjects`, not on
+    /// the rez path, which never reaches it: the private `LinkPartsToGroup`
+    /// 4277 has one caller, `LinkToGroup` 4269, and that is reached only from
+    /// `LinkObjects` (`SceneGraph.cs` 1940) at its 1986 call, the upload link
+    /// (`UploadObjectAssetModule.cs` 289) and the script link APIs
+    /// (`LSL_Api.cs` 4983 and 5077).
+    ///
+    /// Seeded only where the overlay holds no store for the root **and the
+    /// root is not already live**, so a store the scripts already wrote is
+    /// never rolled back to the asset's text: the part's payload is what its
+    /// asset said once, and the overlay is what the session has since made of
+    /// it.
+    ///
+    /// The second half of that test is Q851's unlink probe. Every caller seeds
+    /// *before* it installs the part — [`Self::insert_runtime`] at 5420 ahead
+    /// of 5432, [`Self::commit_link`] at 5532 ahead of 5606,
+    /// [`Self::commit_solo`] at 5648 ahead of 5687 — and
+    /// [`RuntimeObjects::dissolve`] never takes a part out of `parts`, so
+    /// `runtime.parts` answers "this root has already been admitted once"
+    /// identically at all three. A root that has been is a root the session has
+    /// already seeded or reset, and the pin re-reads no payload for it:
+    /// `LinkPartsToGroup` 4335–4350 moves the members' **live** stores, and
+    /// `DelinkFromGroup` 4554–4679 names no store at all, so the only two
+    /// writers of a part's `LinksetData` are the XML element at
+    /// `SceneObjectPart.cs` 6209–6215 and the region store's cell at
+    /// `SQLiteSimulationData.cs` 1958, and both run at load.
+    /// [`Self::linkset_reset`] nulls the reference after that, as
+    /// `llLinksetDataReset` does at `LSLSystemAPI.cs` 17244–17248 — the Phlox
+    /// engine the P4.G4.1 recording names at
+    /// `fixtures/script-oracle/linkset-data.txt` 3, whose own `store root null`
+    /// line 73 is the witness — and nothing puts it back. Seeding an
+    /// already-admitted root from `part.linkset` is what returned the asset's
+    /// key after the owner unlinked the child.
+    fn seed_root_linkset(&self, runtime: &mut RuntimeObjects, root: u32, part: &ObjectPart) {
+        let Some(payload) = part.linkset.as_ref() else {
+            return;
+        };
+        if runtime.linkset.contains_key(&root) {
+            return;
+        }
+        if runtime.parts.contains_key(&root) {
+            return;
+        }
+        if let Some(store) = LinksetStore::from_payload(payload) {
+            runtime.linkset.insert(root, store);
+        }
     }
 
     /// Install `members` as the runtime linkset rooted at the first member
@@ -5548,6 +5689,12 @@ impl StoredScene {
         let mut runtime = self.runtime();
         for id in &ids {
             runtime.dissolve(*id);
+        }
+        // The root's own store, from the `LinksetData` element its asset held,
+        // seeded before the merge below so a member's keys join it and the
+        // root's cell carries both.
+        if let Some(first) = members.first() {
+            self.seed_root_linkset(&mut runtime, root, &first.part);
         }
         // The pin's `LinkPartsToGroup` 4335-4350 merge, on the overlay
         // (Q440): the root keeps its own store, and an absorbed member's
@@ -5659,6 +5806,11 @@ impl StoredScene {
         }
         let mut runtime = self.runtime();
         runtime.dissolve(id);
+        // The store is not retired (Q440), and this seeds one only where the
+        // overlay holds none. A solo part is its own root, so a part arriving by
+        // asset takes its `LinksetData` element the same way `commit_link`
+        // gives its root, and [`Self::seed_root_linkset`] records why.
+        self.seed_root_linkset(&mut runtime, id, &member.part);
         runtime.changed.remove(&id);
         runtime.dirty.remove(&id);
         runtime.windows.remove(&id);
@@ -5720,23 +5872,88 @@ impl StoredScene {
         self.runtime().parts.get(&local_id).map(|prim| prim.flags)
     }
 
-    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
+    /// The update a runtime part carries, as the drain hands it to one viewer.
+    /// Tests read it to pin the one-shot `CreateSelected` bit
+    /// (`LLClientView.cs` 7580–7587) without queueing a second full update:
+    /// `block_for` is what `CreatePrimUpdateBlock` reaches, and the `swap`
+    /// inside it is the pin's `part.CreateSelected = false`.
+    #[cfg(test)]
+    pub(crate) fn runtime_update(
+        &self,
+        local_id: u32,
+    ) -> Option<Arc<Result<StoredPrimUpdate, PrimUpdateError>>> {
+        self.runtime()
+            .parts
+            .get(&local_id)
+            .map(|prim| Arc::clone(&prim.update))
+    }
+
+    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an
+    /// actor. The part is its own group's root here, so its flags are the
+    /// group's flags.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {
             limits.apply(&mut part.shape.scale);
         }
         let attachment = part.shape.pcode == 9 && part.shape.state != 0;
-        if actor_clamps_scale(part, true, part.flags, attachment, self.collidable_prims) {
-            let physical = part.flags & PHYSICS != 0;
-            let (min, max) = if physical {
-                (self.physics_limits.phys_min, self.physics_limits.phys_max)
-            } else {
-                (
-                    self.physics_limits.nonphys_min,
-                    self.physics_limits.nonphys_max,
-                )
-            };
-            clamp_scale(&mut part.shape.scale, min, max);
+        clamp_actor_scale(
+            part,
+            true,
+            part.flags,
+            attachment,
+            self.collidable_prims,
+            self.physics_limits,
+        );
+    }
+
+    /// The same pair for a group of several parts, and the two halves are the
+    /// pin's two and in the pin's order: `SceneGraph.AddSceneObject`'s
+    /// `m_clampPrimSize` loop (474–487) clamps **every** part with the
+    /// non-physical bounds and only then calls `AttachToScene`, which reaches
+    /// `ApplyPhysicsToParts` (`SceneObjectGroup.cs` 3163–3188) and clamps each
+    /// part that would receive an actor from the **root's** flags and the
+    /// group's attachment state. `parts[0]` is the root, as on every runtime
+    /// add path: the local ids are allocated from it right after this call.
+    ///
+    /// `attachment` is `IsAttachmentCheckFull` (`SceneObjectGroup.cs`
+    /// 816–819) for the group about to be admitted —
+    /// `IsAttachment || (the root is a prim && its shape state is not 0)`.
+    /// [`None`] answers the second half alone, which is all a group read off
+    /// the store or off the wire can say; [`Some`] overrides it with what the
+    /// caller already knows. The wear path passes [`Some`], because the pin
+    /// sets the group's flag **before** insertion
+    /// (`InventoryAccessModule.cs` 1094, the `else` of `if (!attachment)`,
+    /// ahead of `AddNewSceneObject` at 1120) and a first wear has a root whose
+    /// stored shape carries no attachment point: the shape half answers false
+    /// and the flag answers true, and the actor clamp the flag skips would
+    /// otherwise shrink the child to the physical bound. It skips because
+    /// `SceneObjectPart.cs` 2356–2360 denies an attached part
+    /// `AddToPhysics`, and `ClampScale` 3252–3294 is reached only from it at
+    /// 5042. The general size clamp below is **not** skipped for an attachment:
+    /// 474–487 tests no attachment state, and a worn group reaches it through
+    /// `Scene.cs` 2841 → `SceneGraph.cs` 376–378.
+    pub(crate) fn clamp_new_group(&self, parts: &mut [ObjectPart], attachment: Option<bool>) {
+        let Some(root) = parts.first() else {
+            return;
+        };
+        let root_flags = root.flags;
+        // `IsAttachmentCheckFull`, as admission reads it: the group's state and
+        // not the part's, so a worn group clamps no member at all.
+        let attachment = attachment.unwrap_or(root.shape.pcode == 9 && root.shape.state != 0);
+        if let Some(limits) = self.prim_limits {
+            for part in parts.iter_mut() {
+                limits.apply(&mut part.shape.scale);
+            }
+        }
+        for (index, part) in parts.iter_mut().enumerate() {
+            clamp_actor_scale(
+                part,
+                index == 0,
+                root_flags,
+                attachment,
+                self.collidable_prims,
+                self.physics_limits,
+            );
         }
     }
 
@@ -8330,6 +8547,22 @@ impl StoredScene {
                 part.force_mouselook = *on;
                 (0, false, false)
             }
+            // Q465's two motion writes. The pin's setters
+            // (`SceneObjectPart.cs` 1062-1072 and 1108-1120) assign the cache
+            // and reach the actor, and mark the group nothing and schedule
+            // nothing, so both arms carry the same three empties as Q480d's
+            // plain part writes above. The finiteness replacement the setters
+            // run (`Util.IsNanOrInfinity`) is the caller's, which normalises
+            // once before it reaches either half, so a non-finite value never
+            // arrives here.
+            ScriptFieldEdit::Velocity { velocity } => {
+                part.velocity = *velocity;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AngularVelocity { angular } => {
+                part.angular_velocity = *angular;
+                (0, false, false)
+            }
             // Q542's two sit writes. Neither field is in the update block, so
             // both arms carry no CRC step and push no properties, and both mark
             // the group where the pin's own body does — the comparison before
@@ -9742,9 +9975,10 @@ impl StoredScene {
     /// The inventory metadata of the group that contains `root` now: a runtime
     /// prim carries what its commit supplied — the linkset metadata or the
     /// solo's own — and an admitted group its startup metadata, less a
-    /// `FromItemID` a ground detach zeroed (866), which the `from_item_zeroed`
-    /// overlay carries over the row. A runtime solo a delink made around a
-    /// part passes the nil metadata a fresh C# group starts with (Q71).
+    /// `FromItemID` a ground detach zeroed (866) or an attach's inventory copy
+    /// set (1205), which the `from_item_zeroed` and `from_item_named` overlays
+    /// carry over the row. A runtime solo a delink made around a part passes the
+    /// nil metadata a fresh C# group starts with (Q71).
     pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
         {
             let runtime = self.runtime();
@@ -9759,9 +9993,14 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&root)
             && let Some(stored) = self.groups.get(self.parts[index].group)
         {
-            // The row is immutable, so a clear the detach raised lands in the
-            // overlay and is read here ahead of it (Q571d).
-            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+            // The row is immutable, so a clear the detach raised (866) or a set
+            // the attach's inventory copy raised (1205) lands in an overlay and
+            // is read here ahead of it (Q571d, Q512). The two are mutually
+            // exclusive, so the order below only decides which one is there.
+            let runtime = self.runtime();
+            let from_item_id = if let Some(&named) = runtime.from_item_named.get(&root) {
+                named
+            } else if runtime.from_item_zeroed.contains(&root) {
                 Uuid::nil()
             } else {
                 stored.from_item_id
@@ -10097,6 +10336,9 @@ impl StoredScene {
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
                     runtime.from_item_zeroed.remove(id);
+                    // Beside the cleared id, the one the attach's inventory copy
+                    // set (Q512): the same reason, an id never reused.
+                    runtime.from_item_named.remove(id);
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
@@ -10216,8 +10458,10 @@ impl StoredScene {
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
-        // The admitted root's cleared item id leaves with the group (Q571d).
+        // The admitted root's cleared item id leaves with the group (Q571d), and
+        // so does the one its attach's inventory copy set (Q512).
         runtime.from_item_zeroed.remove(&root_local_id);
+        runtime.from_item_named.remove(&root_local_id);
         mark_physics_dirty(
             &mut runtime.physics_dirty,
             root_local_id,
@@ -11081,28 +11325,53 @@ impl StoredScene {
             return false;
         }
         runtime.from_item_zeroed.insert(root);
+        // The two overlays are mutually exclusive, so the clear retires the set
+        // the attach's inventory copy raised at 1205 on this root.
+        runtime.from_item_named.remove(&root);
         true
     }
 
     /// `so.FromItemID = item.ID` (`InventoryAccessModule.cs` 1306–1308): the
     /// group takes the inventory item it was rezzed from, and only an attachment
-    /// does. [`Self::clear_from_item`] in the other direction, and the same
-    /// reasoning about where the write lands — a rezzed group is a runtime group
-    /// by construction, since the plan admits a part and not a startup row, so
-    /// the pair goes into the link metadata [`Self::group_meta`] reads and the
-    /// admitted arm's overlay has no case here. What reads it back is the seat's
-    /// inventory add: `UpdateUserInventoryWithAttachment` (751–753) takes the id
-    /// when the group has one and otherwise copies the group into the wearer's
-    /// inventory as a new attachment item, so a rez that left the field nil would
-    /// store a duplicate and write the row against the copy. (Q571e)
+    /// does. [`Self::clear_from_item`] in the other direction. What reads it back
+    /// is the seat's inventory add: `UpdateUserInventoryWithAttachment`
+    /// (751–753) takes the id when the group has one and otherwise copies the
+    /// group into the wearer's inventory as a new attachment item, so a rez that
+    /// left the field nil would store a duplicate and write the row against the
+    /// copy. (Q571e)
+    ///
+    /// Where the write lands depends on the kind of group, and the second caller
+    /// changed the answer. A rezzed group is a runtime group by construction,
+    /// since the plan admits a part and not a startup row, so the rez's pair goes
+    /// into the link metadata [`Self::group_meta`] reads. The attach's inventory
+    /// copy writes the same field on a group that may well be an admitted one —
+    /// a wear puts an attachment on an admitted group, which is the scene
+    /// `fixtures/attachments/detach.txt` records and the reason
+    /// [`Self::clear_from_item`] carries an overlay at all — and that row is
+    /// immutable, so the pin's 1205 lands as [`Self::from_item_named`] there.
+    /// A write the pair reaches nowhere is dropped: a root the scene does not
+    /// know carries no item. (Q512)
     pub(crate) fn set_from_item(&self, root: u32, item: Uuid) {
         let mut runtime = self.runtime();
-        let (_, parameter) = runtime
-            .link_meta
-            .get(&root)
-            .cloned()
-            .unwrap_or((Uuid::nil(), None));
-        runtime.link_meta.insert(root, (item, parameter));
+        if runtime.parts.contains_key(&root) || runtime.link_meta.contains_key(&root) {
+            let (_, parameter) = runtime
+                .link_meta
+                .get(&root)
+                .cloned()
+                .unwrap_or((Uuid::nil(), None));
+            runtime.link_meta.insert(root, (item, parameter));
+            // The runtime layer carries the pair in its metadata, so no overlay
+            // stands behind it (Q71).
+            runtime.from_item_named.remove(&root);
+            runtime.from_item_zeroed.remove(&root);
+            return;
+        }
+        if self.by_local_id.contains_key(&root) {
+            // The two overlays are mutually exclusive, so the set retires the
+            // clear the ground detach raised at 866 on this root.
+            runtime.from_item_zeroed.remove(&root);
+            runtime.from_item_named.insert(root, item);
+        }
     }
 
     /// `SceneObjectGroup.RemoveScriptsPermissions` (SceneObjectGroup.Inventory.cs
@@ -11841,6 +12110,7 @@ impl StoredScene {
             let rewritten = self.rewrite_attach_state(root, &mut group);
             crate::persist::stamp_backup_copy(&mut group, &mut *clock);
             self.stamp_linkset_column(root, &mut group);
+            self.stamp_media_columns(&mut group);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
@@ -11918,6 +12188,37 @@ impl StoredScene {
         }
     }
 
+    /// The `shapes.media` cell every part of this group writes from its live
+    /// face list, as [`Self::stamp_linkset_column`] does for the root's
+    /// `prims.linksetdata`.
+    ///
+    /// The pin serialises the live shape field for every prim it writes
+    /// (`SQLiteSimulationData.cs` 2666–2667 at Pin10 `7dbaf74dd6`) and reads that
+    /// cell back into the shape at 2613–2614, so a group that arrives by asset
+    /// and is written without ever being re-loaded would lose a populated face
+    /// list: the asset's `<Media>` element is parsed into
+    /// `shape.media_entries` (`crates/ferroan-scene/src/xml_read.rs` 616, from
+    /// `SceneObjectSerializer.ProcessShpMedia` 1577–1589, which assigns the live
+    /// `shp.Media`), while `ObjectRaw.media` — the text the row writer binds at
+    /// `crates/ferroan-scene/src/persist.rs` 1339, and `persist_pgsql.rs` 451
+    /// for the other backend — is only ever filled by a load. Every part is
+    /// stamped and not only the root, because media is a per-part field and the
+    /// shape row is built per part.
+    ///
+    /// A part with no live list keeps the text its load read. That is the pin's
+    /// figure and not only a keep: `MediaList.FromXml` 1631–1638 answers null for
+    /// an empty list, so the pin's `s.Media` is null and its row keeps DBNull
+    /// exactly where Ferroan's `media_entries` is `None` and `raw.media` stays
+    /// what the load read — including a document the parse refused, which a
+    /// deletion would turn into a loss (Q668).
+    fn stamp_media_columns(&self, group: &mut crate::ObjectGroup) {
+        for part in group.parts.iter_mut() {
+            if let Some(text) = crate::xml::media_column(part.shape.media_entries.as_deref()) {
+                part.raw.media = Some(text);
+            }
+        }
+    }
+
     pub(crate) fn commit_backup(&self, roots: &[u32]) {
         let mut runtime = self.runtime();
         for root in roots {
@@ -11989,14 +12290,24 @@ impl StoredScene {
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
             // The row is immutable, so a `FromItemID` the ground detach zeroed
-            // (866) is read out of the overlay ahead of it: the backup, the
-            // crossing, the take and the buy copy all serialize this snapshot,
-            // and none of them may put back the item id whose inventory row
-            // the detach's 891 delete already took (Q571d).
-            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
-                Uuid::nil()
-            } else {
-                stored.from_item_id
+            // (866) or an attach's inventory copy set (1205) is read out of the
+            // overlays ahead of it: the backup, the crossing, the take and the
+            // buy copy all serialize this snapshot, and none of them may put
+            // back the item id whose inventory row the detach's 891 delete
+            // already took, nor drop the one whose row the attach's copy made
+            // and whose inventory row the two ground doors then read (Q571d,
+            // Q512). The two overlays are mutually exclusive. The guard is scoped
+            // to the read: the part loop below reaches `hidden`, `view` and
+            // `with_edits`, each of which takes the same lock.
+            let from_item_id = {
+                let runtime = self.runtime();
+                if let Some(&named) = runtime.from_item_named.get(&root) {
+                    named
+                } else if runtime.from_item_zeroed.contains(&root) {
+                    Uuid::nil()
+                } else {
+                    stored.from_item_id
+                }
             };
             let mut parts = Vec::with_capacity(stored.parts.len());
             for part in stored.parts.iter() {
@@ -15848,6 +16159,123 @@ mod link_runtime_tests {
         assert_eq!(scene.linkset_read(Some(first_id), "alpha"), "one");
     }
 
+    /// The seeding half: `commit_solo` takes the store a part's asset carried.
+    /// The pin assigns `LinksetData` when it reads the asset
+    /// (`SceneObjectSerializer.ProcessLinksetData` 923–936 →
+    /// `SceneObjectPart.DeserializeLinksetData` 6209–6215 at Pin10
+    /// `7dbaf74dd6`) and not when it reads the region store's cell, so a group
+    /// of one part that arrives by asset — an archive's, or a delink remainder —
+    /// holds its key the moment it is installed, and a script read resolves to
+    /// it because a solo is its own root.
+    ///
+    /// The test above is the other half and cannot witness this one: a store the
+    /// scripts wrote is never rolled back to the asset's text, so that seed is a
+    /// no-op there. The frame drives the same seed on the rez's one-part arm at
+    /// `a_rezzed_single_part_keeps_the_key_its_asset_carried`; this is the call
+    /// site's own guard, and the two are separate mutations.
+    #[test]
+    fn a_solo_commit_seeds_the_store_its_asset_carried() {
+        let (scene, first_id, _second_id) = two_solos();
+        let mut part = member(&scene, first_id).part;
+        part.linkset = Some(crate::LinksetData {
+            entries: Some(vec![crate::LinksetEntry {
+                key: "alpha".to_owned(),
+                value: Some("one".to_owned()),
+                password: None,
+            }]),
+            bytes_used: 8,
+            bytes_free: linkset_store::LINKSETDATA_MAX - 8,
+        });
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the premise: no store yet for the id the asset's part will take"
+        );
+
+        assert!(scene.commit_solo(rezzed_member(&part), (Uuid::nil(), None)));
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "one",
+            "the solo commit left the store its asset carried behind"
+        );
+    }
+
+    /// Q851's unlink probe, the seed guard's own witness: a reset outlives the
+    /// link change that follows it. The two-part group arrives carrying its
+    /// asset's `LinksetData` element, the link seeds the root from it, a script
+    /// resets the live store and the read goes empty, and then the owner unlinks
+    /// the child — which leaves one part, so the frame plans the remainder as a
+    /// one-part group and commits it through [`Self::commit_solo`] (`frame.rs`
+    /// 34964–34967). The seed's guard answers "already live" there and leaves
+    /// the store null, so the root still reads the empty text:
+    /// `llLinksetDataReset` nulls the reference at `LSLSystemAPI.cs`
+    /// 17244–17248, and neither `LinkPartsToGroup` 4335–4350 nor
+    /// `DelinkFromGroup` 4554–4679 reads a payload back. Without the guard the
+    /// asset's key returns, which is the divergence the probe found.
+    #[test]
+    fn a_reset_survives_the_link_change_that_follows_it() {
+        let (scene, first_id, second_id) = two_solos();
+        let root = live_member(&scene, first_id, |part| {
+            part.linkset = Some(crate::LinksetData {
+                entries: Some(vec![crate::LinksetEntry {
+                    key: "alpha".to_owned(),
+                    value: Some("blue".to_owned()),
+                    password: None,
+                }]),
+                bytes_used: 10,
+                bytes_free: linkset_store::LINKSETDATA_MAX - 10,
+            });
+        });
+
+        // The link installs the group and seeds the root from the element its
+        // asset carried. The part the delink below reads back off the view is
+        // this one, so the element travels with it.
+        assert!(scene.commit_link(vec![root, member(&scene, second_id)], (Uuid::nil(), None)));
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "blue",
+            "the premise: the link left the store its asset carried behind"
+        );
+
+        // The reset. The store held a key, so it posts and stamps, and the read
+        // goes empty — the Phlox engine's null reference, which is the figure
+        // the P4.G4.1 recording holds at its `store root null` line.
+        assert!(
+            scene.linkset_reset(Some(first_id)).is_some(),
+            "a reset of a store holding a key posts (17244-17255)"
+        );
+        assert_eq!(scene.linkset_count_keys(Some(first_id)), 0);
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the reset emptied the store"
+        );
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the reset left an entry the pin nulls"
+        );
+
+        // The owner unlinks the child: one part is left, so the frame commits
+        // it as a solo, and the solo's member is the live root the view holds —
+        // carrying the asset's element, as the delink path's member does.
+        let delinked = member(&scene, first_id);
+        assert!(
+            delinked.part.linkset.is_some(),
+            "the delink member carries the element the asset held"
+        );
+        assert!(scene.commit_solo(delinked, (Uuid::nil(), None)));
+
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the delink re-seeded the root from the element its script had reset"
+        );
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the delink left the null store seeded again"
+        );
+    }
+
     /// The removal retires the store beside the rest of a leaving group's
     /// runtime state: local ids come from one region-wide allocator, so an
     /// entry left behind would greet whatever root is later handed the id
@@ -17528,7 +17956,9 @@ mod scale_factor_tests {
 }
 
 /// The ground detach's three scene doors (Q571d): [`StoredScene::detach_to_ground`],
-/// [`StoredScene::clear_from_item`] and [`StoredScene::remove_scripts_permissions`].
+/// [`StoredScene::clear_from_item`] and [`StoredScene::remove_scripts_permissions`],
+/// and beside them [`StoredScene::set_from_item`], the attach's inventory copy of
+/// the same field in the other direction (Q512).
 /// The frame's own tests in `frame/tests/detach.rs` drive the pin's sequence
 /// through them; these cover the writes themselves, including the runtime arms
 /// an admitted fixture cannot reach.
@@ -17540,6 +17970,12 @@ mod detach_tests {
     /// `FromItemID` and which [`StoredScene::clear_from_item`] nils.
     fn worn_item() -> Uuid {
         Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0002)
+    }
+
+    /// The id an attach's inventory copy made (`AttachmentsModule.cs` 1204),
+    /// which 1205 writes into the group's `FromItemID` (Q512).
+    fn attach_copy() -> Uuid {
+        Uuid::from_u128(0x5120_0000_0000_4000_8000_0000_0000_0005)
     }
 
     /// The script item's id and its granter, the two words the 898 clear writes.
@@ -17820,10 +18256,100 @@ mod detach_tests {
         assert!(!scene.clear_from_item(999));
     }
 
-    /// The overlay retires with the group at both arms `remove_group` has, so an
-    /// entry cannot outlive its root: local ids come from one region-wide
-    /// allocator and are never reused, and a lingering entry could only mark the
-    /// next group the allocator hands that id with an item id (Q571d).
+    /// The attach's own copy (Q512): `AttachmentsModule.cs` 1205 writes
+    /// `so.FromItemID = items[0].ID` over whichever arm the group is in — the
+    /// same two arms 866's clear writes over — so an admitted group's immutable
+    /// row takes the id as an overlay in the other direction. The two overlays
+    /// are mutually exclusive, which the pin's order decides and not the
+    /// reader's: a set after a clear reads the set, and a clear after a set
+    /// reads the clear. That matters because a scripted attach reaches 1205
+    /// without ever passing 866, and the group it names has to read its own item
+    /// back on the next call, which is what the 844-846 guard tests before it
+    /// will lift one.
+    #[test]
+    fn set_from_item_names_the_admitted_row_and_replaces_the_clear() {
+        // The admitted arm: the row keeps `worn_item()` and the overlay answers
+        // with the attach's copy instead.
+        let (scene, root_id, _child_id) = worn_group(9);
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(
+            scene.group_meta(root_id),
+            (attach_copy(), None),
+            "1205 names the group's item where the row cannot take it"
+        );
+        // The snapshot every store, crossing and copy of the group takes carries
+        // the named id, so the row's stale one cannot come back.
+        assert_eq!(
+            scene
+                .snapshot_group(root_id)
+                .expect("the root's snapshot")
+                .from_item_id,
+            attach_copy()
+        );
+        // The clear that follows reads the clear, as 866 does when it runs after
+        // 1205 on the same group.
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(scene.group_meta(root_id).0, Uuid::nil());
+
+        // The other order: the set replaces the clear the detach raised.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            attach_copy(),
+            "a set after a clear reads the set"
+        );
+
+        // The runtime arm: the pair lands in the link metadata, where the pin's
+        // field sits, and the rez parameter is left alone as 1205 leaves it.
+        let (scene, root_id, _child_id) = worn_group(9);
+        let view = scene.view(root_id).expect("the live view");
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        scene
+            .runtime()
+            .link_meta
+            .insert(root_id, (Uuid::nil(), Some("rez param".to_owned())));
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(
+            scene.group_meta(root_id),
+            (attach_copy(), Some("rez param".to_owned())),
+            "1205 writes the id and not the pair"
+        );
+        // A set on a runtime group retires both overlays, which stand behind
+        // nothing there (Q71).
+        {
+            let mut runtime = scene.runtime();
+            runtime.from_item_named.insert(root_id, worn_item());
+            runtime.from_item_zeroed.insert(root_id);
+        }
+        scene.set_from_item(root_id, attach_copy());
+        let runtime = scene.runtime();
+        assert!(
+            !runtime.from_item_named.contains_key(&root_id)
+                && !runtime.from_item_zeroed.contains(&root_id),
+            "the runtime layer carries the pair in its metadata"
+        );
+
+        // A root the scene does not know writes nothing.
+        let (scene, _root_id, _child_id) = worn_group(9);
+        scene.set_from_item(999, attach_copy());
+        assert_eq!(scene.group_meta(999), (Uuid::nil(), None));
+    }
+
+    /// Both `FromItemID` overlays retire with the group at the two arms
+    /// `remove_group` has, so an entry cannot outlive its root: local ids come
+    /// from one region-wide allocator and are never reused, and a lingering
+    /// entry could only mark the next group the allocator hands that id with an
+    /// item id (Q571d, Q512).
     #[test]
     fn the_cleared_item_id_retires_with_the_group() {
         // The admitted arm: the root leaves while it is still admitted.
@@ -17861,6 +18387,19 @@ mod detach_tests {
             scene.group_meta(root_id).0,
             worn_item(),
             "the runtime arm retires the admitted overlay beside the metadata"
+        );
+
+        // The attach's copy retires the same way (Q512): a group that leaves
+        // while an inventory row names it must not leave that id on the next
+        // group the allocator hands the local id.
+        let (scene, root_id, _child_id) = worn_group(9);
+        scene.set_from_item(root_id, attach_copy());
+        assert_eq!(scene.group_meta(root_id).0, attach_copy());
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the row answers again once the named overlay left with the group"
         );
     }
 

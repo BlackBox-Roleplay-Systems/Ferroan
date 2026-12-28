@@ -951,6 +951,18 @@ pub(super) struct Avatar {
     /// constant, which is what it wrote before this row and what its own comment
     /// said.
     pub(super) collision_plane: [f32; 4],
+    /// `ScenePresence.m_lastColliders` (`ScenePresence.cs` 345 at Pin10): the
+    /// local ids of the colliders from the last frame's collision update.
+    /// `RaiseCollisionScriptEvents` (7220-7368 at Pin10) reads this to decide
+    /// which colliders started, ended, or continued, and sends collision events
+    /// to the avatar's attachments. Cleared when the collision set becomes
+    /// empty. Q842b2 (P4.20d2b).
+    pub(super) last_colliders: Vec<u32>,
+    /// `ScenePresence.m_lastLandCollide` (`ScenePresence.cs` 346 at Pin10):
+    /// whether the avatar was colliding with land (id 0) in the last frame's
+    /// collision update. `RaiseCollisionScriptEvents` reads this to decide
+    /// whether to send land collision start, continue, or end events. Q842b2.
+    pub(super) last_land_collide: bool,
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -972,8 +984,9 @@ pub(super) struct Avatar {
     /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
     /// every presence the admission, hop and view-child paths seat, and `AddNpc`
     /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
-    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
-    /// the kind.
+    /// Q628), and both go through [`Self::set_presence`], which writes the
+    /// animator's sequence source beside the kind (Q637). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
     pub(super) presence: crate::npc::PresenceType,
     /// The NPC seat state (Q628): the look and the local id a created NPC
     /// carries on its presence, as `ScenePresence.Appearance` (set by
@@ -1264,12 +1277,20 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             agent,
             destination_id,
             local_ids,
-        } => scene.derez_objects(
-            agent,
-            crate::take::DerezAction::Delete,
-            destination_id,
-            &local_ids,
-        ),
+        } => {
+            // A packet's take or delete names no item id: the worker mints it
+            // (`CreateItemForObject` 881), as it does for every admission but
+            // the attachment copy. Nothing waits on a reply for an id the frame
+            // never named, so the answer is discarded here and read only by
+            // `scene_attachments.rs` (Q512).
+            let _ = scene.derez_objects(
+                agent,
+                crate::take::DerezAction::Delete,
+                destination_id,
+                &local_ids,
+                None,
+            );
+        }
         Inbound::DeRezTake {
             agent,
             take_copy,
@@ -1281,7 +1302,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 crate::take::DerezAction::Take
             };
-            scene.derez_objects(agent, action, destination_id, &local_ids)
+            // As the delete arm above: no named item, so no one reads the
+            // answer (Q512).
+            let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
         }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
@@ -1641,6 +1664,11 @@ impl Avatar {
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
+            // `ScenePresence.cs` 345-346: `private List<uint> m_lastColliders =
+            // new();` and `private bool m_lastLandCollide;`. A fresh presence
+            // has no collision state. Q842b2 (P4.20d2b).
+            last_colliders: Vec::new(),
+            last_land_collide: false,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
@@ -1669,5 +1697,22 @@ impl Avatar {
             got_attachments_data: false,
             viewer_address: None,
         }
+    }
+
+    /// `ScenePresence.PresenceType`'s setter (`ScenePresence.cs` 130–137),
+    /// whose setter also sets `IsNPC`. It writes the animator's sequence source
+    /// beside the kind and not the kind alone (Q637): the pin's animator reads
+    /// `ControllingClient.NextAnimationSequenceNumber` at every site that takes
+    /// a sequence number, and an `IsNPC` presence's controlling client is the
+    /// `NPCAvatar`, which answers 1 and spends nothing (`NPCAvatar.cs`
+    /// 654–658) where a viewer's `LLClientView` counter climbs from a
+    /// clock-masked start. Seating an NPC through the field alone would leave
+    /// the animator taking from the wrong client, so the seat's two entries —
+    /// `Request::AddNpc` and `Scene::create_npc` — go through here, and a test
+    /// that seats an NPC to measure an animation does too.
+    pub(super) fn set_presence(&mut self, presence: crate::npc::PresenceType) {
+        self.presence = presence;
+        self.body
+            .set_bot_client(presence == crate::npc::PresenceType::Npc);
     }
 }

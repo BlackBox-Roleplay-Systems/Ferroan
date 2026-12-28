@@ -3274,6 +3274,19 @@ fn drive_held(
             .len()
             .saturating_sub(usize::from(held.posted.front().is_some())),
     );
+    // Q509b's event-boundary sample is not taken here. The pin folds it in
+    // `StartEvent`, immediately before it runs the handler
+    // (`PhloxExecutionScheduler.cs` 3138-3144 at Pin10 `7dbaf74dd6`, the call
+    // commented `// Event boundary` at 3143), and `StartEvent`'s one call site
+    // is the event queue's pop for a script whose run state is Waiting
+    // (1847-1858). One reading per drive would fold what the pin leaves alone:
+    // a sleep's wake, which resumes without starting, and a head this door
+    // hands the drive while a handler is already in flight — the pin queued
+    // that event because the script was Running or Sleeping (1866-1868) and
+    // delivers it from `TransitionToWait`'s drain (1545), which samples
+    // nothing. So the engine takes the sample at a handler start inside the
+    // drive, where the pin's run state at the pop is the drive's own question,
+    // and crosses it here (`ferroan_sample_memory_peak`).
     let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
@@ -3873,6 +3886,23 @@ fn inject_unmarked_sleep(
 /// dropping either would leave the door's counter waiting on a handler that
 /// cannot finish, which is the 500 ms bound they exist to avoid.
 /// `docs/found/Q474.md` carries the measurement.
+///
+/// `start_event` is the pin's distinction between the two handler-start
+/// deliveries this function makes (Q509b), and its three callers are the three
+/// ways a post reaches a handler here. [`post_region_event`]'s deliver arm
+/// passes `true`: the session was idle and outside its floor, so the pin's
+/// `ProcessEventQueue` pops the event against `Waiting` and reaches
+/// `StartEvent`, the one place it folds the profiler peak (3138-3147 at Pin10
+/// `7dbaf74dd6`). [`drain_held`] and [`min_delay_wake`] pass `false`: every
+/// event they deliver came out of [`RegionHeld`]'s held window, which is the
+/// pin's `EventQueue` and is fed only by its `QueueEvent` branches — a session
+/// that was running or sleeping (1866-1868), or one inside its minimum-delay
+/// floor — and both drains call `DoEvent`, which folds nothing
+/// (`TransitionToWait` 1542-1545, `DeliverNextQueuedEvent` 2203-2204). The
+/// window is the reason a drain that begins a drive of its own is still a
+/// drain: by the time it runs, the session holds no handler in flight, and
+/// reading the pin's `Waiting` off that alone folds a peak the pin leaves where
+/// the last `StartEvent` left it.
 #[allow(clippy::too_many_arguments)]
 fn run_delivery(
     lane: &mut Lane,
@@ -3884,6 +3914,7 @@ fn run_delivery(
     kind: i32,
     arg: i32,
     exempt: Option<i32>,
+    start_event: bool,
     runtime: &SharedRuntime,
 ) -> bool {
     let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
@@ -3918,10 +3949,16 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
+    // Q509b's event-boundary sample is taken inside the drive, at the handler
+    // start, as `drive_held`'s comment records: the delivered event's handler
+    // has not run yet when the engine folds the reading. `region_post` makes
+    // the posted event this drive's work, and `start_event` says which of the
+    // pin's two deliveries that is: this function's own doc names the three
+    // callers and the queue each one drains.
     let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
-        executor::region_post(&mut held.session, kind, arg, clock, held.facts)
+        executor::region_post(&mut held.session, kind, arg, clock, held.facts, start_event)
     };
     // The delivered event runs in a timeslice as the pin's scheduler runs
     // it, so its elapsed folds into the session's decaying execution time
@@ -4118,8 +4155,11 @@ fn drain_held(
                 None => return,
             }
         };
+        // The window's own drain: every event in it was `QueueEvent`'d against
+        // a session that was not idle, and the pin's `TransitionToWait` delivers
+        // one through `DoEvent` with no sample (Q509b).
         if !run_delivery(
-            lane, started, host, account, bridge, item, event.0, event.1, None, runtime,
+            lane, started, host, account, bridge, item, event.0, event.1, None, false, runtime,
         ) {
             return;
         }
@@ -4154,7 +4194,10 @@ fn min_delay_wake(
         // the pin's TB258: `DeliverNextQueuedEvent` goes through
         // `DoEvent`, not `StartEvent` (2189-2216) — so a window holding
         // two or more events releases the second at the same instant as
-        // the first ([D237](../../../docs/DECISIONS.md)).
+        // the first ([D237](../../../docs/DECISIONS.md)). That same
+        // `DoEvent` is why `start_event` is false here (Q509b): the event was
+        // queued against the floor, and the drain that delivers it folds no
+        // peak, nor does the window's drain behind it.
         if run_delivery(
             lane,
             started,
@@ -4165,6 +4208,7 @@ fn min_delay_wake(
             kind,
             arg,
             Some(kind),
+            false,
             runtime,
         ) {
             drain_held(lane, started, host, account, bridge, item, runtime);
@@ -4278,6 +4322,9 @@ fn post_region_event(
         // 3138-3152), arming the floor at the start.
         true
     };
+    // `deliver` is the pin's own `StartEvent` arm, so this delivery is the one
+    // of the three that folds the peak (Q509b); the window's drain behind it is
+    // the `TransitionToWait` drain and folds nothing, as the two arguments say.
     if deliver
         && run_delivery(
             lane,
@@ -4289,6 +4336,7 @@ fn post_region_event(
             event.kind(),
             event.arg(),
             None,
+            true,
             runtime,
         )
     {

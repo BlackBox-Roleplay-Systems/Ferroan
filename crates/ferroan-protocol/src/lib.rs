@@ -586,6 +586,95 @@ pub fn str_field(s: &str) -> Vec<u8> {
     out
 }
 
+/// `OpenMetaverse.Utils.StringToBytes(text, maxlen)` — the bounded field rule
+/// the packet senders hand their text to.
+///
+/// The content stops at the first NUL, keeps whole UTF-8 characters within
+/// `maxlen - 1` bytes, and appends one terminator inside the bound; an empty
+/// content answers the empty array with no lone terminator ([`str_field`]
+/// terminates whatever it is given). `maxlen` counts the terminator. The
+/// 255-rule is recorded whole in `fixtures/alert-bytes/str2bytes.txt`, and the
+/// 512- and 24-rule bounds the dialog senders use sweep the same shape in
+/// `fixtures/dialog-bytes/dialog-bytes.txt` (`str512` and `str24`). The
+/// one-argument overload caps nothing: [`string_to_bytes_uncapped`].
+pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
+    let text = text.split('\0').next().unwrap_or_default();
+    let mut end = text.len().min(maxlen.saturating_sub(1));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return Vec::new();
+    }
+    let mut bytes = text.as_bytes()[..end].to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// `OpenMetaverse.Utils.StringToBytes(text)` — the one-argument overload,
+/// which caps nothing. `LLClientView.SendScriptTeleportRequest` puts the
+/// object and sim names through it (`LLClientView.cs` 3875-3876 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the recording in
+/// `fixtures/dialog-bytes/dialog-bytes.txt` (`str1`) answers what only the
+/// assembly knows about it:
+///
+/// * an empty input answers the empty array, and so does an input whose first
+///   character is a NUL — the two cases `empty` and `nul-only` record;
+/// * otherwise the array is the **whole input's** UTF-8 length plus one,
+///   zero-filled, with the input's UTF-8 bytes copied in up to — not
+///   including — the first NUL (`a600` is 601 bytes, `nul-mb` 603 where a
+///   character count would answer 303, and `embedded-nul-short` is four
+///   bytes holding one);
+/// * no bound applies at any length the sweep reaches.
+///
+/// A NUL is the only byte that can stop the copy: every UTF-8 continuation
+/// byte is at or above `0x80`, so a multi-byte character never holds one.
+///
+/// That last bullet is the reason a caller feeding a one-byte template length
+/// wants [`string_to_bytes_uncapped_within`] instead: the array it answers is
+/// as long as the caller's whole text, and a field that keeps 255 bytes of it
+/// on the wire does not need the rest allocated to carry it.
+pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if content == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; bytes.len() + 1];
+    out[..content].copy_from_slice(&bytes[..content]);
+    out
+}
+
+/// [`string_to_bytes_uncapped`]'s rule with the array cut to `max` bytes
+/// **before** it is allocated, for a field whose template length is one byte
+/// and so carries no more than 255 of them.
+///
+/// The cut answers the same encoded field for every input, which is what makes
+/// it safe on a field the reference does not cut: `Writer::var1` writes
+/// `min(len, 255)` as the count and then that many bytes, so an array of 301
+/// and the first 255 of it put the same bytes on the wire, and the two agree
+/// whole for an array of 255 or less. What the cut changes is the allocation,
+/// which the one-argument rule sizes from the caller's whole text and from
+/// nothing else — which is where a megabyte of script text can end up
+/// allocated to carry 255 bytes of wire.
+///
+/// The bound is the caller's, not the reference's: the reference caps nothing
+/// and this function is the reference's rule narrowed to a width a caller has
+/// already decided to enforce. A caller that enforces it reports the cut under
+/// its own limit id; this function reports nothing.
+pub fn string_to_bytes_uncapped_within(text: &str, max: usize) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if content == 0 {
+        return Vec::new();
+    }
+    let length = (bytes.len() + 1).min(max);
+    let mut out = vec![0u8; length];
+    let copy = content.min(length);
+    out[..copy].copy_from_slice(&bytes[..copy]);
+    out
+}
+
 /// Helper: decode a (possibly NUL-terminated) string field. Bytes after the
 /// first NUL are dropped; invalid UTF-8 is replaced.
 pub fn field_str(b: &[u8]) -> String {
@@ -658,6 +747,110 @@ pub fn field_to_string(b: &[u8]) -> String {
         row += 16;
     }
     out
+}
+
+/// Read a uuid the way `OpenMetaverse.UUID`'s string constructor reads it, as
+/// measured on the `UtopiaSkye.OpenMetaverse` 1.2.9 assembly (1.2.0.0) the pin
+/// links, and not the way [`Uuid::parse_str`] reads it. Both of
+/// `PresenceModule.OnRequestOnlineNotification`'s walks build a uuid from text —
+/// `new UUID(pi.UserID)` at `PresenceModule.cs` 131 from the presence service's
+/// answer and `new UUID(s)` at 137 from the parameter the viewer sent — and the
+/// two disagree on inputs a viewer can send.
+///
+/// `fixtures/presence-module/observations.json`'s `uuid-ctor` case records
+/// thirty texts and the sixteen bytes each produced, or the word `throws`, and
+/// `uuid-ladder` carries the fourteen that went through the handler and the
+/// (323) each became. The rule they fit, and the only one any of them leaves:
+///
+/// 1. skip leading spaces — U+0020 and nothing else. A leading tab, CR, LF,
+///    vertical tab, form feed, U+00A0 or sign refuses, and a trailing one is
+///    ignored by step 2 or 3 rather than trimmed.
+/// 2. when thirty-six or more code units remain and the units at 8, 13, 18 and
+///    23 are all `-`, read the thirty-two hex digits at 0-7, 9-12, 14-17,
+///    19-22 and 24-35 and ignore everything past 35.
+/// 3. otherwise, when thirty-two or more remain, read the thirty-two hex digits
+///    at 0-31 and ignore everything past.
+/// 4. otherwise refuse. Any pair that is not two hex digits refuses, in either
+///    branch, so a `-` inside step 3's window refuses.
+///
+/// The rows that cut it apart: `0000-0000-0000-4000-8000-000000000861` refuses,
+/// which rules out stripping the dashes and reading what is left — that leaves
+/// thirty-two valid digits. Thirty-three hex digits are accepted as their first
+/// thirty-two and thirty-one are not, so the threshold is thirty-two and the
+/// tail is ignored. A thirty-six character all-hex string with no dashes is
+/// accepted by step 3, so step 2 needs the dashes and not merely the length.
+/// Thirty-five characters with the dashes in the dashed places refuse, so step 2
+/// needs the length as well.
+///
+/// [`Uuid::parse_str`] refuses the space-padded and tail-carrying forms the
+/// constructor accepts, and accepts the urn and brace forms it refuses, so
+/// neither is a port of this. The byte order is not in question: the recorded
+/// `AgentBlock` of a dashed row is `00 00 00 00 00 00 40 00 80 00 00 00 00 00
+/// 08 61`, which is [`Uuid::as_bytes`] order and `UUID.GetBytes()` order.
+///
+/// The constructor indexes UTF-16 code units, and so does this. Indexing `char`
+/// would give the same answer for every input, because a character outside ASCII
+/// is neither a hex digit nor a dash and therefore refuses wherever it lands in
+/// a window, and outside one the two index spaces agree on the window's own
+/// contents; the recording's emoji row measures that refusal. Reading the units
+/// keeps the equivalence an argument nobody has to make.
+pub fn uuid_from_text(text: &str) -> Option<Uuid> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut start = 0;
+    while units.get(start) == Some(&SPACE) {
+        start += 1;
+    }
+    let rest = &units[start..];
+    let dashed = rest.len() >= DASHED_LEN
+        && rest[DASHED_AT[0]] == DASH
+        && rest[DASHED_AT[1]] == DASH
+        && rest[DASHED_AT[2]] == DASH
+        && rest[DASHED_AT[3]] == DASH;
+    // The thirty-two hex digits in wire order: four bytes, two, two, two and
+    // six. Step 2's spans cover the whole array, so nothing is read unset.
+    let mut digits = [0u16; 32];
+    if dashed {
+        let mut at = 0;
+        for (span, len) in [(0usize, 8usize), (9, 4), (14, 4), (19, 4), (24, 12)] {
+            for offset in 0..len {
+                digits[at + offset] = *rest.get(span + offset)?;
+            }
+            at += len;
+        }
+    } else {
+        if rest.len() < BARE_LEN {
+            return None;
+        }
+        digits.copy_from_slice(&rest[..BARE_LEN]);
+    }
+    let mut bytes = [0u8; 16];
+    for (index, digit) in digits.iter().enumerate() {
+        let value = hex_value(*digit)?;
+        bytes[index / 2] |= value << (4 - (index % 2) * 4);
+    }
+    Some(Uuid::from_bytes(bytes))
+}
+
+/// The code unit `UUID`'s string constructor trims from the front and nothing
+/// else.
+const SPACE: u16 = 0x0020;
+/// The code unit the dashed form's four separators are.
+const DASH: u16 = 0x002D;
+/// The four indices the dashed form's separators sit at.
+const DASHED_AT: [usize; 4] = [8, 13, 18, 23];
+/// The shortest text the dashed form is read from.
+const DASHED_LEN: usize = 36;
+/// The shortest text either form is read from.
+const BARE_LEN: usize = 32;
+
+/// One hex code unit as its value, or `None` for anything else.
+fn hex_value(unit: u16) -> Option<u8> {
+    match unit {
+        0x30..=0x39 => Some((unit - 0x30) as u8),
+        0x41..=0x46 => Some((unit - 0x41 + 10) as u8),
+        0x61..=0x66 => Some((unit - 0x61 + 10) as u8),
+        _ => None,
+    }
 }
 
 /// The scrub's agent placeholder.

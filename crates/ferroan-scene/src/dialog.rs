@@ -6,18 +6,21 @@
 //! dialog module and viewer sends through.
 //!
 //! The crate direction puts both out of the frame's reach — the region depends
-//! on the scene, not the other way round — so the frame owns the trait and a
-//! later row installs an implementation over the region's dialog module and the
-//! avatar circuits, the way Q369's [`InstantMessageDoor`](crate::instant_message)
-//! waits for P4.30's transport. The viewer packets are P4.F3.4a (Q368):
-//! `ScriptDialog`, `LoadURL` and `ScriptTeleportRequest` with options 0 are
-//! defined in the message template and no sender emits them yet, so nothing
-//! installs a door in this row. The scene then runs the pin's null cases —
+//! on the scene, not the other way round — so the frame owns the trait and an
+//! implementation is installed over it, the way Q369's
+//! [`InstantMessageDoor`](crate::instant_message) waits for P4.30's transport.
+//! P4.F3.4a (Q368) installs the first one:
+//! [`crate::dialog_seats::production`] is a door that writes the family's four
+//! sends to the seated viewer's own feed, and `scene_open` opens every scene
+//! with it, so a shipped region reaches the viewer the pin's
+//! `ControllingClient` reaches and the pin's dialog module never enters into.
+//! The scene still runs the pin's null cases for a scene with no door over it —
 //! `RequestModuleInterface<IDialogModule>()` answering null
 //! (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a) for the two module calls, and the
-//! avatar's absent client for the two direct sends — and the row's recording
-//! carries the host-call fields proved through a spy door beside those cases.
+//! avatar's absent client for the two direct sends — which is the stance the
+//! recording's moduleless sections run and what an avatar the region holds no
+//! viewer for gets whatever the door is.
 //!
 //! The pin reaches two interfaces, and the handler keeps the two gates apart:
 //! `llTextBox` and `llLoadURL` gate on the dialog module (the missing module
@@ -306,8 +309,11 @@ pub struct DialogRequest {
     /// `m_host.OwnerID` (1767).
     pub owner_id: Uuid,
     /// `ownerFirst` (1768): the owner presence's name split, or the account
-    /// service's first name — empty when Ferroan holds no account service, the
-    /// pin's null-service answer (1759-1761).
+    /// service's first name. Ferroan reads the presence here and answers the
+    /// empty the pin's null-account answer gives when no presence holds the
+    /// owner (1759-1761); Q368's owner-name reach serves `llTextBox` alone and
+    /// [D-Q368](../../../docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md)
+    /// registers why `llDialog`'s inline fallback is not run from this thread.
     pub owner_first: String,
     /// `ownerLast` (1769), as [`split_owner_name`] reads it.
     pub owner_last: String,
@@ -323,7 +329,11 @@ pub struct DialogRequest {
 
 /// The dialog `llTextBox`'s send builds (1786): the six-argument
 /// `SendTextBoxToUser` overload (`IDialogModule.cs` 201-202 at Pin10), with
-/// the message cut at [`TEXT_BOX_MESSAGE_UNITS`] (1785).
+/// the message cut at [`TEXT_BOX_MESSAGE_UNITS`] (1785). That overload is the
+/// gated one. `DialogModule.SendTextBoxToUser` (166-178) sends only when the
+/// target presence exists *and* `GetOwnerName` (120-129, over
+/// `SceneObjectGroup.GetOwnerName` 6973-6998) resolves the owner's name, and
+/// the pair it resolved is what `SendTextBoxRequest` (13463-13464) writes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBoxRequest {
     /// The avatar the text box goes to — the parsed first argument, never the
@@ -339,6 +349,19 @@ pub struct TextBoxRequest {
     pub object_id: Uuid,
     /// `ownerid` (1786): `m_host.OwnerID`.
     pub owner_id: Uuid,
+    /// `ownerFirstName` (13463): the pair `GetOwnerName` resolved.
+    /// `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) answers an empty
+    /// first name and the group's name as the last for a group-owned root, and
+    /// the account service's pair otherwise. Q368 runs that lookup off the
+    /// frame thread: `Scene::scene_text_box` posts the send as an
+    /// [`crate::owner_names::OwnerNameJob`] and
+    /// `Scene::deliver_text_box_owner_name` builds this request on the answer
+    /// and sends nothing when the answer carries no pair, so a request that
+    /// reaches the door always carries a name the region resolved and never the
+    /// two empties.
+    pub owner_first: String,
+    /// `ownerLastName` (13464), as above.
+    pub owner_last: String,
 }
 
 /// The dialog `llLoadURL`'s send builds (17542-17545): `SendUrlToUser`
@@ -398,10 +421,30 @@ pub trait DialogDoor: Send + Sync {
     /// 1259-1260 at Pin10) — `llDialog`'s send, texture the zero key.
     fn send_dialog(&self, request: &DialogRequest) -> Result<(), DoorError>;
 
-    /// `IDialogModule.SendTextBoxToUser(avatarid, message, chatChannel, name,
-    /// objectid, ownerid)` (`IDialogModule.cs` 201-202 at Pin10) —
-    /// `llTextBox`'s send, the message after the cut.
-    fn send_text_box_to_user(&self, request: &TextBoxRequest) -> Result<(), DoorError>;
+    /// `IClientAPI.SendTextBoxRequest(message, chatChannel, name, objectID,
+    /// ownerID, ownerFirstName, ownerLastName, objectid)` (`IClientAPI.cs`
+    /// 13455-13484 at Pin10) — `llTextBox`'s send, the message after the cut,
+    /// written to `session`.
+    ///
+    /// The session is the target's own feed, and the caller hands it over rather
+    /// than the door resolving one: the pin's gated
+    /// `DialogModule.SendTextBoxToUser` (166-178) reads `GetScenePresence` at
+    /// 169 and writes through **that** `sp.ControllingClient` at 174-175, so the
+    /// presence is settled before the owner-name lookup at 172 and the send
+    /// reaches the client it found, not whichever one holds the key later.
+    /// Q368's review round found the other shape: a call issued with its target
+    /// absent queued a job, and a viewer seated while the lookup ran was chosen
+    /// by uuid on the answer and received a box Pin10 sends to no one
+    /// (`DialogModule.cs` 169-175). `Scene::scene_text_box` therefore gates on
+    /// the seat registry at the call and carries the feed it found to
+    /// [`crate::owner_names::OwnerNameJob`]'s answer, and this is the write that
+    /// reaches it. The other three family sends run inside their call, where the
+    /// pin resolves and writes in one body, and keep taking no session.
+    fn send_text_box_request(
+        &self,
+        request: &TextBoxRequest,
+        session: &std::sync::Arc<crate::terse::ViewerFeed>,
+    ) -> Result<(), DoorError>;
 
     /// `IDialogModule.SendUrlToUser(avatarID, objectName, objectID, ownerID,
     /// groupOwned, message, url)` (`IDialogModule.cs` 165-166 at Pin10) —

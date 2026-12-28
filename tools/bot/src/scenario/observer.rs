@@ -12,6 +12,7 @@ use ferroan_protocol::msgs::{
 use ferroan_protocol::{IncomingPacket, Msg};
 use glam::Vec3;
 use std::future::Future;
+use std::time::Instant;
 use uuid::Uuid;
 
 pub(super) struct ObserverSession {
@@ -49,6 +50,17 @@ impl ObserverSession {
     pub(super) async fn step(&mut self) -> Result<(), String> {
         self.session.drive(STEP).await.map_err(|e| e.to_string())?;
         self.seen.note(&mut self.session, self.peer)
+    }
+
+    /// Q830: keep a sample of the peer's pose for the comparator's file.
+    ///
+    /// Armed rather than always on, because the samples are bounded and a long
+    /// scenario's terse updates would reach the bound and report a limit hit
+    /// that means nothing. [`super::physics_course`] arms it; every other
+    /// scenario leaves [`ObservedAvatar::pose_samples`] at `None` and pays no
+    /// second decode for a packet.
+    pub(super) fn sample_poses(&mut self) {
+        self.seen.pose_samples = Some(PoseSamples::new());
     }
 
     /// Keep acknowledging traffic and recording the peer while it logs in or out.
@@ -127,6 +139,95 @@ pub(super) struct ObservedAvatar {
     pub(super) own_cells: Vec<(u8, u8)>,
     /// The first malformed minimap update.
     coarse_error: Option<String>,
+    /// Q830: the peer's pose, sampled while a scenario asks for samples. `None`
+    /// on every scenario but `physics-course`; see
+    /// [`ObserverSession::sample_poses`].
+    pub(super) pose_samples: Option<PoseSamples>,
+}
+
+/// One sample of the peer's pose, as the region broadcast it (Q830).
+///
+/// Three fields and nothing else, because three are what the comparator reads:
+/// the position with Z, the 16 collision-plane bytes exactly as the block
+/// carried them, and when the sample was taken. The bytes are not normalised,
+/// filtered or rounded on the way out - a region that has not computed a plane
+/// sends `Vector4.UnitW` (`LLClientView.cs` 7283 at Pin10 `7dbaf74dd6`), and
+/// that pattern of fourteen zero bytes and then `0x80 0x3f`, `w` = 1.0, *is*
+/// part of what witnesses who owns the pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PoseSample {
+    /// Milliseconds since [`ObserverSession::sample_poses`] armed the sampler,
+    /// so a sample lines up with the input script that moved the peer rather
+    /// than with a wall clock two runs cannot share.
+    pub(super) at_ms: u64,
+    /// The peer's position in that block, Z included.
+    pub(super) position: Vec3,
+    /// The block's collision-plane bytes as they came.
+    pub(super) plane: [u8; 16],
+}
+
+/// The samples one observing circuit keeps, bounded by
+/// [`ferroan_diag::BOT_POSE_SAMPLES`].
+#[derive(Debug)]
+pub(super) struct PoseSamples {
+    /// When the sampler was armed. Every `at_ms` counts from here.
+    armed: Instant,
+    entries: Vec<PoseSample>,
+    /// Samples refused after the bound was reached. Every refusal is counted
+    /// through `ferroan_diag` and written into the file's trailer, so the
+    /// counter and the file cannot disagree: the bound is soft, so a run that
+    /// reaches it still writes what arrived, and the number it lost is the
+    /// number the readout has to carry.
+    dropped: u64,
+}
+
+/// The bound, in samples. Far above what the course's walk reaches and far
+/// below what an unbounded list would, so the readout means something.
+pub(super) const POSE_SAMPLE_LIMIT: u64 = 4096;
+
+impl PoseSamples {
+    fn new() -> Self {
+        Self {
+            armed: Instant::now(),
+            entries: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn take(&mut self, position: Vec3, plane: [u8; 16]) {
+        if self.entries.len() >= POSE_SAMPLE_LIMIT as usize {
+            self.dropped = self.dropped.saturating_add(1);
+            // Every refusal is reported, not only the first one. The file's
+            // trailer carries the whole count, so a counter that saw only the
+            // first would under-report the bound by exactly the number of
+            // samples the run lost - two drops in the file, one in the
+            // readout. The helper applies its own suppression to the log line
+            // and counts every call, so reporting each one costs a counter
+            // increment and not a line per refused sample.
+            ferroan_diag::drop_bound(
+                ferroan_diag::BOT_POSE_SAMPLES,
+                ferroan_diag::Kind::Soft,
+                POSE_SAMPLE_LIMIT,
+                POSE_SAMPLE_LIMIT + self.dropped,
+                "bot",
+            );
+            return;
+        }
+        self.entries.push(PoseSample {
+            at_ms: u64::try_from(self.armed.elapsed().as_millis()).unwrap_or(u64::MAX),
+            position,
+            plane,
+        });
+        // A soft limit's 80 percent line is its own readout: a run approaching
+        // the bound says so before it starts refusing, and `observe` warns once
+        // per climb and not once per sample.
+        ferroan_diag::observe(
+            ferroan_diag::BOT_POSE_SAMPLES,
+            POSE_SAMPLE_LIMIT,
+            self.entries.len() as u64,
+            "bot",
+        );
+    }
 }
 
 impl ObservedAvatar {
@@ -141,7 +242,36 @@ impl ObservedAvatar {
         Ok(())
     }
 
+    /// Q830: sample the peer's pose out of every avatar block this packet
+    /// carries.
+    ///
+    /// Separate from the two loops in [`Self::record`] rather than folded into
+    /// them, because those loops report *failures* - a full update after a
+    /// kill, a local id that changed - and a sample is not a failure. A block
+    /// belonging to nobody this circuit knows, or carrying no plane, is skipped
+    /// in silence. The peer is matched the way `record` matches it: a full
+    /// block by its `FullID`, a terse one by the local id a full update
+    /// established, because a terse block carries no `FullID` at all.
+    fn note_poses(&mut self, packet: &IncomingPacket, other: Uuid) {
+        let Some(samples) = self.pose_samples.as_mut() else {
+            return;
+        };
+        for block in world::avatar_planes(packet) {
+            let peer = if block.full {
+                block.full_id == other
+            } else {
+                Some(block.local_id) == self.local_id
+            };
+            if peer {
+                samples.take(block.position, block.plane);
+            }
+        }
+    }
+
     fn record(&mut self, packet: &IncomingPacket, me: Uuid, other: Uuid) -> Result<(), String> {
+        if self.pose_samples.is_some() {
+            self.note_poses(packet, other);
+        }
         if let Some(trace) = &mut self.prim_arrival {
             trace.note(packet)?;
         }
@@ -358,6 +488,15 @@ impl ObservedAvatar {
             ));
         }
         Ok(())
+    }
+
+    /// Q830: the samples this circuit kept, and how many it refused past the
+    /// bound. Takes them, so the scenario writes the file once and the sampler
+    /// is not left filling a list the run has finished with.
+    pub(super) fn take_pose_samples(&mut self) -> Option<(Vec<PoseSample>, u64)> {
+        self.pose_samples
+            .take()
+            .map(|samples| (samples.entries, samples.dropped))
     }
 }
 
@@ -587,5 +726,186 @@ mod tests {
         assert!(remember(&mut entries, HISTORY).is_err());
         assert_eq!(entries.len(), HISTORY);
         assert_eq!(entries[0], 0);
+    }
+
+    /// Q830: only the armed circuit samples, it samples the peer and not the
+    /// observer, and it hands the samples over once. The capture is the C#
+    /// region's own wire, so the bytes under test are the ones a viewer really
+    /// received.
+    #[test]
+    fn the_armed_observer_samples_the_peer_and_the_unarmed_one_samples_nothing() {
+        let full = captured_packets()
+            .find(|p| {
+                p.id == ObjectUpdate::ID && world::objects_in(p).iter().any(|b| b.full_id == WALKER)
+            })
+            .unwrap();
+        let terse = captured_packets()
+            .find(|p| {
+                world::avatar_planes(p)
+                    .iter()
+                    .any(|b| !b.full && b.local_id == WALKER_LOCAL)
+            })
+            .unwrap();
+
+        let mut unarmed = ObservedAvatar::default();
+        unarmed.record(&full, OWNER, WALKER).unwrap();
+        unarmed.record(&terse, OWNER, WALKER).unwrap();
+        assert!(
+            unarmed.take_pose_samples().is_none(),
+            "a circuit that never armed the sampler keeps no samples, so no \
+             other scenario reaches the bound by accident"
+        );
+
+        let mut armed = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        armed.record(&full, OWNER, WALKER).unwrap();
+        armed.record(&terse, OWNER, WALKER).unwrap();
+        let (samples, dropped) = armed
+            .take_pose_samples()
+            .expect("the armed circuit sampled");
+        assert_eq!(dropped, 0);
+        assert!(
+            !samples.is_empty(),
+            "the C# region's avatar blocks carried no plane to sample"
+        );
+        assert!(
+            armed.take_pose_samples().is_none(),
+            "the samples are taken once, so the file is written from one list"
+        );
+
+        // The same terse block, renamed. The capture interleaves both circuits,
+        // so a block for an avatar this circuit does not know as its peer is a
+        // real case and not a hypothetical one. Three circuits are armed and
+        // shown the same full update: one is shown nothing else and is the
+        // baseline, one is shown the peer's own terse block, and one is shown
+        // the same block renamed. The only difference between the last two is
+        // the four bytes of the local id, so a circuit that never learned an id
+        // would refuse every terse block, and both comparisons below would then
+        // hold on an implementation that sampled them all.
+        const STRANGER: u32 = 4242;
+        let mut stranger = terse.decode::<ImprovedTerseObjectUpdate>().unwrap();
+        for block in &mut stranger.object_data {
+            block.data[0..4].copy_from_slice(&STRANGER.to_le_bytes());
+        }
+        let mut bytes = Vec::new();
+        build_packet(&stranger, 1, false, false, &[], &mut bytes);
+        let renamed = parse_packet(&bytes).unwrap();
+
+        let mut alone = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        alone.record(&full, OWNER, WALKER).unwrap();
+        let from_full = alone
+            .take_pose_samples()
+            .expect("the full update armed the circuit")
+            .0
+            .len();
+
+        let mut known = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        known.record(&full, OWNER, WALKER).unwrap();
+        known.record(&terse, OWNER, WALKER).unwrap();
+        let with_peer = known
+            .take_pose_samples()
+            .expect("the peer's own blocks armed the circuit")
+            .0
+            .len();
+
+        let mut nobody = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        nobody.record(&full, OWNER, WALKER).unwrap();
+        nobody.record(&renamed, OWNER, WALKER).unwrap();
+        let with_stranger = nobody
+            .take_pose_samples()
+            .expect("the same two records arm the same circuit")
+            .0
+            .len();
+
+        assert_eq!(
+            with_stranger, from_full,
+            "the captured terse block renamed to local id {STRANGER} cost the \
+             circuit a sample, so the matcher kept a block whose local id is \
+             not the peer's ({with_stranger} against {from_full} from the full \
+             update alone)"
+        );
+        assert!(
+            with_peer > with_stranger,
+            "the peer's own terse block cost the circuit no sample beyond the \
+             full update's, so the capture carried none to match ({with_peer} \
+             against {with_stranger})"
+        );
+    }
+
+    /// Q830: the sampler stops at its bound, and every refusal it makes is a
+    /// count the readout carries. A list that grew without limit would be a leak
+    /// in a test tool, and one that grew silently would hide the fact from the
+    /// file the comparator reads; a helper called only on the first refusal would
+    /// leave the counter behind the number of samples the run lost.
+    ///
+    /// One test and not two, and a cumulative count and not a per-phase one. The
+    /// counter is process-global and libtest runs a crate's tests on several
+    /// threads, so two tests reading deltas of the same id would each measure the
+    /// other's refusals inside their own bracket - which is not a flaky test so
+    /// much as a test that measures the wrong thing half the time. Phasing the
+    /// claims over one sampler keeps both and makes the measurement single-writer.
+    #[test]
+    fn the_pose_sampler_counts_every_refusal_and_the_readout_agrees() {
+        let before = drop_counter();
+
+        // One sample offered past the bound: the bound keeps its samples in order,
+        // refuses the one that arrived late, and the readout saw that one.
+        let mut one = PoseSamples::new();
+        for index in 0..=POSE_SAMPLE_LIMIT {
+            one.take(Vec3::ZERO, [(index % 251) as u8; 16]);
+        }
+        assert_eq!(
+            one.entries.len(),
+            POSE_SAMPLE_LIMIT as usize,
+            "the bound kept more samples than it allows"
+        );
+        assert_eq!(
+            one.dropped, 1,
+            "exactly one sample was offered past the bound"
+        );
+        assert_eq!(one.entries[0].plane[0], 0);
+        assert_eq!(
+            one.entries[POSE_SAMPLE_LIMIT as usize - 1].plane[0],
+            ((POSE_SAMPLE_LIMIT - 1) % 251) as u8,
+            "the samples kept are the ones offered, in order, and not a later set"
+        );
+        assert_eq!(
+            drop_counter() - before,
+            1,
+            "the diagnostics counter saw the one refusal the file reports"
+        );
+
+        // Two refused on a second sampler: the counter is now at three, so a
+        // helper that saw only the first refusal would leave it at one behind the
+        // two the file's trailer reports.
+        let mut two = PoseSamples::new();
+        for index in 0..POSE_SAMPLE_LIMIT + 2 {
+            two.take(Vec3::ZERO, [(index % 251) as u8; 16]);
+        }
+        assert_eq!(two.entries.len(), POSE_SAMPLE_LIMIT as usize);
+        assert_eq!(two.dropped, 2, "two samples were refused");
+        assert_eq!(
+            drop_counter() - before,
+            3,
+            "the diagnostics counter counted both refusals, so it agrees with \
+             the trailer the sample file writes"
+        );
+    }
+
+    /// The pose-sample bound's drop counter, read through the shared helper so a
+    /// delta and not an absolute is what gets asserted.
+    fn drop_counter() -> u64 {
+        crate::scenario::limit_hits(ferroan_diag::BOT_POSE_SAMPLES, "drop")
     }
 }
