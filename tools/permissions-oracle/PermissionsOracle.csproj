@@ -23,6 +23,10 @@
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.Framework." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing PermissionsModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Gods/GodsModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing GodsModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing DialogModule.cs." />
   </Target>
 
   <ItemGroup>
@@ -38,8 +42,28 @@
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <!-- The two the gods module's cap handler and its untrusted-simulator
+         message reach: OpenSim.Framework.Capabilities.Caps and the HttpServer
+         handler types. Same pair and same reason as
+         tools/environment-module-oracle. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Capabilities/OpenSim.Capabilities.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/data/avataranimations.xml" Link="data/avataranimations.xml" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs" Link="PermissionsModule.cs" />
+    <!-- Q858: the two modules the viewer's own god request runs through.
+         GodsModule carries the session gate at 164 and the denial at
+         169-170, and DialogModule is the SendAlertToUser overload that
+         resolves the presence and hands the text to SendAgentAlertMessage
+         non-modally. Recording the toggle against the presence alone bypasses
+         both. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Gods/GodsModule.cs" Link="GodsModule.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs" Link="DialogModule.cs" />
     <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
