@@ -409,12 +409,20 @@ impl MoneyModule {
     /// subscribes at `Scene.cs` 3714 and handles in
     /// `Scene.PacketHandlers.cs` 292–299 through `EventManager.TriggerMoneyTransfer`
     /// (`EventManager.cs` 1468) — an event chain, and not a call into the module.
-    /// The only subscriber the tree ships is `SampleMoneyModule.MoneyTransferAction`
-    /// (736–739), whose body is empty, so nothing calls `doMoneyTransfer` from a
-    /// give either. The route that does is the object-pays one, `ObjectGiveMoney`
-    /// (212–222), which passes transaction type 2 and is not a bot door; the
-    /// avatar's own give passes 1. [`crate::npc::BotGiveVerdict`] carries what the
-    /// give raises and nothing is posted here.
+    /// This module's own subscriber is `MoneyTransferAction` (736–739,
+    /// subscribed at 164) and its body is empty, so nothing calls
+    /// `doMoneyTransfer` from a give. The tree ships a second subscriber to the
+    /// same event and it is not this module's: `DTLNSLMoneyModule` subscribes its
+    /// own `MoneyTransferAction` at 487, and that handler (1098–1144) reaches the
+    /// currency module's `TransferMoney` (1740) at 1142 once selling is enabled
+    /// (1102) and the sender and the receiver differ (1105–1108) — another module
+    /// and another money path, a balance query against a money server (1755) and
+    /// an XML-RPC transfer request in place of it, and one a region registers
+    /// only when `[Economy]` names it. The route that does reach
+    /// `doMoneyTransfer` is the object-pays one, `ObjectGiveMoney` (212–222),
+    /// which passes transaction type 2 and is not a bot door; the avatar's own
+    /// give passes 1. [`crate::npc::BotGiveVerdict`] carries what the give raises
+    /// and nothing is posted here.
     pub fn do_money_transfer(
         &self,
         _sender: Uuid,

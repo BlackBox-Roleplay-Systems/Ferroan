@@ -447,8 +447,19 @@ pub struct NpcRecord {
     /// (1560) writes it when its argument has a value and `GetBotProfile`
     /// (1585) reads it over the session record's; the LSL
     /// `osNpcSetProfileImage` (14483) writes it too and is a script binding
-    /// row's. Nothing sends it: `NPCAvatar.SendAvatarProperties` (1001–1005) is
-    /// empty, so a bot raises no avatar-properties packet carrying it.
+    /// row's. What the bot's own client sends is nothing:
+    /// `NPCAvatar.SendAvatarProperties` (1001–1005) is empty. That is not the
+    /// same as nothing sending it, and the recipient is not the bot. A viewer
+    /// that opens the bot's profile is answered at Pin10: the request arrives at
+    /// `LLClientView.cs` 9060–9064 with the requested avatar's id,
+    /// `UserProfileModule.RequestAvatarProperties` (1629) finds the NPC
+    /// (1647–1648) and hands its about text and image to the **requesting**
+    /// client (1649–1651) with the interests reply after it (1652–1653), and
+    /// `LLClientView.SendAvatarProperties` (3380–3397) writes those two fields at
+    /// 3387 and 3393 into a reply addressed to `m_agentId` (3385) and carrying
+    /// the bot's id as its subject (3386). Ferroan answers no such request for a
+    /// bot, and joining it to the viewer profile requests Q860 builds in
+    /// `ferroan-region` is Q885's.
     pub profile_image: Uuid,
 }
 
