@@ -115,7 +115,7 @@ use std::time::Instant;
 /// is the same constant under the name the login response gives it, and the test
 /// `mr_open_sim_is_the_login_response_s_library_owner` below binds the two, so
 /// neither can change without the other failing the build.
-const MR_OPEN_SIM: Uuid = Uuid::from_bytes([
+pub(super) const MR_OPEN_SIM: Uuid = Uuid::from_bytes([
     0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0xbb, 0xa0, 0x00,
 ]);
 
@@ -577,7 +577,10 @@ fn push_row(
 /// panic between two of its methods. Reading through the poison serves the
 /// region; the pin never has to consider it because a .NET `Monitor` is not
 /// poisoned.
-fn locked<T>(cache: &Mutex<ProfileCache>, body: impl FnOnce(&mut ProfileCache) -> T) -> T {
+pub(super) fn locked<T>(
+    cache: &Mutex<ProfileCache>,
+    body: impl FnOnce(&mut ProfileCache) -> T,
+) -> T {
     let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
     body(&mut guard)
 }

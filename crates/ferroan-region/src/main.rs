@@ -114,6 +114,15 @@ mod startup;
 // of them lands there too rather than in this file.
 mod profile_bridge;
 
+// Q861 (row P5.108): the four profile writes whose whole handler is one
+// JSON-RPC call to the endpoint `profile_bridge` already holds — `AvatarNotesUpdate`
+// (177), `ClassifiedDelete` (46), `PickDelete` (186) and `UpdateUserInfo` (401).
+// A separate file and not four more entries in `profile_bridge::HANDLERS`,
+// because that table is keyed by the (261) method name and these four are
+// packets with their own ids and their own decoded shapes; the two share the
+// connector, the cache and the one circuit worker instead.
+mod profile_writes;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -4265,6 +4274,298 @@ mod tests {
             ],
             "the service saw one call per method, in the order the packets went"
         );
+        serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    use ferroan_protocol::msgs::{AvatarNotesUpdate, ClassifiedDelete, PickDelete, UpdateUserInfo};
+
+    /// The profile service for Q861's four writes: one route answering all four
+    /// method names and recording **the whole request body** rather than the method
+    /// name, with every answer in the shape `fixtures/profiles/service.json`
+    /// captured from the pin's own connector. A classified whose id is `doomed`
+    /// gets that capture's `classified_delete` error instead, which is the failure
+    /// leg's service, and every other method is refused as [`profile_stub`]'s
+    /// fallback refuses them.
+    ///
+    /// The method name alone would leave a handler that sent an empty `params`
+    /// green, and a canned answer would leave one that never read the reply green.
+    /// The body is what the four decode arms and the four handlers between them
+    /// produce, so it is what is asserted; the packet each answer leaves is the
+    /// other half of the chain.
+    async fn profile_write_stub(
+        doomed: Uuid,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_write_answer(&body, &recorded, doomed);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, built out of the request the service was sent. The two model
+    /// writes answer `OSD.SerializeMembers` of the model the connector read
+    /// (`UserProfilesHandlers.cs` 334 and 476), which is the request's own members
+    /// and none the serializer dropped — so a `Visible` the region left false is
+    /// absent here exactly as `IMViaEmail` is absent from the capture's
+    /// "user_preferences_update email" row. The two raw-OSD writes answer
+    /// `return true` with no result member (148 and 281), the capture's
+    /// "picks_delete" step.
+    fn profile_write_answer(body: &str, calls: &Mutex<Vec<String>>, doomed: Uuid) -> String {
+        calls.lock().expect("the calls").push(body.to_owned());
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        let ident = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+        };
+        match method {
+            "avatar_notes_update" | "user_preferences_update" => {
+                let mut result = serde_json::Map::new();
+                for member in [
+                    "UserId",
+                    "TargetId",
+                    "Notes",
+                    "IMViaEmail",
+                    "Visible",
+                    "EMail",
+                ] {
+                    if let Some(value) = params.get(member) {
+                        result.insert(member.to_owned(), value.clone());
+                    }
+                }
+                json!({"id": "1", "jsonrpc": "2.0", "result": Value::Object(result)}).to_string()
+            }
+            "classified_delete" => {
+                if ident("classifiedId") == Some(doomed) {
+                    // The capture's "classified_delete" step, verbatim. On SQLite
+                    // the store answers false for every id (TB312), so the
+                    // connector sets an error and the module raises its alert.
+                    json!({
+                        "id": "1",
+                        "jsonrpc": "2.0",
+                        "error": {"code": -32604, "message": "data error removing record"},
+                    })
+                    .to_string()
+                } else {
+                    json!({"id": "1", "jsonrpc": "2.0"}).to_string()
+                }
+            }
+            "picks_delete" => json!({"id": "1", "jsonrpc": "2.0"}).to_string(),
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (177), one (46), one (186) and one (401), each with the viewer's own id
+    /// and session the circuit's packet check matches and the payload a viewer
+    /// writes behind it, every text NUL-terminated the way `Utils.StringToBytes`
+    /// leaves it.
+    ///
+    /// The packet's `AgentData.AgentID` is the viewer's own id in all four and
+    /// cannot be another avatar's here, because `valid_packet_ids` drops a packet
+    /// whose id is not the circuit's. That the module writes under the **circuit's**
+    /// agent and not this field is `LLClientView.cs` 12411, 12327, 12375 and 9567
+    /// each passing `remoteClient.AgentId`, and it is asserted where the two can
+    /// differ — `profile_writes.rs`'s `each_write_reaches_the_service_with_the_members_the_module_builds`.
+    fn notes_update(owner: &CircuitExpect, target: Uuid, notes: &str) -> AvatarNotesUpdate {
+        let mut message = AvatarNotesUpdate::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.target_id = target;
+        message.data.notes = terminated(notes);
+        message
+    }
+
+    fn classified_delete(owner: &CircuitExpect, classified: Uuid) -> ClassifiedDelete {
+        let mut message = ClassifiedDelete::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.classified_id = classified;
+        message
+    }
+
+    fn pick_delete(owner: &CircuitExpect, pick: Uuid) -> PickDelete {
+        let mut message = PickDelete::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.data.pick_id = pick;
+        message
+    }
+
+    fn update_user_info(owner: &CircuitExpect, email: bool, visibility: &str) -> UpdateUserInfo {
+        let mut message = UpdateUserInfo::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.user_data.im_via_e_mail = email;
+        message.user_data.directory_visibility = terminated(visibility);
+        message
+    }
+
+    fn terminated(text: &str) -> Vec<u8> {
+        let mut field = text.as_bytes().to_vec();
+        field.push(0);
+        field
+    }
+
+    /// Q861's four writes on the production route, end to end: a packet on a seated
+    /// viewer's circuit, the login-scene closure `dispatch_circuits` installs, the
+    /// `circuit_dispatch` arm for that packet id, `profile_writes`' handler, the
+    /// service `[UserProfiles] ProfileServiceURL` names, and what the answer leaves
+    /// — which for three of the four is **no packet at all**.
+    ///
+    /// [`a_261_profile_packet_travels_the_production_route_to_the_service_and_back`]
+    /// covers the chain for the four (261) reads and cannot cover these: a (261)
+    /// leg answers a packet built from the reply, so a read that sent the wrong
+    /// arguments still produces a recognisable (42), (176), (178) or (184). Three of
+    /// these four writes answer nothing on success, so the only packet-shaped
+    /// witness available is the absence of the one packet they can raise, and the
+    /// request bodies the service recorded are what says the packet's payload
+    /// travelled into the call. The (186) leg carries both halves: a (178) with the
+    /// sender's own id as its target, and the `pickId` behind it.
+    ///
+    /// The four legs run in the order the table lists them and the four silent ones
+    /// share one quiet window, so a leg that raised an alert reddens the count and
+    /// the body assertion beside it says which.
+    #[tokio::test]
+    async fn four_profile_write_packets_travel_the_production_route_to_the_service_and_back() {
+        let doomed = Uuid::from_u128(0x99);
+        let (addr, bodies, serve) = profile_write_stub(doomed).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        let target = Uuid::from_u128(0xb2);
+        let classified = Uuid::from_u128(0xa1);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (177), the (46) and the two (401)s: 1470, 860 and 1507 are the ends
+        // of three methods that send nothing, so the witness for all four is the
+        // quiet window and the bodies below.
+        send(&socket, &notes_update(&owner, target, "a note"), 3).await;
+        send(&socket, &classified_delete(&owner, classified), 4).await;
+        send(&socket, &update_user_info(&owner, false, "hidden"), 5).await;
+        send(&socket, &update_user_info(&owner, true, "visible"), 6).await;
+        assert_eq!(
+            alert_datagrams_quiet(&socket).await,
+            0,
+            "1470, 860 and 1507 leave the viewer with no packet"
+        );
+
+        // The (186), the one of the four that always answers: a (178) carrying the
+        // sender's own id as both its sender and its target (1382), and no rows,
+        // because this viewer has no cached pick list — 1379's null `uce` and 1383's
+        // empty dictionary. `profile_writes.rs` covers the leg where the list is
+        // there and the deleted id has to leave it.
+        send(&socket, &pick_delete(&owner, pick), 7).await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id, "1382's sender");
+        assert_eq!(reply.agent_data.target_id, owner.agent_id, "1382's target");
+        assert!(reply.data.is_empty(), "the seated viewer cached no picks");
+
+        // The (46) the service refused: 844-848's alert, and the one packet any of
+        // the four raises on the way out.
+        send(&socket, &classified_delete(&owner, doomed), 8).await;
+        let alerts = alert_datagrams(&socket, 1).await;
+        assert_eq!(alerts.len(), 1, "844-848 raises one alert");
+        assert_eq!(alerts[0].agent_data.agent_id, owner.agent_id, "3233-3243");
+        assert!(!alerts[0].alert_data.modal, "846 passes false");
+        assert_eq!(
+            field_str(&alerts[0].alert_data.message),
+            "/Error deleting classified",
+            "845's text under 3237-3238's slash on a non-modal message"
+        );
+
+        // What the service saw, one call per packet and in the order they went.
+        let seen: Vec<Value> = bodies
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        let methods: Vec<&str> = seen
+            .iter()
+            .map(|body| body["method"].as_str().expect("a method"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "avatar_notes_update",
+                "classified_delete",
+                "user_preferences_update",
+                "user_preferences_update",
+                "picks_delete",
+                "classified_delete",
+            ],
+            "the six packets reached the service as six calls, in order"
+        );
+        assert_eq!(
+            seen[0]["params"],
+            json!({"UserId": owner.agent_id.to_string(), "TargetId": target.to_string(), "Notes": "a note"}),
+            "1452-1457: the circuit's agent, the packet's target and its text"
+        );
+        assert_eq!(
+            seen[1]["params"],
+            json!({"classifiedId": classified.to_string()}),
+            "843: one member, the id the packet carried"
+        );
+        assert_eq!(
+            seen[2]["params"],
+            json!({"UserId": owner.agent_id.to_string()}),
+            "9564 turned \"hidden\" into false and 1489-1494 left the email unset, \
+             so both members the serializer drops are absent and not false"
+        );
+        assert_eq!(
+            seen[3]["params"],
+            json!({
+                "UserId": owner.agent_id.to_string(),
+                "IMViaEmail": true,
+                "Visible": true,
+            }),
+            "the same packet with \"visible\" and the email flag on"
+        );
+        assert_eq!(
+            seen[4]["params"],
+            json!({"pickId": pick.to_string()}),
+            "1360-1362: one member, the id the packet carried"
+        );
+        assert_eq!(
+            seen[5]["params"],
+            json!({"classifiedId": doomed.to_string()}),
+            "843 again, for the id the stub refuses"
+        );
+
         serve.abort();
         harness.finish().await.unwrap();
     }

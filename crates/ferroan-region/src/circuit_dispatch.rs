@@ -277,6 +277,27 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::GenericMessage { method, args } = call {
                 return generic_message(profiles.clone(), agent, &method, &args);
             }
+            // Q861: the four profile writes whose whole handler is one JSON-RPC
+            // call, in packet-name order. They share the (261)'s connector, its
+            // cache and the circuit's one worker, because in the pin all eight
+            // write events are registered `doAsync: true` on the one
+            // `m_asyncPacketProcess` engine (`LLClientView.cs` 8544, 8570, 8713,
+            // 8714, 8723, 8725, 8727 and 8728) and `UserProfileModule` is the
+            // only subscriber any of them has (429-450). Three of the four
+            // answer no packet when the service takes the call, so a
+            // [`SceneReply::Missing`] here is the success and not a failure.
+            if let SceneCall::AvatarNotesUpdate(notes) = call {
+                return profile_writes::avatar_notes_update(profiles.clone(), agent, notes);
+            }
+            if let SceneCall::ClassifiedDelete(classified) = call {
+                return profile_writes::classified_delete(profiles.clone(), agent, classified);
+            }
+            if let SceneCall::PickDelete(pick) = call {
+                return profile_writes::pick_delete(profiles.clone(), agent, pick);
+            }
+            if let SceneCall::UpdateUserInfo(info) = call {
+                return profile_writes::update_user_info(profiles.clone(), agent, info);
+            }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
             }
