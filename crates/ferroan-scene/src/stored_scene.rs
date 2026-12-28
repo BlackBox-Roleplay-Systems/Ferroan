@@ -18674,6 +18674,25 @@ mod local_prim_cap_tests {
 mod script_end_tests {
     use super::*;
 
+    /// The gate that makes the high-water readout's witness specific (Q841's
+    /// review). `ferroan_limit_hits_total` is process-global and monotonic and
+    /// every test in this binary shares one diag state, so an absolute reading
+    /// of it is satisfied by whichever test crossed the figure first and the
+    /// readout would have no witness that can go red for a later test's own
+    /// crossing. The three tests here that record a batch past
+    /// [`MAX_PENDING_SCRIPT_ENDS`] hold this gate for their length, so the
+    /// counter cannot move under a delta read and the crossing the readout
+    /// reports is the one being witnessed.
+    static HIGH_WATER_GATE: Mutex<()> = Mutex::new(());
+
+    /// Take the gate. A poisoned lock is the previous holder's panic and not
+    /// this test's defect, so it is taken through the poison.
+    fn hold_high_water_gate() -> MutexGuard<'static, ()> {
+        HIGH_WATER_GATE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// The LSL row and the notecard row a scene here holds, each with the
     /// run's own id in the 0x841 block.
     fn script_row(item: Uuid, name: &str) -> InventoryItem {
@@ -18990,6 +19009,7 @@ mod script_end_tests {
     /// listens and taken controls on a healthy thread.
     #[test]
     fn a_batch_larger_than_the_bound_is_recorded_whole() {
+        let _gate = hold_high_water_gate();
         let (scene, local, _script, _note) = scene_with_rows();
         let ends: Vec<ScriptEnd> = (0..(MAX_PENDING_SCRIPT_ENDS as u128 + 20))
             .map(|index| (local, Uuid::from_u128(0x841_1000 + index)))
@@ -19013,6 +19033,7 @@ mod script_end_tests {
     /// and the last row's end is the one a cap would have dropped.
     #[test]
     fn a_group_holding_more_script_rows_than_the_bound_ends_every_one() {
+        let _gate = hold_high_water_gate();
         // The root carries the bound's worth and six more, and the child
         // carries the last, so the walk crosses parts and the end past the
         // bound is the child's.
@@ -19070,11 +19091,14 @@ mod script_end_tests {
     }
 
     /// The high-water counter `ferroan_diag::observe` keeps for one limit id,
-    /// read out of the same metrics text the region's status serves. The reading
-    /// is absolute and not a delta: every test in this binary shares one diag
-    /// state and more than one of them records a batch past four fifths of the
-    /// figure, so the mark opens once and stays open until the recorded length
-    /// falls back below it.
+    /// read out of the same metrics text the region's status serves. The counter
+    /// is absolute, process-global and monotonic, so a caller reads it as a
+    /// delta across its own crossing and holds [`HIGH_WATER_GATE`] for the
+    /// length of that crossing: three tests here record a batch past four
+    /// fifths of the figure, and an absolute reading would be satisfied by
+    /// whichever of them ran first. The mark itself opens once and stays open
+    /// until the recorded length falls back below it, which is why a caller
+    /// closes it before it reads the figure the delta starts from.
     fn exit_pending_high_water(text: &str) -> u64 {
         let prefix = format!(
             "ferroan_limit_hits_total{{limit=\"{}\",action=\"high-water\"}} ",
@@ -19100,6 +19124,7 @@ mod script_end_tests {
     /// refusing leave one flag and no rows.
     #[test]
     fn the_readout_reports_the_batch_and_a_refusal_owes_one_sweep() {
+        let _gate = hold_high_water_gate();
         let (scene, local, _script, _note) = scene_with_rows();
         let batch = |base: u128| -> Vec<ScriptEnd> {
             (0..(MAX_PENDING_SCRIPT_ENDS as u128 + 8))
@@ -19115,6 +19140,15 @@ mod script_end_tests {
             vec![(local, Uuid::from_u128(0x841_3FFF))]
         );
 
+        // The readout is read as a delta across this test's own crossing and
+        // not as an absolute: the counter is process-global and monotonic, and
+        // two other tests in this binary record batches past the figure, so an
+        // absolute reading would hold whether or not this crossing was reported
+        // and the readout would have no witness that can go red. The gate above
+        // is what makes the delta this test's, and the close above is what makes
+        // the mark able to open again for it.
+        let before = exit_pending_high_water(&ferroan_diag::metrics());
+
         // A batch past the figure is recorded whole, and the readout says so.
         let ends = batch(0x841_4000);
         scene.record_script_ends(ends.iter().copied());
@@ -19123,9 +19157,14 @@ mod script_end_tests {
             ends,
             "the whole batch is recorded, past the figure"
         );
-        assert!(
-            exit_pending_high_water(&ferroan_diag::metrics()) > 0,
-            "a batch past the figure reports `script.exit-pending`"
+        let after = exit_pending_high_water(&ferroan_diag::metrics());
+        assert_eq!(
+            after,
+            before + 1,
+            "a batch past the figure opens the `script.exit-pending` high water \
+             exactly once: {} before the batch and {} after it",
+            before,
+            after
         );
 
         // Successive departures, each refused: the list never holds more than
