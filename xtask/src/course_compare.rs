@@ -1900,13 +1900,18 @@ enum Timing {
 ///
 /// So both are read as absolute differences and they have to agree: both inside,
 /// the row prints; both outside, the row fails; and where they part company the
-/// criterion is unjudged. Both of the review's own cases land in the third of
-/// those three and neither was decided that way before: repeating one airborne
-/// block at the same millisecond put the two landings two samples and zero
-/// milliseconds apart, which parts the witnesses and is reported, where the count
-/// decided alone and failed it; and an unchanged packet index with the two
-/// landings 1,000 ms apart parts them too and is reported, where the clock was
-/// dropped out of the comparison altogether and the landing passed.
+/// criterion is unjudged. The review's third finding has two halves and they land
+/// in two of those three, and neither half was decided that way before. A block
+/// repeated at the same millisecond never reaches this function now: the
+/// recording's repeats are dropped before any index is read off them, so the two
+/// landings read zero samples and zero milliseconds apart and the row prints,
+/// where the count decided alone and failed the landing. Two observations the
+/// clock puts before the landing and whose stamps are *not* repeats do reach it,
+/// as two samples and zero milliseconds, the witnesses part, and the row is
+/// reported rather than failed. The review's other verified correction parts them
+/// the other way round - an unchanged packet index with the two landings 1,000 ms
+/// apart is zero samples and a clock wider than the frame - and is reported where
+/// the clock was dropped out of the comparison altogether and the landing passed.
 fn timing(gap: u64, clock: u64) -> Timing {
     let outside = gap > MOMENT_SAMPLES;
     let late = clock > FRAME_MS;
