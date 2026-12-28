@@ -10556,6 +10556,43 @@ mod tests {
         found
     }
 
+    /// What one packet the circuit sent means to a witness about silence: the
+    /// circuit's own traffic, which it sends on its own schedule whatever the
+    /// scene answers, or an application reply, which is a packet a viewer acts
+    /// on and one the pin's five finance and vote handlers never send.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Seen {
+        /// An ack of a packet the viewer sent (`flush_acks`), the circuit's ping
+        /// (`send_ping`, every `PING_INTERVAL`) or the handshake the circuit
+        /// sends for a viewer's circuit code (`handle`'s circuit-code branch, and
+        /// `retarget_child` for a child that re-opens it). The pin sends all
+        /// three on the same schedules, and none of them answers a request.
+        Housekeeping(ferroan_protocol::MsgId),
+        /// Every other packet, the (354), (356), (358), (360) and (362) beside
+        /// them: a reply the viewer would act on.
+        Application(ferroan_protocol::MsgId),
+    }
+
+    /// The three ids the circuit sends without being asked, and everything else
+    /// an application reply.
+    ///
+    /// A silence window classifies with this rather than counting the ids it
+    /// expects, because counting only the expected replies is blind to every
+    /// other one: a handler that began answering the (353) with the (314) a
+    /// money module sends for a balance request (`SendMoneyBalance`,
+    /// `LLClientView.cs` 2320-2338, recorded at `fixtures/money/config.txt:320`)
+    /// would still pass a test that counts 354, 356, 358, 360 and 362 alone. The
+    /// pin's own answer to all five requests is silence
+    /// (`fixtures/money/config.txt:391-395`), so the window rejects anything the
+    /// circuit sends that is not its own acks, pings and handshake.
+    fn classify(id: ferroan_protocol::MsgId) -> Seen {
+        if matches!(id, PacketAck::ID | StartPingCheck::ID | RegionHandshake::ID) {
+            Seen::Housekeeping(id)
+        } else {
+            Seen::Application(id)
+        }
+    }
+
     /// The two packets one activate answers with, so a single drain can watch
     /// both and the test can read their order out of the recorded calls. The
     /// header facts ride along because `ferroan_protocol::IncomingPacket::decode`
@@ -10943,13 +10980,17 @@ mod tests {
     /// never go out. The recorded verdict for the same silence over a real
     /// `LLClientView` is the money oracle's `group_finance` section in
     /// `fixtures/money/config.txt`.
+    ///
+    /// The window after the five requests classifies every packet it sees rather
+    /// than counting the five replies, so a handler that answered one of them
+    /// with any other packet fails the test on that packet's own id;
+    /// `the_silence_window_classifies_the_three_housekeeping_ids` below pins the
+    /// classifier itself.
     #[tokio::test]
     async fn the_five_group_finance_and_vote_requests_are_answered_with_silence() {
         use ferroan_protocol::msgs::{
-            GroupAccountDetailsReply, GroupAccountDetailsRequest, GroupAccountSummaryReply,
-            GroupAccountSummaryRequest, GroupAccountTransactionsReply,
-            GroupAccountTransactionsRequest, GroupActiveProposalItemReply,
-            GroupActiveProposalsRequest, GroupVoteHistoryItemReply, GroupVoteHistoryRequest,
+            GroupAccountDetailsRequest, GroupAccountSummaryRequest,
+            GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupVoteHistoryRequest,
         };
         let server = CircuitServer::bind().await.unwrap();
         let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -11041,21 +11082,29 @@ mod tests {
         history.transaction_data.transaction_id = request;
         send(&sock, addr, 6, &history, true).await;
 
-        // The drain watches the five replies the viewer would be waiting for
-        // and counts nothing else: one going out fails the test even if the
-        // other four stay silent.
-        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
-            (packet.id == GroupAccountSummaryReply::ID
-                || packet.id == GroupAccountDetailsReply::ID
-                || packet.id == GroupAccountTransactionsReply::ID
-                || packet.id == GroupActiveProposalItemReply::ID
-                || packet.id == GroupVoteHistoryItemReply::ID)
-                .then_some(packet.id)
+        // The drain classifies every packet the circuit sends in the second after
+        // the five requests and keeps the application replies: one going out
+        // fails the test on its own id, while the housekeeping the circuit sends
+        // on its own schedule — an ack of one of the six reliable packets, a ping
+        // on a five-second one, the handshake — is allowed, and printed with the
+        // failure so a reader can see the window was not empty. Counting only
+        // 354, 356, 358, 360 and 362 was blind to every other reply a handler
+        // might have sent instead.
+        let seen = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            Some(classify(packet.id))
         })
         .await;
+        let replies: Vec<ferroan_protocol::MsgId> = seen
+            .iter()
+            .filter_map(|packet| match packet {
+                Seen::Application(id) => Some(*id),
+                Seen::Housekeeping(_) => None,
+            })
+            .collect();
         assert!(
             replies.is_empty(),
-            "a reply went out for a request the pin leaves unanswered: {replies:?}"
+            "an application reply went out for a request the pin leaves \
+             unanswered: {replies:?} (the window saw {seen:?})"
         );
         assert_eq!(
             calls.lock().unwrap().clone(),
@@ -11071,13 +11120,61 @@ mod tests {
 
         // The circuit survives the five silent requests: the logout still
         // answers, which is what the pin does with a request whose handler
-        // drops it on the floor.
+        // drops it on the floor. It also keeps the window's silence from reading
+        // as a dead socket — the same circuit over the same UDP socket delivers
+        // an application reply after the window closed.
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 7, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
+    }
+
+    /// The classifier the silence window runs on, checked against ids the pin's
+    /// own template carries and the money oracle records: the three the circuit
+    /// sends on its own schedule are housekeeping, and an application reply is
+    /// not — the five finance and vote replies the viewer would be waiting for
+    /// (`fixtures/money/config.txt:371`, `:375`, `:379`, `:383` and `:387`), the
+    /// (314) `SendMoneyBalance` answers a balance request with (`LLClientView.cs`
+    /// 2320-2338, recorded at `fixtures/money/config.txt:320`), the (162) a pay
+    /// price answers with (`:336`), the (238) a name bridge answers with and the
+    /// logout reply.
+    ///
+    /// The window's witness needs this beside it: a classifier that called every
+    /// id housekeeping would keep the five-request test green while rejecting
+    /// nothing, which is the blindness the review found.
+    #[test]
+    fn the_silence_window_classifies_the_three_housekeeping_ids() {
+        use ferroan_protocol::msgs::{
+            GroupAccountDetailsReply, GroupAccountSummaryReply, GroupAccountTransactionsReply,
+            GroupActiveProposalItemReply, GroupVoteHistoryItemReply, MoneyBalanceReply,
+            PayPriceReply, UUIDGroupNameReply,
+        };
+        for id in [PacketAck::ID, StartPingCheck::ID, RegionHandshake::ID] {
+            assert_eq!(
+                classify(id),
+                Seen::Housekeeping(id),
+                "{id:?} is the circuit's own traffic, sent on its own schedule"
+            );
+        }
+        for id in [
+            GroupAccountSummaryReply::ID,
+            GroupAccountDetailsReply::ID,
+            GroupAccountTransactionsReply::ID,
+            GroupActiveProposalItemReply::ID,
+            GroupVoteHistoryItemReply::ID,
+            MoneyBalanceReply::ID,
+            UUIDGroupNameReply::ID,
+            PayPriceReply::ID,
+            LogoutReply::ID,
+        ] {
+            assert_eq!(
+                classify(id),
+                Seen::Application(id),
+                "{id:?} is an application reply the pin's five handlers never send"
+            );
+        }
     }
 
     /// The drop counter for one limit id, read out of the metrics render: the
