@@ -12307,14 +12307,16 @@ async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
         state.in_transit,
         "the circuit's own copy is raised with the hop"
     );
-    let raised = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    let raised = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
     assert!(
         raised
             .iter()
             .any(|call| matches!(call, SceneCall::InTransit(true))),
         "and the frame hears the raise at once, before any movement update arrives: {raised:?}"
     );
-    drop(raised);
     state.apply_hop(&io, HopCommand::Settle).await.unwrap();
     assert!(!state.in_transit, "and is cleared on the settle");
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -12400,7 +12402,10 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
         peer(),
         &region,
     );
-    let raised = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    let raised = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
     assert!(
         matches!(raised.last(), Some(SceneCall::InTransit(true))),
         "the crossing word went out behind the hop's own departure and while both viewer posts were still held: {raised:?}"
@@ -12411,7 +12416,6 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
             .any(|call| matches!(call, SceneCall::AlwaysRun(_) | SceneCall::AgentUpdate(_))),
         "and neither of them went out ahead of it"
     );
-    drop(raised);
     assert!(
         state.always_run.is_some() && state.pending_update.is_some(),
         "and the hold is on the two viewer posts, not on the region's own"
