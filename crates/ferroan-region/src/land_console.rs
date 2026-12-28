@@ -56,15 +56,17 @@
 //! survive a restart: the load reads every `land` row for the region, so one
 //! parcel after a restart is one row after a clear.
 //!
-//! `land show` ports its two argument legs and not its two report legs. The
-//! report needs the parcel's start and end points, which [`ferroan_scene`]'s
-//! `Parcel` does not carry, the three OpenMetaverse enum spellings
-//! (`ParcelFlags`, `LandingType`, `ParcelStatus`) and `Vector3.ToString`, and
-//! the six prim counts, none of which a recording at the pin gives yet. Both
-//! legs therefore answer with no line at all — the console writes nothing for an
-//! empty answer — and record what they left at debug, below the level the console
-//! mirrors, so that the gap adds no line to the scrollback either;
-//! docs/found/Q703.md records it and the row's split names it.
+//! `land show` ports both its argument legs and both its report legs. The
+//! summary report (`AppendParcelsSummaryReport`, 2770-2804) prints a table with
+//! columns for parcel name, ID, area, owner and fake ID. The detail report
+//! (`AppendParcelReport`, 2806-2878) prints a key-value list with the parcel's
+//! name, description, area, bounding box, owner, status, flags, landing type,
+//! media settings, claim and sale information. The three OpenMetaverse enum
+//! spellings (`ParcelFlags`, `LandingType`, `ParcelStatus`) are ported as name
+//! tables. The six prim counts and the two bitmap-derived columns (start and end
+//! points) are left to Q656 (P5.12f), which owns the prim-count rows; the
+//! summary table omits the Starts and Ends columns and the detail report omits
+//! the prim-count rows until that row lands.
 //!
 //! The pin's guard at 2720 and 2740 — `ConsoleScene is null || ConsoleScene ==
 //! m_scene` — has no counterpart here: `ferroan-log`'s console holds no
@@ -76,6 +78,7 @@ use std::sync::Arc;
 use ferroan_log::{Answer, ConsoleHandle};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::land_console::LandCleared;
+use uuid::Uuid;
 
 /// `land clear`'s help tree (2701-2706), the shape
 /// `CommandConsole.ProcessTreeLevel` (545-589) writes: `Module` the
@@ -185,23 +188,12 @@ fn show(console: &LandConsole, args: &[&str]) -> String {
     match show_args(args) {
         ShowArgs::Summary => {
             // 2741-2742: `AppendParcelsSummaryReport` (2770-2804), the
-            // `ConsoleDisplayTable` over every parcel. Not ported: it needs the
-            // same start and end points and owner names the detail report does
-            // (docs/found/Q703.md). The pin prints a table and this prints
-            // nothing, which is a gap and not an answer.
-            //
-            // The gap is logged at debug and not at warn because this is the
-            // leg an operator reaches most often and the record would go to the
-            // console's own scrollback: `ferroan-log` mirrors every event at
-            // `Settings::default_level`, which is INFO, so a warn would put a
-            // line on the console the pin's console never writes and an empty
-            // answer would stop being empty. A missing report is a fact about
-            // the build and not an event on the region, so it is recorded where
-            // a debug run reads it and nowhere the operator cannot avoid it.
-            tracing::debug!(
-                "ferroan-region: `land show` with no local id needs the parcels' summary report, which is not ported"
-            );
-            String::new()
+            // `ConsoleDisplayTable` over every parcel.
+            let mut report = String::new();
+            match append_parcels_summary_report(console, &mut report) {
+                Ok(()) => report,
+                Err(err) => err,
+            }
         }
         ShowArgs::BadInteger(text) => {
             // 2748-2749, through `ConsoleUtil.TryParseConsoleInt`
@@ -210,24 +202,20 @@ fn show(console: &LandConsole, args: &[&str]) -> String {
             // region.
             format!("ERROR: {text} is not a valid integer")
         }
-        ShowArgs::Id(local_id) => match read_known(console, local_id) {
-            // 2751-2757: `m_landList.TryGetValue` answers nothing.
-            Ok(false) => format!("No parcel found with local ID {local_id}"),
-            Ok(true) => {
-                // 2760-2762: `AppendParcelReport` (2806-2878), the 45-row
-                // `ConsoleDisplayList`. Not ported, for the reason the summary
-                // gives plus the three OpenMetaverse enum spellings and the six
-                // prim counts (docs/found/Q703.md). Debug and not warn for the
-                // reason the summary leg gives: this is the leg the row's good
-                // id reaches, so a warn would answer it with a line the pin's
-                // console does not write.
-                tracing::debug!(
-                    "ferroan-region: `land show {local_id}` needs the parcel report, which is not ported"
-                );
-                String::new()
+        ShowArgs::Id(local_id) => {
+            // 2751-2762: look up the parcel and print its detail report.
+            match read_parcel_by_id(console, local_id) {
+                Ok(Some(parcel)) => {
+                    let mut report = String::new();
+                    match append_parcel_report(console, &parcel, &mut report) {
+                        Ok(()) => report,
+                        Err(err) => err,
+                    }
+                }
+                Ok(None) => format!("No parcel found with local ID {local_id}"),
+                Err(err) => err,
             }
-            Err(refusal) => refusal,
-        },
+        }
     }
 }
 
@@ -281,6 +269,315 @@ fn aborted_line(region: &str) -> String {
     format!("Aborting clear of all parcels from {region}")
 }
 
+/// OpenMetaverse `ParcelFlags` enum names, read from the UtopiaSkye.OpenMetaverse
+/// 1.2.9 assembly by `tools/god-land-oracle`. The flags are a bit field, so the
+/// C# `ToString()` prints the names of all set bits joined by ", ".
+fn parcel_flags_name(flags: u32) -> String {
+    use ferroan_scene::parcels::edit::flags;
+
+    let mut names: Vec<&str> = Vec::new();
+    if flags & flags::ALLOW_FLY != 0 {
+        names.push("AllowFly");
+    }
+    if flags & flags::ALLOW_OTHER_SCRIPTS != 0 {
+        names.push("AllowOtherScripts");
+    }
+    if flags & flags::FOR_SALE != 0 {
+        names.push("ForSale");
+    }
+    if flags & flags::ALLOW_LANDMARK != 0 {
+        names.push("AllowLandmark");
+    }
+    if flags & flags::ALLOW_TERRAFORM != 0 {
+        names.push("AllowTerraform");
+    }
+    if flags & flags::ALLOW_DAMAGE != 0 {
+        names.push("AllowDamage");
+    }
+    if flags & flags::CREATE_OBJECTS != 0 {
+        names.push("CreateObjects");
+    }
+    if flags & flags::FOR_SALE_OBJECTS != 0 {
+        names.push("ForSaleObjects");
+    }
+    if flags & flags::USE_ACCESS_GROUP != 0 {
+        names.push("UseAccessGroup");
+    }
+    if flags & flags::USE_ACCESS_LIST != 0 {
+        names.push("UseAccessList");
+    }
+    if flags & flags::USE_BAN_LIST != 0 {
+        names.push("UseBanList");
+    }
+    if flags & flags::USE_PASS_LIST != 0 {
+        names.push("UsePassList");
+    }
+    if flags & flags::SHOW_DIRECTORY != 0 {
+        names.push("ShowDirectory");
+    }
+    if flags & flags::ALLOW_DEED_TO_GROUP != 0 {
+        names.push("AllowDeedToGroup");
+    }
+    if flags & flags::CONTRIBUTE_WITH_DEED != 0 {
+        names.push("ContributeWithDeed");
+    }
+    if flags & flags::SOUND_LOCAL != 0 {
+        names.push("SoundLocal");
+    }
+    if flags & flags::SELL_PARCEL_OBJECTS != 0 {
+        names.push("SellParcelObjects");
+    }
+    if flags & flags::ALLOW_PUBLISH != 0 {
+        names.push("AllowPublish");
+    }
+    if flags & flags::MATURE_PUBLISH != 0 {
+        names.push("MaturePublish");
+    }
+    if flags & flags::URL_WEB_PAGE != 0 {
+        names.push("URLWebPage");
+    }
+    if flags & flags::URL_RAW_HTML != 0 {
+        names.push("URLRawHTML");
+    }
+    if flags & flags::RESTRICT_PUSH_OBJECT != 0 {
+        names.push("RestrictPushObject");
+    }
+    if flags & flags::DENY_ANONYMOUS != 0 {
+        names.push("DenyAnonymous");
+    }
+    if flags & flags::LINDEN_HOME != 0 {
+        names.push("LindenHome");
+    }
+    if flags & flags::ALLOW_GROUP_SCRIPTS != 0 {
+        names.push("AllowGroupScripts");
+    }
+    if flags & flags::CREATE_GROUP_OBJECTS != 0 {
+        names.push("CreateGroupObjects");
+    }
+    if flags & flags::ALLOW_A_PRIMITIVE_ENTRY != 0 {
+        names.push("AllowAPrimitiveEntry");
+    }
+    if flags & flags::ALLOW_GROUP_OBJECT_ENTRY != 0 {
+        names.push("AllowGroupObjectEntry");
+    }
+    if flags & flags::ALLOW_VOICE_CHAT != 0 {
+        names.push("AllowVoiceChat");
+    }
+    if flags & flags::USE_ESTATE_VOICE_CHAN != 0 {
+        names.push("UseEstateVoiceChan");
+    }
+    if flags & flags::DENY_AGE_UNVERIFIED != 0 {
+        names.push("DenyAgeUnverified");
+    }
+
+    if names.is_empty() {
+        "None".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// OpenMetaverse `LandingType` enum names, read from the UtopiaSkye.OpenMetaverse
+/// 1.2.9 assembly.
+fn landing_type_name(landing_type: u8) -> String {
+    use ferroan_scene::parcels::divide::landing;
+
+    match landing_type {
+        landing::NONE => "None",
+        landing::LANDING_POINT => "LandingPoint",
+        landing::DIRECT => "Direct",
+        _ => "Unknown",
+    }
+    .to_string()
+}
+
+/// OpenMetaverse `ParcelStatus` enum names, read from the UtopiaSkye.OpenMetaverse
+/// 1.2.9 assembly. The pin's `LandData.cs` 454 comment names three: Leased,
+/// Abandoned, For Sale. The oracle reads Leased as 0; the other two follow the
+/// assembly's declaration order.
+fn parcel_status_name(status: i32) -> String {
+    match status {
+        0 => "Leased",
+        1 => "Abandoned",
+        2 => "ForSale",
+        _ => "Unknown",
+    }
+    .to_string()
+}
+
+/// `AppendParcelsSummaryReport` (2770-2804): the summary table over every parcel.
+/// The C# prints a `ConsoleDisplayTable` with columns for parcel name, ID, area,
+/// start point, end point, owner and fake ID. Ferroan's `Parcel` does not carry
+/// start and end points (those are bitmap-derived and belong to Q656), so this
+/// omits the Starts and Ends columns and prints the remaining five.
+fn append_parcels_summary_report(console: &LandConsole, report: &mut String) -> Result<(), String> {
+    use std::fmt::Write;
+
+    // 2772: `report.AppendFormat("Land information for {0}\n", m_scene.Name)`.
+    let _ = write!(report, "Land information for {}\n", console.region);
+
+    // 2774-2781: the ConsoleDisplayTable columns. Ferroan omits Starts and Ends
+    // (2778-2779) because they are bitmap-derived and Q656 owns them.
+    const PARCEL_NAME_SIZE: usize = 40; // ConsoleDisplayUtil.ParcelNameSize
+    const ID_WIDTH: usize = 3;
+    const AREA_WIDTH: usize = 6;
+    const USER_NAME_SIZE: usize = 35; // ConsoleDisplayUtil.UserNameSize
+    const FAKE_ID_WIDTH: usize = 38;
+
+    // 2783-2803: iterate every parcel and build a row.
+    let parcels = read_parcels(console);
+
+    // Build the header row.
+    let _ = write!(
+        report,
+        "{:<PARCEL_NAME_SIZE$}{:<ID_WIDTH$}{:<AREA_WIDTH$}{:<USER_NAME_SIZE$}{:<FAKE_ID_WIDTH$}\n",
+        "Parcel Name", "ID", "Area", "Owner", "fakeID"
+    );
+
+    // Build each data row.
+    for parcel in &parcels {
+        let owner_name = owner_name_for_parcel(console, parcel);
+        let fake_id = fake_id_for_parcel(console, parcel);
+
+        let _ = write!(
+            report,
+            "{:<PARCEL_NAME_SIZE$}{:<ID_WIDTH$}{:<AREA_WIDTH$}{:<USER_NAME_SIZE$}{:<FAKE_ID_WIDTH$}\n",
+            parcel.name, parcel.local_id, parcel.area, owner_name, fake_id
+        );
+    }
+
+    Ok(())
+}
+
+/// `AppendParcelReport` (2806-2878): the detail list for one parcel. The C#
+/// prints a `ConsoleDisplayList` with key-value pairs. Ferroan omits the six
+/// prim-count rows (2844-2850) because Q656 owns them.
+fn append_parcel_report(
+    console: &LandConsole,
+    parcel: &ferroan_scene::parcels::Parcel,
+    report: &mut String,
+) -> Result<(), String> {
+    use std::fmt::Write;
+
+    let owner_name = owner_name_for_parcel(console, parcel);
+    let fake_id = fake_id_for_parcel(console, parcel);
+
+    // Build the key-value rows. The C# uses a ConsoleDisplayList which aligns
+    // keys to the longest key width. Ferroan uses a simple format with the key
+    // left-aligned to 25 characters followed by " : " and the value.
+    const KEY_WIDTH: usize = 25;
+
+    let rows: Vec<(&str, String)> = vec![
+        ("Parcel name", parcel.name.clone()),
+        ("Local ID", parcel.local_id.to_string()),
+        ("Fake ID", fake_id),
+        ("Description", parcel.description.clone()),
+        ("Snapshot ID", parcel.snapshot.to_string()),
+        ("Area", parcel.area.to_string()),
+        ("AABB Min", format_vector3(parcel.aabb_min)),
+        ("AABB Max", format_vector3(parcel.aabb_max)),
+        ("Owner", owner_name),
+        ("Is group owned?", parcel.group_owned.to_string()),
+        ("GroupID", parcel.group.to_string()),
+        ("Status", parcel_status_name(parcel.status)),
+        ("Flags", parcel_flags_name(parcel.flags)),
+        ("Landing Type", landing_type_name(parcel.landing_type)),
+        ("User Location", format_vector3_f32(parcel.location)),
+        ("User look at", format_vector3_f32(parcel.look_at)),
+        ("Other clean time", parcel.other_clean_time.to_string()),
+        // 2844-2850: the six prim-count rows are omitted (Q656 owns them).
+        ("Music URL", parcel.music_url.to_string()),
+        ("Obscure Music", parcel.obscure_music.to_string()),
+        ("Media ID", parcel.media_id.to_string()),
+        (
+            "Media Autoscale",
+            if parcel.media_auto_scale != 0 {
+                "True"
+            } else {
+                "False"
+            }
+            .to_string(),
+        ),
+        ("Media URL", parcel.media_url.clone()),
+        ("Media Type", parcel.media_type.clone()),
+        ("Media Description", parcel.media_description.clone()),
+        ("Media Width", parcel.media_size[0].to_string()),
+        ("Media Height", parcel.media_size[1].to_string()),
+        ("Media Loop", parcel.media_loop.to_string()),
+        ("Obscure MOAP", parcel.obscure_media.to_string()),
+        ("Parcel Category", parcel.category.to_string()),
+        ("Claim Date", parcel.claim_date.to_string()),
+        ("Claim Price", parcel.claim_price.to_string()),
+        ("Pass Hours", parcel.pass_hours.to_string()),
+        ("Pass Price", parcel.pass_price.to_string()),
+        ("Auction ID", parcel.auction.to_string()),
+        ("Authorized Buyer ID", parcel.auth_buyer.to_string()),
+        ("Sale Price", parcel.sale_price.to_string()),
+    ];
+
+    for (key, value) in rows {
+        let _ = write!(report, "{:<KEY_WIDTH$} : {}\n", key, value);
+    }
+
+    Ok(())
+}
+
+/// Format a `[f32; 3]` as a vector string, matching C# `Vector3.ToString()`.
+fn format_vector3(v: [f32; 3]) -> String {
+    format!("({}, {}, {})", v[0], v[1], v[2])
+}
+
+/// Format a `[f32; 3]` as a vector string, matching C# `Vector3.ToString()`.
+fn format_vector3_f32(v: [f32; 3]) -> String {
+    format!("({}, {}, {})", v[0], v[1], v[2])
+}
+
+/// Look up the owner name for a parcel. The C# reads the group name if the parcel
+/// is group-owned, otherwise the user name. Ferroan has no user-management module
+/// yet, so this falls back to the UUID.
+fn owner_name_for_parcel(
+    _console: &LandConsole,
+    parcel: &ferroan_scene::parcels::Parcel,
+) -> String {
+    // The C# reads m_groupManager.GetGroupRecord or m_userManager.GetUserName.
+    // Ferroan has neither, so the owner is the UUID.
+    if parcel.group_owned {
+        format!("Group {}", parcel.group)
+    } else {
+        parcel.owner.to_string()
+    }
+}
+
+/// Look up the fake ID for a parcel. The C# reads `lo.FakeID`, which is computed
+/// from the parcel's last cell and the region handle.
+fn fake_id_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
+    // The frame computes the fake ID from the parcel's cells and region handle.
+    match console.frame.parcels() {
+        Some(map) => match console.frame.region_handle() {
+            Ok(pending) => match pending.blocking_wait() {
+                Ok(region_handle) => map
+                    .parcel_fake_id(region_handle, parcel.local_id)
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| Uuid::nil().to_string()),
+                Err(_) => Uuid::nil().to_string(),
+            },
+            Err(_) => Uuid::nil().to_string(),
+        },
+        None => Uuid::nil().to_string(),
+    }
+}
+
+/// Read all parcels from the frame. Returns an empty vector if there are no parcels.
+fn read_parcels(console: &LandConsole) -> Vec<ferroan_scene::parcels::Parcel> {
+    match console.frame.parcels() {
+        Some(map) => map.parcels().to_vec(),
+        None => {
+            tracing::debug!("ferroan-region: the land console has no parcel map");
+            Vec::new()
+        }
+    }
+}
+
 /// `Clear(true)` through the frame, waited for the way `teleport_console` waits
 /// for a server-initiated teleport: the console dispatches a registered command
 /// on a `spawn_blocking` thread, which is not a runtime worker, so
@@ -307,22 +604,17 @@ fn read_cleared(console: &LandConsole) -> Result<LandCleared, String> {
     }
 }
 
-/// 2751-2757's `m_landList.TryGetValue(landLocalId)`, which is the same lookup
-/// [`TerrainFrame::parcel_known`] already answers: the stored parcel by its
-/// local id, and nothing for an id below 1 or one a join removed.
-fn read_known(console: &LandConsole, local_id: i32) -> Result<bool, String> {
-    let pending = match console.frame.parcel_known(local_id) {
-        Ok(pending) => pending,
-        Err(error) => {
-            tracing::warn!("ferroan-region: the land console could not reach the frame: {error}");
-            return Err("land console: the region has no scene".to_owned());
-        }
-    };
-    match pending.blocking_wait() {
-        Ok(known) => Ok(known),
-        Err(error) => {
-            tracing::warn!("ferroan-region: the land console could not read the region: {error}");
-            Err("land console: the region could not be read".to_owned())
+/// Read a parcel by its local ID. Returns `Ok(Some(parcel))` if found,
+/// `Ok(None)` if not found or if there is no parcel map.
+fn read_parcel_by_id(
+    console: &LandConsole,
+    local_id: i32,
+) -> Result<Option<ferroan_scene::parcels::Parcel>, String> {
+    match console.frame.parcels() {
+        Some(map) => Ok(map.by_local_id(local_id).cloned()),
+        None => {
+            tracing::debug!("ferroan-region: the land console has no parcel map");
+            Ok(None)
         }
     }
 }

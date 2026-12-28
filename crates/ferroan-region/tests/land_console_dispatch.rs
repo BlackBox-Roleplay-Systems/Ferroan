@@ -232,16 +232,15 @@ async fn the_land_console_commands_answer_through_the_console_router() {
         "a region holding no parcel map is not a region that was cleared: {served}"
     );
 
-    // ---- phase 3: the summary leg serves nothing, and an empty answer writes
-    // no line (`run_command`'s registered-command arm) and the leg's own record
-    // is at debug, below the console's INFO mirror, so nothing reaches the
-    // scrollback either ----
+    // ---- phase 3: the summary leg serves the header and table header (the pin's
+    // `AppendParcelsSummaryReport` always writes them, even with no parcels) ----
     let summary = say(&client, &base, &id, "land%20show").await;
     assert!(summary.contains("<Result>OK</Result>"), "{summary}");
     let served = drain(&client, &base, &id).await;
+    assert_eq!(served.matches("<Line ").count(), 1, "{served}");
     assert!(
-        !served.contains("<Line "),
-        "the summary leg wrote a line the pin's does not: {served}"
+        served.contains("Land information for"),
+        "the summary leg did not write the header: {served}"
     );
 
     // ---- phase 4: a word that will not parse is the complaint, carrying the raw
