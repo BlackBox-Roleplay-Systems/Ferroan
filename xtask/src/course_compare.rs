@@ -1095,14 +1095,19 @@ fn hex_column(path: &Path, line: usize, column: &str) -> Result<[u8; 16], String
         return Err(malformed(
             path,
             line,
-            &format!("a plane column is {} characters and not 32", bytes.len()),
+            &format!("a plane column is {} bytes and not 32", bytes.len()),
         ));
     }
     let mut raw = [0_u8; 16];
     for (index, slot) in raw.iter_mut().enumerate() {
-        let pair = &column[index * 2..index * 2 + 2];
-        let high = pair.as_bytes()[0];
-        let low = pair.as_bytes()[1];
+        // Indexed as bytes and not sliced out of the `&str`: the token above is
+        // counted in bytes and a recording is any file, so a 32-byte column of
+        // multi-byte characters would put every one of these offsets in the
+        // middle of a character and panic on the slice. A hex digit is one byte
+        // and nothing here reads two together, so the byte slice is the whole
+        // of what the column carries.
+        let high = bytes[index * 2];
+        let low = bytes[index * 2 + 1];
         let digit = |byte: u8| -> Result<u32, String> {
             match byte {
                 b'0'..=b'9' => Ok(u32::from(byte - b'0')),
@@ -1614,6 +1619,39 @@ carried, in hex, unnormalised\n\
         assert!(
             error.contains(ferroan_diag::LIVE_COURSE_SAMPLES_BYTES),
             "the refusal does not name its limit id: {error}"
+        );
+        dir.assert_removed();
+    }
+
+    /// A plane column of 32 bytes that is not 32 ASCII characters: eight emoji are
+    /// 32 bytes and no hex digits, so the length check passes it and a reader
+    /// that sliced the `&str` at even byte offsets panics mid-token instead of
+    /// refusing it. The recording is outside input, and a panic is not a refusal.
+    #[test]
+    fn a_plane_column_of_multibyte_bytes_is_refused_and_not_sliced() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-multibyte");
+        let emoji = "\u{1F600}".repeat(8);
+        assert_eq!(emoji.len(), 32, "the fixture is not 32 bytes");
+        let honest = recording("csharp", CSHARP_ROWS);
+        let altered = format!("405 127.9986 127.9986 26.0498 {emoji}");
+        let text = honest.replacen(
+            "405 127.9986 127.9986 26.0498 018c1fbc1fb4243c95f97f3f304dc841",
+            &altered,
+            1,
+        );
+        assert_ne!(text, honest, "the fixture's column was not altered");
+        let first = write(dir.path(), "a.txt", &text);
+        let second = write(dir.path(), "b.txt", &honest);
+        let error = compare(&first, &second)
+            .err()
+            .unwrap_or_else(|| panic!("a 32-byte column of emoji was accepted as a plane"));
+        assert!(
+            error.contains("a plane column carries"),
+            "the refusal does not name the column: {error}"
+        );
+        assert!(
+            error.contains("line 7"),
+            "the refusal does not name the line: {error}"
         );
         dir.assert_removed();
     }
