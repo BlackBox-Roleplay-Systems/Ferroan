@@ -18607,9 +18607,9 @@ mod tests {
     ///
     /// The ack is not optional. `encode_payload` marks every outgoing payload
     /// reliable, so the region keeps the (258) in its unacked window and
-    /// resends it on `RESEND_AFTER`'s cadence — one copy a second, ten inside a
-    /// ten-second window — until a viewer acknowledges the sequence, which is
-    /// what `UnackedPacketCollection.GetExpiredPackets` and the pin's
+    /// resends it on `RESEND_AFTER`'s cadence — one copy a second, five inside
+    /// the five-second window — until a viewer acknowledges the sequence, which
+    /// is what `UnackedPacketCollection.GetExpiredPackets` and the pin's
     /// `LLUDPServer.SendAcks` exist for. A count taken without acking therefore
     /// reads the resend timer and not the answer: "exactly one grant" would be
     /// false of a correct region and true of a region that never forwarded
