@@ -66,10 +66,12 @@
 //!   write-worker queue and asserts the call answered void beside it. Ferroan's
 //!   queue is bounded by
 //!   [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and the
-//!   pin's has no bound at all, so the two tests at the end of this file carry
-//!   both halves of that: one call admits one job carrying that call's own bool,
-//!   and the call past the bound is refused with the model put back where it
-//!   was. The refusal is Ferroan's and not the pin's, and
+//!   pin's has no bound at all, so the three tests at the end of this file carry
+//!   the halves of that: one call admits one job carrying that call's own bool,
+//!   the call past the bound is refused with the model put back where it was,
+//!   and the call to a queue whose receiver no worker holds is refused with the
+//!   other of `admit_settings_save`'s two words and the model put back the same
+//!   way. The refusals are Ferroan's and not the pin's, and
 //!   [docs/found/Q520.md] records it.
 //!
 //! [docs/found/Q520.md]: ../../../../../docs/found/Q520.md
@@ -1315,6 +1317,72 @@ fn the_full_queue_refuses_the_write_and_puts_the_model_back() {
     assert_eq!(
         admitted, want,
         "the refused write admitted a save, or an admitted one carried another caller's bool"
+    );
+}
+
+/// The closed arm of the same admission, which the bound's edge above cannot
+/// reach: with no worker holding the receiver the queue is not full, it is gone,
+/// and the write answers the other of the two words `Scene::admit_settings_save`
+/// carries.
+///
+/// That function returns `"the settings-save queue is full"` at
+/// `scene_environment_door.rs` 201 and `"the settings-save queue is closed"` at
+/// 221, and the handler wraps either into the script's answer
+/// (`scene_sun_settings.rs` 444), so the two arms are two sentences a script can
+/// read. Only the first had a witness, and the split is not cosmetic: the full
+/// arm meets a bound and reports `region.settings-saves`, while the closed arm
+/// reports nothing, because a queue with no receiver is not a queue at that
+/// bound (`scene_environment_door.rs` 102-105 and the sibling admit's own
+/// wording at 233-236). The two arms are two facts about the region.
+///
+/// The rig is the whole of the witness and changes no product code.
+/// `TerrainFrame::settings_save_inbox` **takes** the receiver out of the frame's
+/// own mutex (123-128), and `SettingsSaveInbox` is a bare
+/// `tokio::sync::mpsc::Receiver` (`environment_door.rs` 179), so dropping the
+/// guard this test holds is exactly what a region whose worker never started
+/// looks like from the frame thread, and the next `try_send` answers
+/// `TrySendError::Closed` at 205.
+///
+/// Two things this does **not** witness, both named rather than left as silence.
+/// The arm's `tracing::warn!` is not observed and cannot be: the note at
+/// 206-217 gives the wall — the arm runs on the frame thread, and a frame-thread
+/// emission is what no test-thread subscriber reaches (Q665). Nor is the
+/// readout split above asserted. `ferroan_diag`'s counters are process-global
+/// and this binary's tests run in parallel, so a `metrics()` delta taken here
+/// would race with every other test in the crate that crosses a bound, and a
+/// test that reddens under load is worse than the gap it would close. The split
+/// is `scene_environment_door.rs`'s to state; what this test pins is the half a
+/// caller can observe, which is the word and the model.
+///
+/// The pin has no case for it either. Its save runs inline and cannot be closed,
+/// so as with the full arm the divergence is Ferroan's bound showing itself and
+/// [docs/found/Q520.md](../../../../../docs/found/Q520.md) records it.
+#[test]
+fn the_closed_queue_refuses_the_write_with_its_own_word() {
+    let frame = sun_frame(None, SUN_SETTINGS_ALLOWED_INI);
+    let inbox = frame
+        .settings_save_inbox()
+        .expect("the region holds a settings-save queue");
+    // No worker holds the receiver, so the queue is closed and not full.
+    drop(inbox);
+
+    // The opposite of the model's own value, which is what makes "the model was
+    // put back" observable rather than assumed, as in the full arm above.
+    let before = use_estate_sun(&frame);
+    want_refusal(
+        &sun_answer(
+            &frame,
+            SCENE_SET_REGION_SUN_SETTINGS,
+            SUN_SETTINGS_ROOT,
+            region_args(i32::from(!before), 0, 0.0),
+        ),
+        "osSetRegionSunSettings",
+        "osSetRegionSunSettings: the settings-save queue is closed",
+    );
+    assert_eq!(
+        use_estate_sun(&frame),
+        before,
+        "the refused write left the model at a value no job carries"
     );
 }
 
