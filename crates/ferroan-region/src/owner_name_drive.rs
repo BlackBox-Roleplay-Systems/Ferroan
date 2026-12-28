@@ -149,11 +149,22 @@ pub(crate) const MR_OPEN_SIM: Uuid = Uuid::from_u128(0x1111_1111_1111_0000_0000_
 /// joins the pair with one space, which is the text both reports print and the
 /// text box's last name.
 ///
-/// `Init` runs from `Initialise` (95-101) while `[Modules] UserManagementModule`
-/// names this module, and the application's module loader calls `Initialise` on
-/// every shared module (`RegionModulesControllerPlugin.cs` 184, 401, 463), so a
-/// running region has both entries whatever its services are.
-/// `HGUserManagementModule` seeds the same two through `base.Init` (52).
+/// `Init` runs from `Initialise` (95-104). Its guard at 97-98 compares the
+/// `[Modules] UserManagementModule` string against the module's own `Name`,
+/// which is `BasicUserManagementModule` for this class (111-114), and the
+/// `GetString` default **is** `Name`, so an absent key satisfies the guard and a
+/// present one has to match it. The loader instantiates every shared module it
+/// discovers and calls `Initialise` on each
+/// (`RegionModulesControllerPlugin.cs` 149-184, skipping one whose `Setup_<ID>`
+/// reads `disabled` at 157-158; 401 and 463 are the non-shared paths and not
+/// this module's), so exactly one of the two classes seeds: this one when the key
+/// is absent or names it, and `HGUserManagementModule` when it names that
+/// instead — its own `Initialise` (46-55) reads the key with a `null` default,
+/// its `Name` is `"HGUserManagementModule"` (57-59), both shipped configs that
+/// set the key set that string (`GridHypergrid.ini` 32,
+/// `StandaloneHypergrid.ini` 28), and it seeds the same two through `base.Init`
+/// at 52. A region that enables either class therefore holds both entries
+/// whatever its services are.
 ///
 /// The zero id is the common case rather than an edge: `CreateDefaultParcel`
 /// (`LandManagementModule.cs` 312-325) gives a new parcel

@@ -164,12 +164,20 @@ Two ids are not misses, which is the review's FIX of 28 December 2026 and the re
 `AddSystemUser` (1135-1148), each with `HasGridUserTried` set (1143) and each added
 under `NOEXPIRE` (`int.MinValue`, 47), so `GetUser`'s cache test at 1003-1006 takes
 the `return true` at 1005 **before** 1024 reads the account service and neither entry
-ever expires or is replaced. `Init` runs from `Initialise` (95-101) while `[Modules]
-UserManagementModule` names the module, and the application's module loader calls
-`Initialise` on every shared module it creates (`RegionModulesControllerPlugin.cs`
-184), so a running region holds both entries whatever its services are; the string
-`GetString` reads defaults to the module's own `Name` (112), and
-`HGUserManagementModule` seeds the same two through `base.Init` (52). The zero id is
+ever expires or is replaced. `Init` runs from `Initialise` (95-104), whose guard at
+97-98 compares the `[Modules] UserManagementModule` string against the module's own
+`Name` — `BasicUserManagementModule` for this class (111-114) — and the `GetString`
+default **is** `Name`, so an absent key satisfies the guard and a present one has to
+match it. The loader instantiates every shared module it discovers and calls
+`Initialise` on each (`RegionModulesControllerPlugin.cs` 149-184, skipping one whose
+`Setup_<ID>` reads `disabled` at 157-158; 401 and 463 are the non-shared paths and not
+this module's), so exactly one of the two classes seeds: this one when the key is
+absent or names it, and `HGUserManagementModule` when it names that instead — its own
+`Initialise` (46-55) reads the key with a `null` default, its `Name` is
+`"HGUserManagementModule"` (57-59), both shipped configs that set the key set that
+string (`GridHypergrid.ini` 32, `StandaloneHypergrid.ini` 28), and it seeds the same
+two through `base.Init` at 52. A region that enables either class therefore holds both
+entries whatever its services are. The zero id is
 the common case and not an edge: `CreateDefaultParcel` (`LandManagementModule.cs`
 312-325) gives a new parcel `RegionInfo.EstateSettings.EstateOwner`, which
 `EstateSettings.cs` 228 defaults to `UUID.Zero`, and 1497 reads that owner as public

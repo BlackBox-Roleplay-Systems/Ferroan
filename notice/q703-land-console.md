@@ -3,9 +3,10 @@ Q703's land console follows Tranquillity `Source/OpenSim.Region.CoreModules/Worl
 The third review round's fix — the two permanent user-cache identities — reads four
 more files at that revision, none of them copied, and adds no notice of its own to any
 of them. `Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs`
-(`Initialise` 95-101 calling `Init` 1344-1347; `AddSystemUser` 1135-1148 with
-`HasGridUserTried` at 1143 and `NOEXPIRE` at 47; `GetUser`'s cache test 1003-1006 over
-the account read at 1024; `GetUserName` 399-404) is the source
+(`Initialise` 95-104, whose `Init` call is at 101, calling `Init` 1344-1347;
+`AddSystemUser` 1135-1148 with `HasGridUserTried` at 1143 and `NOEXPIRE` at 47;
+`GetUser`'s cache test 1003-1006 over the account read at 1024; `GetUserName` 399-404)
+is the source
 [q368's entry](q368-dialog-family-wire-and-reply.md) already names, and
 `Source/OpenSim.Framework/Constants.cs` 84-85 (`m_MrOpenSimIDString`, `m_MrOpenSimID`)
 and `Source/OpenSim.Framework/EstateSettings.cs` 228 (`m_EstateOwner`) are recorded by
@@ -18,9 +19,10 @@ creates, `Source/OpenSim.Region.Framework/Scenes/SceneBase.cs` 309-314, whose
 52, `base.Init(config)`; and `LandManagementModule.cs` 1497-1500, the
 `OwnerID.IsZero()` branch that makes a zero owner public land, in the file the first
 paragraph above already lists. They land in `crates/ferroan-region/src/owner_name_drive.rs`,
-which extends the MIT file Q368's entry names; its `MR_OPEN_SIM` is
-`Constants.cs` 84's literal read as the big-endian integer `Uuid::from_u128` takes, and
-a test anchors it against that string rather than against the port.
+which extends the MIT file Q368's entry names; its `MR_OPEN_SIM` is `Constants.cs`
+84's string read as the big-endian integer `Uuid::from_u128` takes — 85 builds the
+`UUID` from that string and the port reads the string directly — and a test anchors it
+against that string rather than against the port.
 
 `crates/ferroan-region/src/land_console.rs`, the two command handlers and the help trees, and `crates/ferroan-scene/src/parcels/clear.rs`, the reset behind `land clear`, are new and keep the OpenSimulator BSD notice with those paths and that revision. `crates/ferroan-scene/src/frame/scene_land_console.rs` (the frame's post and its apply), `crates/ferroan-scene/src/land_console.rs` (the seam types the two crates share) and `crates/ferroan-scene/src/frame/tests/land_console.rs` are new Ferroan code, MIT, and carry no source notice for the same reason `crates/ferroan-scene/src/frame/scene_parcel_join.rs` does: the frame's door and its tests are scaffolding around a ported body and not a port themselves. `crates/ferroan-region/tests/land_console_dispatch.rs` and `crates/ferroan-region/tests/land_console_parcels.rs`, the two dispatch witnesses, are new Ferroan test code; the first is MIT alone, and the second keeps the OpenSimulator BSD notice with the path and revision above because its `table_row` reproduces `ConsoleDisplayTable.GetFormatString` (105-123) and a file that reproduces a C# method is a derivative of it whatever the rest of the file is. That function stays in the test and not in the library because nothing in production reads it: the port lays its seven columns out with its own `format!` field lists and the reproduction exists only to rebuild the captured text from the capture's own columns, cells, indent and spacing, so a comparison against the capture reads the pin's geometry and not the port's. `crates/ferroan-scene/src/parcels.rs` (the `mod` line, and the two `#[doc(hidden)] pub` builders `test_parcel_blank` and `test_parcel_cover_with` a test outside the crate builds a captured parcel with, `test_parcel_cover` now delegating to the second) extends a file that already carries its notice; `crates/ferroan-scene/src/frame.rs` (the `mod` line, the `Request::LandClear` variant, its dispatch arm and the test module's declaration), `crates/ferroan-scene/src/lib.rs`, `crates/ferroan-region/src/lib.rs` and `crates/ferroan-region/src/startup.rs` (the registration call site inside the startup's scene arm) extend files that already carry their notices. The C# sources are not copied.
 
