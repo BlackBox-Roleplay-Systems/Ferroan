@@ -1,4 +1,99 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2026 Legion Builds
+// Copyright (c) Contributors
+//
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
+//     (`StartBotAnimation` 1515–1524 with the gate at 1518–1519, the
+//      presence read at 1521 and the add at 1523, `StopBotAnimation`
+//      1526–1535 with the gate at 1529–1530, the presence read at 1532
+//      and the remove at 1534, `SetBotProfile` 1541–1563 with the gate
+//      at 1544–1545, the four record writes at 1547–1550, the scene read
+//      at 1553 and the two NPC writes at 1559–1560, `GetBotProfile`
+//      1565–1588 with its outs at 1568–1569, the ungated `GetBot` at
+//      1570, the four reads at 1573–1576, the comment at 1578–1579 and
+//      the NPC's unconditional win at 1584–1585, and the gate
+//      `GetBotWithPermission` 276–282 over `GetBot` 267–274, `GetBotScene`
+//      285–288 and `GetBotSP` 317–321)
+//   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
+//     (`GiveMoney` 163–166 with the raise at 165, the `profileAbout`
+//      setter 101–111 that cuts the about text to the first 255 code
+//      units, `profileImage` 113–117 and `NextAnimationSequenceNumber`
+//      654–658, which the add and the two profile doors read through)
+//   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
+//     (the four doors' declarations at 186, 189, 194 and 201, and the
+//      absence of a give door among them)
+//   Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs
+//     (`profileAbout` 61 and `profileImage` 62, the two fields the NPC's
+//      own copy keeps)
+//   Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs
+//     (`GetNPC` 406–415, which hands back the NPC both profile doors
+//      read, and `CheckPermissions` 451–467 with 482–486, the predicate
+//      the gate reads)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The five bodies follow their C# method step by step, in the pin's order
+// of checks and with the pin's branches: the gate, then the presence or
+// the record read, then the writes. The recording that witnesses the four
+// `BotManager` doors is `fixtures/npc/bot-anim-profile.txt`, written by
+// `tools/npc-oracle` from the pinned `BotManager.cs` over the row's
+// doubles. The C# source is not copied.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+//   the give's gate, which `IBotManager.cs` declares no door to gate, and
+//   the three text fields' bound `region.bot-profile-bytes`, which the
+//   pin reads no cap for; both are divergences, named in
+//   `docs/found/Q637.md` and in the bodies' own docs.
 // SPDX-License-Identifier: MIT
 
 //! Q637's bot give, animation and profile (P5.47a): the give `NPCAvatar`
