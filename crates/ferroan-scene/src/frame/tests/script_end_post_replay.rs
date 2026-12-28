@@ -1006,8 +1006,7 @@ const SET_HELD: [u128; 3] = [0x841_0220, 0x841_0221, 0x841_0222];
 /// for. Each departs once against the refusing queue, and eight is past the
 /// batch's own figure so the run cannot pass by way of a batch that fits.
 const SET_FRESH: [u128; 8] = [
-    0x841_0230, 0x841_0231, 0x841_0232, 0x841_0233, 0x841_0234, 0x841_0235, 0x841_0236,
-    0x841_0237,
+    0x841_0230, 0x841_0231, 0x841_0232, 0x841_0233, 0x841_0234, 0x841_0235, 0x841_0236, 0x841_0237,
 ];
 const SET_ASSET: u128 = 0x841_0312;
 
@@ -1079,7 +1078,10 @@ fn the_retained_set_holds_admitted_items_only_across_refusals() {
     want.sort_unstable();
     let mut kept = runtime.let_go_marks();
     kept.sort_unstable();
-    assert_eq!(kept, want, "the set holds the admitted items and nothing else");
+    assert_eq!(
+        kept, want,
+        "the set holds the admitted items and nothing else"
+    );
 
     // Capacity returns. The refusals ended nothing, so every session is still
     // held at the moment the queue takes a read again, and the one sweep the
