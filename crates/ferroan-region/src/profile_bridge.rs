@@ -163,10 +163,13 @@ enum Rows {
     /// (564-567 and 925-928) and a `result` that is not an array (570-574 and
     /// 931-935).
     Empty,
-    /// A row the reader refuses. The pin's `AsUUID` throws inside the `foreach`,
-    /// `HandleGenericMessage`'s `catch` (9008-9012) logs it, and the request
-    /// sends **nothing** — not even the rows read before the bad one, because
-    /// `SendAvatarClassifiedReply` and `SendAvatarPicksReply` are after the loop.
+    /// A row that is not a map, which is `(OSDMap)map` (578 and 939) throwing
+    /// inside the `foreach`. `HandleGenericMessage`'s `catch` (9008-9012) logs it
+    /// and the request sends **nothing** — not even the rows read before the bad
+    /// one, because `SendAvatarClassifiedReply` and `SendAvatarPicksReply` are
+    /// after the loop. This is the only exit inside the loop: `AsUUID` answers the
+    /// zero UUID for a member it cannot read ([`row_uuid`]) and `AsString` the
+    /// empty text, so neither throws and a row is never dropped for its contents.
     Abort,
 }
 
@@ -460,14 +463,15 @@ async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &
     let mut rows: Vec<(Uuid, String)> = Vec::with_capacity(items.len());
     for item in items {
         // 579-580 and 940-941: `(OSDMap)map` throws on anything that is not a
-        // map, and so does the uuid read below, and both land in the same catch.
+        // map, and the throw lands in `HandleGenericMessage`'s catch
+        // (`LLClientView.cs` 9008-9012), past both senders, so the whole reply is
+        // lost and not the row. The two reads inside the loop do not throw:
+        // `AsUUID` answers the zero UUID for a member it cannot read and `AsString`
+        // the empty text, so a row whose id will not parse keeps its place.
         if !matches!(item, Osd::Map(_)) {
             return Rows::Abort;
         }
-        let Some(id) = row_uuid(item, key) else {
-            return Rows::Abort;
-        };
-        push_row(&mut rows, id, row_name(item, "name"));
+        push_row(&mut rows, row_uuid(item, key), row_name(item, "name"));
     }
     Rows::Read(rows)
 }
@@ -485,25 +489,35 @@ fn uuid_arg(args: &[String], index: usize) -> Option<Uuid> {
 /// `m[key].AsUUID()` (580 and 941). The reader accepts the two forms the service
 /// writes — an `Osd::Uuid` for a classified (`service.rs` 113) and an
 /// `Osd::String` for a pick (`service.rs` 140, whose text a PostgreSQL row drops
-/// at the zero UUID and a SQLite or MySQL row keeps) — and refuses every other
-/// OSD type, which is the pin's throw.
+/// at the zero UUID and a SQLite or MySQL row keeps) — and answers the zero UUID
+/// for every other form. That is `AsUUID`'s own rule and not a throw, measured
+/// twice at this pin: over 39 inputs in the `coercions` array of
+/// [fixtures/experience/write.json](../../../fixtures/experience/write.json),
+/// where an integer, an unparseable text, a real, a boolean, a date, a binary, a
+/// uri, an undef, an empty map and an empty array all answer the nil UUID and not
+/// one of the 39 rows is an `EX:`; and over the nine rows the `ids` array of
+/// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json) parses
+/// off a JSON body, which adds the three the store actually writes — invalid
+/// text, integer 7 and a member the row does not hold — and the pin's own
+/// unguarded indexer beside them, answering `null` for an absent member rather
+/// than throwing.
 ///
-/// `AsUUID`'s own coercion table is in the OpenMetaverse assembly with no source
-/// in the pin, so this is the reading
-/// [docs/found/Q860.md](../../../docs/found/Q860.md) records as an assumption
-/// until `tools/profiles-oracle` measures it against the pinned runtime.
-fn row_uuid(row: &Osd, key: &str) -> Option<Uuid> {
+/// So a bad stored id costs that row its identity and keeps the row, and every
+/// row that fails the same way collapses onto the one zero key [`push_row`]
+/// describes — which is why the (178) a SQLite store answers can carry a
+/// `00000000-…` pick the viewer cannot open.
+fn row_uuid(row: &Osd, key: &str) -> Uuid {
     match row.get(key) {
-        Osd::Uuid(value) => Some(*value),
-        Osd::String(text) => parse_uuid(text),
-        _ => None,
+        Osd::Uuid(value) => *value,
+        Osd::String(text) => parse_uuid(text).unwrap_or(Uuid::nil()),
+        _ => Uuid::nil(),
     }
 }
 
 /// `m["name"].AsString()` (581 and 942). A member the row does not carry reads
 /// as `OSD.Undef`, and `AsString` on that is the empty string rather than a
-/// throw — which is why a missing name keeps the row and a missing uuid loses
-/// the whole request.
+/// throw, so a row missing its name keeps its place beside a row missing its id
+/// — both are rows the pin answers and neither loses the request.
 fn row_name(row: &Osd, key: &str) -> String {
     row.get(key).as_string()
 }
@@ -605,22 +619,35 @@ mod tests {
         assert_eq!(uuid_arg(&[plain], 1), None, "the index is the caller's");
     }
 
-    /// `m[key].AsUUID()` on the two forms the service writes, and the refusal on
-    /// everything else that lands in the pin's `catch`.
+    /// `m[key].AsUUID()` on the two forms the service writes, and on the three
+    /// that answer the zero UUID: an integer, an unparseable text and a key the
+    /// row does not hold. Nothing here throws, which is the pin's rule and not
+    /// this port's reading of it — the 39 `AsUUID` rows in
+    /// `fixtures/experience/write.json`'s `coercions` array at the same pin carry
+    /// no `EX:`, and `a_row_whose_id_will_not_parse_keeps_its_place_at_the_zero_key`
+    /// below reads the same three forms back out of a packet.
     #[test]
     fn a_row_uuid_is_read_in_the_form_the_service_wrote_it() {
         let mut row = Osd::map();
         row.insert("classifieduuid", Osd::Uuid(MR_OPEN_SIM));
-        assert_eq!(row_uuid(&row, "classifieduuid"), Some(MR_OPEN_SIM));
+        assert_eq!(row_uuid(&row, "classifieduuid"), MR_OPEN_SIM);
         row.insert("pickuuid", Osd::String(MR_OPEN_SIM.to_string()));
-        assert_eq!(row_uuid(&row, "pickuuid"), Some(MR_OPEN_SIM));
+        assert_eq!(row_uuid(&row, "pickuuid"), MR_OPEN_SIM);
         row.insert("name", Osd::String("a classified".to_owned()));
-        assert_eq!(row_uuid(&row, "pickuuid"), Some(MR_OPEN_SIM));
-        row.insert("other", Osd::Integer(1));
-        assert_eq!(row_uuid(&row, "other"), None, "an integer is refused");
-        assert_eq!(row_uuid(&row, "missing"), None, "undef is refused");
+        assert_eq!(row_uuid(&row, "pickuuid"), MR_OPEN_SIM);
+        row.insert("other", Osd::Integer(7));
+        assert_eq!(
+            row_uuid(&row, "other"),
+            Uuid::nil(),
+            "an integer reads as the zero UUID"
+        );
+        assert_eq!(
+            row_uuid(&row, "missing"),
+            Uuid::nil(),
+            "a member the row does not hold reads as the zero UUID"
+        );
         row.insert("text", Osd::String("not a uuid".to_owned()));
-        assert_eq!(row_uuid(&row, "text"), None);
+        assert_eq!(row_uuid(&row, "text"), Uuid::nil());
     }
 
     /// `m["name"].AsString()` on a member the row does not carry: the empty
@@ -895,20 +922,17 @@ mod tests {
     }
 
     /// The one exit past the argument gate that answers **nothing**, for both list
-    /// methods and through the real route: a row the reader refuses loses the whole
-    /// request and not the rows read before it, because the pin's `AsUUID` throws
-    /// inside the `foreach` (580 and 941), `HandleGenericMessage`'s `catch`
-    /// (9008-9012) logs it, and both senders are after the loop. Both of
-    /// [`list_rows`]'s two exits are probed — a row that is not a map, which is
-    /// `(OSDMap)map` throwing (579-580 and 940-941), and a row whose id member is
-    /// an integer, which [`row_uuid`] refuses — and each array is seeded with a
-    /// readable row first, so an implementation that answers the empty list or the
-    /// rows before the bad one is red rather than merely different. The control for
-    /// both is `the_same_route_answering_rows_fills_the_reply` above;
-    /// `a_row_uuid_is_read_in_the_form_the_service_wrote_it` is the unit half of
-    /// the same refusal and does not reach a packet.
+    /// methods and through the real route: a row that is not a map loses the whole
+    /// request and not the rows read before it, because the pin's `(OSDMap)map`
+    /// throws inside the `foreach` (578 and 939), `HandleGenericMessage`'s `catch`
+    /// (9008-9012) logs it, and both senders are after the loop. The array is
+    /// seeded with a readable row first, so an implementation that answers the
+    /// empty list or the rows before the bad one is red rather than merely
+    /// different. The control is `the_same_route_answering_rows_fills_the_reply`
+    /// above; `a_row_uuid_is_read_in_the_form_the_service_wrote_it` is the unit
+    /// half of the same cast and does not reach a packet.
     #[tokio::test]
-    async fn a_row_the_reader_refuses_loses_every_row_before_it() {
+    async fn a_row_that_is_not_a_map_loses_every_row_before_it() {
         let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
         let args = [target.to_string(), target.to_string()];
         let methods: [(&str, &str); 2] = [
@@ -918,22 +942,71 @@ mod tests {
         for (method, key) in methods {
             let readable =
                 format!(r#"{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}}"#);
-            let bodies = [
-                format!(r#"{{"result":[{readable},"not a map"]}}"#),
-                format!(r#"{{"result":[{readable},{{"{key}":7,"name":"a row"}}]}}"#),
-            ];
-            for body in bodies {
-                let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
-                let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
-                    .reply()
-                    .await
-                    .expect("the answer");
-                assert!(
-                    matches!(answer, SceneReply::Missing),
-                    "{method} answered {answer:?} for {body}, but a row the reader \
-                     refuses must lose the whole request and send no packet"
-                );
-            }
+            let body = format!(r#"{{"result":[{readable},"not a map"]}}"#);
+            let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
+            let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
+                .reply()
+                .await
+                .expect("the answer");
+            assert!(
+                matches!(answer, SceneReply::Missing),
+                "{method} answered {answer:?} for {body}, but a row that is not a map \
+                 must lose the whole request and send no packet"
+            );
+        }
+    }
+
+    /// A row whose id will not parse keeps its place instead of losing the request:
+    /// `AsUUID` answers the zero UUID for an integer, for a text that is not one
+    /// and for a member the row does not hold, so all three survive into the reply
+    /// and collapse onto the one zero key at the place the first of them took,
+    /// carrying the last of their names — the dictionary indexer's rule at 583 and
+    /// 943. The rows are read off the answer and not off the cache alone, so a
+    /// bridge that dropped them, or that kept them under their own keys, or that
+    /// let a later bad row take a later place, is red. Both methods are probed,
+    /// because only a pick's id is text a store can hold and only a classified's
+    /// is a UUID the service's own writer emits.
+    #[tokio::test]
+    async fn a_row_whose_id_will_not_parse_keeps_its_place_at_the_zero_key() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let args = [target.to_string(), target.to_string()];
+        let methods: [(&str, &str); 2] = [
+            ("avatarclassifiedsrequest", "classifieduuid"),
+            ("avatarpicksrequest", "pickuuid"),
+        ];
+        for (method, key) in methods {
+            let body = format!(
+                r#"{{"result":[
+                     {{"{key}":"00000000-0000-0000-0000-00000000000a","name":"a row"}},
+                     {{"{key}":7,"name":"an integer"}},
+                     {{"name":"no id at all"}},
+                     {{"{key}":"not a uuid","name":"bad text"}}
+                   ]}}"#
+            );
+            let addr = stub(axum::http::StatusCode::OK, body.clone()).await;
+            let answer = generic_message(registered(addr), Uuid::from_u128(9), method, &args)
+                .reply()
+                .await
+                .expect("the answer");
+            let rows = match answer {
+                SceneReply::Picks { picks, .. } => picks,
+                SceneReply::Classifieds { classifieds, .. } => classifieds,
+                other => panic!(
+                    "{method} answered {other:?} for {body}, but a row whose id will not \
+                     parse keeps its place and sends the packet"
+                ),
+            };
+            assert_eq!(
+                rows,
+                vec![
+                    (
+                        Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_000a),
+                        "a row".to_owned()
+                    ),
+                    (Uuid::nil(), "bad text".to_owned()),
+                ],
+                "{method} read {body} into {rows:?}"
+            );
         }
     }
 
