@@ -1,4 +1,98 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (`osSetRegionSunSettings` 13539-13551: the `TlHigh` gate at 13541, the
+//      null-world return at 13542, the two wrap loops at 13543-13544, the model
+//      assignment at 13546, the two inert assignments at 13547-13548, `rs.Save()`
+//      at 13549 and the estate-tools trigger at 13550; `osSetEstateSunSettings`
+//      13554-13557, whose whole body is the `TlHigh` gate; `osGetCurrentSunHour`
+//      13560-13565 with the `env == null ? 0f` at 13564 and the `24f *` at the
+//      same line; the shared `OsslSunParam` 13568-13581, whose `case "day_length"`
+//      at 13572 assigns the module at 13573 and answers `env == null || m_host ==
+//      null ? 14400f` at 13574 while the four fixed names and the default at
+//      13575-13579 answer their own constants; `osGetSunParam` 13584 and
+//      `osSunGetParam` 13587, the bare and the `TlNone` gate over that one body;
+//      `osSetSunParam` 13590-13594 and `osSunSetParam` 13597-13601, each the
+//      `TlNone` gate and then the null-conditional over `ISunModule`; and the two
+//      `OsslCheck` forms the five gated bodies open with, 11747-11749, over
+//      `OsslItem` at 11746)
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/OSSL_Api.cs
+//     (the legacy engine's five counterparts, read for comparison and not
+//      followed where the two differ: 1501-1516, 1524-1542 — the whole method
+//      inside a block comment — 1548-1555, 1626-1637 and 1660-1677)
+//   Source/OpenSim.Framework/RegionSettings.cs
+//     (`Save()`'s inline invoke 120-123, `UseEstateSun`'s backed field and its
+//      `true` initialiser 363-368, and the three inert sun properties whose
+//      getters are constants over empty setters, `SunVector` 376-380, `FixedSun`
+//      396-400 and `SunPosition` 402-406)
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
+//     (the reads the three getters reach: `GetEnvironment` 997-1004,
+//      `GetRegionEnvironment` 1007-1010, `GetDayFractionTime` 1013-1018,
+//      `GetRegionDayFractionTime` 1020-1024, `GetDayLength` 1099-1103, and
+//      `RegionLoaded` 118-210 with the `m_landChannel` assignment at 144 over the
+//      field at 58)
+//   Source/Phlox.ScriptEngine/OsslGate.cs
+//     (the gate the five bodies open with: `Check` 115-128 and `Test`'s
+//      threat-level arm 208-212, the disabled line 213, the `ALL` line 214, the
+//      host-owner admission at 217, the estate tokens at 229-232 and the
+//      creator-less refusal at 240-241)
+//   Source/OpenSim.Region.Framework/Interfaces/ISunModule.cs
+//     (30-37, the interface no class in the reference tree implements, which is
+//      what makes the two setter forms a no-op after their gate)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q520's seven sun bindings (P4.G15.4): the legacy region sun settings, the
