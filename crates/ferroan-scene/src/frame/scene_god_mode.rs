@@ -61,9 +61,11 @@
 //!
 //! `ScenePresence.GrantGodlikePowers` 5129-5130 reads `wasgod` — the flag
 //! before the toggle — and runs `parcelGodCheck` (7396-7413) when it moved.
-//! That sweep walks every presence in the region and sends `SendViewTo` or
-//! `SendKillTo` to the ones that hide this avatar on a different parcel. It
-//! is ported as [`Scene::parcel_god_check`] below.
+//! That sweep walks every presence in the region and, for the ones that hide
+//! this avatar on a different parcel, sends the toggler the subject's view
+//! (7408's `p.SendViewTo(this)`) when the toggler is now a god, or a kill of
+//! the subject to the toggler (7410's `p.SendKillTo(this)`) when they are not.
+//! It is ported as [`Scene::parcel_god_check`] below.
 
 use super::*;
 

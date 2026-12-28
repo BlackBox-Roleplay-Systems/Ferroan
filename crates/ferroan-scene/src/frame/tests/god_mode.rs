@@ -364,14 +364,14 @@ fn the_toggle_moves_the_frame_s_own_reads_of_the_flag() {
 
 /// FIX 2's sweep, and the only case here that seats more than one presence:
 /// `GrantGodlikePowers` 5129-5130's `parcelGodCheck` (7396-7413) walks every
-/// presence and sends the ones that hide the toggler on another parcel a view
-/// or a kill, decided by the flag the toggle just moved. Every other case in
-/// this file seats one viewer, so none of the four selection terms at
-/// 7402-7405 was witnessed — a sweep that sent to every presence, or to none,
-/// would have passed all of them.
+/// presence and, for the ones that hide the toggler on another parcel, sends
+/// the toggler a view of the subject or a kill of it, decided by the flag the
+/// toggle just moved. Every other case in this file seats one viewer, so none
+/// of the four selection terms at 7402-7405 was witnessed — a sweep that sent
+/// to every presence, or to none, would have passed all of them.
 ///
-/// Two feeds are read and the subject's is read to be empty, because 7407's
-/// `SendViewTo(this)` and 7408's `SendKillTo(this)` both name the toggler and
+/// Two feeds are read and the subject's is read to be empty, because 7408's
+/// `SendViewTo(this)` and 7410's `SendKillTo(this)` both name the toggler and
 /// a sweep that sent to the subject as well would leave a copy the toggler's
 /// own feed cannot show. The parcels are the region fixture's and the two
 /// fields the sweep reads are stamped from them by their production writer,
@@ -493,8 +493,8 @@ async fn the_toggle_sweeps_only_the_presences_that_hide_the_toggler_elsewhere() 
     );
 
     // Everything the seating itself left on the two feeds, dropped. The
-    // subject's feed is read again after each step: 7408's `SendKillTo(this)`
-    // and 7407's `SendViewTo(this)` both name the toggler, so a sweep that
+    // subject's feed is read again after each step: 7410's `SendKillTo(this)`
+    // and 7408's `SendViewTo(this)` both name the toggler, so a sweep that
     // sent to the subject as well would leave this one holding a copy the
     // toggler's feed cannot show.
     let _ = packet_kinds(&toggler_feed);
@@ -510,11 +510,11 @@ async fn the_toggle_sweeps_only_the_presences_that_hide_the_toggler_elsewhere() 
     assert_eq!(
         kinds,
         vec![('K', elsewhere_local)],
-        "7408: the kill lands on the toggler, for that subject and no other"
+        "7410: the kill lands on the toggler, for that subject and no other"
     );
     assert!(
         packet_kinds(&elsewhere_feed).is_empty(),
-        "7408: and not to the subject, which is where the kill would land if \
+        "7410: and not to the subject, which is where the kill would land if \
          the sweep had the two arguments the wrong way round"
     );
 
@@ -535,11 +535,11 @@ async fn the_toggle_sweeps_only_the_presences_that_hide_the_toggler_elsewhere() 
             ('A', elsewhere.as_u128()),
             ('M', elsewhere.as_u128()),
         ],
-        "7407-7408: the view goes to the toggler for that subject and no other"
+        "7408: the view goes to the toggler for that subject and no other"
     );
     assert!(
         packet_kinds(&elsewhere_feed).is_empty(),
-        "7407: and the subject's own feed holds neither the view nor a copy \
+        "7408: and the subject's own feed holds neither the view nor a copy \
          of it"
     );
 
