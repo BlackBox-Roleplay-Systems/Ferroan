@@ -288,8 +288,9 @@ fn is_forced_landing(plane: &Plane) -> bool {
 /// One side's recording: the file the watching circuit wrote.
 ///
 /// `samples` is the list every judgment in this module reads, and it is not always
-/// the file's own rows: [`read_recording`] drops a row that repeats an earlier one
-/// exactly, so the counts below are kept apart and both are reported.
+/// the file's own rows: [`read_recording`] drops a row that repeats the row the
+/// file wrote immediately before it exactly, so the counts below are kept apart and
+/// both are reported.
 struct Recording {
     path: String,
     side: String,
@@ -299,8 +300,11 @@ struct Recording {
     dropped: u64,
     /// How many rows the file carried.
     rows: usize,
-    /// How many of those rows repeated an earlier one exactly - the same
-    /// millisecond, the same position and the same plane - and were dropped.
+    /// How many of those rows repeated the row the file wrote immediately before
+    /// them exactly - the same millisecond, the same position and the same plane -
+    /// and were dropped. A row that returns to a block the file carried earlier,
+    /// with another row between, is not counted here and is not dropped: [`distinct`]
+    /// collapses a run and not a recurrence.
     repeated: usize,
     /// How many rows at the head of the file carried the same block as the first,
     /// counted before the repeats were dropped.
@@ -2447,19 +2451,37 @@ fn read_recording(path: &Path) -> Result<Recording, String> {
 /// plane column - and the bound is reported under
 /// [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before the file is read at all.
 fn distinct(samples: &mut Vec<Sample>) -> usize {
-    let mut seen: std::collections::HashSet<(u64, [u8; 12], [u8; 16])> =
-        std::collections::HashSet::with_capacity(samples.len());
     let rows = samples.len();
-    samples.retain(|sample| {
-        // The position is hashed as its own bits and not as its bytes in a struct,
-        // so two runs of the same file cannot differ by padding.
-        let mut position = [0u8; 12];
-        for (index, value) in sample.position.iter().enumerate() {
-            position[index * 4..index * 4 + 4].copy_from_slice(&value.to_bits().to_le_bytes());
+    // Compacted in place: `write` is the number of rows kept so far, all of them at
+    // the head in file order, and a row that repeats the one kept before it is
+    // dropped by not being copied past `write`. `write` never passes `read`, so the
+    // swap below moves an already-examined row out of the head and never a row this
+    // loop has not reached, and the comparison reads both rows before the swap
+    // overwrites either.
+    let mut write = 0;
+    for read in 0..rows {
+        let keeps = write == 0 || !same_block(&samples[write - 1], &samples[read]);
+        if keeps {
+            if write != read {
+                samples.swap(write, read);
+            }
+            write += 1;
         }
-        seen.insert((sample.at_ms, position, sample.plane.raw()))
-    });
-    rows - samples.len()
+    }
+    samples.truncate(write);
+    rows - write
+}
+
+/// Whether two rows carry the same block: the same millisecond, the same position
+/// on all three axes and the same sixteen plane bytes.
+///
+/// The position is compared as the three floats it is and not as bytes in a struct,
+/// so two runs of the same file cannot differ by padding, which is what the key the
+/// previous reading hashed had to be written to guarantee.
+fn same_block(first: &Sample, second: &Sample) -> bool {
+    first.at_ms == second.at_ms
+        && first.position == second.position
+        && first.plane.raw() == second.plane.raw()
 }
 
 /// How many rows at the head of a recording carry the same block as the first.
@@ -4207,6 +4229,120 @@ difference between two watchings' arms:\n{}",
             transcript(&reversed).contains("805 ms and 405 ms"),
             "the reversed line does not name the two openings it read the clock from:\n{}",
             transcript(&reversed)
+        );
+        dir.assert_removed();
+    }
+
+    /// **A return to a pose the file carried earlier is not a repeat of it.**
+    ///
+    /// The review's second finding on the code as it stood. After the seven-row C#
+    /// prefix one recording ended with the step's raised support, the lower support
+    /// and the raised support again, all three at 5070 ms, and the other ended with
+    /// the raised and the lower; the last climb raised both the support and the avatar
+    /// by 0.4000 m, which is the course's own step at
+    /// `tools/bot/src/scenario/physics_course.rs` 168. The set the deduplication kept
+    /// held one key per distinct timestamp, position and plane and discarded any row
+    /// whose key it had seen before, *even across an intervening change*, so side a's
+    /// third row - a return to a support it had already been on - was thrown away, both
+    /// argument orders read two recordings that ended on the same pose and returned
+    /// exit 0 with the climb side a made never reported at all.
+    ///
+    /// A millisecond does not make two rows one observation: the captured fixture's own
+    /// `3448` ms is written twice with two different positions and two different planes.
+    /// So a repeat is the row *beside* an identical one and not any identical row, and
+    /// the collapse runs in place over the run rather than over the file: a block the
+    /// file wrote three times in a row still becomes one, and a pose the file carried,
+    /// lost and carried again stays in its order and is judged.
+    ///
+    /// The control is [`a_return_to_a_previous_pose_at_a_later_receipt_is_still_witnessed`],
+    /// which moves only the final receipt to 5071 ms and fails the same step-up row
+    /// both before and after this change - which is what says the failure below is the
+    /// course's and not the collapsing's.
+    ///
+    /// Source of the expectation: Q153d's step row as `docs/found/Q834.md` 22 carries
+    /// it, "step-up or no-step exact", against the 0.40 m the course rezzes at
+    /// `tools/bot/src/scenario/physics_course.rs` 168; the rows are [`CSHARP_ROWS`]'
+    /// captured C# rows and the plane bytes from [`FLAT_ABOVE_RAISED`] and
+    /// [`FLAT_ABOVE`]' captured terms, the climb and the way back off them the same two
+    /// the review reproduced and the same two
+    /// [`a_step_down_is_derived_and_reported_and_never_failed`] uses.
+    #[test]
+    fn a_return_to_a_previous_pose_across_an_intervening_change_is_not_a_repeat() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-return");
+        let raised = format!("5070 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n");
+        let lower = format!("5070 130.7942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{raised}{lower}{raised}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{raised}{lower}")),
+        );
+        assert_eq!(
+            report.failures,
+            1,
+            "the climb side a made after it came back down was not judged, or something else \
+went red with it:\n{}",
+            transcript(&report)
+        );
+        let failed = selected(&report, "FAIL", "contact moment");
+        assert_eq!(
+            failed.len(),
+            1,
+            "the unmatched step-up is not the one failure:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            failed[0].contains("has no such change")
+                && failed[0].contains("step-up or no-step exact"),
+            "the failure does not say side a made a step the other side did not, against the \
+table's own row:\n{}",
+            failed[0]
+        );
+        // The run the file wrote is named, so a reader can see the third row was
+        // carried and not collapsed: ten rows, one of them the captured fixture's own
+        // repeated arrival block, and nine samples judged rather than the eight the
+        // discarded row left.
+        assert!(
+            transcript(&report).contains("10 rows, 9 samples judged, 1 repeated dropped"),
+            "side a's own counts do not name the row it returned to:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// **The control for the row above: a later receipt witnesses the same return.**
+    ///
+    /// Moving only the final receipt of side a to 5071 ms gives the file a row whose
+    /// timestamp, position and plane no earlier row carried, so no collapsing rule -
+    /// the set this branch carried or the adjacent-run compaction it carries now - can
+    /// drop it, and the review measured the unmatched step-up failure there. This test
+    /// pins that the failure the row above asks for is the course's own and not an
+    /// artefact of how repeats are collapsed: the same climb, the same way back off it
+    /// and the same return, with one millisecond moved.
+    ///
+    /// Source of the expectation: as for
+    /// [`a_return_to_a_previous_pose_across_an_intervening_change_is_not_a_repeat`],
+    /// and the 5071 ms receipt is the review's own control for its second finding.
+    #[test]
+    fn a_return_to_a_previous_pose_at_a_later_receipt_is_still_witnessed() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-return-5071");
+        let raised = format!("5070 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n");
+        let lower = format!("5070 130.7942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let last = format!("5071 130.7000 128.0960 26.4487 {FLAT_ABOVE_RAISED}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{raised}{lower}{last}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{raised}{lower}")),
+        );
+        assert_eq!(
+            report.failures,
+            1,
+            "the control did not fail the step the review says it fails:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            transcript(&report).contains("10 rows, 9 samples judged, 1 repeated dropped"),
+            "side a's own counts do not name the row it returned to:\n{}",
+            transcript(&report)
         );
         dir.assert_removed();
     }
