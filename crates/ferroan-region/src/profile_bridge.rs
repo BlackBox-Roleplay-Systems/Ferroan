@@ -1,4 +1,50 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//     (425-451 with the four registrations at 433, 439, 440 and 445; 500-607;
+//     876-956; 1021-1125; 1399-1426; 1918-1934)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (4374-4409,
+//     4520-4544 and 8983-9014 with the lookup at 8992 and the `catch` at
+//     9008-9012)
+//   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcRequestManager.cs
+//     (106-111, 174-180)
+//   Source/OpenSim.Framework/WebUtil.cs (652, 717-725)
+//   Source/OpenSim.Framework/Constants.cs (84-85)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The four handlers keep the module's branches, their order and their replies,
+// every exit past the argument gate included. The rows they forward are bounded
+// by the reply bound `crates/ferroan-region/src/profiles.rs` records under
+// `region.profile-reply-bytes`, so this file adds no bound of its own; what it
+// adds that the pin has not is the table held in name order, and what it cannot
+// do is the `FindPresence` NPC test. Both, and the divergences
+// `notice/q860-region-profile-rpc-client.md` names, are recorded there and in
+// `notice/q860-profile-bridges.md`.
+// Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The profiles bridge: the four generic-message methods `UserProfileModule`

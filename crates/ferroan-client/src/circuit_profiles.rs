@@ -1,4 +1,51 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (4360-4372,
+//     4374-4409 with the sort at 4387, the cut at 4389 and the name width at
+//     4390-4392, 4411-4435, 4520-4544, and the dispatch the four methods are
+//     reached from at 380, 555, 765-770, 777-791, 8536 and 8983-9014)
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//     (425-451 with the four registrations at 433, 439, 440 and 445)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs (238, 1327-1331)
+//   Source/OpenSim.Framework.Monitoring/JobEngine.cs (66, 71, 75-81, 182-215)
+//   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcRequestManager.cs (90)
+//   Source/OpenSim.Framework/Constants.cs (41)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   OpenMetaverse.Types/UtilsConversions.cs (1976-1987, 1990-2001)
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// The four replies are written field for field in the pin's order and through
+// its two `Utils.StringToBytes` overloads, six of them two-argument and two
+// one-argument; the one-argument form's missing cap is TB298's reading and TB354
+// captured the same shape at a second call site. `JobEngine.cs`,
+// `LLUDPServer.cs` and the dispatch ranges of `LLClientView.cs` are read for
+// comparison and are not transcribed. What is Ferroan's own, and both bridge
+// files' limits, are recorded in `notice/q860-profile-bridges.md`.
+// Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The circuit's profiles bridge (Q860, row P5.107): the four generic-message
@@ -25,10 +72,11 @@
 //! (182-215) refuses past with a warning the caller at 786 discards. So the pin
 //! runs **one** generic message at a time per client and drops the 5001st, while
 //! the packet thread goes on answering pings, ACKs, movement and `AgentUpdate`s;
-//! inside the job, the handler the lookup found at 9008 is invoked synchronously
-//! in a `try` whose `catch` logs and continues, so one handler's JSON-RPC call —
-//! up to the ten seconds `JsonRpcRequestManager.cs` 90 allows — holds that single
-//! worker for its length and every message behind it waits.
+//! inside the job, the handler the lookup at 8992 found is invoked synchronously
+//! at 9006 inside a `try` whose `catch` (9008-9012) logs and continues, so one
+//! handler's JSON-RPC call — up to the ten seconds `JsonRpcRequestManager.cs` 90
+//! allows — holds that single worker for its length and every message behind it
+//! waits.
 //!
 //! Ferroan has no job engine for a circuit, so it answers each request off the
 //! circuit loop the way Q758's group bridges do and caps the in-flight bridges at
