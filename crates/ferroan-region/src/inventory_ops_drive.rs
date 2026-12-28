@@ -456,6 +456,10 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    // The tuple's conversion, which is how a served reply with a `Content-Length`
+    // is built; the chunked half builds its `Response` by hand instead, because a
+    // body of unknown length is not a tuple.
+    use axum::response::IntoResponse;
     use ferroan_scene::inventory_ops::{MoveItem, MoveJob, MoveSlot, RemoveJob};
     use ferroan_scene::inventory_transfer::GiveCopy;
     use uuid::Uuid;
@@ -507,6 +511,19 @@ mod tests {
         /// [`MALFORMED_MOVE_REPLY`] names, and `fixtures/inventory-move-reply`
         /// is where the pin's own connector's answer to them is recorded.
         move_body: Arc<Mutex<Option<String>>>,
+        /// Whether the `MOVEITEMS` reply is chunked and names no
+        /// `Content-Length`. `fixtures/inventory-move-reply` records the framing
+        /// beside the body, because `MakePostDicRequest`'s test at 838 reads the
+        /// header before it reads the bytes and one body under two framings is
+        /// two answers. The two calls carry their own knob because they are
+        /// served different bodies: the move's is the case's injected one and
+        /// the read-backs' is the row, and a test that injects a framing into
+        /// the move means the move.
+        move_chunked: Arc<Mutex<bool>>,
+        /// The same, for the `GETITEM` replies, which
+        /// `the_client_answers_what_the_pinned_connector_answered` sets from a
+        /// recorded `get` case and no worker test leaves on.
+        item_chunked: Arc<Mutex<bool>>,
         /// The one read-back the test holds, if it set one. The mock awaits the
         /// answer before serving that id's row, so a test can watch the mover
         /// while a later read-back is outstanding.
@@ -544,6 +561,8 @@ mod tests {
                 move_status: Arc::new(Mutex::new(200)),
                 move_answer: Arc::new(Mutex::new(true)),
                 move_body: Arc::new(Mutex::new(None)),
+                move_chunked: Arc::new(Mutex::new(false)),
+                item_chunked: Arc::new(Mutex::new(false)),
                 hold: Arc::new(Mutex::new(None)),
                 folder_status: Arc::new(Mutex::new(200)),
                 item_delete_status: Arc::new(Mutex::new(200)),
@@ -576,7 +595,7 @@ mod tests {
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     lock(&mock.recorded).push(body.clone());
-                    let (status, reply) = if body.contains("METHOD=GETITEM") {
+                    let (status, reply, chunked) = if body.contains("METHOD=GETITEM") {
                         let status = axum::http::StatusCode::from_u16(*lock(&mock.item_status))
                             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         let id = form_fields(&body)
@@ -602,7 +621,7 @@ mod tests {
                             .get(&id)
                             .cloned()
                             .unwrap_or_else(|| result_reply(false));
-                        (status, reply)
+                        (status, reply, *lock(&mock.item_chunked))
                     } else if body.contains("METHOD=DELETEFOLDERS") {
                         // Q855's `DELETEFOLDERS` (1874): the answer the pin
                         // discards, turned into a refusal by the `folder_answer`
@@ -614,7 +633,7 @@ mod tests {
                             .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         let answer = *lock(&mock.folder_answer);
                         let injected = lock(&mock.folder_body).clone();
-                        (status, injected.unwrap_or_else(|| result_reply(answer)))
+                        (status, injected.unwrap_or_else(|| result_reply(answer)), false)
                     } else if body.contains("METHOD=DELETEITEMS") {
                         // Q855's `DELETEITEMS` (1862), the same two roads. The
                         // answer is always `True` here: nothing reads it, and
@@ -624,7 +643,7 @@ mod tests {
                         let status =
                             axum::http::StatusCode::from_u16(*lock(&mock.item_delete_status))
                                 .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
-                        (status, result_reply(true))
+                        (status, result_reply(true), false)
                     } else {
                         // MOVEITEMS and anything else: the answer the pin
                         // discards, which the `move_answer` knob turns into the
@@ -640,9 +659,13 @@ mod tests {
                         // and not a transport failure.
                         let injected = lock(&mock.move_body).clone();
                         let answer = *lock(&mock.move_answer);
-                        (status, injected.unwrap_or_else(|| result_reply(answer)))
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(answer)),
+                            *lock(&mock.move_chunked),
+                        )
                     };
-                    (status, reply)
+                    serve_reply(status, reply, chunked)
                 }
             })
         };
@@ -664,6 +687,77 @@ mod tests {
         )
     }
 
+    /// One served reply under the framing the case recorded. A `(status, String)`
+    /// reply gets its `Content-Length` from axum, which is the recording's
+    /// `length` framing; `Body::from_stream` hands hyper a body of unknown
+    /// length, which HTTP/1.1 carries as chunked encoding and with no
+    /// `Content-Length` at all, and that is the header `MakePostDicRequest`'s
+    /// test at `XInventoryServicesConnector.cs` 838 looks for and does not find.
+    /// The two framings therefore differ on the wire and not only in the knob,
+    /// and a knob that stopped reaching the wire would leave the two runs in
+    /// `a_chunked_move_reply_is_a_refusal_and_still_reads_the_rows_back`
+    /// answering alike rather than passing quietly.
+    fn serve_reply(
+        status: axum::http::StatusCode,
+        reply: String,
+        chunked: bool,
+    ) -> axum::response::Response {
+        if !chunked {
+            return (status, reply).into_response();
+        }
+        axum::response::Response::builder()
+            .status(status)
+            .body(axum::body::Body::from_stream(OneBody::new(reply)))
+            .expect("a status the builder accepts")
+    }
+
+    /// A body that answers one chunk and then ends, so hyper writes chunked
+    /// encoding and no `Content-Length`: what `Transfer-Encoding: chunked` looks
+    /// like on the wire. The read-failure test in `object_in.rs` builds a stream
+    /// by hand for the same reason — `Body::from_stream` wants a
+    /// `futures_core::Stream`, and the `once` adapter lives in `futures-util`,
+    /// which is not in this crate's graph.
+    struct OneBody {
+        left: Option<axum::body::Bytes>,
+    }
+
+    impl OneBody {
+        fn new(reply: String) -> Self {
+            Self {
+                left: Some(axum::body::Bytes::from(reply.into_bytes())),
+            }
+        }
+    }
+
+    impl futures_core::Stream for OneBody {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.get_mut().left.take() {
+                Some(chunk) => std::task::Poll::Ready(Some(Ok(chunk))),
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    /// The framing one recorded case was served under, which the responder writes
+    /// and not merely records. Every case in `fixtures/inventory-move-reply`
+    /// names one, so a case that did not would be a fixture this test cannot
+    /// serve honestly.
+    fn recorded_framing(name: &str, case: &serde_json::Value) -> bool {
+        match case["injected_response"]["framing"].as_str() {
+            Some("chunked") => true,
+            Some("length") => false,
+            other => panic!(
+                "{name}: the case records the framing it was served under as {other:?}, and \
+                 the responder writes `length` or `chunked`"
+            ),
+        }
+    }
+
     /// The 24 bytes Q854's independent review posted at a healthy `MOVEITEMS`:
     /// a `ServerResponse` whose `RESULT` is opened and never closed. The
     /// reviewer's bytes, and the pin's fake answers a `bool` and writes none, so
@@ -678,6 +772,19 @@ mod tests {
     /// (537-545) has no `catch`, so the throw leaves the connector, which
     /// rethrows at `Inventory/XInventoryServicesConnector.cs` 847.
     const MALFORMED_MOVE_REPLY: &str = "<ServerResponse><RESULT>";
+
+    /// The other body Q854's independent review posted at a healthy
+    /// `MOVEITEMS`: not a document the reader cannot parse but plain text where
+    /// a document was owed. `&` opens an entity reference or a character
+    /// reference and nothing else is character data, so the reader raises inside
+    /// `ReadToFollowing` (`ServerUtils.cs` 541) and `ParseXmlResponse(Stream)`
+    /// (537-545) has no `catch` to raise it into; 847 rethrows it and
+    /// `Scene.MoveInventoryItem` leaves at 1691.
+    /// `fixtures/inventory-move-reply`'s `move-bare-ampersand` records the
+    /// pin's own `XmlException` for these bytes, and
+    /// `fixtures/http`'s `xml-stream-bare-ampersand` records both overloads'
+    /// reading of them.
+    const BARE_AMPERSAND_REPLY: &str = "Missing IDLIST & DESTLIST";
 
     /// The percent-decoded form fields of a posted body. A uuid's hex and
     /// hyphens encode to themselves, so only the list term's brackets are
@@ -1402,6 +1509,139 @@ mod tests {
         );
     }
 
+    /// Q854's independent review, its first finding: a service that answers a
+    /// plain-text error where a document was owed, and the mover is told the move
+    /// landed anyway. [`BARE_AMPERSAND_REPLY`] is the reviewer's body and
+    /// `fixtures/inventory-move-reply`'s `move-bare-ampersand` records what the
+    /// pin's own connector made of it — an `XmlException` out of
+    /// `ReadToFollowing` (`ServerUtils.cs` 541), rethrown at 847 — so
+    /// `Scene.MoveInventoryItem` leaves at 1691 and the read-backs at 1694 never
+    /// run.
+    ///
+    /// Ferroan's scan read the `&` past as ordinary text, reached the end of the
+    /// body, answered the empty map and read that as [`check_return`]'s false — a
+    /// refusal, which is the road the warning at 1692 costs nothing on — and then
+    /// delivered both rows for a move that never reached the service. The scan
+    /// now refuses the byte where the reader refuses it, so the move fails as the
+    /// 503 road above does and the job ends before 1694.
+    #[tokio::test]
+    async fn a_bare_ampersand_move_reply_ends_the_job_before_any_read_back() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-bare-ampersand"),
+            BARE_AMPERSAND_REPLY,
+            "the body below is the one the pin's own connector threw on; a drift \
+             would leave this test proving bytes no recording names"
+        );
+        let case = recorded_move("move-two-items");
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        // Both rows are in the store, so a worker that went on to read them
+        // back would have delivered two: the assertions below are not passing on
+        // a service that had nothing to give.
+        assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
+        *lock(&mock.move_body) = Some(BARE_AMPERSAND_REPLY.to_owned());
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the one request the pin also makes, and no read-back after it: {bodies:?}"
+        );
+        assert!(
+            bodies[0].starts_with("METHOD=MOVEITEMS"),
+            "and that request is the move: {}",
+            bodies[0]
+        );
+        assert!(
+            updates.is_empty(),
+            "no row is read back, so nothing is sent to the mover"
+        );
+        assert_eq!(
+            served(&mock),
+            ["METHOD=MOVEITEMS"],
+            "the job ended at 1691, before 1694"
+        );
+    }
+
+    /// Q854's independent review, its second finding, and the pair that names it:
+    /// the same twenty-four bytes under two framings with both rows in the store.
+    /// `MakePostDicRequest` tests `Content-Length` at 838 before it hands the
+    /// body to either `ParseXmlResponse` overload and answers the empty
+    /// dictionary at 862 when the header is absent, so the pin's `MoveItems`
+    /// returns [`check_return`]'s false without throwing, the warning at 1692 is
+    /// the only thing the false costs, and the read-backs at 1694 run whatever it
+    /// said. Under a length the same body is the document `move-truncated`
+    /// records: the reader throws at 477, 847 rethrows it, and 1691 exits.
+    ///
+    /// Ferroan read and strictly decoded every body whatever the framing, so both
+    /// runs ended the job and the mover was told nothing about a move the service
+    /// had answered — the chunked run lost both viewer updates to a header the
+    /// pin never reads. The length check now sits where the pin's does, and the
+    /// two runs below differ only in the framing the responder writes, so a
+    /// framing that stopped reaching the wire reddens one half or the other
+    /// rather than passing quietly.
+    #[tokio::test]
+    async fn a_chunked_move_reply_is_a_refusal_and_still_reads_the_rows_back() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-truncated-chunked"),
+            MALFORMED_MOVE_REPLY,
+            "the chunked case carries `move-truncated`'s own body, so the two \
+             runs below differ in the framing and not in the bytes"
+        );
+        let case = recorded_move("move-two-items");
+        let blocks: Vec<Uuid> = job_from(&case).items.iter().map(|item| item.id).collect();
+        assert_eq!(blocks.len(), 2, "the case moves two blocks");
+        // The ids the worker read back, in the packet order the case moved them
+        // in: `sequences`' delivery side, which carries the id and nothing else.
+        let wanted: Vec<String> = blocks.iter().map(Uuid::to_string).collect();
+
+        // Chunked: no `Content-Length`, so 838's test fails, the body is never
+        // read, and the refusal the empty dictionary answers costs the mover
+        // nothing but the warning.
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
+        *lock(&mock.move_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.move_chunked) = true;
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        let (calls, delivered) = sequences(&mock);
+        assert_eq!(
+            calls,
+            ["METHOD=MOVEITEMS", "METHOD=GETITEM", "METHOD=GETITEM"],
+            "1691 answers a refusal and 1694 still reads one row per block"
+        );
+        assert_eq!(
+            delivered, wanted,
+            "each row delivered in the order the worker read them back"
+        );
+        assert_eq!(
+            updates.iter().map(|copy| copy.id).collect::<Vec<Uuid>>(),
+            blocks,
+            "and both rows reached the mover"
+        );
+
+        // The same bytes under a length: the reader throws, so the job ends at
+        // 1691 and nothing is sent.
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
+        *lock(&mock.move_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.move_chunked) = false;
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        assert_eq!(
+            served(&mock),
+            ["METHOD=MOVEITEMS"],
+            "and with a length the same body is the document that throws"
+        );
+        assert!(
+            updates.is_empty(),
+            "no row is read back, so nothing is sent to the mover"
+        );
+    }
+
     /// Every case `fixtures/inventory-move-reply` recorded, by the name the
     /// suite gave it and in the manifest's order. `cargo xtask http
     /// move-reply-generate` runs the unmodified
@@ -1448,9 +1688,10 @@ mod tests {
     /// Q854's FIX measured against the pin's own connector and not against the
     /// review's prose: for every reply `fixtures/inventory-move-reply` records,
     /// Ferroan's client answers what `XInventoryServicesConnector` answered for
-    /// the same bytes at the same status, and posts the body the pin's posted.
+    /// the same bytes at the same status under the same framing, and posts the
+    /// body the pin's posted.
     ///
-    /// The four `MoveItems` cases are the finding's roads and the one that must
+    /// The five `MoveItems` cases are the finding's roads and the one that must
     /// not be confused with them. A document the reader cannot parse throws out
     /// of `MoveItems` — 487-514 catches nothing, and the connector rethrows at
     /// 847 — so Ferroan's `move_items` is an `Err` and the worker stops before
@@ -1461,13 +1702,27 @@ mod tests {
     /// which is also a refusal and not a failure — the two roads the bug took
     /// for one are told apart here, by the pin's own answers to each.
     ///
-    /// The two `GetItem` cases are the other half, and they are why the strict
+    /// The framing is part of each case, and `move-truncated-chunked` and
+    /// `move-truncated` are the same twenty-four bytes answered two ways: the
+    /// connector tests `Content-Length` at 838 before it hands the body to
+    /// either overload, so a reply that names no length is never read and 862
+    /// answers the empty dictionary — `MoveItems`' false and no exception. The
+    /// bare ampersand is the first review finding's body and the road the
+    /// scanner used to read past: `&` opens a reference and nothing else is
+    /// character data, so the reader throws inside `ReadToFollowing` (541).
+    ///
+    /// The three `GetItem` cases are the other half, and they are why the strict
     /// decode stays off the read-back. `GetItem` (536-561) wraps the same
     /// request in a `catch` that answers null, so the bytes that throw out of
     /// the move come back here as nothing at all — and Ferroan's swallowing
     /// decode reaches that same null without an error, an empty map read as
     /// `CheckReturn`'s false. A move that fails is not a move that was refused,
     /// and a read-back that finds nothing is not a read-back that failed.
+    /// `getitem-truncated-chunked` is the same body under the same absent
+    /// length, and it records where the two roads meet: the length check sits in
+    /// `MakePostDicRequest` (791) and not in the move, so it is the read-back
+    /// that reads nothing, and `GetItem` answers null for a document it never
+    /// read exactly as it does for one it could not.
     #[tokio::test]
     async fn the_client_answers_what_the_pinned_connector_answered() {
         let cases = pinned_move_replies();
@@ -1488,10 +1743,17 @@ mod tests {
             let item = fixture_uuid(text("item"));
             let folder = fixture_uuid(text("folder"));
             let mock = MockMove::new();
+            // The framing the responder wrote for the pin, served the same way
+            // here: 838 reads the header before it reads the body, so a case
+            // recorded chunked and served with a length would compare two
+            // different replies and pass for the wrong reason.
+            let chunked = recorded_framing(name, case);
             if case["call"].as_str() == Some("move") {
                 *lock(&mock.move_body) = Some(injected.to_owned());
+                *lock(&mock.move_chunked) = chunked;
             } else {
                 lock(&mock.items).insert(item, injected.to_owned());
+                *lock(&mock.item_chunked) = chunked;
             }
             let client = mock_service(mock.clone()).await;
             let threw = case["outcome"]["threw"]

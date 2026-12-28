@@ -178,6 +178,40 @@ static class Cases
         XmlStreamParse("xml-stream-text-before-child", "<ServerResponse>text<a>1</a></ServerResponse>");
         XmlStreamParse("xml-stream-text-between-children", "<ServerResponse><a>1</a>text</ServerResponse>");
 
+        // Q854's independent review, its first finding: character data that is
+        // not character data. The first body is the reviewer's — a service that
+        // answers a plain-text error instead of a document. `&` opens an entity
+        // or a character reference and nothing else is character data, so the
+        // scan at 541 throws where it reads past the text of
+        // `xml-stream-garbage` above, and the two overloads part again here: the
+        // `string` one catches at 520 and answers `[]`, the `Stream` one has
+        // nothing to catch with. The next two put the same byte where each of
+        // the scan's three reads past text meets it — before the root and
+        // between two children — so the fix cannot be made at one of them.
+        XmlStreamParse("xml-stream-bare-ampersand", "Missing IDLIST & DESTLIST");
+        XmlStreamParse(
+            "xml-stream-ampersand-before-root",
+            "a & b <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-ampersand-between-children",
+            "<ServerResponse><a>1</a>&<b>2</b></ServerResponse>");
+        // The control beside them, and the half of the finding that says what
+        // must keep working: a reference the reader resolves *is* character data
+        // it reads past, which is what makes `xml-stream-leading-text` answer.
+        // A fix that refused every `&` in skipped text would redden this.
+        XmlStreamParse(
+            "xml-stream-entity-in-skipped-text",
+            "ok &amp; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-character-reference-in-skipped-text",
+            "ok &#65; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        // And the other string XML forbids inside character data, measured here
+        // rather than assumed: `]]>` outside a CDATA section, in the element the
+        // scan skips over to reach the root.
+        XmlStreamParse(
+            "xml-stream-close-bracket",
+            "<other>a]]>b</other><ServerResponse><RESULT>True</RESULT></ServerResponse>");
+
         // The connector-level answer to the same bytes — what the pin's own
         // `XInventoryServicesConnector` returns or throws for each — is
         // recorded separately, under `fixtures/inventory-move-reply`, by

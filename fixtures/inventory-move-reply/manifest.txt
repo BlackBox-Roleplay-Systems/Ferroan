@@ -6,5 +6,8 @@ move-truncated
 move-refused
 move-accepted
 move-no-server-response
+move-truncated-chunked
+move-bare-ampersand
 getitem-truncated
 getitem-refused
+getitem-truncated-chunked

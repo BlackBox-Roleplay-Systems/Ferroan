@@ -19,20 +19,32 @@ The pin's handler builds each `InventoryItemBase` with a name
 (`Util.FieldToString(datablock.NewName)`, 10538) and the connector never reads
 it, so a move cannot rename an item at the pin either; the worker decodes the
 name, carries it on the job and drops it at the service call, and a test
-requires it absent from the `MOVEITEMS` body. A refusal the service *answers*
-a request that never reached it and a reply nobody can read are three roads,
-and the worker keeps them apart as the pin does: `MoveItems` answering `False`
-is the warning at 1692 with the read-backs running whatever it said, so the
-mover is still told the rows the service holds; a transport failure, and a
-reply the reader cannot parse, are the connector's uncaught throws (487–514
-catches nothing, and `ServerUtils.ParseXmlResponse(Stream)` at 537–545 has no
-`catch` either), which leave `Scene.MoveInventoryItem` at 1691 before the
-read-backs at 1694, so the job ends there with nothing read back and nothing
-sent. The first is not the second's shape to mistake: a `ServerResponse`-less
-document reads as an empty map, which `CheckReturn` (131–146) answers false, so
-it is a refusal and the read-backs run, while `<ServerResponse><RESULT>`,
-opened and never closed, throws at `ReadElementContentAsString` (477) and ends
-the job. Ferroan's client answers `Err` for both failures and `Ok(false)` for
+requires it absent from the `MOVEITEMS` body. A refusal the service *answers*,
+a request that never reached it, a reply nobody can read and a reply the framing
+says was never read are four roads, and the worker keeps them apart as the pin
+does: `MoveItems` answering `False` is the warning at 1692 with the read-backs
+running whatever it said, so the mover is still told the rows the service holds;
+a transport failure, and a reply the reader cannot parse, are the connector's
+uncaught throws (487–514 catches nothing, and
+`ServerUtils.ParseXmlResponse(Stream)` at 537–545 has no `catch` either), which
+leave `Scene.MoveInventoryItem` at 1691 before the read-backs at 1694, so the
+job ends there with nothing read back and nothing sent. The first is not the
+second's shape to mistake: a `ServerResponse`-less document reads as an empty
+map, which `CheckReturn` (131–146) answers false, so it is a refusal and the
+read-backs run, while `<ServerResponse><RESULT>`, opened and never closed,
+throws at `ReadElementContentAsString` (477) and ends the job. The fourth road
+is the same bytes as the third under a framing that carries no `Content-Length`:
+`MakePostDicRequest` (791) tests the header at 838 before it hands the body to
+either overload and answers the empty dictionary at 862 when the header is
+absent, so the pin's `MoveItems` returns a refusal without throwing and 1694
+still reads the rows back. `InventoryClient::post` now makes that test where the
+pin makes it — between the status check and the read — for every call the
+connector's request serves and not for the move alone, because 838 is in the
+shared request and not in `MoveItems`; nothing is read when the header is absent,
+so there is no new size to bound and `INVENTORY_REPLY` is untouched. On the
+read-back the two roads meet at the same null, `GetItem`'s catch at 550–555
+answering what 862 does, so the shared placement carries no observable there.
+Ferroan's client answers `Err` for both failures and `Ok(false)` for
 the refusal, and the worker ends the job only on the `Err`; what each answer is
 is measured from the pin's own connector by
 `the_client_answers_what_the_pinned_connector_answered` over
@@ -68,18 +80,22 @@ the packet's — the wire format already caps a packet at 255 blocks — but how
 much work the region holds at once. `startup.rs` spawns one task per region
 with the inventory server's URI and the frame's `inventory_op_inbox`.
 
-Eleven tests in the module's own `mod tests` drive the worker over a mock
+Thirteen tests in the module's own `mod tests` drive the worker over a mock
 `/xinventory` service and compare it against the recording's `moves` array, and
-one of the eleven compares the client itself against the pin's connector over
-the six replies `fixtures/inventory-move-reply` injects.
+one of the thirteen compares the client itself against the pin's connector over
+the nine replies `fixtures/inventory-move-reply` injects, each served under the
+framing that reply recorded.
 The comparison is on one timeline the mock and the worker both write to — each
 request as the mock serves it, each row as the sink delivers it — so the
 recording's own `bulkUpdate` sends sit in the positions the pin made them and
 are each asserted to follow the read-back that brought them, and not rebuilt by
 walking the request history. The rest: the mover's name in the move call and
-the pairs in packet order, the principal on every call, the six roads (a block
+the pairs in packet order, the principal on every call, the one call and the
+read-backs a recorded packet makes, the eight roads (a block
 the service has no row for, a refused move, an empty packet, a read-back that
-fails, a move request that fails, a malformed move reply) each answering what
+fails, a move request that fails, a malformed move reply, a move reply that is
+plain text with a bare `&`, and the same malformed reply served chunked) each
+answering what
 the pin would, and
 `a_row_reaches_the_mover_before_the_next_read_back_is_answered`, which runs the
 real worker against the real frame with the second read-back held and requires
