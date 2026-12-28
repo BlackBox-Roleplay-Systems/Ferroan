@@ -27,7 +27,7 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (GrabMovement, SendGroupTerseUpdate, ObjectGrabHandler's lastTouchTime
 //      stamp, ReleaseGrab, ReleaseSpin, SpinStart, SpinMovement,
-//      NonPhysicalSpinMovement, UpdateGroupRotationR)
+//      NonPhysicalSpinMovement, UpdateGroupPosition, UpdateGroupRotationR)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs
 //     (ProcessObjectGrab, ProcessObjectGrabUpdate, ProcessObjectDeGrab)
 //   Source/Phlox.ScriptEngine/PhloxEngine.cs (the detect params)
