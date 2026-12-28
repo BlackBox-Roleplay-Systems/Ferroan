@@ -1094,11 +1094,18 @@ pub const BOT_GIVE_DESCRIPTION: &str = "Payment";
 /// `OnMoneyTransferRequest`. The subscription is the scene's own, installed at
 /// `Scene.cs` 3714, and its handler `Scene.ProcessMoneyTransferRequest`
 /// (`Scene.PacketHandlers.cs` 292–299) builds the args and calls
-/// `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468). The only
-/// subscriber the tree ships is `SampleMoneyModule`'s `MoneyTransferAction`
-/// (736–739), whose body is empty — so with no money module loaded and with the
-/// shipped module the observable outcome is the same one: nothing moves, no
-/// packet goes out and no alert is raised. That is what this row ports, and the
+/// `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468). The tree ships
+/// two subscribers to it and neither posts from a give: `SampleMoneyModule`'s
+/// `MoneyTransferAction` (736–739, subscribed at 164) has an empty body, and
+/// `DTLNSLMoneyModule` subscribes its own at 487 with a handler (1098–1144)
+/// that reaches the currency module's `TransferMoney` (1740) at 1142 once
+/// selling is enabled (1102) and the sender and the receiver differ
+/// (1105–1108) — another module and another money path, a balance query against
+/// a money server (1755) and an XML-RPC transfer request in place of it, and one
+/// a region registers only when `[Economy]` names it, as
+/// [`crate::money::MoneyModule`]'s own doc records at length. So with no money
+/// module loaded and with `SampleMoneyModule` the observable outcome is the same
+/// one: nothing moves, no packet goes out and no alert is raised. That is what this row ports, and the
 /// transfer through a module is left open as Q38b's (P1.15a–h): Ferroan holds no
 /// `MoneyTransferRequest` handler and no money server, as
 /// `crates/ferroan-scene/src/money.rs`'s header records, and this row builds

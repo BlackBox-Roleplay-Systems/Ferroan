@@ -122,11 +122,17 @@
 //! records it as a divergence, and what the door raises is the transfer itself
 //! and not a module's answer: the pin's chain is the avatar's event into
 //! `Scene.ProcessMoneyTransferRequest` (`Scene.PacketHandlers.cs` 292–299) into
-//! `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468), and the only
-//! subscriber the tree ships — `SampleMoneyModule.MoneyTransferAction`
-//! (736–739) — has an empty body. With no money module loaded and with the
-//! shipped module the outcome is the same one: nothing moves, no packet goes out
-//! and no alert is raised. Ferroan holds no money server, so the transfer is
+//! `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468), and the tree
+//! ships two subscribers to it and neither posts from a give:
+//! `SampleMoneyModule.MoneyTransferAction` (736–739, subscribed at 164) has an
+//! empty body, and `DTLNSLMoneyModule` subscribes its own at 487 with a handler
+//! (1098–1144) that reaches the currency module's `TransferMoney` (1740) at
+//! 1142 once selling is enabled (1102) and the sender and the receiver differ
+//! (1105–1108) — another module and another money path, a balance query against
+//! a money server (1755) and an XML-RPC transfer request in place of it, and one
+//! a region registers only when `[Economy]` names it. With no money module
+//! loaded and with `SampleMoneyModule` the outcome is the same one: nothing
+//! moves, no packet goes out and no alert is raised. Ferroan holds no money server, so the transfer is
 //! left open as Q38b's (P1.15a–h) and this row builds no module;
 //! [`crate::npc::BotGiveVerdict::Raised`] carries the five arguments so a test
 //! can hold what the pin would have posted.
