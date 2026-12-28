@@ -11046,7 +11046,7 @@ impl StoredScene {
     /// viewer opening the contents of a two-part object allocated the whole of its
     /// child's inventory on the frame thread to answer a gate that reads three
     /// columns of it, and the child contributes no text to the root's file at all
-    /// (Q856's review at `codex-review-auto-20261227-1644.md`). The members are
+    /// (Q856's review of 27 December 2026). The members are
     /// borrowed here instead, and nothing of theirs is copied.
     ///
     /// [`Self::with_edits`] cannot bridge the two, and is not run over the

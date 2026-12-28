@@ -838,8 +838,8 @@ impl Scene {
         // on a runtime prim that meant `Arc::new(prim.part.clone())` — a deep copy
         // of every inventory name and description in the part, made before the
         // file budget had been charged and before anything knew whether a file
-        // would come of the request at all (Q856's review at
-        // `codex-review-auto-20261227-1644.md`).
+        // would come of the request at all (Q856's review of 27 December
+        // 2026).
         let Some(part_uuid) = self.objects.part_uuid(local_id) else {
             return;
         };

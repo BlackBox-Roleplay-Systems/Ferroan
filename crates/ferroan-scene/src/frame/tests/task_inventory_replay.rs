@@ -1672,7 +1672,7 @@ fn a_stored_name_past_the_file_bound_builds_no_file() {
 /// member to that fold as a deep copy — name, description and inventory included
 /// — so opening a two-part object's contents allocated the whole of its child's
 /// inventory on the frame thread to answer a question the child's text cannot
-/// reach (`codex-review-auto-20261227-1644.md`, Q856). The marks are what make
+/// reach (Q856's review of 27 December 2026). The marks are what make
 /// that absence a witness rather than an assumption: a builder that folded the
 /// group's parts into the file, or a handler that answered a member's own file,
 /// would carry them.
