@@ -1805,6 +1805,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         viewer_cache: row.viewer_cache,
         probe_parts: scenario == "prim-probes",
         sit_store: scenario == "seeded-sit",
+        physics_course: scenario == "physics-course",
         physics: spec.physics,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -1883,6 +1884,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
+            physics_course: false,
             parcel_seed: None,
             groups_uri: None,
             // The child-mirror neighbour is the Ferroan region, not the C#
@@ -4201,6 +4203,12 @@ struct RegionStart {
     /// seeded sit-target prim. Only `seeded-sit` sets this; the committed
     /// prim-updates store stays at eight parts.
     sit_store: bool,
+    /// Q830: this start is the physics course. The course's witness is the physics
+    /// character whatever `--physics` selected, because a run on the walking
+    /// stand-in witnesses the walk and not the character the row is about; the gate
+    /// asks for the characters line unconditionally rather than mapping the flag
+    /// through [`live::expected_pose_owner`].
+    physics_course: bool,
     /// The capture patch's `[ScriptTeleportProbe]` module (Q482c): which
     /// server-initiated legs this C# region fires. A Ferroan region never
     /// carries it; the Ferroan home leg comes from the console command.
@@ -4624,6 +4632,28 @@ fn start_region_with(
         } else {
             live::require_jolt_physics(&log, cwd, region.name, &window)?;
         }
+    }
+    // Q830: the pose owner is Ferroan's own decision, made once when the scene
+    // opens from the region's ini, and the only run that can witness it is a
+    // Ferroan one. A Ferroan run with physics on and without the line fails.
+    //
+    // The course is the one start that does not map its flag. `--physics` asks the
+    // ini a question and `expected_pose_owner` answers what the region would then
+    // log, which is the right witness for a run whose claim is the ini. The course's
+    // claim is the character: a stand-in run of it walks the course and proves the
+    // walk, so mapping its flag would let a run with no physics at all pass a row
+    // about the physics character. It asks for the characters line whatever the flag
+    // selected, and a stand-in course run fails here instead of passing.
+    if spec.ferroan && (spec.physics.is_jolt() || spec.physics.is_basic() || spec.physics_course) {
+        let (owner, required_by) = if spec.physics_course {
+            (
+                live::POSE_OWNER_CHARACTERS,
+                "the physics course, whatever its ini",
+            )
+        } else {
+            (live::expected_pose_owner(spec.physics), "the run's ini")
+        };
+        live::require_pose_owner(&log, region.name, owner, required_by)?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
     live::require_udp(proc.listen_pid, region.udp_bind, region.http_port)?;
@@ -6252,6 +6282,7 @@ mod tests {
             objects_culling: false,
             probe_parts: false,
             sit_store: false,
+            physics_course: false,
             teleport_probe: None,
             remote_console: false,
         }
@@ -6676,6 +6707,7 @@ mod tests {
             objects_culling: false,
             probe_parts: false,
             sit_store: false,
+            physics_course: false,
             teleport_probe: None,
             remote_console: false,
         };
