@@ -377,22 +377,23 @@ static class CollisionOracle
         // Q842b2: the order a set is delivered in, and the descending case that
         // tells the two orders apart. The pin's
         // CollisionEventUpdate.m_objCollisionList is filled by AddCollider
-        // (PhysicsActor.cs 137-155) through CollectionsMarshal.GetValueRefOrAddDefault
-        // (139), which inserts on a first report and keeps a repeat's place, and
-        // nothing removes an entry, so it enumerates in first-reported order.
-        // Both doors append to the list they store while walking that
-        // enumeration — ScenePresence.cs 7257 and 7281 at Pin9, 7267 and 7291 at
-        // Pin10, stored at 7355 and 7365; SceneObjectPart.cs 3027 and 3050 at
-        // both, stored at 3127 — and CreateColliderArgs (7153 at Pin9, 7163 at
-        // Pin10) fills an attachment's detect entries in the stored order. These
-        // two contacts are reported 72 then 31, so the avatar's stored list is
-        // [72, 31] and detect index zero is 72; a set delivered in id order
-        // would store [31, 72] and answer index zero from 31. The third contact
-        // repeats 31 faster, which keeps 31's place and takes its speed —
-        // AddCollider's own `ex` branch at 140-152, penetration equal on both
-        // paths so the speed comparison is the one that runs. The three Z values
-        // differ, so the plane is not the D239 tie that decision refuses to
-        // record; it reads the Z 3 contact either way.
+        // (PhysicsActor.cs 137-155) through
+        // CollectionsMarshal.GetValueRefOrAddDefault (139), which inserts on a
+        // first report and keeps a repeat's place, and nothing removes an entry,
+        // so it enumerates in first-reported order. Both doors append to the
+        // list they store while walking that enumeration — ScenePresence.cs 7257
+        // and 7281 at Pin9, 7267 and 7291 at Pin10, stored at 7355 and 7365;
+        // SceneObjectPart.cs 3027 and 3050 at both, stored at 3127 — and
+        // CreateColliderArgs (7153 at Pin9, 7163 at Pin10) fills an attachment's
+        // detect entries in the stored order. The first two contacts are reported
+        // 72 then 31, so the avatar's stored list is [72, 31] and detect index
+        // zero is 72; a set delivered in id order would store [31, 72] and answer
+        // index zero from 31. The third contact repeats 31 faster, which keeps
+        // 31's place and takes its speed — AddCollider's own `ex` branch at
+        // 140-152, penetration equal on both paths so the speed comparison is the
+        // one that runs. The plane is not a D239 tie here and does not depend on
+        // either order: 72's contact is the only one at Z 3, against two at Z 10,
+        // so the lowest-Z walk names 72 whichever order it walks in.
         Run(text, "avatar-descending", new[]
         {
             Frame.Make(0, false, false,

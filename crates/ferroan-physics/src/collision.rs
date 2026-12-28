@@ -1006,11 +1006,10 @@ mod tests {
         // Q152 adds the avatar block and the top-collider query on the same rule:
         // `avatar-pair` and `avatar-pair-one-sided` are the two recipients,
         // `avatar-feet-threshold` the strict −0.49/−0.50/−0.51 test,
-        // `avatar-two-points` the lowest qualifying contact,
-        // `avatar-descending` the order a set is delivered in (Q842b2),
-        // `avatar-no-feet`
-        // unit W, `avatar-root-naming` land and root naming, `avatar-repeat-window`
-        // the every-heartbeat gate an avatar gets and a prim does not,
+        // `avatar-two-points` the lowest qualifying contact, `avatar-descending`
+        // the order a set is delivered in (Q842b2), `avatar-no-feet` unit W,
+        // `avatar-root-naming` land and root naming, `avatar-repeat-window` the
+        // every-heartbeat gate an avatar gets and a prim does not,
         // `avatar-sleeps` the hold that refuses a character, the three
         // protected-avatar cases the branch before damage, and the two
         // top-collider cases its ordering.

@@ -291,7 +291,9 @@ fn character_delivery(prim: u32, colliders: &[u32]) -> ferroan_physics::Delivery
 /// and the pin stores `[72, 31]`, which `collision.rs` replays byte for byte.
 /// What this test adds is the far end: the copy at the bottom of the post, which
 /// is the line the review found storing `[31, 72]`. Sorting the ids in that copy
-/// reddens it, and so does dropping the order from the delivery.
+/// reddens it, which is the mutation this test exists to catch; the delivery's
+/// own order is proved at the other end, in `ferroan-physics` and in the
+/// recording, because this test builds the delivery itself.
 ///
 /// The two ids descend, which is the half that tells the orders apart: `[31, 72]`
 /// is what an id-ordered copy stores and what the pin does not. Neither id is
