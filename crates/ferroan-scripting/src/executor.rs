@@ -1797,8 +1797,11 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
 /// so the call has no scene answer to hang a pause on and writes the sleep
 /// itself, under this. The command loop calls it where it calls
 /// [`set_engine_throttles`], which carries the same switch to the Rust cell the
-/// two shout paths read. A thread that never got one runs with the switch on,
-/// the pin's default (`PhloxEngine.cs` 185).
+/// two shout paths read. A thread that never got one runs the chat switch
+/// off, which is the harness reading and not the pin's default
+/// (`PhloxEngine.cs` 185): `t_chat_throttle`'s own comment in `executor.cpp`
+/// and `CHAT_THROTTLE`'s doc below name the reason, and the two initial
+/// values move together.
 pub(crate) fn set_chat_throttle(chat_throttle: bool) -> bool {
     let on: c_int = if chat_throttle { 1 } else { 0 };
     // SAFETY: ownership: `chat_throttle` crosses as a flag by value and the
