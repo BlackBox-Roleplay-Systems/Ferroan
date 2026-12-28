@@ -272,6 +272,12 @@ impl Scene {
     /// [`net_is_whitespace`]'s measured table and not the four texts, which is
     /// the test in this module's own `tests`.
     ///
+    /// The two arms that store — the blank one over an emptied field and the
+    /// accepted one over the text — each end at `UpdateLandObject` (2039 /
+    /// 2064) before the walk, and Ferroan queues that store the way
+    /// [`Scene::apply_parcel_properties`] does, so an accepted URL is on the
+    /// land row and not only in the map when the region restarts.
+    ///
     /// Between the blank test and the constructor sits the one arm that is
     /// Ferroan's and the pin's not, [`Scene::parcel_url_within_bounds`], and it
     /// sits there and not after the constructor for one reason. A script's
@@ -317,7 +323,7 @@ impl Scene {
                 return;
             }
         }
-        self.parcel_media_store(local_id, |parcel| match field {
+        if let Some(land) = self.parcel_media_store(local_id, |parcel| match field {
             ParcelUrlField::Music => {
                 // `LandData.MusicURL = String.Empty` (2050) or `= url` (2056).
                 // The field is an `Arc<str>` since Q696's retype, so the text is
@@ -330,16 +336,27 @@ impl Scene {
                 // arms of the match are not the same shape.
                 parcel.media_url = if blank { String::new() } else { url.to_owned() };
             }
-        });
-        // `m_scene.LandChannel.UpdateLandObject(LandData.LocalID, LandData);`
-        // (2039 / 2064) has no door in Ferroan — the stored map is the land
-        // channel's state, and [`Scene::parcel_media_store`] has already
-        // replaced it — so the only line left is
-        // `SendLandUpdateToAvatarsOverMe()` (2040 / 2065), which runs on both
-        // arms that reached here and which
-        // [`Scene::send_land_update_over_me`] already is: the port of 1001-1026
-        // Q569f's environment write and delete run, `pub(super)` for a sibling
-        // module's sake, and this row is the second caller the same way.
+        }) {
+            // `m_scene.LandChannel.UpdateLandObject(LandData.LocalID, LandData);`
+            // (2039 / 2064): the pin raises the store through the event chain —
+            // `TriggerLandObjectUpdated` (`LandManagementModule.cs` 274) into
+            // `TriggerLandObjectAdded` (`EventManager.cs` 2059) into
+            // `simDataService.StoreLandObject` (`Scene.cs` 953) — and Ferroan
+            // queues the same row for the same reason the map alone does not
+            // carry it: the stored map is the load-time copy, so an accepted URL
+            // that only the map holds is gone at the next region start.
+            // [`Scene::apply_parcel_properties`] queues it the same way for the
+            // viewer's edit, and both arms that reached here queue: the blank
+            // arm's clear is the pin's `UpdateLandObject` over an emptied field,
+            // and the two refusal arms above return before the store exactly as
+            // the pin's `catch` returns before 2039.
+            self.queue_land_write(land);
+        }
+        // `SendLandUpdateToAvatarsOverMe()` (2040 / 2065) runs on both arms that
+        // reached here and which [`Scene::send_land_update_over_me`] already is:
+        // the port of 1001-1026 Q569f's environment write and delete run,
+        // `pub(super)` for a sibling module's sake, and this row is the second
+        // caller the same way.
         self.send_land_update_over_me(local_id);
     }
 

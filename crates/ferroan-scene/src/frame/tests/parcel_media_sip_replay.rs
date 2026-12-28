@@ -1540,17 +1540,13 @@ fn sip_parcels(section: &SipSection) -> crate::parcels::ParcelMap {
     crate::parcels::test_parcel_media_bands(&bands)
 }
 
-/// A frame holding exactly the state one recorded section names, installed the way
-/// the production region start installs it: the two bands, the stored part the calls
-/// are made for, one attached and logged-in viewer per recorded agent standing where
-/// the recording seats it, and the parcel sink the walk's sends land on.
-///
-/// The sink is installed before the logins and then cleared, so what it holds
-/// afterwards is this section's own. The viewers' positions are the recorded ones and
-/// not the band centres, because the walk's position guard reads the avatar's own
-/// pose and the two agents standing one over each band is what makes its scope a
-/// fact rather than a formality.
-fn sip_frame(section: &SipSection) -> (TerrainFrame, SipSink) {
+/// A frame holding exactly the state one recorded section names and no viewer at
+/// all: the two bands and the stored part the calls are made for, installed the way
+/// the production region start installs it. [`sip_frame`] builds on this and seats
+/// the section's agents; the land store's own test takes the bare frame, because the
+/// store does not depend on the walk and a port that queued only where a viewer
+/// stood would pass every send comparison and still lose the row on restart.
+fn sip_bare_frame(section: &SipSection) -> TerrainFrame {
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(SIP_PART);
     part.owner_id = section.part_owner();
@@ -1562,7 +1558,7 @@ fn sip_frame(section: &SipSection) -> (TerrainFrame, SipSink) {
     row.running = true;
     part.items.push(row);
 
-    let frame = TerrainFrame::with_object_settings(
+    TerrainFrame::with_object_settings(
         None,
         Some(sip_parcels(section)),
         Arc::new(vec![ObjectGroup {
@@ -1582,7 +1578,21 @@ fn sip_frame(section: &SipSection) -> (TerrainFrame, SipSink) {
             "the {} section's frame does not build: {error}",
             section.name
         )
-    });
+    })
+}
+
+/// A frame holding exactly the state one recorded section names, installed the way
+/// the production region start installs it: the two bands, the stored part the calls
+/// are made for, one attached and logged-in viewer per recorded agent standing where
+/// the recording seats it, and the parcel sink the walk's sends land on.
+///
+/// The sink is installed before the logins and then cleared, so what it holds
+/// afterwards is this section's own. The viewers' positions are the recorded ones and
+/// not the band centres, because the walk's position guard reads the avatar's own
+/// pose and the two agents standing one over each band is what makes its scope a
+/// fact rather than a formality.
+fn sip_frame(section: &SipSection) -> (TerrainFrame, SipSink) {
+    let frame = sip_bare_frame(section);
 
     let sink = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&sink);
@@ -2930,4 +2940,99 @@ fn the_blank_arm_turns_on_the_measured_table_and_not_on_the_argument() {
             );
         }
     }
+}
+
+// ── The land store the two setters queue ─────────────────────────────────────
+
+/// The pin's `UpdateLandObject` (2039 / 2064) raises the store through the event
+/// chain — `TriggerLandObjectUpdated` (`LandManagementModule.cs` 274) into
+/// `TriggerLandObjectAdded` (`EventManager.cs` 2059) into
+/// `simDataService.StoreLandObject` (`Scene.cs` 953) — so an accepted URL is on
+/// the land row and not only in the map, and the next region start reads it
+/// back. This drives both arms that store on a frame with **no viewer at all**:
+/// the walk sends nothing and no send is read, and the witnesses are the queued
+/// job's own parcel id and its two urls, taken off the frame's backup inbox —
+/// the channel the region task takes — one job per write and nothing else on it.
+///
+/// The two refusal arms queue nothing, and that is witnessed beside this rather
+/// than in it: a refusal returns before [`Scene::land_set_parcel_url`]'s store,
+/// so no job reaches the channel — the bound test reads the counter that
+/// refusal leaves, and the drive's own count below reads the channel it would
+/// have filled.
+#[test]
+fn the_setters_queue_the_land_store_with_no_viewer_present() {
+    let recording = sip_recording();
+    let section = recording.section("owner");
+    let band = section.part_band();
+    let frame = sip_bare_frame(section);
+    let mut backup = frame
+        .take_backup_inbox()
+        .expect("the backup inbox is the region task's to take once");
+
+    // A successful set: the media url written, and the music url left where the
+    // band started — the pin's `UpdateLandObject` carries the whole land object
+    // beside the field the setter wrote.
+    let url = "http://oracle.invalid/q521-store";
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMediaURL", url.as_bytes()),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the set answered {answer:?}"
+    );
+    let job = backup
+        .try_recv()
+        .expect("the set queued no land store on the backup channel");
+    let land = job.land.expect("the queued job carries no land store");
+    assert!(
+        job.removals.is_empty() && !job.finish,
+        "the set's job carries removals or a finish flag, and a setter stores one parcel"
+    );
+    assert_eq!(
+        land.parcel.id, band.id,
+        "the queued row is another parcel's, so the setter queued a band the part does not stand in"
+    );
+    assert_eq!(
+        land.parcel.media_url, url,
+        "the queued row does not carry the url the set wrote, which is the row the review asked for"
+    );
+    assert_eq!(
+        land.parcel.music_url.as_ref(),
+        std::str::from_utf8(&band.music_url).expect("the band's music url is not text"),
+        "the queued row moved the music url, which the media set does not write"
+    );
+
+    // A blank clear: the music field empties, the row still queues, and the
+    // media url the set above left is still on it — the pin's blank arm stores
+    // the whole land object too (2050 then 2039).
+    let answer = sip_answer(&frame, sip_build_call(section, "osSetParcelMusicURL", b"   "));
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the clear answered {answer:?}"
+    );
+    let job = backup
+        .try_recv()
+        .expect("the clear queued no land store on the backup channel");
+    let land = job.land.expect("the queued job carries no land store");
+    assert_eq!(
+        land.parcel.id, band.id,
+        "the clear's queued row is another parcel's"
+    );
+    assert_eq!(
+        land.parcel.music_url.as_ref(),
+        "",
+        "the clear did not empty the queued row's music url, so a restart reads the old one back"
+    );
+    assert_eq!(
+        land.parcel.media_url, url,
+        "the clear moved the media url the set above left"
+    );
+
+    // One job per write and nothing else on the channel: the viewer-less build
+    // queues no store and the walk that reached nobody queues none.
+    assert!(
+        backup.try_recv().is_err(),
+        "the drive queued more than its two writes"
+    );
 }

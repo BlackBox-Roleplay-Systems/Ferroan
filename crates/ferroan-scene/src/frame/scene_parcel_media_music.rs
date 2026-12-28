@@ -290,26 +290,35 @@ impl Scene {
 
     /// One stored field write: the map replaced through
     /// [`crate::parcels::ParcelMap::replaced`], the way
-    /// [`Scene::apply_parcel_properties`] replaces it. `None` when the frame
-    /// holds no parcel map or the parcel is no longer in it, which answers the
-    /// call's neutral rather than a guess.
+    /// [`Scene::apply_parcel_properties`] replaces it, and the land store write
+    /// [`Scene::stored_land_write`] builds for that replacement. `None` when the
+    /// frame holds no parcel map or the parcel is no longer in it, which answers
+    /// the call's neutral rather than a guess.
+    ///
+    /// The write is handed back and not queued here, because the two rows that
+    /// write through this helper differ on it: Q491's bodies drop it as they did
+    /// before, and Q521's [`Scene::land_set_parcel_url`] queues it, the pin's
+    /// `UpdateLandObject` (2039 / 2064) raising the store through the event
+    /// chain from that one body.
     pub(super) fn parcel_media_store(
         &mut self,
         local_id: i32,
         write: impl FnOnce(&mut crate::parcels::Parcel),
-    ) {
+    ) -> Option<crate::persist::StoredLand> {
         let Some(map) = self.parcels.clone() else {
-            return;
+            return None;
         };
         let Some(current) = map.by_local_id(local_id) else {
-            return;
+            return None;
         };
         let mut updated = current.clone();
         write(&mut updated);
         let Some(next) = map.replaced(local_id, updated) else {
-            return;
+            return None;
         };
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        queued
     }
 
     /// `llSetParcelMusicURL` (10886-10894): the gate, then
