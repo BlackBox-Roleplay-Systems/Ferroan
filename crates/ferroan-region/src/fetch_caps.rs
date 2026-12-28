@@ -1607,13 +1607,31 @@ impl FetchCaps {
         //
         // A **refusal** is a value the service returns. `AssetService.Store`
         // answers `UUID.Zero` when its database could not take the document
-        // (177-180), which is what `AssetClient::store` reads as `Ok(false)`
-        // (`remote_asset.rs` 127-136), and 412-420 reads neither result: 416
+        // (177-180), and `AssetServerPostHandler.cs` 106-112 serializes that
+        // answer as a **200** carrying the zero as its `<string>`, setting no
+        // status of its own on the path. `AssetClient::store` reads a completed
+        // exchange whose echo is not the id it sent as `Ok(false)`
+        // (`remote_asset.rs` 139-157), and 412-420 reads neither result: 416
         // runs and **persists** 413's repoint. The item is therefore left
         // pointing at an asset nothing stored, and 419 answers the id that was
         // never stored to a viewer told the save completed.
         //
         // A **failure** is a throw, and it takes everything after it with it.
+        // Once the service sits behind HTTP the throw is no longer an exception
+        // the caller can catch: the pin's handler catches nothing around `Store`
+        // (108, over `BaseStreamHandler.cs` 71), so it leaves the method and the
+        // server's catch-all turns it into a 500 (`BaseHttpServer.cs` 870-880),
+        // and an outage, a proxy or a listener that is shutting down answers the
+        // same way with a status and no document. A status that is not a success
+        // is therefore the throw's wire form and not the refusal's, and
+        // `AssetClient::store` reports it as `Err` — as `InventoryClient`'s own
+        // transport already does for 416 (`inventory.rs` 504-506). Reading one as
+        // the refusal would file a fault the service never answered beside the
+        // answer it did give, and the save would then persist 413's repoint onto
+        // an asset nothing stored and nothing ever could: the last working
+        // reference of an item whose content was never uploaded is gone, which is
+        // the one loss the pin's throw avoids.
+        //
         // An exception at 414 passes through 413-419, and one at 416 — the
         // item's own write failing inside `InventoryService.UpdateItem`'s
         // `StoreItem` (`XInventoryService.cs` 709) — passes through 419 the
@@ -4893,7 +4911,9 @@ mod tests {
         /// echoes back the id the region sent; `Refuses` answers as
         /// `AssetService.Store` does when the database could not take it, with
         /// an id of its own, and both read as `Ok(false)` from
-        /// `AssetClient::store` (`remote_asset.rs` 127-136).
+        /// `AssetClient::store` (`remote_asset.rs` 139-157), while `Fails`
+        /// answers the status the pin's fault leaves behind HTTP and reads as
+        /// that client's `Err`.
         store: AssetStore,
         /// What `UPDATEITEM` does with the write: `Admits` and `Refuses` answer
         /// `True` and `False`, which `check_return` reports as `Ok`, and
@@ -5211,16 +5231,29 @@ mod tests {
     enum AssetStore {
         /// `AssetService.Store` (`AssetService.cs` 170-189) takes the document
         /// and the service echoes back the id that was sent, so
-        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 117-126).
+        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 139-157).
         Admits,
         /// The database could not take the document and `Store` answers
         /// `UUID.Zero` (177-180) — a normal reply carrying an id of its own,
         /// which `AssetClient::store` reads as a store that did not take the
-        /// asset because the echoed id is not the one it sent (127-136).
+        /// asset because the echoed id is not the one it sent. The reply is a
+        /// **200**: `AssetServerPostHandler.cs` 106-112 serializes `Store`'s
+        /// answer and sets no status of its own on that path.
         Refuses,
         /// Nothing answers the request at all, which is what a throw inside
         /// `Store` (172 or 177) leaves its caller: `store` answers `Err`.
         Unreachable,
+        /// The service answered with a status that is not a success and no
+        /// document, which is the wire form of the same throw once the service
+        /// is behind HTTP: the pin's handler catches nothing around `Store`
+        /// (108, over `BaseStreamHandler.cs` 71), so a fault leaves the method
+        /// and the server's catch-all sets 500 (`BaseHttpServer.cs` 870-880),
+        /// while an outage, a proxy or a listener that is shutting down answers
+        /// with a status of its own. `store` answers `Err` for either, and the
+        /// request **did reach** the service, which is what tells this apart
+        /// from [`AssetStore::Unreachable`]: the document was posted and no
+        /// write followed it.
+        Fails,
         /// No asset client at all, which is a shipped configuration rather than
         /// a broken one: `AssetClient::new` (`remote_asset.rs` 63-70) answers
         /// `None` for an empty base, and the two bases come from their own keys
@@ -5408,11 +5441,28 @@ mod tests {
                         let sent = ferroan_services::decode_asset(&bytes)
                             .map(|decoded| decoded.asset.id)
                             .unwrap_or_default();
+                        // `Fails` answers the status a fault leaves once the
+                        // service is behind HTTP: the pin's handler catches
+                        // nothing around `Store` (108, over
+                        // `BaseStreamHandler.cs` 71), so a throw reaches the
+                        // server's catch-all, which sets 500
+                        // (`BaseHttpServer.cs` 870-880), and an outage, a proxy
+                        // or a listener that is shutting down answers with a
+                        // status of its own and no document at all. 503 is the
+                        // review's own probe and stands for either. The POST was
+                        // recorded above, so the row still witnesses 414 posting
+                        // the document the service did not take.
+                        if mock.store == AssetStore::Fails {
+                            return (StatusCode::SERVICE_UNAVAILABLE, String::new());
+                        }
                         // `Refuses` answers as `AssetService.Store` does when
                         // the database could not take the document: a normal
                         // reply carrying `UUID.Zero` (177-180) instead of the id
                         // that was sent, which is what `AssetClient::store`
-                        // reads as a store that did not take the asset.
+                        // reads as a store that did not take the asset. Its
+                        // status is 200, which `AssetServerPostHandler.cs`
+                        // 106-112 leaves, and that is the whole of what tells a
+                        // refusal from the status above.
                         let echoed = match mock.store {
                             AssetStore::Refuses => Uuid::nil(),
                             _ => sent,
@@ -6611,10 +6661,15 @@ mod tests {
     /// refuse (`AssetService.cs` 177-180, `XInventoryService.cs` 659-675 and
     /// 678-704), which the region's clients report as `Ok(false)`, and the
     /// repoint stands: that is the pin's own outcome and the row compares
-    /// against it.
+    /// against it. A refusal is a **200 carrying the service's own answer** —
+    /// `AssetServerPostHandler.cs` 106-112 serializes `Store` and sets no status
+    /// on that path — and the row that drives it is what keeps the two from
+    /// collapsing: read a refusal as a failure and this row's fourth route and
+    /// its `AssetID` go, and read a failure as a refusal and the next row's two
+    /// assertions go with it.
     ///
-    /// A service that *fails* is a different outcome, and the last two rows here
-    /// drive it. At the pin a database fault throws past 419 and past
+    /// A service that *fails* is a different outcome, and the last three rows
+    /// here drive it. At the pin a database fault throws past 419 and past
     /// `process`'s unguarded `OnUpLoad` (440) to `SimpleBinaryHandler.Handle`
     /// 147-150, which answers a bare 500 with the path already consumed by
     /// `Stop()` (418) — and 416 never ran, so the item keeps the reference it
@@ -6622,11 +6677,24 @@ mod tests {
     /// half of that the pin keeps: **no write reaches the inventory service at
     /// all**, so the persisted reference is the item's own. The status is the one
     /// place the two still differ and it is asserted as Ferroan's answer rather
-    /// than compared. The second of the two rows is the region with no asset
-    /// client, which is a shipped configuration and not a broken one —
-    /// `[AssetService]` naming no URI while `[InventoryService]` names one — and
-    /// it reaches the same two writes and the same reference without a request
-    /// to fail. The recording carries both pin shapes as
+    /// than compared.
+    ///
+    /// The three shapes of that failure are told apart because they reach the
+    /// region differently, and only the middle one is a wire form of the pin's
+    /// throw. `Unreachable` is an address nothing listens on, so the request
+    /// never leaves. `Fails` is the service answering with a status and no
+    /// document, which is what the pin's own fault looks like once the service
+    /// sits behind HTTP: its handler catches nothing around `Store` (108, over
+    /// `BaseStreamHandler.cs` 71), so the throw reaches the server's catch-all
+    /// and sets 500 (`BaseHttpServer.cs` 870-880), and an outage, a proxy or a
+    /// listener that is shutting down answers the same way. That row's POST is
+    /// recorded, so it witnesses 414 posting a document the service never took
+    /// **and** 416 never following — the reference the last working save left is
+    /// the one kept, which is the loss the pin's throw avoids. `Absent` is the
+    /// region with no asset client, which is a shipped configuration and not a
+    /// broken one — `[AssetService]` naming no URI while `[InventoryService]`
+    /// names one — and it reaches the same two writes and the same reference
+    /// without a request to fail. The recording carries both pin shapes as
     /// `an-asset-store-that-refuses` and `an-asset-store-that-throws`, each with
     /// the reference the item was left pointing at, and
     /// `every_pinned_saved_item_case_replays_over_the_listener` replays the first
@@ -6662,6 +6730,13 @@ mod tests {
                 InventoryWrite::Admits,
                 "the asset service throws: the pin answers 500 and writes nothing, \
                  and this answers the completion and writes nothing",
+            ),
+            (
+                AssetStore::Fails,
+                InventoryWrite::Admits,
+                "the asset service answered 503 with no document while the inventory \
+                 service was reachable: the pin's throw behind HTTP, so 414 posted \
+                 and 416 never ran",
             ),
             (
                 AssetStore::Absent,
@@ -6702,32 +6777,52 @@ mod tests {
             );
             let new_asset = reply.get("new_asset").as_uuid();
             assert_ne!(new_asset, Uuid::nil(), "{why}");
-            // 414 posted the document the reply answers, unless nothing answered
-            // the request at all. The last row is the failure, and there the two
-            // writes it took with it are the point of the row: the offer's read
-            // and the upload's re-read are the only calls, no `UPDATEITEM`
-            // reaches the service, and so the reference the service holds is the
-            // one the item was created with. That is the half of the pin's throw
-            // at 414 that Ferroan keeps; the status above is the half it does
-            // not.
-            let routes = match store {
-                AssetStore::Unreachable | AssetStore::Absent => vec!["/xinventory", "/xinventory"],
-                _ => {
-                    assert_eq!(
-                        rig.mock.stored_asset().id,
-                        new_asset,
-                        "{why}: 414 posted the document the reply answers"
-                    );
-                    vec!["/xinventory", "/xinventory", "/assets/", "/xinventory"]
-                }
+            // 414 posted the document the reply answers unless nothing answered
+            // the request at all, and 416 ran only where the store took the
+            // document or answered a refusal of its own. The last three rows are
+            // the failure, and there the two writes it took with it are the point
+            // of the row: the offer's read and the upload's re-read are the only
+            // calls, no `UPDATEITEM` reaches the service, and so the reference
+            // the service holds is the one the item was created with. That is the
+            // half of the pin's throw at 414 that Ferroan keeps; the status above
+            // is the half it does not. `Fails` is the row that tells the throw's
+            // wire form from the refusal, so it carries both halves: the POST is
+            // recorded, and the write is not.
+            let posted = match store {
+                AssetStore::Unreachable | AssetStore::Absent => false,
+                AssetStore::Admits | AssetStore::Refuses | AssetStore::Fails => true,
             };
+            let wrote = match store {
+                AssetStore::Admits | AssetStore::Refuses => true,
+                AssetStore::Unreachable | AssetStore::Fails | AssetStore::Absent => false,
+            };
+            if posted {
+                assert_eq!(
+                    rig.mock.stored_asset().id,
+                    new_asset,
+                    "{why}: 414 posted the document the reply answers"
+                );
+            }
+            let mut routes = vec!["/xinventory", "/xinventory"];
+            if posted {
+                routes.push("/assets/");
+            }
+            if wrote {
+                routes.push("/xinventory");
+            }
             assert_eq!(
                 rig.mock.paths(),
                 routes,
                 "{why}: 414 and 416 are reached, in that order"
             );
             let forms = rig.mock.forms();
-            if matches!(store, AssetStore::Unreachable | AssetStore::Absent) {
+            if wrote {
+                assert_eq!(
+                    form_field(&forms[2], "AssetID"),
+                    new_asset.to_string(),
+                    "{why}: 413 repointed the item before either write"
+                );
+            } else {
                 assert_eq!(
                     forms.len(),
                     2,
@@ -6736,12 +6831,6 @@ mod tests {
                 assert!(
                     !forms.iter().any(|form| form.contains("METHOD=UPDATEITEM")),
                     "{why}: 416 never ran, so the item keeps the reference it had"
-                );
-            } else {
-                assert_eq!(
-                    form_field(&forms[2], "AssetID"),
-                    new_asset.to_string(),
-                    "{why}: 413 repointed the item before either write"
                 );
             }
             assert!(
