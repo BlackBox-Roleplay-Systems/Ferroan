@@ -44,21 +44,21 @@
 //! no LSL item hands over an empty list and the walk does not run, which is the
 //! common case and the one every recording but the `scripted` section holds.
 //!
-//! The stored `DisableScripts` flag is read from the frame on **every** job that
-//! reaches a walk, and is not a fact the spawn carries. The pin tests
-//! `RegionInfo.RegionSettings.DisableScripts` inside `CreateScriptInstance`
-//! (`SceneObjectPartInventory.cs` 494), at the moment each script instance is
-//! created, so an estate write that moves the flag between two rezzes governs
-//! both and a re-enabled region starts the next rez's scripts again. The frame
-//! thread owns the model (D39), so the read is a request like any other this
-//! worker makes, made after the placement and before the walk. The pin's read
-//! falls earlier still, inside the placement itself (`Scene.Inventory.cs`
-//! 3472), and Ferroan has nowhere to put its own: the frame does no I/O, so
-//! this worker is the only thread that can start a script, and a write landing
-//! between the two governs the walk here where the pin applied the earlier
-//! value. A job whose list is empty costs no read. A frame that has stopped
-//! answers nothing and this worker starts no script then, the scene that would
-//! have received them being gone with it.
+//! The `DisableScripts` flag is not a fact either door or the walk carries:
+//! the pin tests `RegionInfo.RegionSettings.DisableScripts` inside
+//! `CreateScriptInstance` (`SceneObjectPartInventory.cs` 494), at the moment
+//! each script instance is created, so the gate is read **per script** and the
+//! walk that starts them asks the frame's live model at each script's
+//! admission — an estate write that lands during one seed's fetch governs the
+//! seeds after it, and a re-enabled region starts the next script again. The
+//! frame thread owns the model (D39), so each read is a request like any other
+//! the walk makes. The pin's own read for the object's first script falls
+//! earlier still, inside the placement itself (`Scene.Inventory.cs` 3472), and
+//! Ferroan has nowhere to put its own: the frame does no I/O, so this worker is
+//! the only thread that can start a script, and a write landing between the
+//! two governs the walk here where the pin applied the earlier value. A frame
+//! that has stopped answers nothing and the walk ends where it stands, the
+//! scene that would have received the remaining scripts being gone with it.
 //!
 //! A lookup that fails is the pin's null: `AssetService.Get` answers null for
 //! an asset that is not there and for an outage alike
@@ -91,14 +91,14 @@ use crate::rez_drive::start_rez_scripts;
 /// [`TerrainFrame::script_rez_inbox`]; `assets` is the region's asset service
 /// client, the same one the agent's rez worker reads.
 ///
-/// Two of the three script facts (Q450e) are the ones [`crate::rez_drive::spawn`]
-/// takes, and for the same reasons: `engines` is the region's engine layout and
-/// `chat` the started items' chat route, which the rezzed object's `on_rez` says
-/// ride. The third is not. `rez_drive::spawn` carries the stored
-/// `RegionSettings.DisableScripts` the region read when it opened; this worker
-/// reads the live flag from the frame on every job instead, because the pin
-/// tests it per script instance (`SceneObjectPartInventory.cs` 494) and an
-/// estate write moves it while the region runs.
+/// The script facts this worker takes (Q450e) are the ones
+/// [`crate::rez_drive::spawn`] takes, and for the same reasons: `engines` is the
+/// region's engine layout and `chat` the started items' chat route, which the
+/// rezzed object's `on_rez` says ride. Neither door carries the
+/// `RegionSettings.DisableScripts` flag: the pin tests it per script instance
+/// (`SceneObjectPartInventory.cs` 494), so the walk reads the frame's live
+/// model at each script's admission and an estate write moves it while the
+/// region runs.
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: Receiver<(RezJob, Sender<ScriptRezAnswer>)>,
@@ -159,29 +159,12 @@ async fn run(
         if hand_off.is_empty() {
             continue;
         }
-        // The pin's gate, read per rez instead of per region.
-        // `CreateScriptInstance` tests `RegionInfo.RegionSettings.DisableScripts`
-        // per script instance (`SceneObjectPartInventory.cs` 494), so the flag
-        // this walk runs under is the frame's live one and not a value the
-        // region read when it opened: an estate write between two rezzes governs
-        // the second, and a re-enabled region starts the next rez's scripts
-        // again. The frame thread owns the model (D39) and answers the read like
-        // any other request this worker makes, and the read costs nothing on the
-        // job that hands over no script. Both refusals below mean one thing — the
-        // frame has stopped — and a rez whose scene is gone starts nothing: the
-        // walk's own calls would fail on that frame, and guessing the flag
-        // instead of reading it is not a default a shutdown should fold into.
-        let scripts_disabled = match frame.region_info_state() {
-            Ok(pending) => pending.wait().await.ok(),
-            Err(_) => None,
-        }
-        .map(|(model, _)| model.settings.disable_scripts);
-        let Some(scripts_disabled) = scripts_disabled else {
-            tracing::warn!(
-                "ferroan-region: the frame did not answer the scripts-disabled read for the rez of asset {asset_id}; it has stopped, so no script of the rezzed object starts"
-            );
-            continue;
-        };
+        // The gate is not read here: `CreateScriptInstance` tests
+        // `RegionInfo.RegionSettings.DisableScripts` per script instance
+        // (`SceneObjectPartInventory.cs` 494), so the walk asks the frame's
+        // live model at each seed's admission and an estate write landing
+        // during a preceding seed's fetch governs the seeds after it. The job
+        // that hands over no script never reaches the walk and costs no read.
         let seeds: Vec<RegionScriptItem> = hand_off
             .scripts
             .iter()
@@ -195,7 +178,6 @@ async fn run(
             &frame,
             &assets,
             &engines,
-            scripts_disabled,
             chat.as_ref(),
             hand_off.start_parameter,
             seeds,
@@ -395,6 +377,16 @@ mod tests {
     /// fetch indistinguishable from a request nothing was stored under.
     const SCRIPT_ASSET: u128 = 0x6105;
 
+    /// The second script's asset id, for [`two_script_carrying_object`]'s
+    /// duplicated row: the review's probe is an object with **two** script
+    /// items, and the second seed needs an id of its own so the asked log can
+    /// tell the two fetches apart.
+    const SCRIPT_ASSET_2: u128 = 0x6107;
+
+    /// The second script's inventory item id, the duplicated row's own
+    /// `<ItemID>`: two rows sharing one id would not be two items to the plan.
+    const SCRIPT_ITEM_2: u128 = 0x6108;
+
     /// The recorded `given-legacy` object document with the two rewrites
     /// [`the_worker_walks_the_scripts_the_hand_off_carries`] names, and nothing
     /// else changed.
@@ -446,6 +438,52 @@ mod tests {
             "the recorded row's asset id is not the nil one the rewrite replaces"
         );
         keyed.into_bytes()
+    }
+
+    /// [`lsl_carrying_object`]'s document with the recorded row duplicated
+    /// beside itself: a second `<TaskInventoryItem>` carrying its own
+    /// [`SCRIPT_ITEM_2`] and [`SCRIPT_ASSET_2`], inserted before
+    /// `</TaskInventory>` so the plan files two scripts and the walk admits
+    /// them in inventory order. The review's probe is an object with **two**
+    /// script items, and a document carrying one cannot show a gate read per
+    /// script: with a single seed there is no second admission for an estate
+    /// write to govern, and the per-object read this fix removes is
+    /// indistinguishable from the per-script one.
+    fn two_script_carrying_object() -> Vec<u8> {
+        let text =
+            String::from_utf8(lsl_carrying_object()).expect("the recorded document is UTF-8");
+        let row = text
+            .split_once("<TaskInventoryItem>")
+            .and_then(|(_, rest)| rest.split_once("</TaskInventoryItem>"))
+            .map(|(middle, _)| format!("<TaskInventoryItem>{middle}</TaskInventoryItem>"))
+            .expect("the recorded document holds one inventory row");
+        let second = row
+            .replace(
+                "<ItemID><UUID>00000000-0000-4000-8000-000000000020</UUID></ItemID>",
+                &format!(
+                    "<ItemID><UUID>{}</UUID></ItemID>",
+                    Uuid::from_u128(SCRIPT_ITEM_2)
+                ),
+            )
+            .replace(
+                &format!(
+                    "<AssetID><UUID>{}</UUID></AssetID>",
+                    Uuid::from_u128(SCRIPT_ASSET)
+                ),
+                &format!(
+                    "<AssetID><UUID>{}</UUID></AssetID>",
+                    Uuid::from_u128(SCRIPT_ASSET_2)
+                ),
+            );
+        assert_ne!(second, row, "the copied row kept the first row's ids");
+        let (head, tail) = text
+            .split_once("</TaskInventory>")
+            .expect("the inventory holds its rows");
+        // `split_once` hands back the two halves *without* the delimiter, so
+        // the close tag is written back between the new row and what follows
+        // it; dropping it would leave the inventory open and the document
+        // unparseable.
+        format!("{head}{second}</TaskInventory>{tail}").into_bytes()
     }
 
     /// A mock asset service holding one document under [`ASSET`]'s id,
@@ -519,6 +557,104 @@ mod tests {
         });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
+            .build()
+            .expect("the client builds");
+        (
+            AssetClient::new(&base, http).expect("the client takes any URI"),
+            asked,
+        )
+    }
+
+    /// The mock for the review's probe: the object document under [`ASSET`],
+    /// [`SCRIPT_SOURCE`] under both script assets, and the **first**
+    /// [`SCRIPT_ASSET`] reply held until the test releases it. The hold is what
+    /// makes the estate write land mid-walk: the walk has read the flag for the
+    /// first seed and is inside that seed's fetch when the write arrives, so
+    /// the only read left that can hear it is the second seed's admission —
+    /// the per-script gate the pin tests (`SceneObjectPartInventory.cs` 494),
+    /// read ahead of that seed's fetch (536). The receiver is taken once, so a
+    /// second request for the same id is served at once rather than hanging the
+    /// run, and a dropped sender ends the hold the way a stopped frame ends the
+    /// walk.
+    async fn held_two_script_asset_server(
+        document: Vec<u8>,
+        hold: oneshot::Receiver<()>,
+    ) -> (AssetClient, Arc<Mutex<Vec<Uuid>>>) {
+        let asked = Arc::new(Mutex::new(Vec::<Uuid>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral port");
+        let base = format!("http://{}", listener.local_addr().expect("its address"));
+        let document = Arc::new(document);
+        let hold = Arc::new(Mutex::new(Some(hold)));
+        let served = {
+            let asked = Arc::clone(&asked);
+            let document = Arc::clone(&document);
+            let hold = Arc::clone(&hold);
+            axum::routing::get(
+                move |axum::extract::Path(path): axum::extract::Path<String>| {
+                    let asked = Arc::clone(&asked);
+                    let document = Arc::clone(&document);
+                    let hold = Arc::clone(&hold);
+                    async move {
+                        let Ok(id) = Uuid::parse_str(&path) else {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        };
+                        asked
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(id);
+                        let (name, type_code, data) = if id == Uuid::from_u128(ASSET) {
+                            ("box", ASSET_TYPE_OBJECT as i8, (*document).clone())
+                        } else if id == Uuid::from_u128(SCRIPT_ASSET)
+                            || id == Uuid::from_u128(SCRIPT_ASSET_2)
+                        {
+                            if id == Uuid::from_u128(SCRIPT_ASSET) {
+                                // The first script's reply waits for the
+                                // test. The receiver is taken out of the lock
+                                // and the guard dropped before the await, so
+                                // no lock is held across it.
+                                let receiver = hold
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .take();
+                                if let Some(receiver) = receiver {
+                                    let _ = receiver.await;
+                                }
+                            }
+                            ("note", ASSET_TYPE_LSL_TEXT as i8, SCRIPT_SOURCE.to_vec())
+                        } else {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        };
+                        let asset = ferroan_services::Asset {
+                            id,
+                            name: name.to_owned(),
+                            description: String::new(),
+                            type_code,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::from_u128(OWNER).to_string(),
+                            flags: 0,
+                            data,
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            ferroan_services::encode_asset(&asset),
+                        )
+                    }
+                },
+            )
+        };
+        let app = axum::Router::new().route("/assets/{id}", served);
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("the mock serves");
+        });
+        // Thirty seconds against the five [`asset_server`] uses: the hold is
+        // released by the test, and a slow engine or a loaded host must not
+        // turn the wait into a client timeout that reddens the wrong thing.
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("the client builds");
         (
@@ -1069,6 +1205,74 @@ mod tests {
                 Uuid::from_u128(SCRIPT_ASSET),
             ],
             "the second rez walked its seed once scripts were back on"
+        );
+        worker.abort();
+    }
+
+    /// The review's own probe, end to end: **one** object carrying **two**
+    /// script items, the first script's asset reply held, the estate disabling
+    /// scripts while the walk is inside that fetch, and the reply released.
+    /// The first seed was admitted before the write and starts; the second's
+    /// admission is after it and is skipped without a fetch. The pin tests
+    /// `RegionInfo.RegionSettings.DisableScripts` inside
+    /// `CreateScriptInstance` (`SceneObjectPartInventory.cs` 494), once per
+    /// script instance, ahead of that script's fetch (536) — so the gate must
+    /// be read at each seed's admission and not once for the object.
+    ///
+    /// What reddens a per-object read: the old code answered this probe
+    /// `entered,7,entered,7` — both scripts started, because the flag was read
+    /// before the walk and never asked again. Here the delivered lines stop at
+    /// the first seed's two, the asset log stops at two reads, and the second
+    /// script's asset is never asked for. A gate read after the fetch reddens
+    /// the same log: the second seed would be fetched before its admission was
+    /// read. A missing gate reddens all three.
+    #[tokio::test]
+    async fn an_estate_write_during_a_multi_script_rez_governs_the_next_script() {
+        let (hold_tx, hold) = oneshot::channel();
+        let (assets, asked) =
+            held_two_script_asset_server(two_script_carrying_object(), hold).await;
+        let frame = rez_frame();
+        let inbox = frame
+            .script_rez_inbox()
+            .expect("the frame has a script-rez queue");
+        let (chat, seats) = seated_chat(&frame).await;
+        let observer = Arc::clone(&chat);
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            shipped_engines(),
+            Some(chat),
+        );
+
+        let answer = rez_once(&frame).await;
+        assert_eq!(
+            answer.scripts.len(),
+            2,
+            "the document holds two LSL rows and the plan collected both"
+        );
+        assert_eq!(answer.start_parameter, 7, "the call's parameter");
+
+        // The walk has asked for the object and the first seed, and the first
+        // seed's reply is held: the estate's write lands now, mid-walk, after
+        // the first seed's admission was read and before the second's.
+        wait_asked(&asked, 2).await;
+        estate_scripts(&frame, true).await;
+        hold_tx
+            .send(())
+            .expect("the held reply is released to the walk");
+
+        wait_built(&observer, 2).await;
+        assert_eq!(
+            heard_messages(&seats),
+            ["entered", "7"],
+            "the first seed says `state_entry`, then `on_rez` with the parameter; the estate disabled scripts, so the second seed says nothing"
+        );
+        wait_asked(&asked, 2).await;
+        assert_eq!(
+            asked_for(&asked),
+            [Uuid::from_u128(ASSET), Uuid::from_u128(SCRIPT_ASSET)],
+            "the estate disabled scripts during the first seed's fetch, so the second seed was skipped without a fetch"
         );
         worker.abort();
     }
