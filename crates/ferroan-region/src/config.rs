@@ -255,6 +255,23 @@ pub struct RegionConfig {
     /// `RegionServerDefaults.ini` 2969-2971 carries the section with
     /// `DwellModule = DefaultDwellModule`, so a stock region answers.
     pub dwell_module: bool,
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
+    /// optional module the parcel capacity check belongs to is loaded, and so
+    /// enabled. `Initialise` reads `permissionmodules` through
+    /// `GetConfigVarFromSections` over `[Startup]` then `[Permissions]` with the
+    /// default `DefaultPermissionsModule`, splits it on commas and trims, and
+    /// returns without setting `m_enabled` unless `PrimLimitsModule` is one of
+    /// the names (61-66); `AddRegion` then returns early and registers **no**
+    /// `OnRezObject` handler while it is false (74-86). So a stock region — the
+    /// shipped list is `DefaultPermissionsModule` alone — runs no parcel
+    /// capacity check on a rez. The controller's gate is the second condition:
+    /// `RegionModulesControllerPlugin` reads `Setup_<ID>` from `[Modules]`
+    /// before it loads a module (155, 260, 353), so a listed module disabled by
+    /// `Setup_PrimLimitsModule = disabled` never reaches `Initialise`. Of the
+    /// four handlers `AddRegion` registers only the rez capacity check is
+    /// ported, and only its first branch: the `MaxPrimsPerUser` per-user
+    /// branch of `DoCommonChecks` (204-226) has no counterpart in Ferroan.
+    pub prim_limits_module: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -417,6 +434,32 @@ pub struct RegionConfig {
     /// physics worker; with it disabled the stored flags still land and the
     /// worker keeps stepping, as P3.58 records.
     pub scene_commands_module: bool,
+    /// Whether the region loaded `PresenceModule`, the shared module that
+    /// registers `requestonlinenotification` (`PresenceModule.cs` 111-114) (Q862).
+    /// `setup_module_enabled` answers `[Modules] Setup_PresenceModule` as
+    /// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284)
+    /// answers it for every discovered node: 259-260 reads
+    /// `modulesConfig.GetString("Setup_" + node.ID, string.Empty)`, 263 loads the
+    /// module on an empty value, 267 unloads it on the one word `disabled`
+    /// compared ordinally, and 271-280 then takes the class after the first
+    /// slash — or the whole value when there is none — and accepts only an empty
+    /// class or the module's exact full type name, the one
+    /// `Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60 registers
+    /// under the id `PresenceModule`. A stock region names no key and has the
+    /// module, so the (322) and (323) notices go out; with it unloaded the method
+    /// is unregistered, `HandleGenericMessage` returns at `LLClientView.cs`
+    /// 8985-8986 before it reads the packet, and the presence service is asked
+    /// nothing.
+    ///
+    /// The class comparison is exact, so `Disabled` and `no` unload the module
+    /// here as they do at the pin. Every other `Setup_` read in this crate still
+    /// compares only that one word, the scene-commands, default-permissions,
+    /// prim-limits and groups gates and the groups service connector's among
+    /// them: a value that is neither absent, empty nor exactly `disabled` leaves
+    /// those modules loaded here and unloads them at the pin, which compares the
+    /// value's class part against `node.Type.ToString()` too.
+    /// [Q862](../../../docs/found/Q862.md) records that.
+    pub presence_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
     /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
     /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
@@ -994,6 +1037,7 @@ impl RegionConfig {
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
+        let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -1075,6 +1119,7 @@ impl RegionConfig {
             estate_ignore_anonymous,
             allow_region_restart_from_client,
             dwell_module,
+            prim_limits_module,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -1135,6 +1180,10 @@ impl RegionConfig {
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             scene_commands_module: server.get("Modules", "Setup_SceneCommandsModule")
                 != Some("disabled"),
+            presence_module: setup_module_enabled(
+                server.get("Modules", "Setup_PresenceModule"),
+                PRESENCE_MODULE_CLASS,
+            ),
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
@@ -1239,6 +1288,55 @@ pub fn prioritization_scheme_differs(scheme: Option<&str>) -> bool {
             .trim()
             .eq_ignore_ascii_case("BestAvatarResponsiveness")
     })
+}
+
+/// The full type name `PluginRegistration.cs` 60 registers `PresenceModule`
+/// under, and the string `CheckModuleEnabled` 279 compares a selector's class
+/// part against. The pin declares one class of that simple name
+/// (`Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/PresenceModule.cs`
+/// 39), so this is the only spelling that matches.
+const PRESENCE_MODULE_CLASS: &str =
+    "OpenSim.Region.CoreModules.Avatar.InstantMessage.PresenceModule";
+
+/// Whether `[Modules] Setup_<id>` loads the module it names, answered as
+/// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284) answers
+/// it for every region module the plugin discovered, a shared module included.
+///
+/// An absent key takes `GetString`'s empty default at 259-260 and loads the
+/// module, and so does a key present and empty (263). The one word `disabled`,
+/// compared ordinally, unloads it (267). Any other value is `[port/][class]`
+/// split at the first slash (271-277), where an empty class loads the module and
+/// a class that is not the module's own full type name unloads it (278-280). The
+/// comparison is the pin's string `==`: exact and case-sensitive.
+///
+/// `value` is what [`Config::get`] answers, which is the text Nini delivers —
+/// `ferroan-config`'s parser skips leading whitespace, trims trailing
+/// whitespace and strips the quotes — so nothing is trimmed here.
+///
+/// Q862's review of 27 December 2026 found the presence gate reading only the
+/// one word, which loaded a handler the pin leaves unregistered for `Disabled`
+/// and for a class that is not the module's. Every other `Setup_` read in this
+/// crate still reads only the word, the review naming this one setting alone;
+/// [Q862](../../../docs/found/Q862.md) records that.
+fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
+    match value {
+        // 263: an absent key answers the empty default, and a key present and
+        // empty leaves `moduleString` empty. Both load the module.
+        None | Some("") => true,
+        // 267: the one word, compared ordinally. `Disabled` is not it and falls
+        // through to the class branch below, which refuses it as a class that
+        // is not the module's.
+        Some("disabled") => false,
+        Some(value) => {
+            // 271-277: the class after the first slash, or the whole value when
+            // there is none. C#'s `Split('/', 2)` leaves its second part holding
+            // every later slash, and `split_once`'s rest does the same.
+            let class = value.split_once('/').map_or(value, |(_, class)| class);
+            // 278-280: an empty class loads the module, and so does the module's
+            // own full type name; anything else does not.
+            class.is_empty() || class == module_class
+        }
+    }
 }
 
 fn login_connect_wait(server: &Config) -> Result<std::time::Duration, RegionConfigError> {
@@ -3222,6 +3320,32 @@ fn dwell_module_enabled(config: &Config) -> bool {
     }
 }
 
+/// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
+/// (`RegionModulesControllerPlugin.cs` 155, 260, 353): the module is enabled
+/// when its name is in `permissionmodules` **and** `[Modules]` has not disabled
+/// it with `Setup_PrimLimitsModule`. A module the controller did not load never
+/// reaches `Initialise`, and one it loaded sets `m_enabled` on membership alone,
+/// so the two conditions together are the flag `AddRegion` (74-86) tests before
+/// it registers `OnRezObject`.
+///
+/// [`StaffPermissions::read`] walks the same list and the same key for the same
+/// name (2859-2861) and answers a three-valued mode for
+/// `DefaultPermissionsModule`; the enum cannot carry a second module's bit, so
+/// this reads the two keys again rather than widen it. The one combination that
+/// read refuses under secure loading — listed and disabled, which
+/// `StaffPermissions::read` 2864-2866 answers `MissingPermissionModule` for —
+/// answers false here, and startup has already stopped on it by then.
+fn prim_limits_module_enabled(config: &Config) -> bool {
+    let modules = config
+        .get("Permissions", "permissionmodules")
+        .or_else(|| config.get("Startup", "permissionmodules"))
+        .unwrap_or("DefaultPermissionsModule");
+    modules.split(',').map(str::trim).any(|name| {
+        name == "PrimLimitsModule"
+            && config.get("Modules", "Setup_PrimLimitsModule") != Some("disabled")
+    })
+}
+
 /// `[Permissions]` overwrites `[Startup]`, as `GetConfigVarFromSections` does.
 /// A missing key keeps `default`. Only `true` and `false` are accepted.
 fn permission_flag(
@@ -4880,6 +5004,125 @@ mod tests {
         // copy does not answer for it, as `m_Config.Configs["Dwell"]` reads.
         assert!(!read("[Startup]\n    DwellModule = DefaultDwellModule\n"));
         assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
+    }
+
+    /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
+    /// (`PrimLimitsModule.cs` 56-68 at Pin10) reaches, over the controller's own
+    /// gate — on when the list names the module and `[Modules]` has not disabled
+    /// it with `Setup_PrimLimitsModule`, off otherwise. The stock list is
+    /// `DefaultPermissionsModule` alone, so a region that added nothing answers
+    /// false and `m_enabled` keeps its field default (49); `AddRegion` (74-86)
+    /// then returns before it subscribes `CanRezObject` (80) and the parcel bound
+    /// `Scene::parcel_capacity_allows` reads is never read.
+    ///
+    /// `[Permissions]` overwrites `[Startup]`, as the pin's
+    /// `GetConfigVarFromSections` does with its `{"Startup", "Permissions"}`
+    /// order and its "latter sections overwrite any values previously found"
+    /// (`Util.cs` 2141-2172): a section that exists without the key leaves the
+    /// earlier section's value standing, and a section that exists with the key
+    /// empty overwrites it with the empty string. That is the precedence
+    /// [`StaffPermissions::read`] (2859-2861) already walks for the same name.
+    #[test]
+    fn the_prim_limits_module_follows_the_permission_modules_key() {
+        let load = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+        };
+        let read = |text: &str| load(text).unwrap().prim_limits_module;
+        // No key at all: the `GetString` default, which names no PrimLimitsModule.
+        assert!(!read(""));
+        // The shipped list, in either section.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(!read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        // Listed beside the stock module, in either section, with or without the
+        // space `split(',')` and `trim` have to survive.
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule, PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n"
+        ));
+        // A list that names a module Ferroan does not load stops startup instead
+        // of answering a flag: `StaffPermissions::read` 2871-2884 refuses every
+        // name but the two it knows under secure loading, and
+        // `secure_permissions_loading_names_the_first_missing_module` (6866-6890)
+        // records that verdict for this same key. The bound is therefore never
+        // read for such a region, which is the pin's own answer: its controller
+        // loads neither module and `AddRegion` returns at 74-76.
+        assert!(matches!(
+            load("[Startup]\n    permissionmodules = SamplePermissionsModule\n"),
+            Err(RegionConfigError::MissingPermissionModule(name))
+                if name == "SamplePermissionsModule"
+        ));
+        // An empty value is the empty string, not the default: `GetString`
+        // returns it and overwrites the earlier section's value. Secure loading
+        // is off for this read only, because under it the empty name is itself
+        // the missing module — `split(',')` on the empty string yields one empty
+        // element and the loader refuses it as `MissingPermissionModule("")`,
+        // the verdict `secure_permissions_loading_names_the_first_missing_module`
+        // already records for the `("", "")` case — and the overwrite the comment
+        // is about is still witnessed here by the named module it displaces.
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules =\n"
+        ));
+        // The latter section overwrites the former, in both directions.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        // A section that exists without the key leaves the earlier value standing.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n[Permissions]\n"
+        ));
+        // The controller's own disable, which stops `Initialise` ever running.
+        // Under secure loading the loader refuses the pair before the flag is
+        // read, as `a_disabled_required_module_is_missing_at_startup` (6893-6918)
+        // records for this same key, so startup never reaches the bound; with
+        // secure loading off — the one region that can name a module the
+        // controller skipped and still start — the flag is false, which is the
+        // pin's answer: the controller skips a module whose `Setup_*` is the word
+        // `disabled` (`RegionModulesControllerPlugin.cs` 157, 267, 356) and a
+        // module it never loads never reaches `Initialise` to set `m_enabled`.
+        assert!(matches!(
+            load(
+                "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+                 [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+            ),
+            Err(RegionConfigError::MissingPermissionModule(name)) if name == "PrimLimitsModule"
+        ));
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+        ));
+        // Any other value leaves the module enabled, as `Setup_*` reads do.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = Disabled\n"
+        ));
+        // The disable key in a section of its own does nothing when the module is
+        // not listed: the list is tested first (64-66).
+        assert!(!read("[Modules]\n    Setup_PrimLimitsModule = disabled\n"));
     }
 
     /// Q654: every config the dwell oracle recorded replays through the
@@ -7089,6 +7332,116 @@ mod tests {
                     .unwrap()
                     .scene_commands_module,
                 "{value:?} is not the word the pin refuses"
+            );
+        }
+    }
+
+    /// The presence module's gate (Q862), walked through the region's own config
+    /// pass. `RegionModulesControllerPlugin.cs` 256-284's `CheckModuleEnabled`
+    /// answers `[Modules] Setup_PresenceModule` for every shared module the
+    /// plugin discovered, and the review of 27 December 2026 found this gate
+    /// carrying only its first branch — the one word `disabled` at 267 — so
+    /// `Disabled` and `no`, which are neither that word nor the module's class,
+    /// loaded a handler the pin leaves unregistered. They unload it here now, and
+    /// a region that names no key still loads it: the stock region, and the
+    /// control the (322) and (323) notices depend on.
+    #[test]
+    fn the_presence_module_gate_carries_the_pins_class_branch() {
+        // 263: an absent key, and a key present and empty.
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            config.presence_module,
+            "a region that names no key loads the module"
+        );
+        let mut source = server();
+        source.set("Modules", "Setup_PresenceModule", "");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module,
+            "an empty value is the pin's empty moduleString and loads the module"
+        );
+        // Another module's key leaves this one alone.
+        let mut source = server();
+        source.set("Modules", "Setup_GroupsModule", "disabled");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module
+        );
+        // 267, then 278-280 for every value that names no class the module has.
+        // The last is the module's own simple name under the namespace OpenSim
+        // carried before the reorganisation the pin's tree records, which is the
+        // mistake an operator's old ini makes.
+        for value in [
+            "disabled",
+            "Disabled",
+            "no",
+            "OPENSIM.REGION.COREMODULES.AVATAR.INSTANTMESSAGE.PRESENCEMODULE",
+            "PresenceModule",
+            "8002/SomeOtherModule",
+            "OpenSim.Region.OptionalModules.Presence.PresenceModule",
+        ] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                !RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} is not the word 267 refuses and not the class 279 \
+                 accepts, so the pin does not load the module"
+            );
+        }
+        // 271-277 and 279: the module's own full type name, with and without a
+        // port in front of it.
+        let ported = format!("8002/{PRESENCE_MODULE_CLASS}");
+        for value in [PRESENCE_MODULE_CLASS, ported.as_str()] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} names the class the pin registers at 279"
+            );
+        }
+    }
+
+    /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
+    /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
+    /// every later slash, so a value with two slashes compares the whole tail and
+    /// not its last part, and 278 accepts an empty class with or without a port.
+    /// `late_class` is the row that witnesses the first slash and not the last:
+    /// 271 refuses it although the module's own type name is its final part, and
+    /// a reading that split at the last slash would load it.
+    #[test]
+    fn the_module_selector_takes_the_class_after_the_first_slash() {
+        let class = PRESENCE_MODULE_CLASS;
+        let ported = format!("8002/{class}");
+        let empty_port = format!("/{class}");
+        let tail = format!("{class}/extra");
+        let two_slashes = format!("8002/{class}/extra");
+        let late_class = format!("8002/extra/{class}");
+        for (value, loaded) in [
+            (None, true),
+            (Some(""), true),
+            (Some("disabled"), false),
+            (Some("disabled/8002"), false),
+            (Some(class), true),
+            (Some(&ported), true),
+            (Some(&empty_port), true),
+            (Some("/"), true),
+            (Some("8002/"), true),
+            (Some("a/b"), false),
+            (Some(&tail), false),
+            (Some(&two_slashes), false),
+            (Some(&late_class), false),
+            (Some("8002/other"), false),
+        ] {
+            assert_eq!(
+                setup_module_enabled(value, class),
+                loaded,
+                "{value:?} is answered as CheckModuleEnabled answers it"
             );
         }
     }
