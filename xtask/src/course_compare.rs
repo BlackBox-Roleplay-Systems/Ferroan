@@ -308,6 +308,44 @@ struct Recording {
     samples: Vec<Sample>,
 }
 
+impl Recording {
+    /// The time reference this recording's stamps are read from: its own opening
+    /// block's stamp.
+    ///
+    /// A stamp is `self.armed.elapsed().as_millis()` at
+    /// `tools/bot/src/scenario/observer.rs` 217, so it is a reading off *this*
+    /// watcher's clock and the two watching circuits do not arm at the same
+    /// instant. The constant skew between two armings is a property of the harness
+    /// and not of the run, and the clock witness of a matched transition has to
+    /// cancel it or a pair of recordings whose servers agreed exactly and whose
+    /// watchers armed apart is failed on the difference between two stopwatches.
+    ///
+    /// The opening block is the reference the two recordings share. Both files open
+    /// on the arrival - `tools/bot/src/scenario/physics_course.rs` 200 samples poses
+    /// before the course is placed and the walk starts, so the arrival blocks are in
+    /// the file on both circuits - and [`arrival`] already compares the two openings
+    /// exactly and fails a pair whose arrival pose differs, so the opening is the one
+    /// course event both recordings are certain to carry for the same moment of the
+    /// run and the one this module already treats as common.
+    ///
+    /// Zero where a recording holds no sample. [`compare`] refuses that pair before
+    /// any judgment reads a stamp, and this is the value a caller of the method alone
+    /// would get rather than a panic on an empty list.
+    fn origin(&self) -> u64 {
+        self.samples.first().map_or(0, |sample| sample.at_ms)
+    }
+}
+
+/// A millisecond stamp or reference as the signed number the clock witness is read
+/// in.
+///
+/// A stamp outside the signed range reads as zero, which is what this file's other
+/// reads of a parsed number do, and the differences below are saturating so that no
+/// pair of stamps inside or outside it can panic in a debug build.
+fn signed_ms(at_ms: u64) -> i64 {
+    i64::try_from(at_ms).unwrap_or(0)
+}
+
 /// One change of state inside one recording, and the sample it happens at.
 ///
 /// An event is read off the two samples directly around it and off nothing else.
@@ -1915,6 +1953,27 @@ enum Timing {
 /// A rule that let the clock fail a transition the packet order put inside the
 /// window would judge on the least reliable of the two.
 ///
+/// # The clock is read from each recording's own opening
+///
+/// Because the stamp is a per-circuit clock, the difference the clock witness is
+/// read in is the difference of each side's stamp from that recording's own
+/// opening block's stamp ([`Recording::origin`]), and not the difference of the two
+/// raw stamps. The two armings are not the same instant, so a constant skew between
+/// them enters the raw difference on every event of every comparison and is a
+/// property of the harness and not of the run: the review measured a pair of
+/// recordings whose servers landed identically and whose watchers armed 400 ms
+/// apart, and read the raw difference as a clock 400 ms wide against a frame of
+/// 91 ms, which turned that landing's criterion unjudged and, once the sample count
+/// moved too, agreed with the count on a number neither server produced. Both files
+/// open on the arrival - the watcher samples poses at
+/// `tools/bot/src/scenario/physics_course.rs` 200 before the course is placed and
+/// walked - so the opening block is the course event the two recordings demonstrably
+/// share, and each stamp read from it is the time that side took from its arrival to
+/// its transition. A skew that is real and drifts - the captured fixture's own
+/// consecutive stamps gap by 3,043 ms and the two C# legs drift from 0 to 403 ms
+/// across their first samples - survives the anchoring and still parts the witnesses.
+/// The openings the clock was read from are named on the line beside the two stamps.
+///
 /// So both are read as absolute differences and they have to agree: both inside,
 /// the row prints; both outside, the row fails; and where they part company the
 /// criterion is unjudged. The review's third finding has two halves and they land
@@ -1977,12 +2036,30 @@ fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment
     let gap = i64::try_from(left.at)
         .unwrap_or(0)
         .abs_diff(i64::try_from(right.at).unwrap_or(0));
-    let clock = i64::try_from(left.at_ms)
-        .unwrap_or(0)
-        .abs_diff(i64::try_from(right.at_ms).unwrap_or(0));
+    // The clock witness, and it reads each side's stamp from that recording's own
+    // opening block and not from the raw pair of stamps. A stamp is
+    // `armed.elapsed()` at `tools/bot/src/scenario/observer.rs` 217, so the two
+    // recordings' stamps come from two armings that are not the same instant, and
+    // the constant skew between them is a property of the harness and not of the
+    // run: read raw, a pair of recordings whose servers agreed exactly and whose
+    // watchers armed 400 ms apart puts the clock witness 400 ms wide on every
+    // event, which both turns an identical landing unjudged and - once any other
+    // difference moves the sample count - agrees with the count witness on a number
+    // neither server produced and fails the row on it. Both files open on the
+    // arrival (`Recording::origin`) and [`arrival`] compares the two openings
+    // exactly, so the opening is the course event the two recordings share and each
+    // stamp read from it is the time that side took from its arrival to its
+    // transition. The skew is not thrown away: it is named on the line beside the
+    // two openings it was read from, so a reader meeting "0 ms apart" under stamps
+    // 400 ms apart can see which reference moved and by how much.
+    let (origin_a, origin_b) = (a.origin(), b.origin());
+    let clock = signed_ms(left.at_ms)
+        .saturating_sub(signed_ms(origin_a))
+        .abs_diff(signed_ms(right.at_ms).saturating_sub(signed_ms(origin_b)));
     let detail = format!(
         "moment: side {} {} at sample {} ({} ms) and side {} {} at sample {} ({} ms), the same \
-transition on both sides - {} before and {} after - {} sample(s) and {} ms apart{}",
+transition on both sides - {} before and {} after - {} sample(s) and {} ms apart, the clock read \
+from each recording's own opening block ({} ms and {} ms){}",
         side_a,
         left.event.name(),
         sample,
@@ -1995,6 +2072,8 @@ transition on both sides - {} before and {} after - {} sample(s) and {} ms apart
         left.to.name(),
         gap,
         clock,
+        origin_a,
+        origin_b,
         left.state()
     );
     // The row a step and a landing reach, and the two the table splits apart.
@@ -2334,17 +2413,39 @@ fn read_recording(path: &Path) -> Result<Recording, String> {
 }
 
 /// The rows with the repeats taken out, and how many were: a row that carries the
-/// same millisecond, the same position and the same sixteen plane bytes as an
-/// earlier one says nothing the earlier one did not, and keeping it lets a second
-/// watching circuit that received one block twice move every sample number behind
-/// it.
+/// same millisecond, the same position and the same sixteen plane bytes as the row
+/// the file wrote immediately before it says nothing that row did not, and keeping
+/// it lets a second watching circuit that received one block twice move every
+/// sample number behind it.
 ///
-/// The first of each is kept, in order. The set is as large as the number of rows
-/// the file carries, which [`SAMPLES_LIMIT`] bounds: every row the parser accepts
-/// costs at least the width of four decimal numbers and a 32-character plane
-/// column, so a file inside the bound cannot build a set of consequence, and the
-/// bound is reported under [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before the
-/// file is read at all.
+/// # A repeat is the row beside an identical one, and not any identical row
+///
+/// The first of a run of identical rows is kept and the rest of that run dropped.
+/// A row identical to one the file carried *earlier*, with a different row between
+/// them, is kept: it is a return to a state the recording already witnessed and
+/// not a second delivery of one block. The difference is load-bearing on the
+/// course's own step. A recording that ends up the step, back down it and up again
+/// witnesses three poses, and the third is the climb the table's "step-up or no-step
+/// exact" judges; a set of every block seen so far drops it, the two sides then
+/// hold the same samples, and a step one side took and the other did not exits 0 in
+/// both argument orders. Moving that last receipt one millisecond later - which is
+/// all the set-rule needed to stop recognising it - produced the failure the
+/// identical run does not, and that is the whole of the difference between the two.
+///
+/// A millisecond cannot carry the argument on its own either, in either direction.
+/// The capture's own rows write `3448` twice with two different positions and two
+/// different planes, so distinct updates share a receipt millisecond and a
+/// recurrence of a *block* is what has to be read, off the row beside it and not off
+/// how many rows the file has already carried.
+///
+/// # The memory it costs
+///
+/// The list is compacted in place and no set of keys is built at all, so the
+/// allocation this makes is the one the sample list already was: it never holds
+/// more rows than the file carried, which [`SAMPLES_LIMIT`] bounds - every row the
+/// parser accepts costs at least the width of four decimal numbers and a 32-character
+/// plane column - and the bound is reported under
+/// [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before the file is read at all.
 fn distinct(samples: &mut Vec<Sample>) -> usize {
     let mut seen: std::collections::HashSet<(u64, [u8; 12], [u8; 16])> =
         std::collections::HashSet::with_capacity(samples.len());
@@ -2611,6 +2712,30 @@ carried, in hex, unnormalised\n\
     /// 203 ms after the approach - two heartbeats of the pin's 91 ms frame.
     fn landing() -> String {
         format!("5070 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n")
+    }
+
+    /// The same rows with every receipt timestamp moved by `skew` milliseconds and
+    /// nothing else moved: the order of the rows, their positions, their plane bytes
+    /// and the number of them are untouched.
+    ///
+    /// This is the harness skew and not a run difference. A stamp is
+    /// `self.armed.elapsed().as_millis()` at `tools/bot/src/scenario/observer.rs`
+    /// 217, so two watching circuits that armed at different instants write the same
+    /// block at different stamps and no row of either file says so; shifting every
+    /// stamp on one side reproduces that without inventing a pose the course did not
+    /// make. [`Recording::origin`] is what cancels it.
+    fn shifted(rows: &str, skew: u64) -> String {
+        rows.lines()
+            .map(|line| {
+                let (stamp, rest) = line
+                    .split_once(' ')
+                    .unwrap_or_else(|| panic!("a fixture row carries no stamp to shift: {line:?}"));
+                let at_ms = stamp
+                    .parse::<u64>()
+                    .unwrap_or_else(|error| panic!("a fixture stamp is not a count: {error}"));
+                format!("{} {rest}\n", at_ms + skew)
+            })
+            .collect()
     }
 
     /// The report's lines carrying one verdict word on one measure.
@@ -3997,6 +4122,91 @@ no later one",
             named[0].contains("both changed to flat ground"),
             "the alignment line does not name what both sides changed to:\n{}",
             named[0]
+        );
+        dir.assert_removed();
+    }
+
+    /// **A uniform clock skew is not read as a late landing.**
+    ///
+    /// The review's first finding on the code as it stood. Both sides landed 203 ms
+    /// after their own takeoff - [`approach`] at 4867 and [`landing`] at 5070 on side
+    /// a, and the same two rows 400 ms later on side b, whose watcher armed 400 ms
+    /// after side a's - and side b also received two more observations of the
+    /// unchanged airborne pose, 51 and 102 ms after its takeoff. The sample count put
+    /// the two landings two apart and the raw stamps put them 400 ms apart, so both
+    /// witnesses agreed on a number no server produced and the landing was failed
+    /// with "2 sample(s) and 400 ms apart" in both argument orders.
+    ///
+    /// The 400 ms is the difference between two stopwatches. [`Recording::origin`]
+    /// reads each side's stamp from that recording's own opening block, and both files
+    /// open on the arrival - `tools/bot/src/scenario/physics_course.rs` 200 samples
+    /// poses before the course is placed and walked - so the two landings read 4,665 ms
+    /// after their own arrival on both sides and the clock is 0 ms. The witnesses then
+    /// part: two samples against zero milliseconds, and the row is reported as one
+    /// these recordings cannot decide rather than failed. The skew is not thrown away,
+    /// it is named on the line beside the two openings it was read from.
+    ///
+    /// A skew that is *not* uniform survives the anchoring and still parts the
+    /// witnesses: [`two_csharp_recordings_are_green`]'s two legs drift from 0 ms to
+    /// 403 ms across their first samples over identical positions, and
+    /// [`a_late_landing_is_not_certified_on_time_by_its_packet_order`]'s 1,000 ms
+    /// delay reads 1,000 ms with both openings at 405 ms, because subtracting one
+    /// constant from both sides of a difference moves neither a delay nor a drift.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
+    /// "the sample at which the transition happens either side by one heartbeat", read
+    /// against the pin's own frame time at
+    /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 204; the
+    /// rows are [`CSHARP_ROWS`]' captured C# rows with [`approach`], [`landing`] and
+    /// two unchanged airborne observations after them, and the skew is the review's own
+    /// reproduction of this finding.
+    #[test]
+    fn a_uniform_clock_skew_is_not_read_as_a_late_landing() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-skew");
+        let extra = |at_ms: u64| format!("{at_ms} 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let side_a = format!("{CSHARP_ROWS}{}{}", approach(), landing());
+        let side_b = shifted(
+            &format!(
+                "{CSHARP_ROWS}{}{}{}{}",
+                approach(),
+                extra(5318),
+                extra(5369),
+                landing()
+            ),
+            400,
+        );
+        let (report, reversed) = both_orders(
+            dir.path(),
+            &recording("csharp", &side_a),
+            &recording("csharp", &side_b),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing the two sides took 203 ms after their own takeoff was failed on the \
+difference between two watchings' arms:\n{}",
+            transcript(&report)
+        );
+        let unjudged = selected(&report, "REPORT", "contact moment");
+        assert!(
+            unjudged
+                .iter()
+                .any(|line| line.contains("2 sample(s) and 0 ms apart")
+                    && line.contains("cannot be judged")),
+            "the landing was not reported as one these recordings cannot decide:\n{}",
+            transcript(&report)
+        );
+        // The skew is named rather than dropped, and it is named from the slot each
+        // file went into, so the two orders mirror it and neither hides it.
+        assert!(
+            transcript(&report).contains("405 ms and 805 ms"),
+            "the line does not name the two openings the clock was read from:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            transcript(&reversed).contains("805 ms and 405 ms"),
+            "the reversed line does not name the two openings it read the clock from:\n{}",
+            transcript(&reversed)
         );
         dir.assert_removed();
     }
