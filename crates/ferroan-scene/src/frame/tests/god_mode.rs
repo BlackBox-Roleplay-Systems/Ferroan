@@ -82,15 +82,6 @@ fn toggle_step(feed: &ViewerFeed) -> (Vec<(char, u128)>, Vec<i32>, Vec<String>) 
     (kinds, levels, alerts)
 }
 
-/// A viewer attached with the rights level and `automatic_gods` on, landed and
-/// its feed emptied of the arrival's own packets.
-fn god_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
-    let (feed, _) = open_viewer_god(scene, agent, true);
-    arrive_in(scene, agent, [128.0, 128.0, 100.0]);
-    feed.take_avatar_packets(usize::MAX);
-    feed
-}
-
 /// A viewer attached with no rights level and neither key, landed the same
 /// way: the shape the pin's shipped `[Permissions]` defaults leave.
 fn mortal_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
@@ -111,8 +102,8 @@ fn mortal_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
 fn the_toggle_answers_each_level_once_and_is_silent_after() {
     let mut scene = bare_scene();
     let agent = Uuid::from_u128(0x858_0001);
-    // Attached and arrived without the drain [`god_viewer`] does, so the
-    // arrival arm's own answer is read rather than thrown away with it.
+    // Attached and arrived without a drain of the arrival's own packets, so
+    // the arrival arm's answer is read rather than thrown away.
     let (feed, _) = open_viewer_god(&mut scene, agent, true);
     arrive_in(&mut scene, agent, [128.0, 128.0, 100.0]);
     let (levels, alerts) = answers(&feed);
@@ -210,14 +201,25 @@ fn an_agent_with_no_presence_is_answered_nothing() {
 
 /// 5124-5125: `GrantGodlikePowers` tests `IsNPC` and returns before moving the
 /// controller, so an NPC that somehow sent the packet is refused. The viewer
-/// here is attached with the rights level, which is the state that would
-/// answer 200 if the gate were gone — so the empty feed below is the gate and
-/// not the level.
+/// here is attached with the rights level and both mode keys off, so the
+/// constructor's fold (`GodController.cs` 116-128) leaves both levels at
+/// zero: no arrival packet has told it a level, `m_lastLevelToViewer` still
+/// reads zero, and 217's guard stands open. If the gate were gone the first
+/// "on" below would answer 200 down this very feed and move all three levels
+/// and flags at once, so the empty feed and the unmoved controller below are
+/// the gate and not the level.
 #[test]
 fn an_npc_is_refused_before_the_controller_moves() {
     let mut scene = bare_scene();
     let agent = Uuid::from_u128(0x858_0004);
-    let feed = god_viewer(&mut scene, agent);
+    let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+    // The attach `serve_agent` makes in `circuit_dispatch.rs`, with both keys
+    // off: the fold at 116-128 leaves both levels at zero, so the arrival's
+    // `SyncViewerState` is silent (202: 0 == 0) and this is the shape whose
+    // first toggle is the one that would answer.
+    scene.viewers.get_mut(&agent).unwrap().link.god =
+        crate::GodController::new(crate::god_mode::GOD_LEVEL, false, false);
+    arrive_in(&mut scene, agent, [128.0, 128.0, 100.0]);
     scene.presences.get_mut(&agent).unwrap().presence = PresenceType::Npc;
     feed.take_avatar_packets(usize::MAX);
 
@@ -230,6 +232,12 @@ fn an_npc_is_refused_before_the_controller_moves() {
     assert!(
         alerts.is_empty(),
         "and 169's arm needs the toggle to have run"
+    );
+    let god = scene.viewers.get(&agent).unwrap().link.god;
+    assert!(
+        !god.viewer_ui_god() && !god.is_god() && god.last_level_to_viewer() == 0,
+        "5124: the controller never moved — with the gate gone this shape \
+         answers 200 and moves both flags and the level together"
     );
 }
 
