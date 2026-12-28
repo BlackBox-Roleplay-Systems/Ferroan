@@ -1469,8 +1469,9 @@ fn worn_gate(
 /// passed because each of those cases supplies its own callback to
 /// `StoredScene::with_linkset_gate_target` and reads the addresses delivered to
 /// *that* callback. The viewer's request does not: it goes through
-/// `scene_task_inventory_file.rs` 1058 into the frame's own body, so the existing
-/// witness reached the walk and the store's hand-off and stopped at the door.
+/// `can_edit_object_inventory` in `scene_task_inventory_file.rs` into the frame's
+/// own body, so the existing witness reached the walk and the store's hand-off
+/// and stopped at the door.
 ///
 /// This case drives the door rather than a lookalike callback, and reads the
 /// allocation the production projection named instead of an address delivered to
@@ -1592,6 +1593,73 @@ fn a_detached_attachment_leaves_its_contents_file_behind_no_more() {
     assert_eq!(
         scene.task_inventory_bytes, 0,
         "and the total came down with it"
+    );
+}
+
+/// A seat that refused takes the worn prim's contents file with it, on the same
+/// two lines and for the same reason the case above witnesses.
+/// `lift_failed_attachment` is the pin's failure cleanup at
+/// `AttachmentsModule.cs` 1368-1374 — 1371's `RemoveAttachment` and 1372's
+/// `DeleteSceneObject` — and it is the cheapest of the four attachment
+/// departures to drive, because it opens with no module gate of its own: a group
+/// whose seat refused still had a live inventory, so its entries can be in the
+/// cache and the two lines that read the UUIDs before the group leaves and retain
+/// after are the whole of it. This reddens without that retirement, and the other
+/// five paths that carry the pair — the two crossings, the derez and the two
+/// departures this leaves — have no case here driving them, as
+/// [the entries file](../../../entries/task-inventory-q856.md) records.
+#[test]
+fn a_seat_that_refused_takes_its_contents_file_too() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+
+    let (mut scene, _feed, local_id) = task_inventory_scene(case, AGENT);
+    seat_presence(&mut scene, AGENT);
+    assert!(
+        install_attachments_module(&mut scene),
+        "the module is active past its gate"
+    );
+    scene
+        .add_attachment(AGENT, local_id, WORN_POINT)
+        .expect("the group seats");
+    assert!(
+        scene.objects.is_attachment(local_id),
+        "the prim is worn, so the failure cleanup below has a seat to lift"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+    assert!(
+        scene.task_inventory_files.contains_key(&part),
+        "the prim's contents were opened and the file is cached"
+    );
+    assert!(
+        scene.task_inventory_bytes > 0,
+        "and the total counts it, so a departure that left the entry behind would also leave \
+         the bytes charged"
+    );
+
+    scene.lift_failed_attachment(AGENT, local_id);
+
+    assert!(
+        !scene.objects.is_attachment(local_id),
+        "1371's RemoveAttachment and 1372's DeleteSceneObject both ran"
+    );
+    assert!(
+        !scene.task_inventory_files.contains_key(&part),
+        "the entry left with the prim, as the pin's five fields do"
+    );
+    assert_eq!(
+        scene.task_inventory_bytes, 0,
+        "and the total came down with it, so the bytes are not charged against a part the \
+         region no longer holds"
     );
 }
 
