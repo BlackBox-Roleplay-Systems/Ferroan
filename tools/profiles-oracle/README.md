@@ -220,7 +220,8 @@ is matched against all eighty rows and all fifty-one grammars, by bits.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll reads
 ```
 
-`reads` writes one JSON object with six arrays and, like `scalars` and
+`reads` writes one JSON object with six sections — five arrays and the
+`ranks` object — and, like `scalars` and
 `global-pos`, needs no database, no server and no stdin: every value is a
 literal in `ReadsCases.cs`, so the run is deterministic and
 [`fixtures/profiles/reads.json`](../../fixtures/profiles/reads.json) is its

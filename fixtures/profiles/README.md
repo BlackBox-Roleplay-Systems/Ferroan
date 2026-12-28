@@ -372,11 +372,12 @@ because the pin's scan and its five length guards are arithmetic on units and th
 fixture is what shows the difference is not observable here.
 
 `reads.json` is `ProfilesOracle.dll reads` at the same revision: the four reads
-Q860's row turned on, in six arrays, with a `culture` and a `runtime` beside
-them saying which compare produced two of the six. `applied` is what
-`OSD.DeserializeMembers(ref parameters, resultmap)` leaves on a request object a
-reply does not answer, over five shapes — the first the one `PickInfoRequest`
-builds, so the recorded missing-pick reply's `GlobalPos` alone leaves the two
+Q860's row turned on, in six sections — five arrays and the `ranks` object —
+with a `culture` and a `runtime` beside them saying which compare produced two
+of the six. `applied` is what `OSD.DeserializeMembers(ref parameters,
+resultmap)` leaves on a request object a reply does not answer, over five
+shapes — the first the one `PickInfoRequest` builds, so the recorded
+missing-pick reply's `GlobalPos` alone leaves the two
 identifiers the request carried. `ids` is what `AsUUID` answers for a row id
 that is not a UUID text, over nine rows, with the pin's own unguarded indexer
 beside the row that has no id member at all. `order` is the permutation
