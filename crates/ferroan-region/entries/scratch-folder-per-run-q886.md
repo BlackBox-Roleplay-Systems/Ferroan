@@ -56,3 +56,23 @@ for a warning about a spool configured inside one. A fixed name that is only eve
 read cannot collide, and the sweep read every `create_dir` and `create_dir_all`
 in `crates/`, `tools/` and `xtask/` to confirm no test builds a fixed path as a
 literal.
+
+## What two runs started together showed
+
+The experiment is two copies of one test binary started at the same instant under
+one `TMPDIR`, which is the condition the fixed names cannot survive and the only
+one a single run cannot produce.
+
+Against the unfixed tree the estate test reddened 20 rounds of 20, every round
+with `disk I/O error (code: 5898)` on a schema statement — the folder gone out
+from under an open database, as the mechanism above says. The two scene sites
+reddened 12 rounds of 60, in two different ways: the replay's log line count
+answered short, and the probe read answered empty where the probe file had been
+written. Reverting only those two files and leaving the region's guard in place
+reproduces the 12 of 60, so both scene sites are proved red without their guard
+and not merely untested.
+
+With the guards the same experiments pass: 20 rounds of 20 for the estate test,
+10 of 10 for the whole `regions_lifecycle` binary with its other four tests, and
+20 of 20 for the scene binary's two, and no folder is left under the `TMPDIR` by
+any round.
