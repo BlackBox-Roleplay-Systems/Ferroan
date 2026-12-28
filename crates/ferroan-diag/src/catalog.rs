@@ -1891,12 +1891,16 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// The script ends waiting for the frame's drain (`script.exit-pending`,
 /// Q841): the groups that left the scene and the script items that left a
 /// prim's contents, recorded by the store and drained by the frame loop in the
-/// iteration they arrived in. The frame never waits for the script thread, so
-/// an end the command queue refused stays on the list and is retried, and the
-/// put-back retains the whole batch. This is therefore a **soft** readout and
-/// not a bound: nothing is dropped for crossing the figure, `observe` reports
-/// the merged length against it as a high water under `action="high-water"`,
-/// and what stops the list growing without end is the store's own contents,
+/// iteration they arrived in. The frame never waits for the script thread, and
+/// nothing is retained across the frames a post is refused: a batch past the
+/// figure, and any post the command queue refuses with a backlog, goes as one
+/// `ScriptThread::retire_marked` sweep carrying no ids at all, which owes the
+/// store one flag rather than one row per end, and whose ends the thread
+/// recovers from the shared runtime's record of admitted items and not
+/// from a second copy. It is therefore a **soft** readout and not a bound: no
+/// end is lost for crossing the figure, `observe` reports the recorded length
+/// against it as a high water under `action="high-water"`, and what stops the
+/// list growing without end is the store's own contents,
 /// since an end is recorded only for a row that has left. A hit is not proof
 /// that the thread is wedged either. `send_reserved` is a `try_send` on a
 /// 64-slot channel (`crates/ferroan-scripting/src/thread.rs`), so any 64
