@@ -3214,6 +3214,19 @@ fn drive_held(
     // and then requests reads a depth the pin would count higher; the
     // recording's pressure cases drive none between the post and the call,
     // and `docs/found/Q372.md` records the divergence.
+    // The subscription mask the frame's grab path reads (Q859): the pin writes
+    // it at every state change (`XMRInstBackend.cs` 609, `SetScriptEvents`
+    // with the new state's flags) and reads it back off the part's aggregate
+    // (`SceneObjectPart.cs` 5451-5465) without waiting on this thread, so the
+    // thread publishes what the engine reads at the drive's start — the same
+    // point and the same reason as the queue depth below. A state change inside
+    // this drive therefore reaches the frame at the next one's publication; the
+    // pin's own mask is written on the engine thread and read on the scene
+    // thread with nothing between them, so it lags the same way.
+    runtime.publish_subscription(
+        SessionId::Item(item),
+        session_subscription_mask(&held.session),
+    );
     runtime.note_queue_depth(
         SessionId::Item(item),
         held.posted
@@ -7540,6 +7553,20 @@ fn script_main(
                                 Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
+                                    // The start drive has run, so the session
+                                    // carries its default state's subscriptions
+                                    // already: the pin writes them in `Reset`
+                                    // before `state_entry` posts
+                                    // (`XMRInstRun.cs` 888), and the frame's
+                                    // grab path reads the published mask without
+                                    // waiting on this thread (Q859). A paused
+                                    // start carries them too — a pin script the
+                                    // parcel holds is still a script whose state
+                                    // declares its handlers.
+                                    runtime.publish_subscription(
+                                        SessionId::Item(item),
+                                        session_subscription_mask(&session),
+                                    );
                                     state.paused = !run;
                                     hand_says(&mut sink, &state);
                                     hand_ran(&mut sink, &state);
@@ -7965,6 +7992,15 @@ fn script_main(
                                     Ok((mut session, mut state, drive)) => {
                                         let held_id = next_held;
                                         next_held = next_held.wrapping_add(1);
+                                        // As the region start's: the imported
+                                        // document's state ran, so the session
+                                        // carries its subscriptions now and the
+                                        // frame reads them without waiting on
+                                        // this thread (Q859).
+                                        runtime.publish_subscription(
+                                            SessionId::Item(item),
+                                            session_subscription_mask(&session),
+                                        );
                                         // A running document holds its session
                                         // unpaused; a stopped one holds it paused,
                                         // as the pin's `m_Running = false` leaves
@@ -8371,6 +8407,20 @@ fn script_main(
                                         );
                                         runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     }
+                                    // The restored session's subscriptions come
+                                    // with the state its payload carried, as the
+                                    // pin's restored script keeps the mask its
+                                    // last `SetScriptEvents` wrote
+                                    // (`XMRInstBackend.cs` 609). Publish what the
+                                    // engine reads now, before the first drive
+                                    // after the restore (Q859). A restore with no
+                                    // routing published no mark above, so this
+                                    // publishes nothing and the item answers no
+                                    // subscriptions, as an unheld session does.
+                                    runtime.publish_subscription(
+                                        SessionId::Item(item),
+                                        session_subscription_mask(&session),
+                                    );
                                     // The scheduler drives the restored
                                     // session from where its payload left
                                     // it: a sleep parks on the heap, work

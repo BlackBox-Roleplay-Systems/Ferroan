@@ -182,6 +182,22 @@ pub(crate) struct RuntimeMark {
     /// script asks for profiling, so `llGetSPMaxMemory` before the first
     /// request answers 0.
     peak_memory: i32,
+    /// The subscription mask the session's current state advertises (Q859):
+    /// the engine's own current-state handler bits, narrowed by
+    /// `executor::session_subscription_mask`'s one implication. The pin keeps
+    /// the same figure per item on the part — `m_scriptEvents`, written by
+    /// `SetScriptEvents(m_ItemID, GetStateEventFlags(stateCode))` at the reset
+    /// (`XMRInstRun.cs` 888, state 0 before `state_entry` posts) and at every
+    /// state change (`XMRInstBackend.cs` 609) — and ORs the values into the
+    /// part's `AggregatedScriptEvents` (`SceneObjectPart.cs` 5451-5465).
+    ///
+    /// Zero on a fresh mark, so a session admitted and not yet driven reads as
+    /// subscribing to nothing; the thread publishes the real mask where a
+    /// session is kept and at every drive's start, and a state change inside a
+    /// drive lands before the next one publishes. The engine's mask moves
+    /// inside a drive and its handle is not `Send`, so the frame never reads it
+    /// itself — it reads what the thread published, as it does the queue depth.
+    subscription: u64,
 }
 
 impl RuntimeMark {
@@ -373,6 +389,7 @@ impl SharedRuntime {
                 memory_used: 0,
                 profiling: false,
                 peak_memory: 0,
+                subscription: 0,
             },
         );
     }
@@ -707,6 +724,52 @@ impl SharedRuntime {
         }
         totals.time_s = time / 1000.0;
         totals
+    }
+
+    /// The pin's `scriptEvents.anytouch` (`SceneObjectGroup.cs` 155:
+    /// `touch | touch_end | touch_start`), over the engine's own event indices
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, 3 through 5 for the trio) and
+    /// spelled the way `executor::session_subscription_mask` spells them. The
+    /// grab path tests a part's aggregated mask against it — the root's own
+    /// branch and the child's alike (`SceneObjectGroup.cs` 2975, 2983) and the
+    /// non-physical drag's (`SceneObjectGroup.cs` 4930) — to decide whether a
+    /// touch opened the 250 ms window a drag must not run inside.
+    pub const ANYTOUCH: u64 = (1
+        << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1))
+        | (1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1))
+        | (1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1));
+
+    /// Publishes one held session's subscription mask (Q859): the thread calls
+    /// it where a session is kept and at every drive's start, because the
+    /// engine's mask is the current state's and a state change moves it inside
+    /// a drive (`XMRInstBackend.cs` 609). An id with no mark publishes
+    /// nothing, as [`SharedRuntime::note_memory`] does — a session the
+    /// admission refused or the thread retired has no subscriptions to carry,
+    /// and the pin's `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaves
+    /// the same nothing behind.
+    pub fn publish_subscription(&self, id: SessionId, mask: u64) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.subscription = mask;
+        }
+    }
+
+    /// The aggregated subscription mask for one group's LSL items (Q859): the
+    /// OR of every held session's published mask over `items`, which is the
+    /// pin's `AggregatedScriptEvents` (`SceneObjectPart.cs` 5451-5465) read
+    /// for the parts a caller names. An item with no held session contributes
+    /// nothing, so a group whose scripts all stopped or never started answers
+    /// zero and the grab path admits the drag — the two cases the inventory
+    /// test this replaces could not tell apart.
+    pub fn subscription_mask(&self, items: &[Uuid]) -> u64 {
+        let marks = self.lock_marks();
+        let mut mask = 0u64;
+        for item in items {
+            if let Some(mark) = marks.get(&SessionId::Item(*item)) {
+                mask |= mark.subscription;
+            }
+        }
+        mask
     }
 
     fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
@@ -1597,5 +1660,105 @@ mod tests {
             Some(0),
             "the absent session left nothing behind"
         );
+    }
+
+    /// The subscription the frame's drag gates read (Q859): the mask a session's
+    /// current state advertises, published by the script thread and OR-ed across
+    /// a group's items the way the pin's `AggregatedScriptEvents` does
+    /// (`SceneObjectPart.cs` 5451-5465 at Pin10 `7dbaf74dd6`).
+    ///
+    /// The word rides the mark, so the pin's own retirements come free and are
+    /// witnessed here rather than asserted: a session with no mark subscribes to
+    /// nothing, which is `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) for a
+    /// script that stopped; a mark published and not yet driven carries the
+    /// fresh mark's zero, so a session admitted between drives subscribes to
+    /// nothing rather than to what its predecessor held; a publication to a
+    /// session with no mark is dropped, and `forget` takes the word with the
+    /// mark. And `ANYTOUCH` is exactly the touch trio and no other bit of
+    /// `ObjectEvent`, so a state declaring `timer()` — which carries no bit of
+    /// that enum at all — or `collision_start` alone answers zero against it,
+    /// while a state declaring `touch` answers non-zero.
+    #[test]
+    fn the_subscription_mask_is_the_published_word_and_nothing_else() {
+        let runtime = frozen_runtime(1_000_000);
+        let marked = SessionId::Item(Uuid::from_u128(1));
+        let unmarked = SessionId::Item(Uuid::from_u128(2));
+        let item = |n: u128| Uuid::from_u128(n);
+        let items = [item(1), item(2), item(3)];
+
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a session with no mark subscribed to something"
+        );
+
+        runtime.mark(marked, 1_000_000);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a mark published and not yet driven subscribed to something"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item(3)]),
+            0,
+            "an item with no session at all subscribed to something"
+        );
+
+        // A publication to a session with no mark is dropped: the word has
+        // nowhere to ride, and the frame must not read a subscription for a
+        // session the thread does not hold.
+        runtime.publish_subscription(unmarked, SharedRuntime::ANYTOUCH);
+        assert_eq!(
+            runtime.subscription_mask(&[item(2)]),
+            0,
+            "a publication to a session with no mark was kept"
+        );
+
+        runtime.publish_subscription(marked, SharedRuntime::ANYTOUCH);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            SharedRuntime::ANYTOUCH,
+            "the published word is not the group's aggregate"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item(1), item(3)]),
+            SharedRuntime::ANYTOUCH,
+            "an item with no session contributed to the aggregate"
+        );
+
+        // Retiring the session retires its word, as the pin's stop does.
+        runtime.forget(marked);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a retired session kept its subscription"
+        );
+
+        // The trio and nothing else, over all nine events the enum carries.
+        for event in [
+            crate::events::ObjectEvent::TouchStart,
+            crate::events::ObjectEvent::Touch,
+            crate::events::ObjectEvent::TouchEnd,
+            crate::events::ObjectEvent::CollisionStart,
+            crate::events::ObjectEvent::Collision,
+            crate::events::ObjectEvent::CollisionEnd,
+            crate::events::ObjectEvent::LandCollisionStart,
+            crate::events::ObjectEvent::LandCollision,
+            crate::events::ObjectEvent::LandCollisionEnd,
+        ] {
+            let bit = 1u64 << (event.index() as u64 - 1);
+            let subscribed = matches!(
+                event,
+                crate::events::ObjectEvent::TouchStart
+                    | crate::events::ObjectEvent::Touch
+                    | crate::events::ObjectEvent::TouchEnd
+            );
+            assert_eq!(
+                SharedRuntime::ANYTOUCH & bit != 0,
+                subscribed,
+                "the event's index is {} and its membership is wrong",
+                event.index()
+            );
+        }
     }
 }
