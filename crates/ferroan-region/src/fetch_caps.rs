@@ -6665,8 +6665,8 @@ mod tests {
     /// `AssetServerPostHandler.cs` 106-112 serializes `Store` and sets no status
     /// on that path — and the row that drives it is what keeps the two from
     /// collapsing: read a refusal as a failure and this row's fourth route and
-    /// its `AssetID` go, and read a failure as a refusal and the next row's two
-    /// assertions go with it.
+    /// its `AssetID` go, and read a failure as a refusal and the three failure
+    /// rows' two assertions go with it.
     ///
     /// A service that *fails* is a different outcome, and the last three rows
     /// here drive it. At the pin a database fault throws past 419 and past
