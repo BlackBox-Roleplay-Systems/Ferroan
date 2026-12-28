@@ -1697,8 +1697,7 @@ mod tests {
 
         // A second installation of the same set is refused, not applied twice.
         let error = install_region_store(&db, &set, &region)
-            .err()
-            .expect("the second installation must refuse");
+            .expect_err("the second installation must refuse");
         assert!(error.contains("already holds"), "{error}");
 
         // A set naming an id the store already carries is refused before it
@@ -1720,8 +1719,7 @@ mod tests {
             }],
         };
         let error = install_region_store(&db, &clash, &region)
-            .err()
-            .expect("a clash with a row the store already holds must refuse");
+            .expect_err("a clash with a row the store already holds must refuse");
         assert!(
             error.contains("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"),
             "{error}"
@@ -1781,8 +1779,7 @@ mod tests {
             },
             &set,
         )
-        .err()
-        .expect("a store that cannot be created must refuse");
+        .expect_err("a store that cannot be created must refuse");
         assert!(error.contains("absent-fixture.db"), "{error}");
 
         // The Rust arm's store is the one the run copied, and it is written in
@@ -1806,8 +1803,7 @@ mod tests {
         let bogus = dir.join("not-a-store.db");
         fs::write(&bogus, b"this is not a SQLite file").unwrap();
         let error = install_assets(&AssetStore::Rust(bogus.clone()), &set)
-            .err()
-            .expect("a store that is not a database must refuse");
+            .expect_err("a store that is not a database must refuse");
         assert!(error.contains("not-a-store.db"), "{error}");
 
         let _ = fs::remove_dir_all(&dir);
