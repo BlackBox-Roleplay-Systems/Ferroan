@@ -80,7 +80,17 @@ find the same longest key. The tests witness it twice: by comparing the whole re
 with the capture's text byte for byte, the capture's own padding included, and by
 reading the width off the capture's longest key and not off 25. The five boolean rows
 (2830, 2853, 2856, 2862, 2864) go through `AddRow` (104-107) and .NET's
-`bool.ToString()`, which answers `True` and `False` and not Rust's two words.
+`bool.ToString()`, which answers `True` and `False` and not Rust's two words. The
+four `Vector3` rows (2817-2818, 2837-2838) and `Pass Hours` (2870), a `float` at
+`LandData.cs` 589, print by .NET Core 3.0+'s shortest round-trip rule, which the
+pin's own build fixes: every project under the reference tree's
+`Directory.Build.props` compiles for `net10.0` and its `global.json` pins SDK
+10.0.113. The recording's components are exact in a few digits, so they witness the
+angle brackets and the separators and not that rule against one rounding coarser,
+and none approaches a magnitude where .NET switches to scientific notation and
+Rust's `Display` does not; `src/land_console.rs`'s `format_vector3` bounds the claim
+there rather than reimplementing .NET's general format, which the closing evidence
+could not witness outside the recorded magnitudes.
 
 The four enum rows are the assembly's spellings and not a reading of a declaration
 order. 2833 passes `ld.Status` and 2866 passes `ld.Category`, both already the enum,
@@ -116,17 +126,17 @@ and `ProcessTreeLevel` run for both commands beside it, but it records neither t
 tree nor the help text either one builds, which is the reason `estate_console.rs`
 gives for the same two of its own.
 
-The seventeen tests in `src/land_console.rs` carry the strings, the grammar, the two
-reports and not the reset. Eight are the first three: the question, the two output
-lines and the default, that only a typed `y` confirms, the three argument legs and
-that words after the local id are ignored, and the two help trees against the pin's
-text. The other nine are over the `landConsole` recording — both report builders
-against the text the pin wrote, the captured table rebuilt from the captured columns,
-cells, indent and spacing so that the offsets every comparison reads are the pin's
-and not a re-implementation's, the four name tables member by member, what each
-answers for a value the assembly does not name, and the five boolean rows. The reset,
-the two queues, the sends
-and the restart are witnessed in ferroan-scene, where the frame's own door is.
+The eighteen tests in `src/land_console.rs` carry the strings, the grammar, the two
+reports and not the reset. Nine are the first three: the question, the two output
+lines and the default, that only a typed `y` confirms, the three argument legs, that
+words after the local id are ignored, the two help trees against the pin's text, and
+the nil fake ID a stopped region still prints. The other nine are over the
+`landConsole` recording — both report builders against the text the pin wrote, the
+captured table rebuilt from the captured columns, cells, indent and spacing so that
+the offsets every comparison reads are the pin's and not a re-implementation's, the
+four name tables member by member, what each answers for a value the assembly does
+not name, and the five boolean rows. The reset, the two queues, the sends and the
+restart are witnessed in ferroan-scene, where the frame's own door is.
 
 `tests/land_console_dispatch.rs` is the wiring between the two, in the shape
 `tests/estate_console_dispatch.rs` (Q727) set: the registration, a live

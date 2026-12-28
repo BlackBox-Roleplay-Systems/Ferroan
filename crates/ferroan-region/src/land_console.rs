@@ -577,6 +577,8 @@ fn append_parcel_report(
         ("Parcel Category", parcel_category_name(parcel.category)),
         ("Claim Date", parcel.claim_date.to_string()),
         ("Claim Price", parcel.claim_price.to_string()),
+        // 2870: a `float` (`LandData.cs` 589), so it prints by the rule
+        // `format_vector3`'s doc records and not by an integer's.
         ("Pass Hours", parcel.pass_hours.to_string()),
         ("Pass Price", parcel.pass_price.to_string()),
         ("Auction ID", parcel.auction.to_string()),
@@ -593,14 +595,35 @@ fn append_parcel_report(
 
 /// One `[f32; 3]` as OpenMetaverse's `Vector3.ToString()` prints it: the three
 /// components in angle brackets, comma and space between, each in the general
-/// format .NET's `float.ToString()` answers — the shortest text that reads back as
-/// the same value, so 128.5 prints as `128.5` and 64.0 as `64`. 2817-2818 pass the
-/// two AABB corners and 2837-2838 the user's location and look-at. OpenMetaverse is
-/// a compiled package and not a source the pin carries, so the four rows are the
-/// witness: `landConsole.detail.text` records `<0, 0, 0>`, `<256, 256, 0>`,
-/// `<128.5, 64, 22>` and `<130, 66.25, 22>`, and an earlier draft of this file
-/// printed parentheses instead of the angle brackets and had the same function
-/// twice under two names.
+/// format .NET's `float.ToString()` answers. 2817-2818 pass the two AABB corners,
+/// 2837-2838 the user's location and look-at, and `Pass Hours` (2870) is
+/// `LandData.PassHours`, a `float` at `LandData.cs` 589, reaching the same rule
+/// through `to_string()`.
+///
+/// That rule is .NET Core 3.0+'s, and the basis for it is the pin's own build
+/// configuration and not a reading of the rule: the reference tree's
+/// `Directory.Build.props` sets `<TargetFramework>net10.0</TargetFramework>` for
+/// every project under it, its `global.json` pins SDK 10.0.113 with
+/// `rollForward: latestMajor`, and `tools/god-land-oracle`'s csproj targets
+/// `net10.0` against the 10.0.114 SDK installed here — so the server that would
+/// print these rows and the oracle that recorded them both run on a runtime where
+/// `float.ToString()` answers the shortest text that reads back as the same value,
+/// which is what Rust's `{}` answers for `f32`. OpenMetaverse is a compiled package
+/// and not a source the pin carries, so the recording is the witness for the
+/// brackets and the separators: `landConsole.detail.text` holds `<0, 0, 0>`,
+/// `<256, 256, 0>`, `<128.5, 64, 22>` and `<130, 66.25, 22>`, and an earlier draft
+/// of this file printed parentheses instead of the angle brackets and had the same
+/// function twice under two names.
+///
+/// What the recording cannot witness is named rather than left to be inferred.
+/// Every component it holds — 0, 22, 64, 66.25, 128.5, 130, 256 and Pass Hours'
+/// 12.5 — is exact in a few digits, so the recording cannot tell the shortest rule
+/// apart from one that rounds to fewer, and none of its components comes near a
+/// magnitude where .NET's general format switches to scientific notation, which
+/// Rust's `Display` never does. The two agree across the magnitudes a region's
+/// parcels, avatar positions and pass hours hold. Rendering .NET's general format
+/// exactly would be new code the closing evidence could not witness for the
+/// magnitudes where it differs, so the claim is bounded here instead.
 fn format_vector3(v: [f32; 3]) -> String {
     format!("<{}, {}, {}>", v[0], v[1], v[2])
 }
