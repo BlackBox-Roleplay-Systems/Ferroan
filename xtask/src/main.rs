@@ -610,6 +610,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask http map-generate
        cargo xtask http map-verify
+       cargo xtask http move-reply-generate
+       cargo xtask http move-reply-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
        cargo xtask login generate
@@ -806,6 +808,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask land-restriction generate|verify   (the land rule, Q511c)
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
+       cargo xtask temp-objects generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
        cargo xtask telehub generate|verify
@@ -1121,6 +1124,12 @@ fn main() -> ExitCode {
         }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
+        ["temp-objects", "generate"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", true)
+        }
+        ["temp-objects", "verify"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
@@ -1262,6 +1271,8 @@ fn main() -> ExitCode {
         ["http", "status-verify"] => http_oracle::status_verify(),
         ["http", "map-generate"] => http_oracle::map_generate(),
         ["http", "map-verify"] => http_oracle::map_verify(),
+        ["http", "move-reply-generate"] => http_oracle::move_reply_generate(),
+        ["http", "move-reply-verify"] => http_oracle::move_reply_verify(),
         ["http", "estate-generate"] => http_oracle::estate_generate(),
         ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
