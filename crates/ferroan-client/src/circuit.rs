@@ -100,8 +100,9 @@ use crate::world_map::{
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_DATAGRAM,
-    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_COUNT_BYTE,
+    UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_PREFIX, UDP_UNACKED,
+    UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
@@ -134,7 +135,7 @@ use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
-use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str};
+use ferroan_protocol::{IncomingPacket, Msg, field_str, split};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -382,6 +383,12 @@ pub enum CircuitError {
     TooManyUnacked(usize),
     #[error("packet exceeds the datagram limit")]
     TooLarge,
+    /// A message the pin splits does not become datagrams: a variable block
+    /// list past the count byte on one it does not split, or a fixed part at
+    /// the split size. Each reports its own limit id before the circuit drops
+    /// the message (Q884).
+    #[error("message does not split: {0}")]
+    Split(#[from] ferroan_protocol::split::SplitError),
     #[error("arrival position or look-at is not finite")]
     InvalidArrival,
     #[error("circuit timing must be positive and fit the C# millisecond clock")]
@@ -1808,6 +1815,68 @@ struct Payload {
     /// `Reliable = true` and never clears that bit.
     reliable: bool,
 }
+
+/// The datagrams one message becomes on the send path (Q884).
+/// `LLUDPServer.SendPacket` packs a packet with variable blocks above its
+/// trigger and sends every `Packet.ToBytesMultiple` datagram through
+/// `SendPacketData` on its own — zero coding read out of that datagram's own
+/// flags byte, its own `OutgoingPacket` carrying the resend method the
+/// reliable bit installs, its own place in the client's outgoing queue
+/// (`LLUDPServer.cs` 691-706 and 763-830) — so the circuit counts each one on
+/// its own too: its own sequence, its own throttle charge and its own slot in
+/// the reliable window. One message carries one flags byte, which is why
+/// [`Payloads::set_coding`] and [`Payloads::set_reliable`] write every
+/// datagram the same way.
+#[derive(Clone)]
+struct Payloads(Vec<Payload>);
+
+impl Payloads {
+    /// The coding every datagram takes.
+    fn set_coding(self, coding: Coding) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|mut payload| {
+                    payload.coding = coding;
+                    payload
+                })
+                .collect(),
+        )
+    }
+
+    /// The reliable flag every datagram takes.
+    fn set_reliable(self, reliable: bool) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|mut payload| {
+                    payload.reliable = reliable;
+                    payload
+                })
+                .collect(),
+        )
+    }
+
+    /// The one datagram a message the pin does not split becomes, and `None`
+    /// for one it splits, so a slot holding a single datagram never drops the
+    /// rest of a message silently. [`ferroan_protocol::Msg`] answers the
+    /// default single datagram for a message with no variable block, which is
+    /// every `LayerData` the wind slot holds.
+    fn into_single(self) -> Option<Payload> {
+        let mut payloads = self.0.into_iter();
+        let first = payloads.next()?;
+        payloads.next().is_none().then_some(first)
+    }
+}
+
+impl IntoIterator for Payloads {
+    type Item = Payload;
+    type IntoIter = std::vec::IntoIter<Payload>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
 /// Distinct `ObjectImage` local ids remembered on one circuit.
 /// C# `objImageSeqs` is unbounded. This matches `region.objects`.
 const MAX_IMAGE_SEQUENCES: usize = 100_000;
@@ -2077,14 +2146,14 @@ impl State {
             let mut message = LayerData::default();
             message.layer_id.type_ = layer.kind;
             message.layer_data.data = layer.data;
-            staged_land.push(encode_payload(&message)?);
+            staged_land.extend(encode_payload(&message)?);
         }
         let mut staged_overlay = Vec::with_capacity(arrival.overlay.len());
         for chunk in std::mem::take(&mut arrival.overlay) {
             let mut message = ParcelOverlay::default();
             message.parcel_data.sequence_id = chunk.sequence_id;
             message.parcel_data.data = chunk.data;
-            staged_overlay.push(encode_payload(&message)?);
+            staged_overlay.extend(encode_payload(&message)?);
         }
         let source_hop = arrival.source_hop.clone();
         let return_slot = arrival.return_slot.clone();
@@ -2330,17 +2399,17 @@ impl State {
             return Ok(());
         }
         for packet in feed.updates.take_avatar_packets(room) {
-            let payload = match &packet {
+            let payloads = match &packet {
                 AvatarPacket::CameraConstraint(packet) => encode_payload(packet)?,
                 AvatarPacket::Full(update) => encode_payload(update)?,
                 AvatarPacket::Appearance(appearance) => encode_payload(appearance)?,
                 AvatarPacket::Kill(kill) => encode_payload(kill)?,
                 AvatarPacket::Animation(animation) => encode_payload(animation)?,
                 // `CoarseLocationUpdateHeader` leaves the reliable flag off.
-                AvatarPacket::Coarse(coarse) => Payload {
-                    reliable: false,
-                    ..encode_payload(coarse)?
-                },
+                // The pin never splits this packet — `SendPacket`'s trigger
+                // names `CoarseLocationUpdate` (691-692) — and the default
+                // splitter answers it one datagram anyway.
+                AvatarPacket::Coarse(coarse) => encode_payload(coarse)?.set_reliable(false),
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
                 // `SendAgentAlertMessage` is reliable and not zero-coded
@@ -2350,10 +2419,9 @@ impl State {
                 AvatarPacket::AgentAlert(alert) => encode_payload(alert)?,
                 // `SendSimStats` writes the buffer with `SendUDPPacket`, so
                 // the reliable flag stays off.
-                AvatarPacket::SimStats(stats) => Payload {
-                    reliable: false,
-                    ..encode_payload(stats.as_ref())?
-                },
+                AvatarPacket::SimStats(stats) => {
+                    encode_payload(stats.as_ref())?.set_reliable(false)
+                }
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
@@ -2507,9 +2575,7 @@ impl State {
                 AvatarPacket::RemoveInventoryItem(packet) => {
                     let mut stamped = (**packet).clone();
                     stamped.agent_data.session_id = self.viewer_session;
-                    let mut payload = encode_payload(&stamped)?;
-                    payload.coding = Coding::Zero;
-                    payload
+                    encode_payload(&stamped)?.set_coding(Coding::Zero)
                 }
                 // `SendClearFollowCamProperties` (160, Q571d's ground detach
                 // and Q480c's `llClearCameraParams`): `OutPacket` on
@@ -2529,15 +2595,19 @@ impl State {
                 // and the transaction id is the pin's `UUID.Zero` (1346). The
                 // pin's category is `Task`, which the task outbox models, and
                 // the parameter cut at 255 (1377-1378) is the `var1`
-                // writer's own.
+                // writer's own. This sender does not go through the packet
+                // pool either: it hand-chunks at `LLUDPServer.MAXPAYLOAD` and
+                // sends each chunk with `SendUDPPacket` (1380-1407), which the
+                // shared splitter now packs for it — the pin's hand-chunk
+                // keeps a datagram under `LLUDPServer.MAXPAYLOAD` (1380 flushes
+                // when the next block would reach it) and the packing allows
+                // 1200 (`Packet.MTU`), and both cut a parameter at 255
+                // (`docs/found/Q884.md`).
                 AvatarPacket::GenericMessage(packet) => {
                     let mut stamped = (**packet).clone();
                     stamped.agent_data.agent_id = self.viewer_agent;
                     stamped.agent_data.session_id = self.viewer_session;
-                    Payload {
-                        coding: Coding::Plain,
-                        ..encode_payload(&stamped)?
-                    }
+                    encode_payload(&stamped)?.set_coding(Coding::Plain)
                 }
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
@@ -2555,10 +2625,9 @@ impl State {
                 // sets the reliable flag only — "not doing spec zeroencode on
                 // this" (`LLClientView.cs` 1160–1165) — so the template's
                 // zerocoding is overridden to plain.
-                AvatarPacket::BlueBox(message) => Payload {
-                    coding: Coding::Plain,
-                    ..encode_payload(message)?
-                },
+                AvatarPacket::BlueBox(message) => {
+                    encode_payload(message)?.set_coding(Coding::Plain)
+                }
                 // `SendInventoryUpdate` writes the `InventoryDescendents`
                 // packet reliable through `OutPacket` (2432–2495), and the
                 // template declares it zerocoded, so the default
@@ -2596,10 +2665,7 @@ impl State {
                 // category (3037), so the payload is plain coding with the
                 // reliable flag off, as `SimStats` above. The frame built the
                 // message from the chunk through `xfer::send_xfer_packet`.
-                AvatarPacket::Xfer(packet) => Payload {
-                    reliable: false,
-                    ..encode_payload(packet)?
-                },
+                AvatarPacket::Xfer(packet) => encode_payload(packet)?.set_reliable(false),
                 // `InitiateDownload` (Q737): `SendInitiateDownload` writes the
                 // packet with `OutPacket` on the `Asset` category
                 // (`LLClientView.cs` 6074), the packet class sets no header
@@ -2627,10 +2693,9 @@ impl State {
                 // template marks 19 `Unencoded`, so the coding is overridden
                 // here and only here among the three; the reliable flag is
                 // `OutPacket`'s, as the template's packet class sets it.
-                AvatarPacket::XferConfirm(packet) => Payload {
-                    coding: Coding::Zero,
-                    ..encode_payload(packet)?
-                },
+                AvatarPacket::XferConfirm(packet) => {
+                    encode_payload(packet)?.set_coding(Coding::Zero)
+                }
                 // `SendAbortXferPacket` (Q738): hand-built, not a packet class.
                 // The pin copies a 10-byte header whose first byte is
                 // `Helpers.MSG_RELIABLE` and whose last four are `0xff 0xff 0
@@ -2651,18 +2716,22 @@ impl State {
                 // one whose length plus 20 passes the 1400 MTU
                 // (`LLUDPServer.cs` 691-692, 694, 701) into datagrams of at
                 // most `Packet.MTU` 1200 (`_Packets_.cs` 693, 38687) — a
-                // 56-block bucket or larger leaves the pin as several. This
-                // crate does not split messages (`docs/PROTOCOL.md`), so a
-                // bucket past `udp.datagram` refuses here with the readout and
-                // the circuit stays up, the shape `answer_cached_texture` runs
-                // and the divergence `docs/found/Q651.md` records. TB123 and
-                // D93 are the full and compressed update parts, not this
-                // packet, and `SendPacketData`'s zero-encode catch clears the
-                // flag and sends the raw body rather than dropping
-                // (`LLUDPServer.cs` 786-793, the clear at 792).
+                // 56-block bucket or larger leaves the pin as several. The
+                // shared splitter gives the same now: 216 carries one
+                // Variable section and nothing after it, so it is
+                // split-capable and `encode_payload` answers a payload per
+                // datagram, each counted on its own. Q651 recorded the
+                // divergence and Q884 closes it; what is left is the scene's
+                // own bound, `ferroan_scene::parcels::access::MAX_REPLY_ENTRIES`,
+                // which refuses a bucket before it copies the rows and so never
+                // reaches this arm. TB123 and D93 are the full and compressed
+                // update parts, not this packet, and `SendPacketData`'s
+                // zero-encode catch clears the flag and sends the raw body
+                // rather than dropping (`LLUDPServer.cs` 786-793, the clear at
+                // 792).
                 AvatarPacket::AccessListReply(packet) => match encode_payload(packet) {
                     Err(CircuitError::TooLarge) => continue,
-                    Ok(payload) => payload,
+                    Ok(payloads) => payloads,
                     Err(error) => return Err(error),
                 },
                 // `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348)
@@ -2686,9 +2755,7 @@ impl State {
                 // `fixtures/oracle/packet/PreloadSound.bin` carries flag 64,
                 // the cleared bit, on a UUID payload the coding does not help.
                 AvatarPacket::PreloadSound(sound) => {
-                    let mut payload = encode_payload(sound)?;
-                    payload.coding = Coding::Zero;
-                    payload
+                    encode_payload(sound)?.set_coding(Coding::Zero)
                 }
 
                 // `SendForceClientSelectObjects` (Q705): one chunk of the forced
@@ -2713,9 +2780,7 @@ impl State {
                             local_id: *local_id,
                         })
                         .collect();
-                    let mut payload = encode_payload(&message)?;
-                    payload.coding = Coding::Zero;
-                    payload
+                    encode_payload(&message)?.set_coding(Coding::Zero)
                 }
                 // `SendLandObjectOwners` (Q655) ends with
                 // `OutPacket(pack, ThrottleOutPacketType.Task)`
@@ -2753,12 +2818,9 @@ impl State {
                 // reliable-room check and the unacked insert, and the task
                 // bucket drips it as the pin's `Task` category does. The packet
                 // carries no AgentData, so there is no session to stamp.
-                AvatarPacket::ViewerTime(packet) => {
-                    let mut payload = encode_payload(packet.as_ref())?;
-                    payload.coding = Coding::Zero;
-                    payload.reliable = false;
-                    payload
-                }
+                AvatarPacket::ViewerTime(packet) => encode_payload(packet.as_ref())?
+                    .set_coding(Coding::Zero)
+                    .set_reliable(false),
                 // `SendLoadURL` (Q368) ends with `OutPacket(loadURL,
                 // ThrottleOutPacketType.Task)` (`LLClientView.cs` 3256) and the
                 // template marks 194 `Trusted Unencoded`
@@ -2791,9 +2853,7 @@ impl State {
                 // both under the one-byte count. The packet carries no AgentData,
                 // so there is no session for this side to stamp.
                 AvatarPacket::ScriptTeleportRequest(packet) => {
-                    let mut payload = encode_payload(packet.as_ref())?;
-                    payload.coding = Coding::Zero;
-                    payload
+                    encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
                 }
             };
             // The pin writes the dwell reply on the land category
@@ -2802,10 +2862,16 @@ impl State {
             // arrival's land packets use; the other avatar packets ride the
             // task outbox. `drain_land` gates the bucket on its own throttle
             // and reliable window, as the pin's Land category does.
+            // A message the pin splits queues as one entry per datagram, so
+            // the window, the throttle and the resend count each of them on
+            // its own, as `SendPacketData` counts each datagram it sends
+            // (`LLUDPServer.cs` 763-830). The feed's own slot is already
+            // emptied by `take_avatar_packets`, which is why the packet-level
+            // `room` above is not recomputed per datagram.
             if matches!(packet, AvatarPacket::ParcelDwellReply(_)) {
-                self.pending_land.push_back(payload);
+                self.pending_land.extend(payloads);
             } else {
-                self.pending_task.push_back(payload);
+                self.pending_task.extend(payloads);
             }
         }
         Ok(())
@@ -2867,10 +2933,12 @@ impl State {
         }
         let time_dilation = feed.updates.time_dilation();
         for packet in terse_packets(region_handle, &blocks, time_dilation) {
-            // `terseUpdateHeader` zero-codes a message the template leaves plain.
-            let mut payload = encode_payload(&packet)?;
-            payload.coding = Coding::Zero;
-            self.pending_task.push_back(payload);
+            // `terseUpdateHeader` zero-codes a message the template leaves
+            // plain. `terse_packets` already chunks at the payload bound and
+            // the pin's `ImprovedTerseObjectUpdate` is not split, so this
+            // answers one datagram per chunk.
+            self.pending_task
+                .extend(encode_payload(&packet)?.set_coding(Coding::Zero));
             queued = true;
         }
         for bytes in animations {
@@ -2891,9 +2959,11 @@ impl State {
             });
             queued = true;
         }
-        // `SendKillObject` runs at the end of `ProcessEntityUpdates`, before properties.
+        // `SendKillObject` runs at the end of `ProcessEntityUpdates`, before
+        // properties. `kill_packets` already chunks the local ids and the pin's
+        // `KillObjectPacket` is not split, so each packet answers one datagram.
         for packet in kill_packets(&kills) {
-            self.pending_task.push_back(encode_payload(&packet)?);
+            self.pending_task.extend(encode_payload(&packet)?);
             queued = true;
         }
         // `HandleQueueEmpty` gives properties the same fresh task budget.
@@ -2970,8 +3040,9 @@ impl State {
     /// patches piling onto `pending_land` with nothing draining it. They wait
     /// in the feed instead, where `region.terrain-patches` bounds them, the
     /// shape `take_avatar_packets` gives the avatar queue and
-    /// `region.avatar-packets`. An encode failure already reported
-    /// (`UDP_DATAGRAM`); a one-patch `LayerData` stays far under the bound.
+    /// `region.avatar-packets`. An encode failure is already reported through
+    /// its own limit id; a one-patch `LayerData` carries no variable block, so
+    /// it stays one datagram and far under the bound.
     ///
     /// One pass moves at most the room the reliable window leaves, the cap
     /// `take_avatar_packets` computes for the avatar outbox: `pending_land` is
@@ -3004,8 +3075,8 @@ impl State {
             let mut message = LayerData::default();
             message.layer_id.type_ = layer.kind;
             message.layer_data.data = layer.data;
-            if let Ok(payload) = encode_payload(&message) {
-                self.pending_land.push_back(payload);
+            if let Ok(payloads) = encode_payload(&message) {
+                self.pending_land.extend(payloads);
             }
         }
     }
@@ -3014,9 +3085,9 @@ impl State {
     /// `SendWindData` writes the cached packet on every wind update; the
     /// packet is reliable and zero-coded like the pin's, and a slot that
     /// waits on the wind bucket is replaced by the next update: wind is a
-    /// state broadcast and the viewer keeps the newest. An encode failure
-    /// already reported (`UDP_DATAGRAM`); a 16×16 wind packet stays far under
-    /// the datagram bound.
+    /// state broadcast and the viewer keeps the newest. An encode failure is
+    /// already reported through its own limit id; a 16×16 wind packet carries
+    /// no variable block, stays one datagram and far under the bound.
     fn take_wind(&mut self) {
         let Some(feed) = self.feed.as_ref() else {
             return;
@@ -3027,7 +3098,7 @@ impl State {
         let mut message = LayerData::default();
         message.layer_id.type_ = packet.kind;
         message.layer_data.data = packet.data;
-        if let Ok(mut payload) = encode_payload(&message) {
+        if let Ok(payloads) = encode_payload(&message) {
             // `SendWindData` sets `Header.Zerocoded = true` (LLClientView.cs
             // 1937) although the template leaves LayerData unencoded — the
             // spiral land path says "zero code is not as spec" (1783) and
@@ -3045,9 +3116,20 @@ impl State {
             // `ResendUnacked` (LLUDPServer.cs 820–821). The wind oracle
             // records the constructed header, and the circuit test asserts
             // both flags on the datagram that leaves.
-            payload.coding = Coding::Zero;
-            payload.reliable = true;
-            self.pending_wind = Some(payload);
+            //
+            // The slot holds one datagram, and `LayerData` carries no variable
+            // block: the pin sends it whole and the default splitter answers
+            // one datagram for it. `into_single` answers `None` for a message
+            // that did split rather than letting the slot drop the rest, so a
+            // wind template that ever grew a variable block leaves this slot
+            // empty and visible instead of quietly truncated.
+            if let Some(payload) = payloads
+                .set_coding(Coding::Zero)
+                .set_reliable(true)
+                .into_single()
+            {
+                self.pending_wind = Some(payload);
+            }
         }
     }
 
@@ -3111,7 +3193,7 @@ impl State {
     }
 
     fn enqueue_task<M: Msg>(&mut self, message: &M) -> Result<(), CircuitError> {
-        self.pending_task.push_back(encode_payload(message)?);
+        self.pending_task.extend(encode_payload(message)?);
         if M::ID == TeleportLocal::ID {
             self.pending_teleports += 1;
         }
@@ -3195,13 +3277,15 @@ impl State {
             let Some(snapshot) = self.bake.clone() else {
                 continue;
             };
-            // The login list is still unbounded across slots. A reply past
-            // `udp.datagram` is refused and the circuit stays up.
+            // The login list is still unbounded across slots, and the reply
+            // now leaves as one datagram per split the pin makes for it. A
+            // reply that does not become datagrams is refused and the circuit
+            // stays up, as a reply past `udp.datagram` was.
             if let Err(error) = self.enqueue_task(&wearables_update(
                 self.viewer_agent,
                 self.viewer_session,
                 &snapshot,
-            )) && !matches!(error, CircuitError::TooLarge)
+            )) && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
             {
                 return Err(error);
             }
@@ -3210,36 +3294,42 @@ impl State {
     }
 
     /// `HandleAgentTextureCached` forces zerocode. `SendPacketData` keeps the
-    /// coded form only when it is not larger, so a larger body stays plain.
+    /// coded form only when it is not larger, so a larger body stays plain, and
+    /// it asks that of every datagram on its own (`LLUDPServer.cs` 774-793), so
+    /// a reply the pin splits is coded datagram by datagram. This is the one
+    /// send the circuit does not take from the template alone, because the
+    /// coding question is answered by probing the wire form; the split decision
+    /// is still the shared splitter's, and each datagram queues on its own
+    /// (Q884).
     fn enqueue_forced_zerocode<M: Msg>(&mut self, message: &M) -> Result<(), CircuitError> {
-        let mut writer = Writer::new();
-        M::ID.encode(&mut writer.buf);
-        message.encode_body(&mut writer);
-        if writer.buf.len() + packet::HEADER_SIZE > MAX_DATAGRAM {
-            ferroan_diag::refuse(
-                UDP_DATAGRAM,
-                Kind::Hard,
-                MAX_DATAGRAM as u64,
-                (writer.buf.len() + packet::HEADER_SIZE) as u64,
-                "udp",
-            );
-            return Err(CircuitError::TooLarge);
+        let datagrams = message.split_datagrams().map_err(split_refusal)?;
+        for bytes in datagrams {
+            if bytes.len() + packet::HEADER_SIZE > MAX_DATAGRAM {
+                ferroan_diag::refuse(
+                    UDP_DATAGRAM,
+                    Kind::Hard,
+                    MAX_DATAGRAM as u64,
+                    (bytes.len() + packet::HEADER_SIZE) as u64,
+                    "udp",
+                );
+                return Err(CircuitError::TooLarge);
+            }
+            let mut probe = Vec::new();
+            packet::build_raw(&bytes, true, 0, true, false, &[], &mut probe);
+            let coding = if probe
+                .first()
+                .is_some_and(|flags| flags & ferroan_protocol::PacketFlags::ZEROCODED != 0)
+            {
+                Coding::Zero
+            } else {
+                Coding::Plain
+            };
+            self.pending_task.push_back(Payload {
+                bytes,
+                coding,
+                reliable: true,
+            });
         }
-        let mut probe = Vec::new();
-        packet::build_raw(&writer.buf, true, 0, true, false, &[], &mut probe);
-        let coding = if probe
-            .first()
-            .is_some_and(|flags| flags & ferroan_protocol::PacketFlags::ZEROCODED != 0)
-        {
-            Coding::Zero
-        } else {
-            Coding::Plain
-        };
-        self.pending_task.push_back(Payload {
-            bytes: writer.buf,
-            coding,
-            reliable: true,
-        });
         Ok(())
     }
 
@@ -3267,9 +3357,11 @@ impl State {
             &queries,
         );
         // `OutPacket` splits a variable-block reply that does not fit one
-        // datagram. A reply past `udp.datagram` is refused and the circuit stays up.
+        // datagram, and the shared splitter gives it the same now. A reply that
+        // does not become datagrams is refused and the circuit stays up, as a
+        // reply past `udp.datagram` was.
         match self.enqueue_forced_zerocode(&message) {
-            Err(CircuitError::TooLarge) => Ok(()),
+            Err(CircuitError::TooLarge) | Err(CircuitError::Split(_)) => Ok(()),
             other => other,
         }
     }
@@ -3359,8 +3451,8 @@ impl State {
     /// category; the serve loop's channel arm calls this.
     /// `LLClientView.SendAgentDataUpdate` 3162–3180 ends
     /// `OutPacket(sendAgentDataUpdate, ThrottleOutPacketType.Task)`. A reply
-    /// past `udp.datagram` is refused and the circuit stays up; 387 is far
-    /// below the cap.
+    /// that does not become datagrams is refused and the circuit stays up, as a
+    /// reply past `udp.datagram` was; 387 is far below either bound.
     fn send_agent_data_update(
         &mut self,
         expect: &CircuitExpect,
@@ -3378,7 +3470,7 @@ impl State {
         reply.agent_data.active_group_id = data.active_group_id;
         reply.agent_data.group_powers = data.group_powers;
         if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
         {
             return Err(error);
         }
@@ -3470,6 +3562,16 @@ impl State {
         self.last_ping = Some(Instant::now());
         Ok(())
     }
+    /// One message, one datagram per split the pin makes for it, each leaving
+    /// through [`Self::send_payload`] on its own: its own sequence, its own
+    /// throttle charge and its own slot in the reliable window, as
+    /// `SendPacketData` counts each datagram `SendPacket` split and enqueued
+    /// (`LLUDPServer.cs` 691-706, 763-830).
+    ///
+    /// The window is checked once for the message and not between its
+    /// datagrams, so a viewer that stopped acknowledging refuses the message
+    /// whole instead of leaving its first datagrams on the wire — the property
+    /// one datagram per message had before the split (`docs/found/Q884.md`).
     async fn send_message<M: Msg>(
         &mut self,
         sock: &impl DatagramIo,
@@ -3477,8 +3579,34 @@ impl State {
         message: &M,
         reliable: bool,
     ) -> Result<(), CircuitError> {
-        self.send_payload(sock, to, encode_payload(message)?, reliable)
-            .await
+        let payloads: Vec<Payload> = encode_payload(message)?.into_iter().collect();
+        if reliable {
+            self.check_reliable_room_for(payloads.len())?;
+        }
+        for payload in payloads {
+            self.send_payload(sock, to, payload, reliable).await?;
+        }
+        Ok(())
+    }
+
+    /// The reliable window can hold `count` more datagrams, or reports
+    /// `udp.unacked` and refuses. [`Self::send_payload`] checks the window for
+    /// one datagram; this is the same check for a whole message, which has to
+    /// leave all of its datagrams or none.
+    fn check_reliable_room_for(&self, count: usize) -> Result<(), CircuitError> {
+        let held = self.unacked.len();
+        if held + count > MAX_UNACKED {
+            ferroan_diag::observe(UDP_UNACKED, MAX_UNACKED as u64, held as u64, "udp");
+            ferroan_diag::refuse(
+                UDP_UNACKED,
+                Kind::Soft,
+                MAX_UNACKED as u64,
+                held as u64,
+                "udp",
+            );
+            return Err(CircuitError::TooManyUnacked(held));
+        }
+        Ok(())
     }
 
     fn check_reliable_room(&self) -> Result<(), CircuitError> {
@@ -6811,19 +6939,21 @@ impl State {
         };
         for replies in map_blocks.drain() {
             for message in replies.messages {
-                self.pending_land.push_back(encode_payload(&message)?);
+                self.pending_land.extend(encode_payload(&message)?);
             }
             for alert in replies.alerts {
                 // The same builders the other alert senders use, so the text
                 // field's byte rule — the recording at
-                // `fixtures/alert-bytes/str2bytes.txt` — is written once.
-                let payload = match alert {
+                // `fixtures/alert-bytes/str2bytes.txt` — is written once. An
+                // alert message the pin splits joins the task bucket as one
+                // entry per datagram.
+                let payloads = match alert {
                     MapSearchAlert::ShortName => encode_payload(&alert_message(SHORT_NAME_ALERT))?,
                     MapSearchAlert::NoMatches => {
                         encode_payload(&agent_alert(replies.agent, NO_MATCHES_ALERT, true))?
                     }
                 };
-                self.pending_task.push_back(payload);
+                self.pending_task.extend(payloads);
             }
         }
         Ok(())
@@ -6877,7 +7007,7 @@ impl State {
                 // `SendMapBlock` only queues on the land category.
                 let queued = self.peer.is_some();
                 if queued {
-                    self.pending_land.push_back(encode_payload(&message)?);
+                    self.pending_land.extend(encode_payload(&message)?);
                 }
                 let _ = done.send(queued);
                 Ok(())
@@ -7038,36 +7168,72 @@ fn message_str(bytes: &[u8]) -> String {
 
 fn im_payload(
     message: &ferroan_protocol::msgs::ImprovedInstantMessage,
-) -> Result<Payload, CircuitError> {
-    Ok(Payload {
-        coding: Coding::Plain,
-        ..encode_payload(message)?
-    })
+) -> Result<Payloads, CircuitError> {
+    Ok(encode_payload(message)?.set_coding(Coding::Plain))
 }
 
-fn encode_payload<M: Msg>(message: &M) -> Result<Payload, CircuitError> {
-    let mut writer = Writer::new();
-    M::ID.encode(&mut writer.buf);
-    message.encode_body(&mut writer);
-    if writer.buf.len() + packet::HEADER_SIZE > MAX_DATAGRAM {
-        ferroan_diag::refuse(
-            UDP_DATAGRAM,
-            Kind::Hard,
-            MAX_DATAGRAM as u64,
-            (writer.buf.len() + packet::HEADER_SIZE) as u64,
-            "udp",
-        );
-        return Err(CircuitError::TooLarge);
+/// The datagrams one message becomes on the send path (Q884).
+///
+/// The split decision is taken once here, as `LLUDPServer.SendPacket` takes it
+/// once for every packet the region sends, so no sender has to know whether the
+/// pin will split: a message over the trigger answers one payload per datagram
+/// and each is counted on its own by the circuit's window, throttle and resend
+/// accounting ([`Payloads`]). A message under the trigger answers one payload
+/// whose bytes are what [`Msg::encode_body`] writes, so nothing that leaves the
+/// circuit whole today changes here.
+///
+/// A message that does not become datagrams reports its own limit id before the
+/// circuit drops it: [`split::SplitError::ListTooLong`] through
+/// [`UDP_COUNT_BYTE`] and [`split::SplitError::PrefixTooLarge`] through
+/// [`UDP_SPLIT_PREFIX`] ([`split_refusal`]). A datagram over [`MAX_DATAGRAM`]
+/// reports [`UDP_DATAGRAM`] and drops the message, as it does today.
+fn encode_payload<M: Msg>(message: &M) -> Result<Payloads, CircuitError> {
+    let datagrams = message.split_datagrams().map_err(split_refusal)?;
+    let mut payloads = Vec::with_capacity(datagrams.len());
+    for bytes in datagrams {
+        if bytes.len() + packet::HEADER_SIZE > MAX_DATAGRAM {
+            ferroan_diag::refuse(
+                UDP_DATAGRAM,
+                Kind::Hard,
+                MAX_DATAGRAM as u64,
+                (bytes.len() + packet::HEADER_SIZE) as u64,
+                "udp",
+            );
+            return Err(CircuitError::TooLarge);
+        }
+        payloads.push(Payload {
+            bytes,
+            coding: if M::ZEROCODED {
+                Coding::Zero
+            } else {
+                Coding::Plain
+            },
+            reliable: true,
+        });
     }
-    Ok(Payload {
-        bytes: writer.buf,
-        coding: if M::ZEROCODED {
-            Coding::Zero
-        } else {
-            Coding::Plain
-        },
-        reliable: true,
-    })
+    Ok(Payloads(payloads))
+}
+
+/// Reports a message that does not split through the limit id of the split
+/// refusal before the circuit drops it (Q884).
+fn split_refusal(error: split::SplitError) -> CircuitError {
+    match &error {
+        split::SplitError::ListTooLong { count, .. } => ferroan_diag::refuse(
+            UDP_COUNT_BYTE,
+            Kind::Hard,
+            split::COUNT_MAX as u64,
+            *count as u64,
+            "udp",
+        ),
+        split::SplitError::PrefixTooLarge { fixed } => ferroan_diag::refuse(
+            UDP_SPLIT_PREFIX,
+            Kind::Hard,
+            split::PACKET_MTU as u64,
+            *fixed as u64,
+            "udp",
+        ),
+    };
+    CircuitError::Split(error)
 }
 
 fn rez_request(message: &ObjectAdd) -> AddedPrim {

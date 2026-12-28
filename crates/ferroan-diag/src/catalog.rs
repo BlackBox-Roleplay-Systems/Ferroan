@@ -102,6 +102,21 @@ pub const UDP_CIRCUIT_INBOX: &str = "udp.circuit-inbox";
 pub const UDP_PENDING_LOGINS: &str = "udp.pending-logins";
 pub const UDP_PENDING_LOGIN_BURST: &str = "udp.pending-login-burst";
 pub const UDP_DATAGRAM: &str = "udp.datagram";
+/// The variable block count one datagram's count byte carries
+/// (`ferroan_protocol::split::COUNT_MAX`). C# writes `(byte)Count` and wraps
+/// past it; Ferroan's splitter caps a section per datagram and continues in
+/// the next, so this fires only on a message the pin does not split, whose
+/// list then refuses with `SplitError::ListTooLong` (`LLUDPServer.cs`
+/// `SendPacket`, `Packet.ToBytesMultiple` in libopenmetaverse). The observed
+/// value is the list's own length (Q884).
+pub const UDP_COUNT_BYTE: &str = "udp.count-byte";
+/// The fixed part of one split message — the header, the message number, the
+/// Single and Multiple blocks and one count byte per Variable section —
+/// against `Packet.MTU` (`ferroan_protocol::split::PACKET_MTU`). At or over
+/// it no block can join any datagram; C# then repeats zero-count datagrams
+/// for ever and Ferroan refuses with `SplitError::PrefixTooLarge`. The
+/// observed value is the fixed length (Q884).
+pub const UDP_SPLIT_PREFIX: &str = "udp.split-prefix";
 pub const UDP_ZERO_EXPANSION: &str = "udp.zero-expansion";
 pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";

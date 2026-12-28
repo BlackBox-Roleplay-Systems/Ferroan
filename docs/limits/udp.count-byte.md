@@ -1,0 +1,5 @@
+# `udp.count-byte`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `udp.count-byte` | 255 blocks | `crates/ferroan-protocol/src/split.rs`, `crates/ferroan-client/src/circuit.rs` | hard | no | libopenmetaverse's `Packet.ToBytesMultiple` writes one section's block count as a single byte, and `EstateOwnerMessagePacket.ToBytes` writes `(byte)ParamList.Length` the same way, so a count past 255 wraps: 258 parameters leave the pin as one datagram whose count reads 2 ([TB455](../tranquillity-bugs/tb455-the-count-byte-wraps.md)). Ferroan caps a section at 255 per datagram and continues in the next, and refuses a list past the count on a message the default splitter answers, reporting the list's own length here (`SplitError::ListTooLong`, Q884). |

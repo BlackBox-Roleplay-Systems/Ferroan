@@ -132,7 +132,7 @@ while n < acks.len() && n < 255 && out.len() + 4 * n + 5 < MTU { n += 1 }
 
 A received datagram longer than 4096 bytes is rejected (`UDPPacketBuffer.BUFFER_SIZE`). Zero-expansion is capped at 256 KiB. OpenMetaverse does not cap it. A datagram of `00 FF` pairs that would grow past the cap is `DecodeError::Malformed`. An honest packet under 1400 bytes expands to well under the cap.
 
-`OpenMetaverse.Packet.MTU` is 1200 and is the size at which `ToBytesMultiple` splits a variable block. This crate does not split messages. `CoarseLocationUpdate` cannot be split in C# either. Splitting waits for the circuit.
+`OpenMetaverse.Packet.MTU` is 1200 and is the size at which `ToBytesMultiple` splits a variable block. `Msg::split_datagrams` mirrors that packing and `LLUDPServer.SendPacket`'s trigger — `packet.Length + 20 > LLUDPServer.MTU` (1400), `Length` counting the six-byte header — so a message the pin splits leaves Ferroan as the same datagrams, and a list past the one-byte count is a structured error instead of a wrapped count. The rule, the 139 generated overrides and the two refusals are in [the protocol README](../crates/ferroan-protocol/README.md#splitting); the deviations from C# are in [found/Q884.md](found/Q884.md). `CoarseLocationUpdate` cannot be split in C# either — `SendPacket`'s condition names it, and its template shape carries a `Single` after the first `Variable`, so the generator leaves it on the default splitter — and the circuit sends it unreliable as before.
 
 ## Field layout
 

@@ -124,9 +124,10 @@ const REPLY_BLOCK_BYTES: usize = 24;
 /// `udp.datagram` (Q651). Ferroan's encoder bounds the raw payload plus the
 /// six-byte header (`ferroan-client`'s `encode_payload`), so the budget is what
 /// `MAX_DATAGRAM` leaves for the blocks. The pin sends this packet whole up to
-/// 55 blocks and splits it from 56 up (`LLUDPServer.cs` 691-701), which this
-/// crate does not do (`docs/PROTOCOL.md`, `docs/found/Q651.md`);
-/// `circuit_tests::the_access_list_reply_budget_constant_is_the_encoder_s_own`
+/// 55 blocks and splits it from 56 up (`LLUDPServer.cs` 691-701), and since Q884
+/// the circuit splits it the same way; this bound still refuses a bucket past
+/// one datagram before the walk copies it, which `docs/found/Q884.md` leaves
+/// open. `circuit_tests::the_access_list_reply_budget_constant_is_the_encoder_s_own`
 /// pins the number against the encoder in both directions.
 pub const MAX_REPLY_ENTRIES: usize = (ferroan_protocol::packet::MAX_DATAGRAM
     .saturating_sub(ferroan_protocol::packet::HEADER_SIZE)
@@ -163,7 +164,8 @@ pub struct ListReply {
     /// copying it at `MAX_REPLY_ENTRIES` and the frame refuses this reply
     /// instead of building a message the encoder would drop. The pin has no
     /// such refusal — it splits the packet (1098-1112 send whatever the bucket
-    /// holds) — and `docs/found/Q651.md` records the divergence.
+    /// holds), and since Q884 the circuit splits this one too, so the divergence
+    /// `docs/found/Q651.md` records stands only above this bound.
     pub overflow: bool,
     /// The bucket's unexpired row count, the number `overflow` was decided on
     /// and the one the refusal reports as `udp.datagram`'s observed value.

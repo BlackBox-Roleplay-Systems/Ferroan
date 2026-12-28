@@ -88,7 +88,7 @@ impl PacketFlags {
 /// Flags, sequence and the extra-header length.
 pub const HEADER_SIZE: usize = 6;
 /// `LLUDPServer.MTU`. OpenMetaverse's `Packet.MTU` is 1200 and is the split
-/// size for variable blocks, which this crate does not do.
+/// size for variable blocks; [`crate::split`] packs it.
 pub const MTU: usize = 1400;
 /// A received datagram fits in `UDPPacketBuffer.BUFFER_SIZE`.
 pub const MAX_DATAGRAM: usize = 4096;
