@@ -723,6 +723,25 @@ mod tests {
             .collect()
     }
 
+    /// The mock's timeline split into the two sequences that each happened on one
+    /// thread, and so can each be compared with what happened: the service calls
+    /// in the worker's order, and the deliveries in the order the worker posted
+    /// them and the frame's thread applied them in. The ids stay on the delivery
+    /// side, because which row arrived is the point there.
+    fn sequences(mock: &MockMove) -> (Vec<String>, Vec<String>) {
+        let entries = mock.timeline();
+        let calls = entries
+            .iter()
+            .filter(|entry| !entry.starts_with("bulkUpdate:"))
+            .map(|entry| entry.split(':').next().unwrap_or(entry).to_owned())
+            .collect();
+        let delivered = entries
+            .iter()
+            .filter_map(|entry| entry.strip_prefix("bulkUpdate:").map(str::to_owned))
+            .collect();
+        (calls, delivered)
+    }
+
     /// Run one recorded packet through the worker's service half, with a sink
     /// that pushes every row the worker delivers onto the mock's own timeline.
     /// The rows come back too, for the field assertions.
@@ -1072,6 +1091,15 @@ mod tests {
     /// first row is on the mover's queue while the second block is still being
     /// read. A worker that collected the rows and posted them together left the
     /// queue empty until the hold was released, which is what this reddens.
+    ///
+    /// What this does not compare is the two threads' interleaving. The mock
+    /// records a request as the worker's task serves it and the sink records a
+    /// delivery as the frame's thread applies the post, and the worker is on the
+    /// next block before the frame has applied the last one, so an order across
+    /// the two is the schedule and not the pin's. Each thread's own sequence is
+    /// compared below, and the interleaving is compared where one task makes
+    /// both: [`replay`]'s sink, in
+    /// `a_recorded_move_makes_one_move_call_then_one_read_back_per_block`.
     #[tokio::test]
     async fn a_row_reaches_the_mover_before_the_next_read_back_is_answered() {
         let case = recorded_move("move-two-items");
@@ -1096,13 +1124,19 @@ mod tests {
                 // witness is what reached the mover and not what the worker
                 // meant to send.
                 let id = element_uuid(&element, "ItemID").unwrap_or_else(Uuid::nil);
-                sink.lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push((agent, element));
+                // The timeline first and the queue second, because the wait below
+                // is on the queue and the comparison is on the timeline: a queue
+                // that holds n rows then holds a timeline carrying all n
+                // deliveries, and not one of them in the air. The reverse order
+                // left the comparison reading a delivery the frame had posted and
+                // not yet recorded, which is a schedule and not a behaviour.
                 timeline
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .push(format!("bulkUpdate:{id}"));
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((agent, element));
             }))
             .expect("the sink is installed")
             .wait()
@@ -1138,18 +1172,39 @@ mod tests {
             mock.timeline()
         );
 
-        // Released: the second row arrives, and the whole sequence is the
-        // recording's own.
+        // Released: the second row arrives, and both of this test's sequences are
+        // the ones the recording made.
         release.send(()).expect("the held read-back is released");
         let both = wait_for_queued(&queued, 2).await;
-        assert_eq!(both[1].0, actor, "the mover's own queue");
+        assert_eq!(both[0].0, actor, "the mover's own queue");
+        assert_eq!(both[1].0, actor, "and the mover's own queue for the second");
+        assert_eq!(
+            element_uuid(&both[0].1, "ItemID"),
+            Some(blocks[0]),
+            "the first element carries the first block's row"
+        );
         assert_eq!(
             element_uuid(&both[1].1, "ItemID"),
             Some(blocks[1]),
-            "and it carries the second block's row"
+            "and the second the second block's"
         );
         assert_ne!(both[0].1, both[1].1, "the two elements are not one draw");
-        assert_timeline_matches(&case, &mock);
+
+        // The service calls in the worker's order and the deliveries in the order
+        // it posted them. Neither is compared against the other's place in one
+        // list: the two threads run independently, as D39 has them, and the
+        // worker is on the next block before the frame has applied the last post.
+        let (calls, delivered) = sequences(&mock);
+        assert_eq!(
+            calls,
+            ["METHOD=MOVEITEMS", "METHOD=GETITEM", "METHOD=GETITEM"],
+            "one move for the whole list and one read-back per block, in packet order"
+        );
+        assert_eq!(
+            delivered,
+            [blocks[0].to_string(), blocks[1].to_string()],
+            "each row delivered in the order the worker posted them, which is the packet's"
+        );
         worker.abort();
         let _ = worker.await;
     }
