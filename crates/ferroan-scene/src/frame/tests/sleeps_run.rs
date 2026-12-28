@@ -21,8 +21,10 @@
 //! holds every section's lines. The four left are the proposed split
 //! `docs/found/Q275.md` lists: `email`, `im`, `notecard` and `storm`, whose
 //! numbers landed with their own rows and have no run, and `link`, whose
-//! back-pressure this row lands and whose section needs sixty-four touch posts
-//! the frame exposes no cheap seam for.
+//! back-pressure this row lands and whose section needs the receiver's queue
+//! filled by sixty-three real posts to a script the recording's own sleep
+//! holds. `src/sleeps.rs`'s test reads that section's two drives off the file
+//! and walks the arithmetic until such a run lands.
 //!
 //! The `say` section's own `llSay` pair does not run, and the gap is the
 //! reason. `llSay` is the one chat call the native binding serves rather than
