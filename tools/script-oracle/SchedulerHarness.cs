@@ -45,6 +45,15 @@ internal sealed class SchedulerHarness : IDisposable
 
     private readonly global::InWorldz.Phlox.Tests.SchedulerHarness m_inner;
 
+    /// <summary>
+    /// This engine's posts against this engine's observations, shared by every
+    /// <see cref="EventTap" /> built on it (Q853's FIX). One ledger per engine and not
+    /// per tap, because both halves of the comparison are engine-wide: the hook that
+    /// missed a post cannot know which item it was for, and a group pump builds several
+    /// taps on one engine that would otherwise count the same post several times.
+    /// </summary>
+    public TapLedger Ledger { get; } = new();
+
     public SchedulerHarness(Action<IConfigSource> configure = null, bool withYEngine = false, string bytecodeDir = null,
         bool keepMasterThread = false)
     {

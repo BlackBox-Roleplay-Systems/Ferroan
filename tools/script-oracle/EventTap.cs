@@ -48,6 +48,15 @@ namespace Ferroan.ScriptOracle;
 /// (<see cref="AccountPosts" />). A post in none of them and in no observation either was lost to the tap, and
 /// that is a declared failure of the set — <see cref="LostEventException" /> — and not a result.
 /// </para>
+/// <para>
+/// That account still cannot hold a post the scheduler took before the hook scanned, because the scan
+/// then finds an empty list and there is nothing to account for — the review's FIX. The engine's
+/// ledger does: the hook runs on the posting thread inside the call, so its caller's frame says
+/// whether <c>PostEvent</c> or <c>PostGrabUpdate</c> asked for it (<see cref="FromPostEvent" />),
+/// which counts every post whether or not the scheduler has taken it, and beside it stands every
+/// distinct event any scan of any tap on the engine ever named (<see cref="AccountLedger" />). More
+/// posts than observations at a pass end is the same declared failure.
+/// </para>
 /// </summary>
 internal sealed class EventTap
 {
@@ -60,6 +69,26 @@ internal sealed class EventTap
     private readonly FieldInfo m_pending;
     private readonly object m_pendingList;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// This engine's posts against this engine's observations, shared by every tap of
+    /// the engine (<see cref="SchedulerHarness.Ledger" />). The account below can only
+    /// name a post the hook's own scan found in the pending list; this names the post
+    /// the scheduler took before that scan ran, which is the window the review of
+    /// 27 December 2026 names and the one no scan of the list can reach.
+    /// </summary>
+    private readonly TapLedger m_ledger;
+
+    /// <summary>
+    /// The pin's own count of the events it dropped for an item that was not loaded
+    /// (<c>PhloxExecutionScheduler.cs</c> 221, incremented at 1755, 1763, 3542, 3558 and
+    /// 3566). It is a diagnostic and not a term of the test: those events reached the
+    /// pending list and were named by a scan like any other, so the count does not
+    /// explain a gap, and subtracting it would let a real loss hide behind a drop. The
+    /// field is resolved without a guarantee, so a pin that renames it leaves the
+    /// declaration reading zero rather than breaking every run.
+    /// </summary>
+    private readonly FieldInfo m_droppedForUnloaded;
 
     /// <summary>
     /// The posts the hook has accounted for and the tap has not observed, by reference: every
@@ -93,6 +122,21 @@ internal sealed class EventTap
     /// </summary>
     internal Action<List<PostedEvent>> HookHold;
 
+    /// <summary>
+    /// The witness's second seam, null in every run: the hold that fires at the top of
+    /// the hook, before the account, and only for a hook call that came from
+    /// <c>PostEvent</c> or <c>PostGrabUpdate</c>. <see cref="HookHold" /> fires after
+    /// the account and so cannot force the ordering the FIX names — a reply the
+    /// scheduler took before the scan was scanned for is already gone from the pending
+    /// list by then, and the hold finds nothing to hold on. This one fires before the
+    /// scan, so `tapwitness` can let the scheduler take the reply, run its handler to
+    /// the end and finish the event inside one pass while the posting thread is still
+    /// inside the hook, which is the ordering the review reached by changing only its
+    /// synchronization. It is armed for one post and then disarmed, as
+    /// <see cref="HookHold" /> is.
+    /// </summary>
+    internal Action HookPreHold;
+
     /// <summary>The hook count as the last pump pass read it before its taps: the gate
     /// <see cref="CheckRunning" /> opens its re-observation on is a post since this
     /// number (Q853's review).</summary>
@@ -111,16 +155,22 @@ internal sealed class EventTap
     /// </summary>
     private static readonly TimeSpan UnseenGrace = TimeSpan.FromSeconds(2);
 
+    /// <summary>This tool's own assembly, which is what <see cref="FromPostEvent" /> skips
+    /// when it looks for the frame that invoked the work-arrived callback.</summary>
+    private static readonly Assembly s_tool = typeof(TapLedger).Assembly;
+
     public EventTap(SchedulerHarness h, UUID item)
     {
         m_h = h;
         m_item = item;
+        m_ledger = h.Ledger;
         m_loader = Field(h.Engine, "m_ScriptLoader");
         m_exe = Field(h.Engine, "m_ExeScheduler");
         m_loaderWork = m_loader.GetType().GetMethod("DoWork")!;
         m_exeWork = m_exe.GetType().GetMethod("DoWork")!;
         m_pending = m_exe.GetType().GetField("m_PendingEvents", BindingFlags.NonPublic | BindingFlags.Instance)!;
         m_pendingList = m_pending.GetValue(m_exe);
+        m_droppedForUnloaded = m_exe.GetType().GetField("m_DroppedForUnloaded", BindingFlags.NonPublic | BindingFlags.Instance);
         HookPostedEvents();
     }
 
@@ -132,28 +182,109 @@ internal sealed class EventTap
     /// the handler finished or the event was dropped. The hook only observes: the original callback runs
     /// first and the passes are untouched. It also accounts for the posts the pending list holds when it
     /// is called (<see cref="SnapshotPosts" />), which is what <see cref="AccountPosts" /> checks at every
-    /// pass end; that account writes nothing a recording is made from.
+    /// pass end, and it counts the posts it was called for at all (<see cref="FromPostEvent" />), which
+    /// is what <see cref="AccountLedger" /> sets beside every event any scan ever named. Neither writes
+    /// anything a recording is made from.
     /// </summary>
     private void HookPostedEvents()
     {
         FieldInfo field = m_exe.GetType().GetField("m_WorkArrived", BindingFlags.NonPublic | BindingFlags.Instance)!;
         WorkArrivedDelegate original = (WorkArrivedDelegate)field.GetValue(m_exe) ?? (() => { });
+
+        // This tap is the outermost hook on the engine from here: installing wraps whatever
+        // the field held, so the tap built last is the one `PostEvent`'s callback reaches
+        // first, and its hook call is the one that counts the post. The inner taps of a group
+        // pump run inside this one's `original()`.
+        m_ledger.Outermost = this;
+
         WorkArrivedDelegate hooked = () =>
         {
             Interlocked.Increment(ref m_hookCalls);
-            // The account is the hook's first act that touches anything, and it takes the
-            // pending list's lock before the witness's hold can run: an event the scheduler
-            // takes out of that list after this point is one no observation can name, and the
-            // hold exists to force exactly that ordering. `PostEvent` releases the list's lock
-            // before it calls this callback (PhloxExecutionScheduler.cs 754-759), so the window
-            // between the release and the account is a thread switch and nothing else; taking
-            // the lock first is what makes the account the earliest thing the tap can do.
-            List<PostedEvent> accounted = SnapshotPosts();
-            if (accounted is not null) HookHold?.Invoke(accounted);
-            original();
-            Tap();
+
+            // Who called the callback. `PostEvent` and `PostGrabUpdate` are the only two of the
+            // some twenty sites that call `m_WorkArrived` with an event on the pending list, and
+            // the hook runs on the posting thread inside the call, so the immediate caller's
+            // frame says whether this is a post (Q853's FIX, the manager's note of
+            // 27 December 2026). Only the outermost hook asks, and only it counts.
+            bool counts = ReferenceEquals(m_ledger.Outermost, this);
+            bool fromPost = counts && FromPostEvent();
+
+            // The witness's second seam, before anything the tap reads: a reply the scheduler
+            // takes out of the pending list while the posting thread stands here is gone by the
+            // time the account below scans, which is the ordering `HookHold` cannot force.
+            if (fromPost) HookPreHold?.Invoke();
+
+            try
+            {
+                // The account is the hook's first act that touches anything, and it takes the
+                // pending list's lock before the witness's hold can run: an event the scheduler
+                // takes out of that list after this point is one no observation can name, and the
+                // hold exists to force exactly that ordering. `PostEvent` releases the list's lock
+                // before it calls this callback (PhloxExecutionScheduler.cs 754-759), so the window
+                // between the release and the account is a thread switch and nothing else; taking
+                // the lock first is what makes the account the earliest thing the tap can do.
+                List<PostedEvent> accounted = SnapshotPosts();
+                if (accounted is not null) HookHold?.Invoke(accounted);
+                original();
+                Tap();
+            }
+            finally
+            {
+                // Counted last, and in `finally` so a hook that throws still counts the post it
+                // was called for. Last for the reason the manager's ruling gives: a post whose
+                // hook call has not finished has not been observed yet, and counting it at the
+                // top would let the comparison run against a number the pass has not reached
+                // while the pass is reading it. Counting after `Tap()` also puts the observation
+                // of this post before the count of it, so an event seen but not yet counted makes
+                // the difference negative and is no loss.
+                if (fromPost) m_ledger.NotePost();
+            }
         };
         field.SetValue(m_exe, hooked);
+    }
+
+    /// <summary>
+    /// Whether the work-arrived callback was reached from <c>PostEvent</c> or
+    /// <c>PostGrabUpdate</c> — the two sites that put an event on the pending list
+    /// before they call it (PhloxExecutionScheduler.cs 754-759, 765-770). The walk is the
+    /// cheap form the pin's own test harness uses for the same job
+    /// (`SchedulerHarness.cs` 214-231): one frame, no file information, and the immediate
+    /// caller read by name rather than by address. Reading the *immediate* caller is what
+    /// makes it exact where a scan of the whole stack is not — a post made inside another
+    /// post's callback would find `PostEvent` below a `Wake` that posted nothing, and count
+    /// a post that never was.
+    /// <para>
+    /// The frames of this tool are skipped rather than counted as a fixed index, because
+    /// the hook is a lambda and what the compiler puts between it and its caller is the
+    /// compiler's: a lambda that captures a local becomes a method on a display class, and
+    /// the runtime may inline this walk into it as well. The pin's own harness walk does the
+    /// same for the same reason (`SchedulerHarness.cs` 214-231, skipping every frame whose
+    /// declaring type is not in the test assembly). The first frame outside this assembly is
+    /// therefore the one that invoked the delegate, and whether that is `PostEvent` is the
+    /// question.
+    /// </para>
+    /// <para>
+    /// The runtime can also inline a method away, so the frame is not guaranteed; `tapwitness`
+    /// asserts that one plain post counts as one and fails if this returns false for a post
+    /// it made, which is what the manager's note of 27 December 2026 asks of it. The pin is
+    /// built in Release for the oracle and the assembly it is built from is the one this
+    /// reads.
+    /// </para>
+    /// </summary>
+    private static bool FromPostEvent()
+    {
+        System.Diagnostics.StackFrame[] frames = new System.Diagnostics.StackTrace(1, false).GetFrames();
+        for (int i = 0; i < frames.Length; i++)
+        {
+            MethodBase caller = frames[i].GetMethod();
+            Type declaring = caller?.DeclaringType;
+            if (declaring is null || declaring.Assembly == s_tool) continue;
+            return declaring == typeof(PhloxExecutionScheduler)
+                && (caller.Name == nameof(PhloxExecutionScheduler.PostEvent)
+                    || caller.Name == nameof(PhloxExecutionScheduler.PostGrabUpdate));
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -223,6 +354,48 @@ internal sealed class EventTap
                 lost.Select(evt => evt.EventType.ToString()).Distinct().ToArray());
         }
     }
+
+    /// <summary>
+    /// The engine-wide half of the same test, and the one that covers the post the
+    /// account cannot hold. <c>PostEvent</c> puts the post on the pending list, releases
+    /// that list's lock and only then calls the work-arrived callback
+    /// (<c>PhloxExecutionScheduler.cs</c> 754-759), so the scheduler can take the post
+    /// out and clear the list under that lock (1724-1732) before the hook's
+    /// <see cref="SnapshotPosts" /> runs; the post is then in no account, in no place a
+    /// tap reads and in no observation, and <see cref="AccountPosts" /> returns normally
+    /// with nothing to name (the review of 27 December 2026, FIX).
+    /// <para>
+    /// What the hook can count exactly is the posts it was called for, and it knows it
+    /// was called for a post because the immediate caller's frame is
+    /// <c>PostEvent</c> or <c>PostGrabUpdate</c> (<see cref="FromPostEvent" />). Beside
+    /// that count stands the count of distinct events any scan of any tap on this engine
+    /// ever named. More posts than observations at the end of a pass means an event was
+    /// lost, and that is <see cref="LostEventException" /> like any other: the recording
+    /// is incomplete, nothing is written over a fixture, and the child starts the set once
+    /// more. An event seen but whose hook call has not finished counting makes the
+    /// difference negative and is no loss, which is why the count is taken in the hook's
+    /// <c>finally</c> and after its tap.
+    /// </para>
+    /// <para>
+    /// It runs where <see cref="AccountPosts" /> runs — at the top of
+    /// <see cref="CheckRunning" />, ahead of the early return on the running event — and
+    /// after it, so the more specific account names the loss first when both could.
+    /// </para>
+    /// </summary>
+    private void AccountLedger()
+    {
+        (long posts, int seen) = m_ledger.Totals;
+        long gap = posts - seen;
+        if (gap <= 0) return;
+        long dropped = PinDropped();
+        m_ledger.Reset();
+        throw new LostEventException(posts, seen, gap, dropped);
+    }
+
+    /// <summary>The pin's own count of events dropped for an unloaded item, read for the
+    /// declaration and never for the test (see <see cref="m_droppedForUnloaded" />).</summary>
+    private long PinDropped()
+        => m_droppedForUnloaded is null ? 0 : Convert.ToInt64(m_droppedForUnloaded.GetValue(m_exe), CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Whether one accounted post is still somewhere a tap reads: the pending list — the caller
@@ -423,9 +596,26 @@ internal sealed class EventTap
         // No ScanBaseline here: this pass taps nothing, so the number CheckRunning's
         // gate reads is the last pump pass's, and a post this pass consumes is a post
         // since that scan — the gate opens on it, as it should.
-        m_exeWork.Invoke(m_exe, null);
-        CheckRunning();
+        ExeDoWork();
+        Account();
     }
+
+    /// <summary>
+    /// The execution scheduler's DoWork on its own, with no account after it. `tapwitness`
+    /// needs the pass that takes a post and the check that accounts for it as two steps,
+    /// because the ordering the FIX names has the posting thread still inside the hook
+    /// when the pass runs, and the post is only counted once that hook call returns.
+    /// </summary>
+    internal void ExeDoWork() => m_exeWork.Invoke(m_exe, null);
+
+    /// <summary>
+    /// One account: the tap's own <see cref="AccountPosts" /> and the engine's
+    /// <see cref="AccountLedger" />, as <see cref="CheckRunning" /> makes them at the end
+    /// of a pass. Exposed so the witness can run the check after the posting thread has
+    /// left the hook, which is the moment the ruling asks for — "after the lanes are
+    /// drained and with no hook call in progress".
+    /// </summary>
+    internal void Account() => CheckRunning();
 
     private bool PumpOnce()
     {
@@ -465,6 +655,13 @@ internal sealed class EventTap
             {
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
+
+                // Every item's event goes on the engine's ledger, not only this tap's: the
+                // hook that missed a post cannot know which item it was for, so the other
+                // half of the comparison has to be every event any scan ever named
+                // (Q853's FIX). The entry is read anyway a line below, so this adds no
+                // reflection to the loop.
+                m_ledger.NoteSeen(evt);
                 if (item != m_item || !m_seen.Add(evt)) continue;
                 lock (m_order) m_order.Add(evt);
                 if (evt.EventType == SupportedEventList.Events.CHANGED && evt.Args is { Length: > 0 })
@@ -517,7 +714,9 @@ internal sealed class EventTap
     /// <summary>Records an event the tap has not seen yet, and wraps its completion.</summary>
     private void Observe(PostedEvent evt)
     {
-        if (evt is null || !m_seen.Add(evt)) return;
+        if (evt is null) return;
+        m_ledger.NoteSeen(evt);
+        if (!m_seen.Add(evt)) return;
         Wrap(evt);
     }
 
@@ -550,6 +749,12 @@ internal sealed class EventTap
         // Completed is called with no wrapper installed, so nothing the tap reads names the
         // event any more. The early return must not skip the test.
         AccountPosts();
+
+        // And the engine-wide account beside it, for the post the scheduler took before
+        // the hook scanned — the one `AccountPosts` cannot hold, because it never reached
+        // the pending list while the hook looked at it (Q853's FIX). Same place and same
+        // reason: a pass whose handler finished inside it leaves no running event below.
+        AccountLedger();
         PostedEvent running = RunningEvent();
         if (running == null) return;
         // m_seen is written under the pending queue's lock (Tap), so read it under
@@ -637,17 +842,29 @@ internal sealed record Done(
     DetectVariables[] Detects);
 
 /// <summary>
-/// A recording set lost an event to its tap: the hook accounted for a post, the scheduler took it
-/// out of the pending list and disposed of it, and no observation named it — not the pending list,
-/// not the script's own queue, not its running event. Q853's ruling of 27 December 2026 makes that
-/// a declared failure of the set and not a result: the recording is incomplete, nothing is written
-/// over a fixture, and the child starts the set once more before the run answers red. It is never
-/// reported as "the answer never ran", which is what the lost event's own handler would have
-/// produced and what makes the two indistinguishable from a handler that simply never fired.
+/// A recording set lost an event to its tap: the scheduler took a post out of the pending list
+/// and disposed of it, and no observation named it — not the pending list, not the script's own
+/// queue, not its running event. Q853's ruling of 27 December 2026 makes that a declared failure of
+/// the set and not a result: the recording is incomplete, nothing is written over a fixture, and
+/// the child starts the set once more before the run answers red. It is never reported as "the
+/// answer never ran", which is what the lost event's own handler would have produced and what
+/// makes the two indistinguishable from a handler that simply never fired.
+/// <para>
+/// Two accounts can name the loss, and <see cref="Describe" /> says which. The tap's own account
+/// holds the posts its hook found in the pending list, so it names a post the scheduler took
+/// after the hook scanned; the engine's ledger holds the posts the hook was called for — read from
+/// its caller's frame, so it counts a post the scheduler took *before* the scan — against every
+/// event any scan of any tap ever named, and that is the window the review's FIX names and the one
+/// no scan of the list can reach.
+/// </para>
 /// </summary>
 internal sealed class LostEventException : Exception
 {
-    public LostEventException(UUID item, int posts, int observed, int lost, IReadOnlyList<string> types)
+    /// <summary>
+    /// The tap's own account named the loss: a post its hook found in the pending list and
+    /// no observation named afterwards.
+    /// </summary>
+    public LostEventException(UUID item, long posts, long observed, long lost, IReadOnlyList<string> types)
         : base("an event post reached the work-arrived hook and no observation accounted for it")
     {
         Item = item;
@@ -657,20 +874,43 @@ internal sealed class LostEventException : Exception
         Types = types;
     }
 
-    /// <summary>The script whose events the tap accounted for.</summary>
+    /// <summary>
+    /// The engine's ledger named the loss: more event posts reached the work-arrived hook
+    /// than any scan of any tap ever named an event for, so at least one post was taken and
+    /// finished before the hook scanned for it and never entered the account at all
+    /// (Q853's FIX). <see cref="Dropped" /> is the pin's own count of events it dropped for
+    /// an unloaded item, read for the operator and never subtracted from the test.
+    /// </summary>
+    public LostEventException(long posts, long observed, long lost, long dropped)
+        : base("more event posts reached the work-arrived hook than any scan ever named")
+    {
+        Posts = posts;
+        Observed = observed;
+        Lost = lost;
+        Dropped = dropped;
+        Ledger = true;
+    }
+
+    /// <summary>The script whose events the tap accounted for, and <see cref="default" /> when the engine's ledger named the loss.</summary>
     public UUID Item { get; }
 
-    /// <summary>Posts that reached the work-arrived hook for that script over the run.</summary>
-    public int Posts { get; }
+    /// <summary>Posts that reached the work-arrived hook over the run: for the tap's own item, or for the engine.</summary>
+    public long Posts { get; }
 
-    /// <summary>Distinct events observed for it — in the pending list, on its own queue or running.</summary>
-    public int Observed { get; }
+    /// <summary>Distinct events observed for them — in the pending list, on a script's own queue or running.</summary>
+    public long Observed { get; }
 
     /// <summary>How many of those posts no observation accounted for.</summary>
-    public int Lost { get; }
+    public long Lost { get; }
 
-    /// <summary>The distinct event types among them.</summary>
+    /// <summary>The distinct event types among them, and empty when the engine's ledger named the loss: a post the hook never scanned has no type the tap could read.</summary>
     public IReadOnlyList<string> Types { get; }
+
+    /// <summary>The pin's own drop count, when the engine's ledger named the loss and zero otherwise.</summary>
+    public long Dropped { get; }
+
+    /// <summary>Whether the engine's ledger named this loss rather than the tap's own account.</summary>
+    public bool Ledger { get; }
 
     /// <summary>
     /// The declared failure, naming the set: the two numbers, the types that were lost, and that the
@@ -678,12 +918,28 @@ internal sealed class LostEventException : Exception
     /// its fixture.
     /// </summary>
     public string Describe(string set)
-        => "the set " + set + " lost " + Lost + (Lost == 1 ? " event post" : " event posts")
-            + " to its tap: " + Posts + (Posts == 1 ? " post reached" : " posts reached")
-            + " the work-arrived hook for " + Item + " and " + Observed
+    {
+        string count = Lost.ToString(CultureInfo.InvariantCulture) + (Lost == 1 ? " event post" : " event posts");
+        if (Ledger)
+            return "the set " + set + " lost " + count + " to its tap: "
+                + Posts.ToString(CultureInfo.InvariantCulture) + (Posts == 1 ? " event post reached" : " event posts reached")
+                + " the work-arrived hook of the engine and " + Observed.ToString(CultureInfo.InvariantCulture)
+                + " distinct events were observed for them — in the pending list of any item, on a script's own queue or running — so "
+                + "no scan of any tap named the rest."
+                + " PostEvent releases the pending list's lock before it calls the work-arrived callback"
+                + " (PhloxExecutionScheduler.cs 754-759) and ProcessEventQueue takes the post and clears that list under the lock"
+                + " before running anything (1724-1732), so the scheduler finished the event before the hook scanned for it;"
+                + " the hook counted the post from its caller's frame and nothing else named it."
+                + " The pin counts " + Dropped.ToString(CultureInfo.InvariantCulture) + " drop(s) of its own for an item that was not loaded."
+                + " The recording is incomplete; nothing was written over a fixture.";
+
+        return "the set " + set + " lost " + count + " to its tap: "
+            + Posts.ToString(CultureInfo.InvariantCulture) + (Posts == 1 ? " post reached" : " posts reached")
+            + " the work-arrived hook for " + Item + " and " + Observed.ToString(CultureInfo.InvariantCulture)
             + " distinct events were observed for it — in the pending list, on its own queue or running — and "
             + string.Join(" and ", Types) + (Lost == 1 ? " was" : " were")
             + " taken by the scheduler and disposed of before any observation named them"
             + " (PhloxExecutionScheduler.cs 1724-1732 takes the post, the handler runs, Completed is called"
             + " with no wrapper installed). The recording is incomplete; nothing was written over a fixture.";
+    }
 }
