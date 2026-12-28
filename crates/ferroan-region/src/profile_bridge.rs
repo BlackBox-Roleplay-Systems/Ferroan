@@ -979,11 +979,18 @@ mod tests {
     /// and for a member the row does not hold, so all three survive into the reply
     /// and collapse onto the one zero key at the place the first of them took,
     /// carrying the last of their names — the dictionary indexer's rule at 583 and
-    /// 943. The rows are read off the answer and not off the cache alone, so a
-    /// bridge that dropped them, or that kept them under their own keys, or that
-    /// let a later bad row take a later place, is red. Both methods are probed,
-    /// because only a pick's id is text a store can hold and only a classified's
-    /// is a UUID the service's own writer emits.
+    /// 943. The `ids` array of
+    /// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json) is the
+    /// measurement these rows are written out from: its nine are the two that read
+    /// — a UUID, and a UUID the row holds with no name — and the seven a member
+    /// will not read as one, of which a store can write three, bad text, an integer
+    /// and a member the row does not hold at all, the last of which the pin's own
+    /// unguarded indexer answers `null` rather than throwing. The rows are read off
+    /// the answer and not off the cache alone, so a bridge that dropped them, or
+    /// that kept them under their own keys, or that let a later bad row take a
+    /// later place, is red. Both methods are probed, because only a pick's id is
+    /// text a store can hold and only a classified's is a UUID the service's own
+    /// writer emits.
     #[tokio::test]
     async fn a_row_whose_id_will_not_parse_keeps_its_place_at_the_zero_key() {
         let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
@@ -1082,6 +1089,89 @@ mod tests {
         };
         assert_eq!(target, asked);
         assert_eq!(notes, None);
+    }
+
+    /// A member the reply does not answer keeps what the request carried, because
+    /// [`ProfilesClient::request_members`] applies the reply over a clone of the
+    /// request (`crates/ferroan-region/src/profiles.rs` 686-688) and not over a
+    /// fresh model. The `applied` array of
+    /// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json)
+    /// measured this over five shapes; its first is the pick half below, a
+    /// `GlobalPos` answered alone over the request 1052 builds, and its fifth is
+    /// the notes half, `{"Notes":"a note"}` over a request carrying the two ids.
+    /// Both halves are here and not in one, because the two `request_members`
+    /// callers answer two different packets and a fresh read is wrong in two
+    /// different places: the (184) would put a zero pick id and a zero creator id
+    /// on the wire for a pick the service did name, and the (176) would send the
+    /// zero target instead of the one the argument named. Every other stub reply
+    /// in this file carries the members its own assertions read, so neither half
+    /// is witnessed by them.
+    #[tokio::test]
+    async fn a_member_the_reply_does_not_answer_keeps_what_the_request_carried() {
+        // The pick half, in the recording's first row's shape and with a position
+        // the `<0,0,0>` default is not, so the one member the reply answered is
+        // visible beside the two the request carried.
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let pick = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+        let args = [target.to_string(), pick.to_string()];
+        let (addr, _server) = stub(
+            axum::http::StatusCode::OK,
+            r#"{"result":{"GlobalPos":"<4,5,6>"}}"#.to_owned(),
+        )
+        .await;
+        let answer = generic_message(
+            registered(addr),
+            Uuid::from_u128(9),
+            "pickinforequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        let SceneReply::PickInfo(info) = answer else {
+            panic!(
+                "the (184) answered {answer:?}, but a record whose position parses \
+                 answers the packet"
+            );
+        };
+        assert_eq!(info.global_pos, [4.0, 5.0, 6.0]);
+        assert_eq!(
+            info.pick_id, pick,
+            "the reply answered `GlobalPos` alone, so the (184)'s pick id is the one \
+             the request carried and not a fresh model's zero"
+        );
+        assert_eq!(
+            info.creator_id, target,
+            "the reply answered `GlobalPos` alone, so the (184)'s creator id is the \
+             one the request carried"
+        );
+
+        // The notes half, the recording's fifth row: `Notes` alone over a request
+        // carrying the asker's id and the target the argument named.
+        let (addr, _server) = stub(
+            axum::http::StatusCode::OK,
+            r#"{"result":{"Notes":"a note"}}"#.to_owned(),
+        )
+        .await;
+        let answer = generic_message(
+            registered(addr),
+            Uuid::from_u128(9),
+            "avatarnotesrequest",
+            &args,
+        )
+        .reply()
+        .await
+        .expect("the answer");
+        let (answered_target, notes) = match answer {
+            SceneReply::Notes { target, notes } => (target, notes),
+            other => panic!("the (176) answered {other:?}"),
+        };
+        assert_eq!(notes.as_deref(), Some("a note"));
+        assert_eq!(
+            answered_target, target,
+            "the reply answered `Notes` alone, so the (176)'s target is the one the \
+             request carried and not a fresh model's zero"
+        );
     }
 
     /// The (184) on a miss. The record the service answered is merged under the
