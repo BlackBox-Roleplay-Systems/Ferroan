@@ -331,6 +331,14 @@ mod scene_estate_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
 mod scene_parcel_media_music;
+// Q521's (P4.G15.5) three `os*` parcel calls, in their own child module for
+// the reason `scene_parcel_media_music` gives: the two setter bodies, the
+// `LandObject.Set<Media|Music>Url` port they run and the
+// `SendLandUpdateToAvatarsOverMe` walk are `impl Scene` methods there and
+// nowhere else, and this file carries only this line and the one dispatch arm
+// below that reaches them. It reuses Q491 module's three land helpers, which
+// its `pub(super)` now carries.
+mod scene_os_parcel_media_music_sip;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -592,6 +600,16 @@ mod scene_key_value;
 // `mod tests` line beside it and the four dispatch arms. The four `scene_ids`
 // names the arms match on arrive by the glob above, as every row's do.
 mod scene_part_camera;
+// Q465's (P4.G8.2) own module, not a Q795 move: the nine velocity and mass
+// readouts — `llGetVel`, `llGetOmega`, `llGetCenterOfMass`, `llGetMass`,
+// `llGetMassMKS`, `llGetEnergy`, `llGetObjectMass`, `llSetAngularVelocity`
+// and `llSetVelocity` — live in their own `impl Scene` from the start, and
+// this file carries only the declaration, the nine dispatch arms below in
+// name order and the `mod tests` line beside it. The two stored motion fields
+// the writes land on are `ScriptFieldEdit::Velocity` and
+// `ScriptFieldEdit::AngularVelocity` in `crate::stored_scene`. `llGetAccel`
+// is Q465b's and is not bound here: binding id 46501 stays free for it.
+mod scene_velocity_mass;
 
 // Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
 // `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
@@ -23537,6 +23555,16 @@ impl Scene {
             | SCENE_GET_PARCEL_MUSIC_URL
             | SCENE_PARCEL_MEDIA_COMMAND_LIST
             | SCENE_PARCEL_MEDIA_QUERY => self.scene_parcel_media_music(call),
+            // Q521's three `os*` parcel media, music and SIP calls (P4.G15.5),
+            // one arm over the row's own module `frame/scene_os_parcel_media_music_sip`.
+            // They are not Q491's four above: all three open with the pin's
+            // `OsslCheck(TlVeryLow, ...)`, the two that write go through
+            // `LandObject.SetMediaUrl`/`SetMusicUrl` rather than assigning the
+            // field, and the third stores nothing and shouts. No body of one
+            // lives here.
+            SCENE_OS_SET_PARCEL_MEDIA_URL
+            | SCENE_OS_SET_PARCEL_MUSIC_URL
+            | SCENE_OS_SET_PARCEL_SIP_ADDRESS => self.scene_os_parcel_media_music_sip(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
@@ -24301,6 +24329,32 @@ impl Scene {
             SCENE_SET_CAMERA_AT_OFFSET => self.scene_set_camera_at_offset(call),
             SCENE_SET_LINK_CAMERA => self.scene_set_link_camera(call),
             SCENE_FORCE_MOUSELOOK => self.scene_force_mouselook(call),
+            // Q465's nine velocity and mass readouts (P4.G8.2), in name
+            // order. The bodies are `LSLSystemAPI.cs` 2115-2122, 2139,
+            // 2144-2148, 2372-2379, 2381, 2389-2399, 2669-2673, 2675-2679
+            // and 17493 at Pin10, over `SceneObjectGroup.Velocity`
+            // 2019-2024, `GetMass` 6504-6512 and `GetCenterOfMass`
+            // 6515-6545 and `SceneObjectPart.Velocity` 1046-1073,
+            // `AngularVelocity` 1097-1121, `SetVelocity` 2241-2263,
+            // `SetAngularVelocity` 2266-2288, `GetMass` 2712-2716,
+            // `GetCenterOfMass` 2718-2725 and `GetPartCenterOfMass`
+            // 2727-2731; the handlers are this row's own module,
+            // `frame/scene_velocity_mass.rs`, and no body of one lives here.
+            // `llGetAccel` is Q465b's and the three attachment branches —
+            // `llGetVel`'s and `llGetMass`'s wearer read and
+            // `llGetObjectMass`'s presence arm — are Q465a's, each answered
+            // here by the pin's own null-presence fallback. The row's edit to
+            // this file is this comment, the nine arms, the `mod` line above
+            // and the `mod tests` line beside it.
+            SCENE_GET_CENTER_OF_MASS => self.scene_get_center_of_mass(call, physics),
+            SCENE_GET_ENERGY => self.scene_get_energy(call),
+            SCENE_GET_MASS => self.scene_get_mass(call, physics),
+            SCENE_GET_MASS_MKS => self.scene_get_mass_mks(call, physics),
+            SCENE_GET_OBJECT_MASS => self.scene_get_object_mass(call, physics),
+            SCENE_GET_OMEGA => self.scene_get_omega(call, physics),
+            SCENE_GET_VEL => self.scene_get_vel(call, physics),
+            SCENE_SET_ANGULAR_VELOCITY => self.scene_set_angular_velocity(call, physics),
+            SCENE_SET_VELOCITY => self.scene_set_velocity(call, physics),
             // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
             // sit-target reads over Q479's fields, the two stand-offset writes
             // and their two link forms, and the two sit active range reads and
@@ -39645,6 +39699,7 @@ mod tests {
     mod parcel_freeze_eject_replay;
     mod parcel_join;
     mod parcel_media_music_replay;
+    mod parcel_media_sip_replay;
     mod parcel_ownership_replay;
     mod part_camera_replay;
     mod permissions_state;
@@ -39694,6 +39749,8 @@ mod tests {
     mod texture_replay;
     mod time_replay;
     mod vehicle_replay;
+    mod velocity_mass_replay;
+    mod velocity_mass_worker;
     mod viewer_cache_fixture;
     mod viewer_time_replay;
     mod wind_replay;
