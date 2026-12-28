@@ -51,6 +51,11 @@
 //! `ScriptChanged`, so a death in the first slice was never dirty and the next
 //! start would find the previous asset's row — and the write is now in
 //! `Command::RegionStart`'s fault arm too.
+//!
+//! The fourth test moves the hold to the other door that reads the stored
+//! flag. The restore's fallthrough turns into a fresh start for an item only
+//! YEngine can take, and it holds a stopped one as this frame holds it: owing
+//! its `state_entry`, saying nothing, and writing the row nothing.
 
 use super::*;
 
@@ -80,6 +85,16 @@ const CRASH_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"crasher up\")
 /// subject of the last test: here the kill is the load's and not a touch's, and
 /// no session is ever inserted.
 const ENTRY_CRASH_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"crasher up\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
+
+/// A source the pin routes to YEngine and `slua` still compiles. Its first line
+/// `//YEngine:` is the routing's step 3, the first-line `//Name:` header, and it
+/// names an engine the region has loaded, so the route reaches YEngine with no
+/// saved choice in the item's flags to carry it there. The body is ordinary LSL,
+/// so the compile does not refuse and the YEngine-only rule — which needs a
+/// refusal beside the route — does not fire: the hold is what decides the
+/// answer, and not the engine.
+const YENGINE_HEADED_SOURCE: &[u8] =
+    b"//YEngine:\ndefault { state_entry() { llSay(0, \"entered\"); } }\n";
 
 /// The channel-0 says the sink has handed over so far, in order.
 ///
@@ -558,5 +573,109 @@ fn a_kill_inside_the_load_s_own_first_slice_writes_the_row_s_flag_off() {
         changed_ticks(&frame, part_id) > before,
         "the write that landed stamped timeLastChanged, from {before} to {}",
         changed_ticks(&frame, part_id)
+    );
+}
+
+/// The other door that reads the stored flag, and the one a fresh start does not
+/// pass through: the restore's fallthrough turns an item only YEngine can take
+/// into a start, and a start reads the flag as its hold. The item is not
+/// restored — it carries no saved payload, which is the case the fallthrough
+/// exists for — so the restart starts it from scratch, and from scratch a
+/// stopped item is held exactly as the frame's own fresh start holds it above.
+///
+/// The discrimination is the outcome and the sink together. A fallthrough that
+/// passed `false` for the hold would start the script: the parcel admits it, the
+/// answer is `Started` and not the `Stopped` a held load answers at
+/// `PhloxExecutionScheduler.cs` 397, and the owed `state_entry` runs at once and
+/// says on channel 0 — so a wrong hold reddens the outcome, the session's reads
+/// and the silence, and not one of them alone. A refusal in place of a hold
+/// holds no session, which the lifecycle read answers `None` for, and the pin's
+/// own refusal of a YEngine-only script cannot stand in for that because this
+/// source compiles.
+#[test]
+fn a_stopped_item_only_yengine_can_take_is_held_by_the_restores_fallthrough() {
+    let (frame, part_id, item_id) = frame_with_item(false);
+    let thread = thread_of(&frame);
+
+    assert!(
+        !running_of(&frame, part_id, item_id),
+        "the row stands at its stored off value before the restore"
+    );
+    let before = changed_ticks(&frame, part_id);
+
+    let (tx, rx) = mpsc::channel();
+    let outcome = frame
+        .restore_region_script(
+            RegionScriptItem {
+                item_id,
+                part_id,
+                asset_id: Uuid::nil(),
+            },
+            YENGINE_HEADED_SOURCE,
+            // No saved payload: the script that cannot be restored is the one
+            // started from scratch, which is where the flag is read.
+            b"",
+            ferroan_scripting::SavedLifecycle::fresh(),
+            None,
+            true,
+            Box::new(move |note| {
+                let _ = tx.send(note);
+            }),
+            shipped_layout(),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        RegionScriptOutcome::Stopped,
+        "the restore's fallthrough did not hold the item whose flag is off, so \
+         the stored flag is not the hold the fresh start reads it as: {outcome:?}"
+    );
+
+    // The session is there and held, as the frame's own fresh start leaves it.
+    let held = thread
+        .region_lifecycle(item_id)
+        .unwrap()
+        .expect("the fallthrough held a session, so the restore door loaded and held it");
+    assert_eq!(
+        held,
+        ScriptLifecycle {
+            loaded: true,
+            running: false,
+            terminated: false,
+            parcel_paused: false,
+            general_enable: false,
+        },
+        "the fallthrough's held session does not carry the item's stored flag off"
+    );
+
+    let start = thread
+        .region_state(item_id)
+        .unwrap()
+        .expect("the held session keeps its start's record");
+    assert!(
+        start.queued_state_entry,
+        "the fallthrough's held start did not owe the state_entry it left unrun: {start:?}"
+    );
+    assert!(
+        !start.ran_state_entry,
+        "the fallthrough ran the state_entry of a script the item's flag holds: {start:?}"
+    );
+    assert!(
+        drain_said(&rx).is_empty(),
+        "the held fallthrough spoke before the owner's enable"
+    );
+
+    // The hold writes nothing, so the row's flag stands where the stored row
+    // left it and its `timeLastChanged` is unmoved.
+    assert!(
+        !running_of(&frame, part_id, item_id),
+        "the fallthrough wrote the row's flag, which a held start does not"
+    );
+    assert_eq!(
+        changed_ticks(&frame, part_id),
+        before,
+        "the fallthrough stamped timeLastChanged without writing the flag"
     );
 }
