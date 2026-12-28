@@ -5,7 +5,7 @@
 //! module (P4.F3.9, Q373).
 //!
 //! The pin's calls are inline shims (`SyscallShim.cs` 4397-4428, the table
-//! ids 341 to 344) into `LSLSystemAPI.cs` 15393-15422: `llRequestURL` and
+//! ids 341 to 344) into `LSLSystemAPI.cs` 15393-15421: `llRequestURL` and
 //! `llRequestSecureURL` run `UrlModule.RequestURL` /
 //! `RequestSecureURL` (`UrlModule.cs` 223-284 and 286-352) under
 //! `WhileOurs`, `llReleaseURL` runs `ReleaseURL` (354-377) and
@@ -31,14 +31,14 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ferroan_scripting::{UrlHost, UrlRequestAnswer};
+use ferroan_scripting::{UrlHost, UrlHostSource, UrlRequestAnswer, UrlSeat};
 use uuid::Uuid;
 
 use crate::lsl_http::{AllowXss, UrlAsk, UrlModule, UrlOutcome};
 
 /// One script's view of the region's URL module: the shared module behind
 /// a lock, and the script's own ids the pin's `RequestURL` reads from the
-/// host part and the item (`UrlModule.cs` 243-256: `hostID`, `groupID`,
+/// host part and the item (`UrlModule.cs` 243-248: `hostID`, `groupID`,
 /// `itemID`).
 ///
 /// The pin keeps one module per region and every script's calls run
@@ -82,7 +82,7 @@ impl UrlHost for ScriptUrlHost {
         // caller, so the host draws it here — a random key of the same
         // shape, and the same one the post and the return carry.
         let code = Uuid::new_v4();
-        // The ll* path passes no options (`LSLSystemAPI.cs` 15401, 15409:
+        // The ll* path passes no options (`LSLSystemAPI.cs` 15398, 15407:
         // `RequestURL(..., null)`), so `allowXss` is absent; the os* names
         // take a `list options` argument and are P4.F3.9's deferred half —
         // Q418's routing patch declares them, so they compile and answer
@@ -132,5 +132,71 @@ impl UrlHost for ScriptUrlHost {
         // map the module built, so the refusal is the pin's lookup-miss
         // no-op and there is nothing to answer.
         let _ = lock(&self.module).release_url(url);
+    }
+}
+
+/// The region's source of URL bridges (Q844a): the seat-side half of the
+/// door, which the frame holds for the run and boxes one [`ScriptUrlHost`]
+/// from at every start.
+///
+/// The module is held **strongly** here, and not weakly the way
+/// [`crate::service_door::ScriptServiceDoorSource`] holds its services. The
+/// difference is what a holder keeps alive past its own need. A service door
+/// closes over an inventory client, a grid client and the database pool, and
+/// D240's rule keeps an abandoned lane worker from holding them; a URL bridge
+/// holds one `Arc<Mutex<UrlModule>>`, a map of granted URLs and the requests
+/// each carries, and the session holding the bridge is bounded by the script
+/// thread that owns it and the frame that owns the thread — so the module
+/// cannot outlive the region's run. Holding it strongly also means a start
+/// can never draw a bridge for a module the region let go, which the weak
+/// form would answer with the pin's no-module returns while the region was
+/// still up.
+///
+/// This source answers **every** seat, including one whose module is off:
+/// `UrlModule.cs` 227-231 posts the denial with the module's own error text
+/// when `m_enabled` is false, so a disabled module needs a bridge to answer
+/// through and not the absence of one. The trait's `None` is the pin's
+/// no-module path, and a Ferroan region reaches it by installing no source at
+/// all — which is what startup leaves it at when [`UrlModule::new`] refuses the
+/// configured host or user agent for being over
+/// [`HOST_BYTE_CAP`](crate::lsl_http::HOST_BYTE_CAP) and
+/// [`VALUE_BYTE_CAP`](crate::lsl_http::VALUE_BYTE_CAP), or the total for being
+/// over [`URL_CAP`](crate::lsl_http::URL_CAP). A `[Network]` gate that left the
+/// module off with one of the three error texts is not that case: the module
+/// builds, the bridge answers, and the denial carries the text.
+pub struct RegionUrlSource {
+    module: Arc<Mutex<UrlModule>>,
+}
+
+impl RegionUrlSource {
+    /// The source over the region's one module, built at startup beside the
+    /// services and installed through the frame's `set_url_source` before the
+    /// script walk starts an item.
+    pub fn new(module: Arc<Mutex<UrlModule>>) -> Self {
+        Self { module }
+    }
+
+    /// The region's module, which the inbound listener holds beside this
+    /// source: the same map the grants went into is the map a request is
+    /// matched in and answered from.
+    pub fn module(&self) -> Arc<Mutex<UrlModule>> {
+        Arc::clone(&self.module)
+    }
+}
+
+impl UrlHostSource for RegionUrlSource {
+    fn host(&self, seat: UrlSeat) -> Option<Arc<dyn UrlHost>> {
+        // The seat is the three ids the pin reads off the script's host, and
+        // the bridge is the script's own view of the one module. A session the
+        // frame started with no root carries the nil group: the pin would
+        // charge the URL to the root's UUID, which this frame cannot name, so
+        // the module charges the nil key and the grant still runs — refusing
+        // it would refuse a URL the pin grants.
+        Some(Arc::new(ScriptUrlHost::new(
+            Arc::clone(&self.module),
+            seat.item,
+            seat.part,
+            seat.group,
+        )))
     }
 }
