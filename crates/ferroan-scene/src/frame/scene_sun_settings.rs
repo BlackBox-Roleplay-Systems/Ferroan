@@ -258,18 +258,26 @@ impl Scene {
     /// `osSunGetParam` (Q520): `OsslCheck(TlNone, "osSunGetParam"); return
     /// OsslSunParam(param);` (`LSLSystemAPI.cs` 13587) — the deprecated name,
     /// and the same body. The gate here is the full check at
-    /// [`ThreatLevel::None`], which on a Ferroan region is the threat test alone
-    /// — the crate ships no `[OSSL]` key (`ferroan_scripting`'s `ossl_gate.rs`
-    /// 59-65) — and which
-    /// the `VeryLow` ceiling of 2 admits (`OsslGate.cs` 208-212, `None` being 0
-    /// against 2), so the name answers where the two [`ThreatLevel::High`] writes
-    /// do not. The pin's `osslDefaultEnable.ini` carries no `Allow_` line for it
-    /// either, so the twins agree on a region that ships that ini. The two getter
-    /// names therefore part company on nothing but the gate's shape.
+    /// [`ThreatLevel::None`], which on a Ferroan region with no `[OSSL]` key
+    /// (`ferroan_scripting`'s `ossl_gate.rs` 59-65) is the threat test alone,
+    /// and which the `VeryLow` ceiling of 2 admits (`OsslGate.cs` 208-212,
+    /// `None` being 0 against 2), so the name answers where the two
+    /// [`ThreatLevel::High`] writes do not. The pin's `osslDefaultEnable.ini`
+    /// carries no `Allow_` line for it either, so the twins agree on a region
+    /// that ships that ini. The two getter names therefore part company on
+    /// nothing but the gate's shape.
+    ///
+    /// The check runs through [`Scene::scene_ossl_check`] and not
+    /// [`Scene::scene_gated`], so it reads the calling part's owner and the
+    /// script's item as the pin's `OsslCheck` does through `m_host` and
+    /// `OsslItem` (`LSLSystemAPI.cs` 11748-11749): an `Allow_<name>` line naming
+    /// a part's owner admits that part at `OsslGate.cs` 217, where the nil-host
+    /// caller [`Scene::scene_gate`] builds would refuse it.
     pub(super) fn scene_sun_get_param(&self, call: &SceneCall) -> SceneAnswer {
-        self.scene_gated(ThreatLevel::None, "osSunGetParam", || {
-            self.sun_settings_param(call, "osSunGetParam")
-        })
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::None, "osSunGetParam", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        self.sun_settings_param(call, "osSunGetParam")
     }
 
     /// `osSetRegionSunSettings` (Q520): `LSLSystemAPI.cs` 13539-13551, the row's
@@ -281,7 +289,9 @@ impl Scene {
     /// The pin's own shipped line for this name is an estate form
     /// (`osslDefaultEnable.ini` 94), which the scene's [`NoWorld`] caller cannot
     /// reach in either direction because `NoWorld` grants no role token
-    /// ([D229](../../../../docs/DECISIONS.md)).
+    /// ([D229](../../../../docs/DECISIONS.md)); an `Allow_` line naming the
+    /// calling part's owner does reach it, through the owner admission at
+    /// `OsslGate.cs` 217 that [`Scene::scene_ossl_check`] feeds.
     ///
     /// Then `if (World == null) return;`, which has no counterpart here: a scene
     /// call always runs on the region whose model this is. The two inert
@@ -294,14 +304,35 @@ impl Scene {
     /// (`RegionSettings.cs` 120-123) and the LSL call answers void whatever the
     /// store does with the row.
     ///
-    /// The gate runs through [`Scene::scene_gate`] and not
-    /// [`Scene::scene_gated`] because the body takes `self` mutably: a closure
-    /// handed to `scene_gated` borrows `self` a second time while the call holds
-    /// it, which the borrow checker refuses (E0500), the shape Q519's terrain
-    /// writes carry for the same reason.
+    /// # The assignment and the admission are one step
+    ///
+    /// At the pin the two are adjacent statements in one body and the call
+    /// answers void either way, so there is no state in which the model holds one
+    /// bool and the stored row another. Ferroan admits the save on the region's
+    /// write worker and the frame thread does not wait for it (D39), so the
+    /// admission can be refused where the pin's cannot: the queue is bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and a
+    /// full or closed one drops the job. Assigning the model first and admitting
+    /// second would then leave the frame holding a value no job carries, and a
+    /// restart would load the last admitted one — the two halves of one call
+    /// parting company, with the script told the write landed. So a refused
+    /// admission puts the model back where it was and the script gets the
+    /// refusal, which keeps the bound and makes the frame's value and the last
+    /// acknowledged one the same value. The refusal's words are Ferroan's: the
+    /// pin has no such case, and
+    /// [docs/found/Q520.md](../../../../docs/found/Q520.md) records the
+    /// divergence.
+    ///
+    /// The gate runs through [`Scene::scene_ossl_check`] and not
+    /// [`Scene::scene_gated`], for the same reason the other four do: the check
+    /// the pin's body opens with reads `m_host` and `OsslItem`
+    /// (`LSLSystemAPI.cs` 11748-11749), and `scene_gated`'s caller carries a nil
+    /// host owner and no item, so an `Allow_` line naming the calling part's
+    /// owner would be refused where `OsslGate.cs` 217 admits it.
     pub(super) fn scene_set_region_sun_settings(&mut self, call: &SceneCall) -> SceneAnswer {
-        if let Err(text) = self.scene_gate(ThreatLevel::High, "osSetRegionSunSettings") {
-            return SceneAnswer::Failed(text.into());
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osSetRegionSunSettings", call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
         }
         let Some(&use_estate_sun) = call.args.ints.first() else {
             // The generated arm checked the marker's counts before the bridge
@@ -312,8 +343,12 @@ impl Scene {
             );
         };
         let use_estate_sun = use_estate_sun != 0;
+        let previous = self.region_info.settings.use_estate_sun;
         self.region_info.settings.use_estate_sun = use_estate_sun;
-        self.admit_settings_save(SettingsSave::Sun(use_estate_sun), None);
+        if let Err(text) = self.admit_settings_save(SettingsSave::Sun(use_estate_sun), None) {
+            self.region_info.settings.use_estate_sun = previous;
+            return SceneAnswer::Failed(format!("osSetRegionSunSettings: {text}").into());
+        }
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -328,11 +363,17 @@ impl Scene {
     ///
     /// Both arguments are unread, and the estate row the name suggests is not
     /// touched: `Scene.RegionInfo.EstateSettings` has no sun field at the pin and
-    /// none here.
-    pub(super) fn scene_set_estate_sun_settings(&self) -> SceneAnswer {
-        self.scene_gated(ThreatLevel::High, "osSetEstateSunSettings", || {
-            SceneAnswer::Value(SceneValue::Void)
-        })
+    /// none here. The gate is the whole of the call, and it reads the calling
+    /// part's owner and the script's item as the pin's does
+    /// (`LSLSystemAPI.cs` 11748-11749), so an `Allow_` line naming the owner
+    /// admits the call at `OsslGate.cs` 217 where the estate-form lines the pin
+    /// ships still refuse it under [`NoWorld`] ([D229](../../../../docs/DECISIONS.md)).
+    pub(super) fn scene_set_estate_sun_settings(&self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osSetEstateSunSettings", call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     /// `osSetSunParam` (Q520): `OsslCheck(TlNone, "osSetSunParam");
@@ -343,18 +384,25 @@ impl Scene {
     /// region and the two arguments are read by nobody. Ferroan links no sun
     /// module and this handler adds none: the gate is the whole of it, and a
     /// later row that installs an `ISunModule` gives this body its second line.
-    pub(super) fn scene_set_sun_param(&self) -> SceneAnswer {
-        self.scene_gated(ThreatLevel::None, "osSetSunParam", || {
-            SceneAnswer::Value(SceneValue::Void)
-        })
+    /// The gate reads the calling part's owner and the script's item
+    /// (`LSLSystemAPI.cs` 11748-11749), which is what the pin's own shipped line
+    /// for this name (`osslDefaultEnable.ini` 88, an estate form) would be read
+    /// against.
+    pub(super) fn scene_set_sun_param(&self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::None, "osSetSunParam", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     /// `osSunSetParam` (Q520): the deprecated name of the same two lines
-    /// (`LSLSystemAPI.cs` 13597-13601), over the same absent interface.
-    pub(super) fn scene_sun_set_param(&self) -> SceneAnswer {
-        self.scene_gated(ThreatLevel::None, "osSunSetParam", || {
-            SceneAnswer::Value(SceneValue::Void)
-        })
+    /// (`LSLSystemAPI.cs` 13597-13601), over the same absent interface, and the
+    /// same gate over the same calling part and item.
+    pub(super) fn scene_sun_set_param(&self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::None, "osSunSetParam", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Void)
     }
 }
 

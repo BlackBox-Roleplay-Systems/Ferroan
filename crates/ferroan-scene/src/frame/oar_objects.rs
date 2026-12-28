@@ -537,9 +537,11 @@ impl Scene {
             }
             // The telehub fix-up's `RegionSettings.Save()` (775). The row is the
             // region's write worker's and not this thread's, and the admit is
-            // fire-and-forget for the reason its own comment gives.
+            // fire-and-forget for the reason its own comment gives: a refused
+            // queue reaches the operator through `region.settings-saves` and the
+            // line the admit warns, and there is no caller here to answer.
             ObjectEvent::SaveSettings { telehub } => {
-                self.admit_settings_save(SettingsSave::Telehub(telehub), None);
+                let _ = self.admit_settings_save(SettingsSave::Telehub(telehub), None);
             }
         }
     }

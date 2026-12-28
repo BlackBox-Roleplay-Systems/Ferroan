@@ -13082,8 +13082,9 @@ fn answer(
             // write worker and the answer goes back with it, so the frame never
             // waits on the row (Q803). The column is the one the script named;
             // an OAR load's telehub save is admitted from the frame's own tick,
-            // not from a request (Q219b).
-            scene.admit_settings_save(
+            // not from a request (Q219b). The admit's own verdict is dropped
+            // here because `done` already carries it.
+            let _ = scene.admit_settings_save(
                 crate::environment_door::SettingsSave::Sun(use_estate_sun),
                 done,
             );
@@ -24178,7 +24179,10 @@ impl Scene {
             // 376-380, 396-400 and 402-406; the handlers are this row's own
             // module, `frame/scene_sun_settings.rs`, and no body of one lives
             // here. The row's edit to this file is this comment, the seven
-            // arms, the `mod` line above and the `mod tests` line beside it.
+            // arms, the `mod` line above and the `mod tests` line beside it,
+            // and — since the write answers a refused admission rather than
+            // dropping it — the `let _ =` on the `SaveRegionSettings` arm's
+            // admit, whose verdict that arm's `done` channel already carries.
             // The five whose body opens with the full check carry
             // `gate=handler` on their markers and run it in the handler; the
             // two bare `OsslCheck()` names carry no `gate=` key and the
@@ -24187,11 +24191,11 @@ impl Scene {
             // shipped ceiling where the three estate-form `Allow_` lines refuse.
             SCENE_GET_CURRENT_SUN_HOUR => self.scene_get_current_sun_hour(),
             SCENE_GET_SUN_PARAM => self.scene_get_sun_param(call),
-            SCENE_SET_ESTATE_SUN_SETTINGS => self.scene_set_estate_sun_settings(),
+            SCENE_SET_ESTATE_SUN_SETTINGS => self.scene_set_estate_sun_settings(call),
             SCENE_SET_REGION_SUN_SETTINGS => self.scene_set_region_sun_settings(call),
-            SCENE_SET_SUN_PARAM => self.scene_set_sun_param(),
+            SCENE_SET_SUN_PARAM => self.scene_set_sun_param(call),
             SCENE_SUN_GET_PARAM => self.scene_sun_get_param(call),
-            SCENE_SUN_SET_PARAM => self.scene_sun_set_param(),
+            SCENE_SUN_SET_PARAM => self.scene_sun_set_param(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }

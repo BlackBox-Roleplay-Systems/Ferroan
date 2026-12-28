@@ -5,11 +5,12 @@
 //! dispatch arms in `frame.rs` are exercised and not only the handlers in
 //! [`crate::frame::scene_sun_settings`].
 //!
-//! What is pinned here is the wiring, the gate's three stances and the one
-//! write, and not the arithmetic: the day fraction is
+//! What is pinned here is the wiring, the gate's stances and the one write, and
+//! not the arithmetic: the day fraction is
 //! [`EnvironmentModule::get_day_fraction_time`] and its own unit tests fix it
 //! at the C# types, and no recording of the pin's answers stands here yet.
-//! [docs/found/Q520.md] records the readings and what no recording can reach.
+//! [docs/found/Q520.md] records the readings, what no recording can reach, and
+//! the one point of this file the pin has no case for — a refused admission.
 //!
 //! * **Five of the seven carry their gate in the handler and two do not** —
 //!   the five handler-gated names and the two master-switch names — and the
@@ -31,8 +32,16 @@
 //!   `osslDefaultEnable.ini` carries estate-form lines for three of them (88,
 //!   93, 94) and a region that ships that ini refuses `osSetSunParam` too, but
 //!   Ferroan's scene gate carries [`NoWorld`], which grants no role token
-//!   (D229), so `true` and `false` are the two forms this row can reach and the
-//!   `allowed` and `disabled` tests below carry them.
+//!   (D229), so those three lines refuse in both directions and the `allowed`
+//!   and `disabled` tests below carry the `true` and `false` forms.
+//! * **A line naming a part's owner admits that part and refuses the part
+//!   beside it**, on all five handler-gated names. The pin reads
+//!   `host.OwnerID` at `OsslGate.cs` 216-218, so a check handed a nil host owner
+//!   refuses an explicitly authorised caller, and a uuid line is the one grant
+//!   form that reads no world. The two parts the test holds carry four uuids
+//!   between them — each answers by its own and the gate reads its owner —
+//!   because a part given the uuid its own line names would pass against a nil
+//!   host and prove nothing.
 //! * **The write is one bool and the pin's other two assignments are nothing.**
 //!   `rs.SunPosition = sunHour + 6` and `rs.FixedSun = sunFixed != 0`
 //!   (`LSLSystemAPI.cs` 13547-13548) are constant getters over empty setters,
@@ -42,11 +51,18 @@
 //!   therefore the model's one field, the bool the admitted save carries, and
 //!   the arguments the pin discards being passed anyway: an hour of 25.0 and a
 //!   flag of 1 move nothing.
-//! * **`rs.Save()` is admitted and not awaited.** The pin's `Save()` is an
-//!   event invoke with no answer channel (`RegionSettings.cs` 120-123) and the
-//!   LSL call answers void whatever the store does with the row, so the test
-//!   reads the job off the region's write-worker queue and asserts the call
-//!   answered void beside it.
+//! * **`rs.Save()` is admitted and not awaited, and the admission can be
+//!   refused.** The pin's `Save()` is an event invoke with no answer channel
+//!   (`RegionSettings.cs` 120-123) and the LSL call answers void whatever the
+//!   store does with the row, so the test reads the job off the region's
+//!   write-worker queue and asserts the call answered void beside it. Ferroan's
+//!   queue is bounded by
+//!   [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and the
+//!   pin's has no bound at all, so the two tests at the end of this file carry
+//!   both halves of that: one call admits one job carrying that call's own bool,
+//!   and the call past the bound is refused with the model put back where it
+//!   was. The refusal is Ferroan's and not the pin's, and
+//!   [docs/found/Q520.md] records it.
 //!
 //! [docs/found/Q520.md]: ../../../../../docs/found/Q520.md
 
@@ -131,6 +147,73 @@ fn sun_disabled_refusal(function: &str) -> String {
     format!("OSSL Permission Error: {function} disabled in region configuration")
 }
 
+/// The two part owners the owner-named ini distinguishes, and the two parts
+/// each owns. The gate reads `host.OwnerID` and not the part's uuid
+/// (`OsslGate.cs` 216-218), so the uuids the parts answer by and the owners the
+/// ini names are four different values on purpose: a test that gave a part the
+/// uuid the line names would pass against the nil-host caller this row replaced
+/// and prove nothing.
+const SUN_SETTINGS_OWNER: Uuid = Uuid::from_u128(0x5200_0004);
+const SUN_SETTINGS_STRANGER: Uuid = Uuid::from_u128(0x5200_0005);
+const SUN_SETTINGS_OWNED_PART: u128 = 0x5200_0006;
+const SUN_SETTINGS_STRANGERS_PART: u128 = 0x5200_0007;
+
+/// The five names whose gate the handler runs, in the markers' order.
+const SUN_SETTINGS_GATED: [&str; 5] = [
+    "osSetRegionSunSettings",
+    "osSetEstateSunSettings",
+    "osSetSunParam",
+    "osSunGetParam",
+    "osSunSetParam",
+];
+
+/// The owner-named stance: one `Allow_<name>` line per name given, naming
+/// [`SUN_SETTINGS_OWNER`]. This is the form `OsslGate.cs` 217 admits and the
+/// estate form the pin ships at `osslDefaultEnable.ini` 88, 93 and 94 is not —
+/// that one expands to `ESTATE_MANAGER,ESTATE_OWNER`, whose tokens read
+/// `world.RegionInfo.EstateSettings` (229-232) and so fail closed under the
+/// scene's [`NoWorld`] caller (D229). A UUID line reads `host.OwnerID` alone and
+/// needs no world, which is why it is the form this row can witness.
+fn sun_owner_ini(names: &[&str]) -> String {
+    let mut ini = String::from("[Startup]\nphysics = Jolt\n[OSSL]\n");
+    for name in names {
+        ini.push_str(&format!("Allow_{name} = {SUN_SETTINGS_OWNER}\n"));
+    }
+    ini
+}
+
+/// The stranger's refusal: no token admits it and no `Creators_` line is set, so
+/// the gate answers its own words at `OsslGate.cs` 240-241 inside `Check`'s wrap
+/// (121-128).
+fn sun_stranger_refusal(function: &str) -> String {
+    format!("OSSL Permission Error: {function} permission denied")
+}
+
+/// One of the five's dispatch id, for the loop below to post by name.
+fn sun_gated_func(name: &str) -> i32 {
+    match name {
+        "osSetRegionSunSettings" => SCENE_SET_REGION_SUN_SETTINGS,
+        "osSetEstateSunSettings" => SCENE_SET_ESTATE_SUN_SETTINGS,
+        "osSetSunParam" => SCENE_SET_SUN_PARAM,
+        "osSunGetParam" => SCENE_SUN_GET_PARAM,
+        "osSunSetParam" => SCENE_SUN_SET_PARAM,
+        other => panic!("no dispatch id for {other}"),
+    }
+}
+
+/// The arguments one of the five takes. The loop below calls each name twice, so
+/// the arguments are built per call and not stored.
+fn sun_gated_args(name: &str) -> SceneArgs {
+    match name {
+        "osSetRegionSunSettings" => region_args(0, 0, 0.0),
+        "osSetEstateSunSettings" => estate_args(0, 0.0),
+        "osSetSunParam" => param_args("year_length", 365.0),
+        "osSunGetParam" => name_args("year_length"),
+        "osSunSetParam" => param_args("year_length", 365.0),
+        other => panic!("no arguments for {other}"),
+    }
+}
+
 /// One stored part for the replay: a blank part with the given uuid at
 /// [`SUN_SETTINGS_AT`] under the identity, and no item — no call here runs a
 /// script.
@@ -147,6 +230,16 @@ fn sun_part(uuid: u128) -> ObjectPart {
 /// the given region ini. The parcel map is the row's subject for one name only:
 /// `day_length` is the one of the seven that reaches `GetEnvironment(x, y)`.
 fn sun_frame(parcels: Option<crate::parcels::ParcelMap>, ini: &str) -> TerrainFrame {
+    sun_parts_frame(parcels, ini, vec![sun_part(SUN_SETTINGS_ROOT)])
+}
+
+/// [`sun_frame`] with the parts given, so the gate tests below can hold a
+/// calling part beside a stranger's.
+fn sun_parts_frame(
+    parcels: Option<crate::parcels::ParcelMap>,
+    ini: &str,
+    parts: Vec<ObjectPart>,
+) -> TerrainFrame {
     let map = Heightmap::from_cells(256, 256, vec![SUN_SETTINGS_GROUND; 256 * 256]);
     TerrainFrame::with_object_settings(
         Some(map),
@@ -154,7 +247,7 @@ fn sun_frame(parcels: Option<crate::parcels::ParcelMap>, ini: &str) -> TerrainFr
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![sun_part(SUN_SETTINGS_ROOT)],
+            parts,
         }]),
         None,
         PhysicsScaleLimits::default(),
@@ -164,6 +257,15 @@ fn sun_frame(parcels: Option<crate::parcels::ParcelMap>, ini: &str) -> TerrainFr
         Config::parse(ini).expect("the region ini parses"),
     )
     .expect("the frame opens")
+}
+
+/// A stored part with an owner. The gate reads `host.OwnerID`, the part's own
+/// owner, and not its uuid (`OsslGate.cs` 216-218), so an `Allow_` line can name
+/// one and not the other; [`sun_part`] leaves the owner at the pin's nil.
+fn sun_owned_part(uuid: u128, owner: Uuid) -> ObjectPart {
+    let mut part = sun_part(uuid);
+    part.owner_id = owner;
+    part
 }
 
 /// One scene call on the frame's request channel — the bridge's own shape
@@ -1075,12 +1177,10 @@ fn the_switch_off_kills_the_five_and_leaves_the_two_the_shim_gates() {
 
 /// One call admits one job, and the job carries the argument that call sent:
 /// four calls alternating the flag put four `Sun(bool)` jobs on the region's
-/// write-worker queue in that order. The queue's bound of
-/// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and what
-/// happens past it are Q803's and not this row's — the pin has no bound at all,
-/// its `Save()` being an event invoke with no queue — and what this says is that
-/// the handler admits rather than writes, once per call, with the caller's own
-/// bool and not a read of the model.
+/// write-worker queue in that order. What this says is that the handler admits
+/// rather than writes, once per call, with the caller's own bool and not a read
+/// of the model. The bound itself, and the call that meets it, are the next
+/// test's.
 #[test]
 fn the_write_admits_one_job_per_call_carrying_that_calls_own_bool() {
     let frame = sun_frame(None, SUN_SETTINGS_ALLOWED_INI);
@@ -1123,5 +1223,172 @@ fn the_write_admits_one_job_per_call_carrying_that_calls_own_bool() {
     assert!(
         inbox.try_recv().is_err(),
         "a fifth save was admitted for four calls"
+    );
+}
+
+/// The bound's own edge: four writes are admitted and the fifth is refused, and
+/// the refusal takes the model back with it.
+///
+/// The pin has no case for this. `rs.Save()` is an event invoke with no answer
+/// channel (`RegionSettings.cs` 120-123) and its queue is unbounded in the sense
+/// that there is no queue — the save runs inline — so at the pin the model always
+/// holds the last bool the script sent and the call answers void. Ferroan admits
+/// the save on the region's write worker and the frame thread does not wait (D39),
+/// so the admission can be refused where the pin's cannot. Assigning the model
+/// first and admitting second would leave the frame holding a value no job
+/// carries, and a restart would load the last *admitted* one: the two halves of
+/// one call parting company, with the script told the write landed. So the
+/// assignment and the admission are one step, the four-job bound stays, and the
+/// refused call puts the model back and answers the refusal.
+///
+/// [docs/found/Q520.md](../../../../../docs/found/Q520.md) records the two words
+/// the script now reads and why they are Ferroan's and not the pin's.
+#[test]
+fn the_full_queue_refuses_the_write_and_puts_the_model_back() {
+    let frame = sun_frame(None, SUN_SETTINGS_ALLOWED_INI);
+    let mut inbox = frame
+        .settings_save_inbox()
+        .expect("the region holds a settings-save queue");
+    let bound = crate::environment_door::SETTINGS_SAVE_JOBS;
+
+    // One call per admitted job, alternating the bool, so the queue's contents
+    // say whether each job carries its own caller's argument or a read of the
+    // model. The bound is read from the constant and not written out, so the test
+    // follows the bound rather than going quiet beside it.
+    let want: Vec<bool> = (0..bound).map(|index| index % 2 == 1).collect();
+    for (index, value) in want.iter().enumerate() {
+        want_void(
+            &sun_answer(
+                &frame,
+                SCENE_SET_REGION_SUN_SETTINGS,
+                SUN_SETTINGS_ROOT,
+                region_args(i32::from(*value), 0, 12.0),
+            ),
+            "osSetRegionSunSettings",
+        );
+        assert_eq!(
+            use_estate_sun(&frame),
+            *value,
+            "call {index} did not put its own bool on the model"
+        );
+    }
+
+    // The queue is now at its bound, so the next call meets the refusal. It sends
+    // the *opposite* bool of the last admitted one, which is what makes "the model
+    // was put back" observable rather than assumed: an assignment left in place
+    // would read the other value here and the assertion below would redden.
+    let last = *want.last().expect("the bound admits at least one save");
+    want_refusal(
+        &sun_answer(
+            &frame,
+            SCENE_SET_REGION_SUN_SETTINGS,
+            SUN_SETTINGS_ROOT,
+            region_args(i32::from(!last), 0, 0.0),
+        ),
+        "osSetRegionSunSettings",
+        "osSetRegionSunSettings: the settings-save queue is full",
+    );
+    assert_eq!(
+        use_estate_sun(&frame),
+        last,
+        "the refused write left the model at a value no admitted job carries"
+    );
+
+    let admitted: Vec<bool> = {
+        let mut values = Vec::new();
+        while let Ok(job) = inbox.try_recv() {
+            values.push(match job.what {
+                SettingsSave::Sun(value) => value,
+                other => panic!("a save carried a column this row does not write: {other:?}"),
+            });
+        }
+        values
+    };
+    assert_eq!(
+        admitted, want,
+        "the refused write admitted a save, or an admitted one carried another caller's bool"
+    );
+}
+
+/// The owner-named line admits the part it names and refuses the part beside it,
+/// on all five names whose gate the handler runs.
+///
+/// This is `OsslGate.cs` 216-218 — `if ((functionControl & OWNERUUID) != 0 &&
+/// perms.AllowedOwners.Contains(host.OwnerID)) return string.Empty;` — read off
+/// the *calling* part and not off a nil one, and the pair is what makes it a
+/// witness rather than a tautology. An implementation that handed the gate a nil
+/// host owner, the stance this row replaced, refuses the owner here too and the
+/// first assertion reddens; an implementation that admitted every caller reddens
+/// the second. The four uuids are distinct on purpose for the same reason: a part
+/// given the uuid its own line names would pass against a nil host and prove
+/// nothing, because the gate reads `host.OwnerID` and not the part's uuid.
+///
+/// The two `TlHigh` writes are admitted here without meeting the threat test, and
+/// that is the pin's order and not a hole in it: a uuid line leaves
+/// `AllowedControl` at `OWNERUUID`, which is neither `THREATLEVEL`, `0` nor
+/// `ALL`, so `Test` falls past the threat arm at 208-212 to the owner admission at
+/// 217. The shipped estate-form lines the pin carries for three of these names
+/// (`osslDefaultEnable.ini` 88, 93, 94) cannot witness this, because they expand
+/// to role tokens that read `world.RegionInfo.EstateSettings` (229-232) and the
+/// scene's caller carries [`NoWorld`], which grants no role token (D229).
+#[test]
+fn the_owner_line_admits_the_calling_part_and_refuses_the_one_beside_it() {
+    let frame = sun_parts_frame(
+        None,
+        &sun_owner_ini(&SUN_SETTINGS_GATED),
+        vec![
+            sun_owned_part(SUN_SETTINGS_OWNED_PART, SUN_SETTINGS_OWNER),
+            sun_owned_part(SUN_SETTINGS_STRANGERS_PART, SUN_SETTINGS_STRANGER),
+        ],
+    );
+    let mut inbox = frame
+        .settings_save_inbox()
+        .expect("the region holds a settings-save queue");
+
+    for name in SUN_SETTINGS_GATED {
+        let func = sun_gated_func(name);
+        let admitted = sun_answer(&frame, func, SUN_SETTINGS_OWNED_PART, sun_gated_args(name));
+        if name == "osSunGetParam" {
+            assert_eq!(
+                want_float(&admitted, name),
+                365.0,
+                "the named owner's osSunGetParam did not answer its line"
+            );
+        } else {
+            want_void(&admitted, name);
+        }
+
+        want_refusal(
+            &sun_answer(
+                &frame,
+                func,
+                SUN_SETTINGS_STRANGERS_PART,
+                sun_gated_args(name),
+            ),
+            name,
+            &sun_stranger_refusal(name),
+        );
+    }
+
+    // The five names carry one write between them. It was admitted once and
+    // refused once, so the model holds the admitted call's bool and the queue
+    // holds that one job and no more.
+    assert!(
+        !use_estate_sun(&frame),
+        "the refused write moved the model off the admitted call's value"
+    );
+    match inbox
+        .try_recv()
+        .expect("the admitted write holds a job")
+        .what
+    {
+        SettingsSave::Sun(value) => {
+            assert!(!value, "the admitted save carries a bool no call sent")
+        }
+        other => panic!("the write admitted the wrong column: {other:?}"),
+    }
+    assert!(
+        inbox.try_recv().is_err(),
+        "the refused write admitted a save"
     );
 }
