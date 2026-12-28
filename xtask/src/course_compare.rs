@@ -64,11 +64,12 @@ use super::avatars_capture::{Plane, recorded_plane};
 /// The bound on the bytes one recording holds while this comparator reads it.
 ///
 /// Hard, and reported under [`ferroan_diag::LIVE_COURSE_SAMPLES_BYTES`] before it
-/// refuses. A course run writes seven samples in a little over four hundred
-/// bytes, so a megabyte is over two thousand times the file this row has seen,
-/// and it bounds the sample list with it: every row the parser accepts costs at
-/// least the width of four decimal numbers plus a 32-character plane column, so
-/// no file inside the bound can build a list of consequence.
+/// refuses. The largest course recording this row has seen is twenty-six samples
+/// in 1915 bytes and the smallest seven in 697, so a megabyte is over five
+/// hundred times the former, and it bounds the sample list with it: every row the
+/// parser accepts costs at least the width of four decimal numbers plus a
+/// 32-character plane column, so no file inside the bound can build a list of
+/// consequence.
 const SAMPLES_LIMIT: u64 = 1024 * 1024;
 
 /// `docs/found/Q153d.md`, the collision-plane row: "the normal within 1 degree
@@ -1612,6 +1613,28 @@ carried, in hex, unnormalised\n\
         assert!(
             error.contains(ferroan_diag::LIVE_COURSE_SAMPLES_BYTES),
             "the refusal does not name its limit id: {error}"
+        );
+        dir.assert_removed();
+    }
+
+    /// A file whose declared count disagrees with the rows it carries is refused
+    /// by name and not truncated to either, which is the bound's own claim that
+    /// the sample count needs no limit of its own: the bytes carry the growth and
+    /// the header carries the claim, and a file failing either is refused.
+    #[test]
+    fn a_declared_count_that_disagrees_with_the_rows_is_refused() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-declared");
+        let honest = recording("csharp", CSHARP_ROWS);
+        let text = honest.replacen("# samples: 7", "# samples: 8", 1);
+        assert_ne!(text, honest, "the fixture's header was not altered");
+        let first = write(dir.path(), "a.txt", &text);
+        let second = write(dir.path(), "b.txt", &honest);
+        let error = compare(&first, &second).err().unwrap_or_else(|| {
+            panic!("a recording whose count disagrees with its rows was accepted")
+        });
+        assert!(
+            error.contains("declares 8 samples and carries 7"),
+            "the refusal does not name both counts: {error}"
         );
         dir.assert_removed();
     }
