@@ -625,9 +625,12 @@ fn wait_held(
 /// object still speaking, and those lines are the witness the bound alone is
 /// not. A bound that passes is a failure of the run, not a wait to be resumed.
 ///
-/// The last poll's value is returned rather than dropped, so a caller that
-/// records what the run observed carries the read the end landed on instead of
-/// taking a second one.
+/// This answers nothing. Its only exit short of the panic is the poll that
+/// found the session gone, so a value returned here would be `None` by
+/// construction, and a caller that carried it off would be recording a constant
+/// as a read of the run and asserting on a statement that cannot fail. A caller
+/// that wants the state takes its own read afterwards, the way the take copy
+/// leg does.
 fn wait_end(
     frame: &TerrainFrame,
     rx: &mpsc::Receiver<RegionNote>,
@@ -636,12 +639,12 @@ fn wait_end(
     bound: Duration,
     what: &str,
     witness: &[(&str, usize)],
-) -> Option<(String, usize)> {
+) {
     let until = Instant::now() + bound;
     loop {
         let state = held(frame, item, what);
         if state.is_none() {
-            return state;
+            return;
         }
         while let Ok(note) = rx.try_recv() {
             notes.push(note);
@@ -881,7 +884,7 @@ fn run(leg: Leg) -> Observations {
             // The thread's own record drops the item first: the end rode the
             // store's queue into the frame's drain and then into the thread's
             // command queue, and the session is gone.
-            let subject_session = wait_end(
+            wait_end(
                 &frame,
                 &rx,
                 &mut notes,
@@ -925,6 +928,14 @@ fn run(leg: Leg) -> Observations {
                 held(&frame, neighbour, "the neighbour while the subject is gone").is_some(),
                 "the departure released the neighbour's session too"
             );
+            // The subject's own session, read here and now and not carried off
+            // `wait_end`, whose only exit short of its panic answers `None` by
+            // construction: a value taken from it would make the assertion below a
+            // statement that cannot fail and `session_held` a constant rather than
+            // a read of the run. This one is the read at the far end of the window,
+            // the shape the take copy leg's read takes, and it goes red if the end
+            // landed with the session still held.
+            let subject_session = held(&frame, subject, "the subject after its end");
             assert!(
                 subject_session.is_none(),
                 "{}'s end landed with the session still held: {subject_session:?}",
@@ -932,9 +943,8 @@ fn run(leg: Leg) -> Observations {
             );
             // Both booleans are carried off the reads above and not written as
             // literals: `group_id` is the lookup the equality assert just made and
-            // `subject_session` is the poll `wait_end` returned on the tick the end
-            // landed. `said_after` is the delta the equality assert above just
-            // pinned to nothing.
+            // `subject_session` the read the assertion just made. `said_after` is
+            // the delta the equality assert above just pinned to nothing.
             let (alerts, kills) = viewer_sent(&feed);
             Observations {
                 group_in_scene: group_id.is_some(),

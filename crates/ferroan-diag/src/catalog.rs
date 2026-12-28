@@ -1905,8 +1905,11 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// that the thread is wedged either. `send_reserved` is a `try_send` on a
 /// 64-slot channel (`crates/ferroan-scripting/src/thread.rs`), so any 64
 /// commands pending refuse the next post, and a thread that is healthy and
-/// takes them a frame later still reports the figure; a length that stays past
-/// it is the wedged thread's own signature. The pin bounds nothing here —
+/// takes them a frame later still reports the figure. A length past it says
+/// the departure is bigger than one itemised post, and not that ends pile up
+/// behind a refused one: the list is emptied every frame however long the
+/// thread refuses, and `script.command-queue` is the readout that says a
+/// queue is wedged. The pin bounds nothing here —
 /// `m_PendingUnloads` is unbounded and `PostUnloadRequest` never drops — and
 /// `docs/limits/script.exit-pending.md` carries the row.
 pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
