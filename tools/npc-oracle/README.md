@@ -108,6 +108,32 @@ no OpenMetaverse, and the byte is read from the `UtopiaSkye.OpenMetaverse` 1.2.9
 package the project file references, which puts it at 0 and `MessageFromObject`
 at 19 — the second agreeing with the byte the script oracle recorded.
 
+Q637 adds the ninth fixture, `bot-anim-profile.txt`: thirty-three scenarios that
+run the pinned `BotManager`'s four animation and profile doors —
+`StartBotAnimation` (1515–1524), `StopBotAnimation` (1526–1535),
+`SetBotProfile` (1541–1563) and `GetBotProfile` (1565–1588) — over the pinned
+`NPCModule`'s `GetNPC`, and record what each stage decided: the four gate flags,
+the animator's add and remove call counts with the pair of arguments each add
+carried, the record's four fields and the NPC's two beside them, and the read's
+four outs against both. `all-four-over-one-bot` puts all four doors on one bot in
+one world, as Q636's does for five. Three things the row names are **not** in the
+recording, and each is measured at its own test instead. The give is not:
+`IBotManager.cs` declares no give door, nothing in the tree calls
+`NPCAvatar.GiveMoney`, and `NPCAvatar.cs` is not compiled, so the fixture's
+subject is the four `BotManager` doors and the give's evidence is the pin's lines
+plus a test. The sequence number a bot's animation carries is the avatar's
+(`NPCAvatar.NextAnimationSequenceNumber` 654–658 answers the literal 1 and its
+setter does nothing), and the avatar is a double here. The about text's cut to
+255 code units is `NPCAvatar.profileAbout`'s setter (101–111), the double's
+property has no setter body, and so the two past-255 scenarios record the door's
+pass-through whole — `profile_about_length`, `npc_about_length` and
+`data_about_length` reading 300 and 600 — which is why the comparison holds that
+divergence from both sides rather than pretending the fixture and Ferroan agree.
+The doubled `ScenePresenceAnimator` records the add and the remove the pinned
+doors hand it, in call order, and the doubled `NPCAvatar` is the instance the
+pinned `NPCModule.GetNPC` hands back, so the module's record and the NPC's two
+fields are the pin's own objects and not a Ferroan reading of them.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -122,10 +148,11 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `move-sit-stand-digest.txt`, `fixtures/npc/session.txt` and its
 `session-digest.txt`, `fixtures/npc/say.txt` and its `say-digest.txt`,
 `fixtures/npc/navigation.txt` and its `navigation-digest.txt`,
-`fixtures/npc/movement.txt` and its `movement-digest.txt`, and
-`fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`; `verify`
-regenerates all eight into memory, compares each byte for byte, names the first
-differing line, and then checks each digest. The
+`fixtures/npc/movement.txt` and its `movement-digest.txt`,
+`fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`, and
+`fixtures/npc/bot-anim-profile.txt` and its `bot-anim-profile-digest.txt`;
+`verify` regenerates all nine into memory, compares each byte for byte, names the
+first differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
 0.9.2.16 and OpenMetaverse 1.2.9 but deliberately **no runtime line** — neither
