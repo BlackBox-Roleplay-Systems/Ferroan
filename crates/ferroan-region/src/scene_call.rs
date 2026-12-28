@@ -1026,6 +1026,9 @@ mod tests {
             ferroan_client::SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
                 folders: folders.clone(),
                 items: items.clone(),
+                // 284 raises both events (10584 and 10589).
+                folder_event: true,
+                item_event: true,
             }),
         );
         let job = inbox.try_recv().expect("the arm queued the removal");
@@ -1041,6 +1044,10 @@ mod tests {
             "every folder id, in packet order and nil among them: the arm does not check them, the worker does"
         );
         assert_eq!(job.items, items, "every item id, in packet order");
+        assert!(
+            job.folder_event && job.item_event,
+            "both of the packet's event bits travel with the lists: the arm does not read them to decide either"
+        );
         assert!(
             inbox.try_recv().is_err(),
             "one call is one job and not one per list"

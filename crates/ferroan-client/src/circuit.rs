@@ -4749,6 +4749,11 @@ impl State {
             // `InventoryData` is a variable block list whose count is one byte
             // (`Reader::block_count`), so a packet holds at most 255 of them
             // and this count needs no bound of its own.
+            //
+            // `folder_event` is `false` and not merely empty: 10549-10558 raise
+            // the item event alone and never touch `OnRemoveInventoryFolder`, so
+            // the worker makes no folder request for this packet whatever the
+            // lists hold.
             if let Ok(request) = packet.decode::<RemoveInventoryItem>() {
                 self.post_scene(
                     expect.agent_id,
@@ -4759,6 +4764,8 @@ impl State {
                             .iter()
                             .map(|block| block.item_id)
                             .collect(),
+                        folder_event: false,
+                        item_event: true,
                     }),
                 );
             }
@@ -4779,6 +4786,15 @@ impl State {
                             .map(|block| block.folder_id)
                             .collect(),
                         items: Vec::new(),
+                        // 10562-10572 raise the folder event alone, and raise it
+                        // with the list the `foreach` built — empty when the
+                        // packet carried no `FolderData` block — so the worker
+                        // spends the folder request on this bit and not on the
+                        // list's length. The item leg is not raised at all: this
+                        // handler builds no item list and never touches
+                        // `OnRemoveInventoryItem`.
+                        folder_event: true,
+                        item_event: false,
                     }),
                 );
             }
@@ -4803,6 +4819,21 @@ impl State {
                             .iter()
                             .map(|block| block.item_id)
                             .collect(),
+                        // Both events, so both legs run whatever their lists hold.
+                        // 10581-10583 build the folder list before either event is
+                        // raised, 10584 raises `OnRemoveInventoryFolder` with that
+                        // list — the empty one included, since no line between
+                        // 10577 and 10589 tests a list — then 10586 clears it,
+                        // 10587-10588 build the item list and 10589 raises
+                        // `OnRemoveInventoryItem` with it. The pin's connector
+                        // catches nothing (`XInventoryServicesConnector.cs`
+                        // 385-404), so a failed `DeleteFolders` throws out of
+                        // 10584 and 10589 never runs: a worker that read the two
+                        // lists instead of these bits deleted items behind a folder
+                        // delete the pin attempted first and that may have failed
+                        // (Q855's independent review).
+                        folder_event: true,
+                        item_event: true,
                     }),
                 );
             }

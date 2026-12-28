@@ -15556,6 +15556,21 @@ async fn the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids() 
         vec![first, second],
         "and its item ids after them"
     );
+    // The two event bits are the packet's id's and not the lists', so each packet
+    // posts the pair its own handler raises: 10549-10558 the item event alone,
+    // 10562-10572 the folder event alone, and 10584 then 10589 both.
+    assert!(
+        !posts[0].1.folder_event && posts[0].1.item_event,
+        "270 raises the item event alone"
+    );
+    assert!(
+        posts[1].1.folder_event && !posts[1].1.item_event,
+        "276 raises the folder event alone and builds no item list"
+    );
+    assert!(
+        posts[2].1.folder_event && posts[2].1.item_event,
+        "284 raises both, folders first"
+    );
 }
 
 /// The packet's own agent id is not the remover. All three removal packets carry

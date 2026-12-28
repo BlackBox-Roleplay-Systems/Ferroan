@@ -125,6 +125,28 @@ pub struct MoveJob {
 /// (`Scene.Inventory.cs` 1855-1863 and 1871-1875 pass the list straight to
 /// `DeleteItems` and `DeleteFolders`). The nil folder ids are the region's to
 /// check before the delete, and [`RemoveJob::folders`] says where.
+///
+/// [`RemoveItems::folder_event`] and [`RemoveItems::item_event`] are the facts
+/// the packet carries that its two lists cannot say: *which* of the two events
+/// it raises. The pin decides that by the packet's id and not by what the lists
+/// hold — `HandleRemoveInventoryItem` (10547-10559) raises `OnRemoveInventoryItem`
+/// and no folder event, `HandleRemoveInventoryFolder` (10561-10573) raises
+/// `OnRemoveInventoryFolder` and no item event, and `HandleRemoveInventoryObjects`
+/// (10575-10590) raises both, folders first — and each handler builds its list
+/// outside its `foreach` and raises whatever it built, an empty list included.
+/// So a 284 whose `FolderData` holds nothing but a nil placeholder still raises
+/// the folder event, and `Scene.RemoveInventoryFolder` (1874) still calls
+/// `DeleteFolders` for it: reading the two lists alone cannot tell that packet
+/// from a 270, and a worker that skipped the folder call for an empty list
+/// deleted the items behind a folder delete the pin attempted and that the pin's
+/// connector can fail (Q855's independent review).
+///
+/// The same reading settles the item leg. The recording in
+/// `fixtures/give/cases.json`'s `remove-no-ids` case runs both pinned scene
+/// methods over two empty lists and records `calls: ["deleteFolders",
+/// "deleteItems"]` with `removed: []`, so the pin spends both idless requests
+/// and Ferroan's worker has to make both to match it; an emptiness check on the
+/// lists would spend neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoveItems {
     /// The `FolderData.FolderID` ids, in packet order. Empty for the two
@@ -133,6 +155,22 @@ pub struct RemoveItems {
     /// The `ItemData.ItemID` ids, in packet order. Empty for the two packets
     /// that carry no item block.
     pub items: Vec<Uuid>,
+    /// Whether the packet raises `OnRemoveInventoryFolder`, which is the packet's
+    /// id's and not the list's: `false` for `RemoveInventoryItem` (270), whose
+    /// handler at 10549-10558 raises the item event alone, and `true` for
+    /// `RemoveInventoryFolder` (276, 10562-10572) and `RemoveInventoryObjects`
+    /// (284, 10577-10584), each of which raises it before anything else it does.
+    /// An empty [`RemoveItems::folders`] does not make this `false`: the pin
+    /// raises the event with the empty list and the scene calls the service for
+    /// it.
+    pub folder_event: bool,
+    /// Whether the packet raises `OnRemoveInventoryItem`, the same fact for the
+    /// other leg: `true` for `RemoveInventoryItem` (270, 10549-10558) and
+    /// `RemoveInventoryObjects` (284, 10587-10589), `false` for
+    /// `RemoveInventoryFolder` (276), whose handler builds no item list and never
+    /// touches the event. The three packets are therefore `(false, true)`,
+    /// `(true, false)` and `(true, true)`, and no packet is `(false, false)`.
+    pub item_event: bool,
 }
 
 /// One admitted removal, queued by the frame for the region's inventory
@@ -162,6 +200,22 @@ pub struct RemoveJob {
     /// carried it and matches no row, in the pin's store and in Ferroan's
     /// alike.
     pub items: Vec<Uuid>,
+    /// Whether the packet raised `OnRemoveInventoryFolder`, carried unchanged
+    /// from [`RemoveItems::folder_event`] by the frame's admission. The worker
+    /// makes the folder delete on this and not on [`RemoveJob::folders`] being
+    /// non-empty, because the pin's scene method is called by the event and not
+    /// by the list: `Scene.RemoveInventoryFolder` (1871-1875) makes its one
+    /// `DeleteFolders` call whatever the list holds, and a 284 carrying a single
+    /// item behind a nil folder placeholder therefore still spends the folder
+    /// request — and still ends before the items when that request fails, as
+    /// 10584's throw escapes before 10589 raises the item event.
+    pub folder_event: bool,
+    /// Whether the packet raised `OnRemoveInventoryItem`, carried unchanged from
+    /// [`RemoveItems::item_event`], for the same reason on the other leg:
+    /// `Scene.RemoveInventoryItem` (1855-1863) makes its one `DeleteItems` call
+    /// whatever the list holds, and the recording's `remove-no-ids` case records
+    /// that call made for an empty one.
+    pub item_event: bool,
     /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
     /// admission. A removal answers the mover with nothing — neither scene
     /// method sends the viewer any event — so there is no delivery for the

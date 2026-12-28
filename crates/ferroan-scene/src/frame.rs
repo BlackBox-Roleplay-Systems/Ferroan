@@ -8111,6 +8111,15 @@ impl TerrainFrame {
     /// thread, so the three packets are one job kind and the order lives in one
     /// place.
     ///
+    /// Which of the two events a packet raises is the packet's id's and not what
+    /// its two lists hold — 10547-10559 raises the item event alone,
+    /// 10561-10573 the folder event alone, 10575-10590 both — so
+    /// [`RemoveItems`](crate::inventory_ops::RemoveItems)'s two event bits travel
+    /// with the lists into the job and the worker makes each delete on its own
+    /// bit. Reading `folders` instead would skip the request for a 284 whose
+    /// `FolderData` carried nothing, and the pin raises that event with the empty
+    /// list and deletes the items only if the folder call did not throw.
+    ///
     /// None of the handlers or scene methods tests an id, and none of them
     /// sends the viewer anything: the answer is the deletion and silence. The
     /// nil folder ids are the region's to check before the delete, which the
@@ -8132,6 +8141,8 @@ impl TerrainFrame {
                 actor: agent,
                 folders: packet.folders,
                 items: packet.items,
+                folder_event: packet.folder_event,
+                item_event: packet.item_event,
                 slot,
             },
         ));
@@ -85864,10 +85875,13 @@ mod tests {
         .unwrap();
 
         // 10575-10590: both lists off one packet, each in packet order and the
-        // nil among them, with the circuit's agent as the remover.
+        // nil among them, with the circuit's agent as the remover. Both event
+        // bits are this packet's id's and travel with the lists.
         let removal = || crate::inventory_ops::RemoveItems {
             folders: vec![first_folder, Uuid::nil(), second_folder],
             items: vec![first_item, second_item],
+            folder_event: true,
+            item_event: true,
         };
         let moves = || crate::inventory_ops::MoveItems {
             items: vec![crate::inventory_ops::MoveItem {
@@ -85893,6 +85907,10 @@ mod tests {
             job.items,
             vec![first_item, second_item],
             "and the item ids after them"
+        );
+        assert!(
+            job.folder_event && job.item_event,
+            "both of 10584's and 10589's events, carried unchanged: the frame does not read the lists to decide either"
         );
         assert!(
             inbox.try_recv().is_err(),
