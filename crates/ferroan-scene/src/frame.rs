@@ -191,6 +191,9 @@ use crate::dialog::{
 };
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+// The region's door over one queued estate Experience request (Q720), asked at
+// consumption and not at the post.
+use crate::estate::EstateExperienceDoor;
 use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
@@ -3341,6 +3344,15 @@ pub(crate) enum Request {
         agent: Uuid,
         send: crate::estate::EstateExperienceDeltaSend,
         reply: oneshot::Sender<crate::estate::EstateExperienceVerdict>,
+    },
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720), or remove it with `None`. It rides the same channel as the
+    /// request it governs, so the install lands in the queue's order rather than
+    /// racing it: the region installs it once, before it serves a login, and
+    /// every delta queued behind it is read against it at consumption.
+    EstateExperienceDoor {
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+        reply: oneshot::Sender<()>,
     },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
@@ -6767,9 +6779,18 @@ impl TerrainFrame {
     /// the owner's other estates. Unlike
     /// [`TerrainFrame::estate_access_delta`], there is no owner drop and no
     /// parcel mirror: no parcel edit reads an Experience list, and the pin's
-    /// handler (1281–1299) has no counterpart of 816–817. The pin's
-    /// `remote_client.IsActive` skip (1359–1360) has no Ferroan arm either, for
-    /// the reason the access delta's does not.
+    /// handler (1281–1299) has no counterpart of 816–817.
+    ///
+    /// The request is **consumed** out of a queue of its own, so the pin's two
+    /// dequeue-time questions are asked again here and not only where the region
+    /// answered them at ingress: [`EstateExperienceDoor::session_active`] is the
+    /// `remote_client.IsActive` skip (1359–1360) and
+    /// [`EstateExperienceDoor::lost_rights_alert`] the recheck whose alert the
+    /// pin sends before the same `continue` (1376–1382). Both are asked of the
+    /// door [`TerrainFrame::set_experience_door`] installed and both discard
+    /// silently where there is none, which is the pre-Q720 shape and what a
+    /// frame with no region runs. The place the request holds under the region's
+    /// ingress bound is given back on every path out, the two discards included.
     pub fn estate_experience_delta(
         &self,
         agent: Uuid,
@@ -6777,6 +6798,27 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::estate::EstateExperienceVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateExperienceDelta { agent, send, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720): the session-liveness and rights questions the pin's worker asks
+    /// at dequeue (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the release of the place
+    /// a posted request holds under the region's ingress bound. `None` removes
+    /// it, and every delta then reads as active and entitled with no place
+    /// bounded — the shape this row started from.
+    ///
+    /// The region installs one before it serves a login, through
+    /// `crates/ferroan-region/src/estate_experience_door.rs`; the install rides
+    /// the frame's own request channel so it cannot race a delta behind it. A
+    /// stopped frame refuses it, as it refuses every request.
+    pub fn set_experience_door(
+        &self,
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -12004,8 +12046,29 @@ fn answer(
             // branches at 1407, 1440, 1460, 1493, 1516 and 1549, the recheck's
             // alert at 1380, the flush's one `setexperience` at 1344–1345 and
             // the store of the changed settings at 1339.
-            let verdict = scene.estate_experience_delta(agent, &send);
+            //
+            // Ahead of it sits the pin's worker's own dequeue gate
+            // (`estate_experience_gate`, Q720): the request has been in this
+            // channel long enough that both of the pin's dequeue-time questions
+            // can have moved, so both are asked of the region's door here and a
+            // request that fails either is discarded before any branch runs.
+            let verdict = match scene.estate_experience_gate(agent, &send) {
+                Some(discarded) => discarded,
+                None => scene.estate_experience_delta(agent, &send),
+            };
+            // The place this request held under the region's ingress bound goes
+            // back on every path out, the two discards included: a place spent by
+            // a request the pin throws away is a place the next viewer's edit
+            // waits for. A frame with no door bounded nothing and gives nothing
+            // back.
+            if let Some(door) = scene.experience_door.as_ref() {
+                door.request_settled();
+            }
             let _ = reply.send(verdict);
+        }
+        Request::EstateExperienceDoor { door, reply } => {
+            scene.experience_door = door;
+            let _ = reply.send(());
         }
         Request::EstateFlagWrite { input, reply } => {
             let _ = reply.send(scene.estate_flag_write(input));
@@ -39277,6 +39340,7 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
             frame_tx,
             dialog_door: None,
             chat_sink: None,
@@ -64372,6 +64436,7 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
             frame_tx,
             dialog_door: None,
             chat_sink: None,

@@ -642,6 +642,18 @@ pub(super) struct Scene {
     /// row mounts a region-wide transfer module (Q331 left both pending, and
     /// `docs/found/Q666.md` records the gap).
     pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
+    /// The region's door over one queued estate Experience request (Q720),
+    /// asked when the frame **consumes** the request and not when the circuit
+    /// posted it. The pin's worker asks its two questions at dequeue
+    /// (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) because its queue is a queue
+    /// of its own and a request can wait in it long enough for the client to go
+    /// and for the rights to move; this frame's request channel is a queue of its
+    /// own for the same reason. `None` is the pre-Q720 shape — every request read
+    /// as active and entitled, and no place bounded — which is what a frame with
+    /// no region installed runs, and the region installs one through
+    /// [`TerrainFrame::set_experience_door`].
+    pub(super) experience_door: Option<Arc<dyn EstateExperienceDoor>>,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,

@@ -957,6 +957,49 @@ impl EstateExperienceDeltaSend {
     }
 }
 
+/// The region's side of one queued estate experience request (Q720), installed
+/// on the frame by [`TerrainFrame::set_experience_door`](crate::TerrainFrame::set_experience_door)
+/// and asked when the frame **consumes** the request and not when the circuit
+/// posted it.
+///
+/// The pin's worker asks two of these at dequeue (`EstateManagementModule.cs`
+/// 1359–1360 and 1376–1382) and Ferroan's frame now asks them too, because the
+/// frame's request queue is a queue of its own and a request can wait behind
+/// frame work long enough for both answers to move. The third is Ferroan's own,
+/// with no counterpart on the pin: the place a posted request holds under the
+/// region's ingress bound, which the pin needs no equivalent of because its
+/// `BlockingCollection` (1279) grows without limit.
+///
+/// A frame with no door installed runs the pre-Q720 shape — every request read
+/// as active and entitled, and no place bounded. The region installs one; a
+/// test frame that wants the two pin checks installs a spy.
+pub trait EstateExperienceDoor: Send + Sync + 'static {
+    /// The pin's `remote_client.IsActive` skip (1359–1360): `false` when the
+    /// requesting session has gone. The frame then discards the request
+    /// silently — no branch runs, no alert, no reply and no store, exactly as
+    /// the pin's `continue` leaves the rest of its batch alone.
+    fn session_active(&self, agent: Uuid) -> bool;
+
+    /// The pin's rights recheck (1376–1382), read now and not when the packet
+    /// arrived: `Some(text)` is the alert the pin sends before its `continue`,
+    /// and `None` the requester who still holds the rights. The text is the
+    /// region's because the sentence is the region's own constant and this
+    /// crate holds no copy of it.
+    ///
+    /// The frame asks only where the gate's payload carries no alert of its
+    /// own. The gate asks the same question at ingress and raises the same
+    /// sentence there, so a request that failed both would send it twice where
+    /// the pin sends it once.
+    fn lost_rights_alert(&self, agent: Uuid) -> Option<&'static str>;
+
+    /// One posted request has been answered, whatever the answer was, and the
+    /// region may spend another place on the next packet. The frame calls this
+    /// on every path through the arm, the two discards included: a place spent
+    /// by a request the pin throws away is a place the next viewer's edit
+    /// waits for.
+    fn request_settled(&self);
+}
+
 /// The gate-side facts the pin's fan-out build loop carries (Q719): bits 1
 /// and 2 of the estate access type (`doOtherEstates`, 920) ask the worker to
 /// apply the same change to every other estate the owner holds, and the build

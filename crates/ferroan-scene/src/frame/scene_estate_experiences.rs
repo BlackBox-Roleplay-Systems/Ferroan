@@ -147,6 +147,79 @@ impl ExperienceList {
 }
 
 impl Scene {
+    /// The pin's worker's two **dequeue-time** questions over one posted request
+    /// (Q720), asked here and not only where the region answered them at
+    /// ingress. The pin's queue is a queue of its own and so is this frame's
+    /// request channel, and a request that waited in either long enough can meet
+    /// a client that has gone or a requester that has lost the rights; the pin
+    /// asks both at dequeue (`EstateManagementModule.cs` 1359–1360 and
+    /// 1376–1382 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and so
+    /// does this.
+    ///
+    /// `None` is the request that passes: run
+    /// [`Self::estate_experience_delta`]. `Some(verdict)` discards it, and the
+    /// verdict carries no branch flag and no fan-out facts, so the region's
+    /// worker walks nothing and the store admission never happens — the pin's
+    /// `continue` leaves its batch alone the same way.
+    ///
+    /// A frame with no door installed runs the pre-Q720 shape and answers `None`
+    /// for every request, which is what a bare scene's tests and the
+    /// recorded-row replay run.
+    ///
+    /// The second question is asked **only** where the gate's payload carries no
+    /// alert of its own. The region's staff gate runs the same recheck at
+    /// ingress and raises the same sentence there (1380, through
+    /// `StaffGate::estate_experience_delta`), so a request that failed both
+    /// would send it twice where the pin sends it once. A request that arrives
+    /// carrying the alert has already been refused once, and the pin's own
+    /// answer for such a request is the alert and nothing else.
+    pub(super) fn estate_experience_gate(
+        &mut self,
+        agent: Uuid,
+        send: &crate::estate::EstateExperienceDeltaSend,
+    ) -> Option<crate::estate::EstateExperienceVerdict> {
+        let door = self.experience_door.as_ref()?;
+        if !door.session_active(agent) {
+            // 1359–1360: `remote_client = req.remote_client; if
+            // (!remote_client.IsActive) continue;`. The client went while the
+            // request waited, and the pin discards it without a word — no
+            // branch, no alert, no reply and no store — so the next request in
+            // the batch is the one that reaches the flush.
+            return Some(self.experience_discarded());
+        }
+        if send.alert.is_some() {
+            // The gate's own refusal, already on its way to the viewer's feed.
+            return None;
+        }
+        // 1376–1382: the recheck, whose failure sends
+        // `Method EstateAccess Failed, you don't have permissions` and then the
+        // same `continue`. The sentence is the region's constant and this crate
+        // holds no copy of it, so the door carries it.
+        let text = door.lost_rights_alert(agent)?;
+        self.send(&agent, AvatarPacket::Alert(text.to_owned()));
+        Some(self.experience_discarded())
+    }
+
+    /// The verdict a discarded request answers: this estate's id and owner, read
+    /// from the live model, with no branch flag and no fan-out facts. The
+    /// region's worker returns at its `verdict.fan_out` test
+    /// (`estate_fanout.rs`'s `fan_out_experiences`), so nothing is walked, and
+    /// the two ids are here rather than nil so a future consumer of the verdict
+    /// reads this estate and not a zero.
+    fn experience_discarded(&self) -> crate::estate::EstateExperienceVerdict {
+        crate::estate::EstateExperienceVerdict {
+            fan_out: None,
+            key_add: false,
+            key_remove: false,
+            allowed_add: false,
+            allowed_remove: false,
+            blocked_add: false,
+            blocked_remove: false,
+            estate_id: self.region_info.estate.estate_id,
+            owner: self.region_info.estate.owner,
+        }
+    }
+
     /// One `estateexperiencedelta` delta's whole frame half (Q720): the three
     /// Experience list branches in the pin's worker's own order, the recheck's
     /// alert, the flush's one `setexperience` reply and the store admission, in

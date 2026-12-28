@@ -1122,6 +1122,227 @@ fn the_overlay_takes_the_three_experience_lists_from_the_model() {
     assert!(row.blocked_experiences.is_empty(), "the model emptied it");
 }
 
+/// The door's own sentence, for the test that tells the frame's recheck apart
+/// from the gate's: the region's constant is `ferroan-region`'s and this crate
+/// holds no copy of it, so the spy carries a third one and the feed's alert is
+/// read against all three.
+const DOOR_SENTENCE: &str = "the door's own sentence";
+
+/// A door that answers whatever a test tells it and counts what it was asked.
+/// The region's own door reads a session registry and a staff gate
+/// (`ferroan-region/src/estate_experience_door.rs`); this one stands in for both
+/// so the frame's side of the dequeue gate — which question is asked, when, and
+/// whether the place comes back — is witnessed without a region.
+struct SpyDoor {
+    active: bool,
+    rights: Option<&'static str>,
+    settled: std::sync::atomic::AtomicUsize,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl SpyDoor {
+    fn new(active: bool, rights: Option<&'static str>) -> Arc<SpyDoor> {
+        Arc::new(SpyDoor {
+            active,
+            rights,
+            settled: std::sync::atomic::AtomicUsize::new(0),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// How many requests gave their place back.
+    fn settled(&self) -> usize {
+        self.settled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many times the frame asked the rights question.
+    fn asked_rights(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl crate::estate::EstateExperienceDoor for SpyDoor {
+    fn session_active(&self, _agent: Uuid) -> bool {
+        self.active
+    }
+
+    fn lost_rights_alert(&self, _agent: Uuid) -> Option<&'static str> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.rights
+    }
+
+    fn request_settled(&self) {
+        self.settled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Install a spy on a running frame, and wait for it: the install rides the
+/// frame's own request channel, so it lands ahead of the delta the test posts
+/// next and the frame has consumed it by the time `run` answers.
+fn install_spy(frame: &TerrainFrame, spy: &Arc<SpyDoor>) {
+    frame
+        .set_experience_door(Some(
+            Arc::clone(spy) as Arc<dyn crate::estate::EstateExperienceDoor>
+        ))
+        .expect("the door posts")
+        .blocking_wait()
+        .expect("the door installs");
+}
+
+/// **The pin's dequeue gate, first question** (Q720): `remote_client =
+/// req.remote_client; if (!remote_client.IsActive) continue;`
+/// (`EstateManagementModule.cs` 1359-1360 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a). The client went while the request
+/// waited in the frame's channel, and the pin throws the request away **without
+/// a word** — no branch, no alert, no reply and no store — so the viewer sees
+/// nothing and the next request in the batch is the one that reaches the flush.
+/// Ferroan's channel is a queue of its own for the reason the pin's collection
+/// is, so the question is asked at consumption and not only at ingress.
+#[test]
+fn a_queued_delta_from_a_gone_session_is_discarded_without_a_word() {
+    let door = Door::new(&[OWNER]);
+    // The spy would raise the recheck's alert if the frame asked, and this test
+    // is the one that says it must not: 1359-1360 precedes 1376-1382.
+    let spy = SpyDoor::new(false, Some(DOOR_SENTENCE));
+    install_spy(&door.frame, &spy);
+
+    let (verdict, queued, estate) =
+        door.run(OWNER, experience_estate(), &key_send(true, false, ADDED));
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(
+        alerts.is_empty(),
+        "1359-1360's `continue` raises nothing, so the feed carries no alert"
+    );
+    assert!(
+        replies.is_empty(),
+        "the flush at 1344-1345 is never reached, so no `setexperience` is queued"
+    );
+    assert!(
+        !any_branch_ran(&verdict),
+        "no branch ran, so the verdict carries no fan-out flag"
+    );
+    assert!(
+        verdict.fan_out.is_none(),
+        "1369's `doOtherEstates` is read after the skip, so the region walks nothing"
+    );
+    assert!(
+        estate.key_experiences.is_empty(),
+        "the list the request named is untouched, and so no row is admitted"
+    );
+    assert_eq!(
+        spy.settled(),
+        1,
+        "the discarded request still gives its place back: a place spent by a \
+         request the pin throws away is a place the next viewer's edit waits for"
+    );
+}
+
+/// **The pin's dequeue gate, second question** (1376-1382): the requester who
+/// lost the estate's rights while the request waited. The pin sends
+/// `Method EstateAccess Failed, you don't have permissions` and then the same
+/// `continue` — the alert is the only observable the recheck has, and it is sent
+/// before the lists are touched, so the list the request named is untouched and
+/// no reply is queued.
+#[test]
+fn a_queued_delta_from_a_requester_who_lost_the_rights_alerts_and_discards() {
+    let door = Door::new(&[OWNER]);
+    let spy = SpyDoor::new(true, Some(RECHECK_ALERT));
+    install_spy(&door.frame, &spy);
+
+    let (verdict, queued, estate) =
+        door.run(OWNER, experience_estate(), &key_send(true, false, ADDED));
+    let (alerts, replies) = feed_parts(&queued);
+    assert_eq!(
+        alerts,
+        vec![RECHECK_ALERT.to_owned()],
+        "1380, byte for byte"
+    );
+    assert!(
+        replies.is_empty(),
+        "the `continue` at 1382 reaches no flush, so no `setexperience` is queued"
+    );
+    assert!(!any_branch_ran(&verdict), "no branch ran");
+    assert!(
+        estate.key_experiences.is_empty(),
+        "the recheck precedes the three loops (1376 against 1407)"
+    );
+    assert_eq!(
+        spy.settled(),
+        1,
+        "the discarded request gives its place back"
+    );
+}
+
+/// **The recheck is asked only where the gate raised nothing**, and that
+/// condition is Ferroan's and not the pin's. The region's staff gate runs the
+/// same recheck at ingress and builds the same sentence into the send's `alert`
+/// (`StaffGate::estate_experience_delta`, 1380), so a request that arrives
+/// carrying an alert has already been refused once; asking again would put the
+/// sentence on the viewer's feed twice where the pin sends it once.
+#[test]
+fn the_frame_asks_the_rights_only_where_the_gate_raised_no_alert() {
+    let door = Door::new(&[OWNER]);
+    let spy = SpyDoor::new(true, Some(DOOR_SENTENCE));
+    install_spy(&door.frame, &spy);
+
+    // The shape the gate actually builds on a refusal: the alert and nothing
+    // else (`StaffGate::estate_experience_delta` returns before it reads any of
+    // the six bits when the recheck fails), so the request carries no branch and
+    // the frame's own recheck has nothing to add to it.
+    let refused = EstateExperienceDeltaSend {
+        alert: Some(RECHECK_ALERT.to_owned()),
+        ..Default::default()
+    };
+    let (verdict, queued, estate) = door.run(OWNER, experience_estate(), &refused);
+    let (alerts, replies) = feed_parts(&queued);
+    assert_eq!(
+        alerts,
+        vec![RECHECK_ALERT.to_owned()],
+        "the gate's alert, and not the door's third sentence beside it"
+    );
+    assert_eq!(
+        spy.asked_rights(),
+        0,
+        "the frame does not ask where the payload already carries an alert"
+    );
+    assert!(replies.is_empty(), "no branch ran, so no reply is owed");
+    assert!(
+        !any_branch_ran(&verdict) && estate.key_experiences.is_empty(),
+        "an alert-only send changes no list, as the gate's own refusal does"
+    );
+    assert_eq!(spy.settled(), 1, "and it gives its place back");
+}
+
+/// **The place comes back on the path that runs**, which is the half of the
+/// bound a discard cannot witness: the frame's arm releases it after the
+/// branches and the reply, and a region that spent a place per posted request
+/// would otherwise run out of them on ordinary traffic.
+#[test]
+fn a_request_that_passes_the_gate_still_gives_its_place_back() {
+    let door = Door::new(&[OWNER]);
+    let spy = SpyDoor::new(true, None);
+    install_spy(&door.frame, &spy);
+
+    let (verdict, queued, estate) =
+        door.run(OWNER, experience_estate(), &key_send(true, false, ADDED));
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(alerts.is_empty(), "the key add raises nothing (1407-1438)");
+    assert_eq!(replies.len(), 1, "the flush's one `setexperience`");
+    assert!(verdict.key_add, "1419: the fan-out loop would run");
+    assert_eq!(estate.key_experiences, vec![ADDED], "the branch committed");
+    assert_eq!(
+        spy.asked_rights(),
+        1,
+        "the recheck is asked where the gate raised nothing, and answers none"
+    );
+    assert_eq!(
+        spy.settled(),
+        1,
+        "every path out of the arm gives the place back"
+    );
+}
+
 /// One bracketed field of a recorded result: the entries between `[` and the
 /// field's closing `]`, or nothing when it is empty. No recorded entry carries a
 /// `]` - the two sentences the branches raise and the recheck's have none, and

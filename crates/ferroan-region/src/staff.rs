@@ -104,8 +104,10 @@ pub const ROOT_BYPASS_LIMIT: usize = MAX_ESTATE_MANAGERS + 1;
 
 /// The owner-only gate's alert (`EstateManagementModule.cs` 1208, the loop
 /// recheck's at 931): the estate manager who is not the owner or an
-/// administrator is told the method failed.
-const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have permissions";
+/// administrator is told the method failed. `pub(crate)` because Q720's
+/// experience door hands it to the frame, which raises it at consumption and
+/// holds no copy of its own.
+pub(crate) const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have permissions";
 
 /// The full-list alert (`EstateManagementModule.cs` 1219): sent at most once
 /// per request, which for one manager add is the only add there is.
@@ -855,6 +857,25 @@ impl StaffGate {
         }
         send.fan_out = fan_out;
         send
+    }
+
+    /// The loop recheck asked a second time, at **consumption** and not only at
+    /// ingress (Q720): `IsAdministrator(agentID)` then `IsEstateManager(agentID)`,
+    /// 1376–1382 for the experience worker and byte-identical to 927–933 for the
+    /// access one. [`Self::estate_experience_delta`] asks it once, where the
+    /// packet is answered, and the region's experience door asks it again when
+    /// the frame consumes the queued request — a request that waited behind frame
+    /// work long enough can meet a manager the estate has since removed, and the
+    /// pin asks at dequeue for exactly that reason.
+    ///
+    /// `false` is the requester who lost the rights, and the caller turns it into
+    /// the pin's alert at 1380, [`PERMISSIONS_ALERT`]: the sentence is this
+    /// crate's constant and the frame holds no copy of it, which is why the door
+    /// carries the text and not a flag.
+    pub fn holds_estate_rights(&self, agent: Uuid) -> bool {
+        let identities = self.lock_identities();
+        self.ban_target_is_administrator(agent, &identities)
+            || self.is_scene_estate_manager(agent, &identities)
     }
 
     /// The ban branch's target read and the fan-out's requester read:

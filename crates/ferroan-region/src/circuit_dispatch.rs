@@ -218,6 +218,38 @@ pub(super) async fn dispatch_circuits(
         // region stop would leave the UDP socket bound. `circuit` itself moves
         // into the dispatch context below.
         let scene_addresses = circuit.viewer_addresses();
+        // Q720: the region's door over one queued estate Experience request,
+        // installed before the closure below can post one. The pin's worker asks
+        // the client's liveness and the requester's rights at dequeue
+        // (`EstateManagementModule.cs` 1359-1360 and 1376-1382) because its
+        // queue is a queue of its own, and this frame's request channel is one
+        // for the same reason — the frame loop runs on its own thread (D6) and
+        // the circuit is free to accept the next packet the moment it posts — so
+        // the door carries both answers across to the arm that consumes the
+        // request, and the place a posted request holds under
+        // `estate.experience-inflight` is given back through it. The install
+        // rides the same channel as the deltas it governs, so it lands in the
+        // queue's order and no delta is consumed before it.
+        let experience_door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            staff.clone(),
+            simulation.clone(),
+        );
+        let installed =
+            Arc::clone(&experience_door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        match frame.set_experience_door(Some(installed)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                );
+            }
+        }
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -447,6 +479,7 @@ pub(super) async fn dispatch_circuits(
                     agent,
                     delta,
                     estate_fanout.as_ref(),
+                    &experience_door,
                 );
             }
             // Q726: `restart` (LLClientView.cs 11126–11136) posts one call

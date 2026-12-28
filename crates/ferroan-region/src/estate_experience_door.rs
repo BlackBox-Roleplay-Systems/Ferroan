@@ -1,0 +1,384 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The region's door over one queued estate Experience request (Q720): the two
+//! questions the pin's worker asks at **dequeue**, and the bound on how many
+//! requests one region may have posted to the frame and not yet had consumed.
+//!
+//! Both halves answer the same fact, that the pin's second estate delta worker
+//! (`EstateManagementModule.cs` 1312–1571 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) reads its request out of a queue
+//! of its own and so asks its questions when the request is **taken**, not when
+//! the packet arrived. `handleEstateExperienceDeltaRequest` (1281–1299) admits
+//! to an unbounded `BlockingCollection` (1279) and `execExpDeltaRequests` works
+//! it on the thread pool (1312, 1317 onward), so a request can wait behind other
+//! viewers' edits for as long as the backlog takes. The pin asks two things of
+//! the wait: `if (!remote_client.IsActive) continue;` (1359–1360), which throws
+//! away a request whose client went, and the rights recheck whose alert it sends
+//! before the same `continue` (1376–1382), which throws away a request whose
+//! requester has lost the estate.
+//!
+//! Ferroan's frame has a queue of its own for exactly the reason the pin's
+//! worker does — the frame loop runs on its own thread and not as an async task
+//! (D6) and owns the scene while circuits do the I/O (D39) — and its request
+//! channel (`crates/ferroan-scene/src/frame/scene_open.rs`, the unbounded
+//! `mpsc::channel` every request rides) is unbounded in the same way. So the
+//! circuit posts a delta, the channel accepts it, and the circuit is immediately
+//! free to accept another packet from the same viewer: between the post and the
+//! frame's arm there is a window in which neither of the pin's two questions has
+//! been asked and nothing bounds how long the request waits or how many wait.
+//! This door closes both, from the region's side of the post.
+//!
+//! # The ingress bound
+//!
+//! [`MAX_ESTATE_EXPERIENCE_INFLIGHT`] is how many of those requests one region
+//! may have posted and not yet had consumed, reported under
+//! [`estate.experience-inflight`](../../../docs/limits/estate.experience-inflight.md).
+//! It is Ferroan's own figure: the pin's collection grows without limit and the
+//! pin's own backlog is the thread pool's problem, not a refused packet. The
+//! count is spent by [`ExperienceDoor::admit`] where the region posts — before
+//! the frame call, so a refusal never reaches the channel — and given back by
+//! the frame's arm through [`ferroan_scene::EstateExperienceDoor::request_settled`]
+//! on **every** path out of it, the two discards included, because a place spent
+//! by a request the pin throws away is a place the next viewer's edit waits for.
+//! A post the frame refused — a stopped frame — gives its place back at the call
+//! site, since nothing was queued and nothing will settle it.
+//!
+//! The counter is not a semaphore permit and cannot be one. A permit is released
+//! when it drops, the thing that drops it is the code that took it, and the code
+//! that knows a request has been consumed is the frame thread; the circuit drops
+//! the `SceneAnswer` it is handed (`crates/ferroan-client/src/circuit.rs`'s
+//! `post_scene`), so there is no await to hold a permit across and no task to
+//! hold it in — and one task per packet is what D6 forbids. What the two shapes
+//! share is the release point, and here it is a call into the door rather than a
+//! drop.
+//!
+//! # The two questions
+//!
+//! [`ferroan_scene::EstateExperienceDoor::session_active`] is the pin's
+//! `IsActive`, read off [`SimulationState::session_active`] — whether the agent
+//! still holds a live session in this region — and
+//! [`ferroan_scene::EstateExperienceDoor::lost_rights_alert`] is the recheck,
+//! read off [`StaffGate::holds_estate_rights`], with the pin's sentence at 1380
+//! carried as text because the sentence is this crate's constant and the frame
+//! holds no copy of it.
+//!
+//! The second is asked **only** where the gate's payload carries no alert of its
+//! own, and that condition is the region's and not the pin's.
+//! `StaffGate::estate_experience_delta` already runs the same recheck at ingress
+//! and already raises the same sentence there, so a request that arrived
+//! carrying an alert has been refused once and asked again would be refused
+//! twice — on the pin's feed the alert arrives once, at 1380, and Ferroan's
+//! would arrive twice if the frame asked unconditionally. A request that
+//! arrived clean and fails the recheck now is the case the pin's dequeue-time
+//! read exists for: the rights moved while it waited.
+//!
+//! Neither question is asked of a frame with no door installed, which runs the
+//! shape this row started from: every request read as active and entitled, and
+//! no place bounded. The region installs one before it serves a login, through
+//! [`TerrainFrame::set_experience_door`](ferroan_scene::TerrainFrame::set_experience_door).
+//!
+//! # What the door does not carry
+//!
+//! The pin keys its queue by the client object that sent the request, and this
+//! keys it by the agent, so the two disagree in one case: an agent who logs out
+//! and back in while one of its requests is still queued meets a live session
+//! here and a dead client there, and the request is applied where the pin
+//! discards it. Carrying the session id through would mean carrying it through
+//! the circuit's scene-call closure, whose signature is `(Uuid, SceneCall)`, and
+//! every arm of it would grow a parameter for one delta on one worker;
+//! `docs/found/Q720.md` records the divergence.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use uuid::Uuid;
+
+use crate::simulation::SimulationState;
+use crate::staff::PERMISSIONS_ALERT;
+use crate::staff::StaffGate;
+
+/// Estate Experience requests one region may have posted to the frame and not
+/// yet had consumed (Q720).
+///
+/// Sixteen, the figure `estate.fanout-jobs` gives the queue this same delta's
+/// verdict joins when it carries the `doOtherEstates` bits and the figure
+/// `region.info-writes` gives the sibling settings row: one request is one
+/// viewer packet, so sixteen outstanding means sixteen packets the frame has not
+/// answered, or a frame thread that is not draining. The pin bounds nothing
+/// here — its `BlockingCollection` (1279) grows without limit — so the figure is
+/// Ferroan's own and exists because the frame's request channel is unbounded and
+/// the circuit is free to accept the next packet the moment it posts.
+pub const MAX_ESTATE_EXPERIENCE_INFLIGHT: usize = 16;
+
+/// The region's door over one queued estate Experience request (Q720).
+///
+/// One per region, installed on the frame through
+/// [`TerrainFrame::set_experience_door`](ferroan_scene::TerrainFrame::set_experience_door)
+/// and cloned by nothing: the frame holds the `Arc` the region built, and the
+/// region's own ingress path holds the same one, so the counter both sides read
+/// is one counter and not two.
+#[derive(Clone)]
+pub struct ExperienceDoor {
+    /// The estate staff gate, which answers the pin's rights recheck
+    /// (1376–1382) for the agent the request names.
+    staff: StaffGate,
+    /// The region's sessions, which answer the pin's `remote_client.IsActive`
+    /// (1359–1360) for the same agent.
+    simulation: SimulationState,
+    /// The places [`MAX_ESTATE_EXPERIENCE_INFLIGHT`] hands out. Shared with the
+    /// frame's arm, which is the only thing that gives one back.
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl ExperienceDoor {
+    /// Build the region's door. `staff` and `simulation` are the region's own
+    /// handles, the same ones the dispatch context and the login-scene closure
+    /// carry, so the two answers are read off the state the ingress gate itself
+    /// reads and not off a copy that can drift from it.
+    #[must_use]
+    pub fn new(staff: StaffGate, simulation: SimulationState) -> Arc<Self> {
+        Arc::new(Self {
+            staff,
+            simulation,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// Take one place for a request the region is about to post (Q720). `false`
+    /// is the bound spent: the caller reports the refusal under
+    /// [`estate.experience-inflight`](../../../docs/limits/estate.experience-inflight.md)
+    /// and posts nothing, which is the whole of the bound — nothing reaches the
+    /// frame's channel, so nothing waits in it and no further request is pending.
+    ///
+    /// The increment and the test are the god marks' pair and not one atomic
+    /// compare, for the same reason and with the same tolerance: a refused
+    /// caller takes its place and gives it straight back, so the count never
+    /// reads past the bound by more than the callers racing here, and the pin
+    /// bounds nothing at all on this path.
+    pub fn admit(&self) -> bool {
+        let waiting = self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_ESTATE_EXPERIENCE_INFLIGHT {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    /// How many places are spent, for the bound's own witness.
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Give one spent place back. [`ferroan_scene::EstateExperienceDoor::request_settled`]
+    /// is this same call and the frame's arm makes it through the trait; the
+    /// region's own path — a post the frame refused, so nothing was queued and
+    /// nothing will settle it — makes it directly, which is why the release is
+    /// one method and not two.
+    ///
+    /// One release per acquisition and no floor, the shape the god marks' slot
+    /// guard has: the frame settles a request exactly once, in its arm, and the
+    /// region admits exactly one place per request it posts, so the two counts
+    /// cannot come apart while one region holds one door.
+    pub fn settle(&self) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ferroan_scene::EstateExperienceDoor for ExperienceDoor {
+    /// The pin's `remote_client.IsActive` (1359–1360), read at consumption.
+    fn session_active(&self, agent: Uuid) -> bool {
+        self.simulation.session_active(agent)
+    }
+
+    /// The pin's rights recheck (1376–1382), read at consumption, with the
+    /// sentence 1380 sends. `Some(text)` is the requester who **lost** the
+    /// rights — `!isadmin && !IsEstateManagerOrOwner`, the pin's own condition
+    /// at 1376 — and `None` the one who still holds them and whose request runs.
+    ///
+    /// The negation is the whole of the answer and is the reason this method
+    /// returns the sentence and not a flag: an inverted read here discards the
+    /// owner's queued edit and lets a stranger's through, in that order and
+    /// silently, so the polarity has its own witness below rather than resting
+    /// on the name.
+    fn lost_rights_alert(&self, agent: Uuid) -> Option<&'static str> {
+        (!self.staff.holds_estate_rights(agent)).then_some(PERMISSIONS_ALERT)
+    }
+
+    /// One posted request has been consumed, whatever it became. The frame
+    /// calls this on every path out of its arm, the two discards included.
+    fn request_settled(&self) {
+        self.settle();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::config::RegionConfig;
+    use crate::config::StaffPermissions;
+    use ferroan_client::CapsRegistry;
+
+    /// The configured estate owner, who holds the rights at 1376.
+    const OWNER: Uuid = Uuid::from_u128(1);
+    /// A manager the stored row names, and so also holds them.
+    const MANAGER: Uuid = Uuid::from_u128(2);
+    /// Neither: the requester whose queued request the recheck discards.
+    const STRANGER: Uuid = Uuid::from_u128(3);
+    /// The generation and the session id [`SimulationState::seat_generation`]
+    /// stores for the seated agent.
+    const GENERATION: Uuid = Uuid::from_u128(4);
+    const SESSION: Uuid = Uuid::from_u128(5);
+
+    /// A region in the **enforced** permissions world, so the recheck has
+    /// something to refuse: with no module loaded both events have no handler
+    /// and the handler-less default answers true for everyone
+    /// (`Scene.Permissions.cs` 911–924), which would leave
+    /// [`ExperienceDoor::lost_rights_alert`] answering `None` for every agent
+    /// and the test below unable to tell the two halves apart.
+    fn enforced(owner: Uuid) -> RegionConfig {
+        let base = "http://127.0.0.1:9";
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Permissions]\npermissionmodules=DefaultPermissionsModule\n[Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .expect("the fixture server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config reads")
+    }
+
+    /// The estate staff gate the door reads its recheck off, with `managers`
+    /// stored as a row would carry them.
+    fn gate(owner: Uuid, managers: &[Uuid]) -> StaffGate {
+        let config = enforced(owner);
+        assert_eq!(
+            config.staff_permissions,
+            StaffPermissions::Enforce,
+            "the fixture reads as enforced, so a stranger is neither an administrator nor a manager"
+        );
+        let mut gate = StaffGate::from_config(&config);
+        gate.apply_store(ferroan_scene::EstateAccess {
+            owner: Some(owner),
+            managers: managers.to_vec(),
+            tax_free: false,
+            allow_environment_override: false,
+            allow_landmark: true,
+            allow_set_home: true,
+            allow_voice: true,
+            block_dwell: false,
+            reset_home_on_teleport: false,
+            deny_minors: false,
+            deny_anonymous: false,
+        });
+        gate
+    }
+
+    /// The region's sessions, with nothing seated unless the test seats it.
+    fn simulation() -> SimulationState {
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        SimulationState::new(&enforced(OWNER), caps, sender)
+    }
+
+    /// The door the region builds and installs, as `circuit_dispatch.rs` does.
+    fn door(owner: Uuid, managers: &[Uuid]) -> Arc<ExperienceDoor> {
+        ExperienceDoor::new(gate(owner, managers), simulation())
+    }
+
+    /// The bound the region spends at ingress and the frame gives back at
+    /// consumption (Q720): [`MAX_ESTATE_EXPERIENCE_INFLIGHT`] requests are
+    /// admitted in a row, the next is refused, the refusal costs the bound
+    /// nothing, and one settled request reopens exactly one place — through the
+    /// trait the frame calls and through the method the region's own path calls,
+    /// which are one counter and not two.
+    #[test]
+    fn the_bound_holds_sixteen_and_one_settled_request_reopens_a_place() {
+        let door = door(OWNER, &[]);
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert_eq!(door.in_flight(), 0, "a fresh door holds no place");
+        for place in 1..=MAX_ESTATE_EXPERIENCE_INFLIGHT {
+            assert!(
+                door.admit(),
+                "place {place} of {MAX_ESTATE_EXPERIENCE_INFLIGHT} is inside the bound"
+            );
+            assert_eq!(door.in_flight(), place, "one admission spends one place");
+        }
+        assert!(
+            !door.admit(),
+            "the {}th request is past the bound and is refused before it reaches the frame",
+            MAX_ESTATE_EXPERIENCE_INFLIGHT + 1
+        );
+        assert_eq!(
+            door.in_flight(),
+            MAX_ESTATE_EXPERIENCE_INFLIGHT,
+            "the refusal gives its own place straight back, so the count never reads past the bound"
+        );
+        // The frame's arm settles through the trait; a post the frame refused
+        // settles through the method. Both are the one release.
+        installed.request_settled();
+        assert_eq!(
+            door.in_flight(),
+            MAX_ESTATE_EXPERIENCE_INFLIGHT - 1,
+            "the trait's settle is the region's settle"
+        );
+        assert!(door.admit(), "the settled request's place is free again");
+        assert_eq!(door.in_flight(), MAX_ESTATE_EXPERIENCE_INFLIGHT);
+        door.settle();
+        assert_eq!(door.in_flight(), MAX_ESTATE_EXPERIENCE_INFLIGHT - 1);
+    }
+
+    /// The pin's `remote_client.IsActive` (1359–1360), read off the region's
+    /// sessions: an agent with a live row is active and a queued request from
+    /// it runs, and an agent with no row has gone and its request is discarded.
+    /// The second half is the witness — a door that read `true` for everyone
+    /// would pass the first and fail this.
+    #[test]
+    fn the_door_reads_the_session_the_pin_reads_at_dequeue() {
+        let simulation = simulation();
+        simulation.seat_generation(OWNER, GENERATION, SESSION);
+        let door = ExperienceDoor::new(gate(OWNER, &[]), simulation);
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            installed.session_active(OWNER),
+            "the seated agent holds a live session in this region"
+        );
+        assert!(
+            !installed.session_active(STRANGER),
+            "an agent with no row has gone, which is the request the pin discards at 1359-1360"
+        );
+    }
+
+    /// The pin's rights recheck (1376–1382) read at consumption, in **both**
+    /// directions, because an inverted answer here discards the owner's queued
+    /// edit and lets a stranger's through — silently, and in that order. The
+    /// estate owner and a stored manager still hold the rights and get `None`;
+    /// a stranger holds neither and gets the sentence 1380 sends.
+    #[test]
+    fn the_door_answers_the_pins_sentence_only_where_the_rights_are_gone() {
+        let door = door(OWNER, &[MANAGER]);
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert_eq!(
+            installed.lost_rights_alert(OWNER),
+            None,
+            "the estate owner is IsEstateManagerOrOwner and its request runs"
+        );
+        assert_eq!(
+            installed.lost_rights_alert(MANAGER),
+            None,
+            "a manager the stored row names holds the rights too"
+        );
+        assert_eq!(
+            installed.lost_rights_alert(STRANGER),
+            Some(PERMISSIONS_ALERT),
+            "a stranger is neither, and 1380 sends this sentence before the continue"
+        );
+    }
+}

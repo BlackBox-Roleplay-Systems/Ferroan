@@ -1527,6 +1527,34 @@ impl SimulationState {
         }
     }
 
+    /// Whether `agent` still holds a live session in this region (Q720): a row
+    /// in [`Self::sessions`] that a far hop has not marked `departed`. This is
+    /// the pin's `remote_client.IsActive` (`EstateManagementModule.cs` 1359–1360
+    /// at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) read at the estate
+    /// Experience delta's **consumption** and not at its ingress, and the
+    /// region's experience door is what carries it to the frame.
+    ///
+    /// The pin keys its queue by the client object and this keys it by the
+    /// agent, so the two disagree in one case: an agent who logs out and back in
+    /// while one of its requests is still queued meets a live session here and a
+    /// dead client there, and the request is applied where the pin discards it.
+    /// Carrying the session id would mean carrying it through the circuit's
+    /// scene-call closure, whose signature is `(Uuid, SceneCall)` and every arm
+    /// of which would have to grow a parameter; docs/found/Q720.md records the
+    /// divergence rather than the change.
+    ///
+    /// A row is removed on logout and on the far hop's `close_departed`, and the
+    /// `departed` flag is set before the removal, so the two readings are the
+    /// same one [`Self::same_session`] takes and the hop's own cleanup cannot be
+    /// mistaken for a live agent.
+    pub fn session_active(&self, agent: Uuid) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .is_some_and(|row| !row.departed.load(Ordering::Acquire))
+    }
+
     fn same_session(&self, agent: Uuid, session: Uuid) -> bool {
         self.sessions
             .lock()
