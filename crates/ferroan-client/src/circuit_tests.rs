@@ -7737,7 +7737,7 @@ async fn posts_for_finance(name: &str, number: u16, body_len: usize) -> Arc<Mute
 /// (`LLClientView.cs` 11833-11837) reads `AgentData.GroupID` alone — the
 /// `MoneyData` block's RequestID, IntervalDays and CurrentInterval never ride
 /// the event — `HandleGroupAccountDetailsRequest` (11827-11831) and
-/// `HandleGroupTransactionsDetailsRequest` (11839-11845) read GroupID and
+/// `HandleGroupTransactionsDetailsRequest` (11839-11844) read GroupID and
 /// RequestID, and `HandleGroupActiveProposalsRequest` (11821-11825) and
 /// `HandleGroupVoteHistoryRequest` (11815-11819) read `GroupData.GroupID` and
 /// `TransactionData.TransactionID`. The datagrams carry one fill in every

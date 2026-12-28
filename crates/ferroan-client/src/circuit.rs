@@ -994,7 +994,7 @@ pub enum SceneCall {
     /// given and the region answers nothing.
     GroupAccountDetails { group: Uuid, request_id: Uuid },
     /// `GroupAccountTransactionsRequest` (357): the two ids
-    /// `HandleGroupTransactionsDetailsRequest` (11839-11845) reads for
+    /// `HandleGroupTransactionsDetailsRequest` (11839-11844) reads for
     /// `OnGroupAccountTransactionsRequest`, the same shape as the details
     /// request above.
     GroupAccountTransactions { group: Uuid, request_id: Uuid },
@@ -5375,7 +5375,7 @@ impl State {
                 );
             }
         } else if packet.id == GroupAccountTransactionsRequest::ID {
-            // `HandleGroupTransactionsDetailsRequest` (11839-11845): the two
+            // `HandleGroupTransactionsDetailsRequest` (11839-11844): the two
             // ids for `OnGroupAccountTransactionsRequest`, unsubscribed at
             // Pin10; `SendGroupTransactionsSummaryDetails` (1669) is dead.
             // Registered async at 8704.
@@ -10886,7 +10886,7 @@ mod tests {
 
     /// The five group finance and vote requests (353), (355), (357), (359)
     /// and (361) reach the scene and the wire stays silent. The pin's five
-    /// handlers (`LLClientView.cs` 11815-11845) invoke events that no module
+    /// handlers (`LLClientView.cs` 11815-11844) invoke events that no module
     /// subscribes at Pin10 `7dbaf74dd6` in any configuration — the
     /// declarations are `IClientAPI.cs` 1007-1015 and `LLClientView.cs`
     /// 269-277, and nothing in the tree joins one — and the five `Send*`

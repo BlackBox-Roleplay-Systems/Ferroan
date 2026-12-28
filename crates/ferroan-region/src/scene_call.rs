@@ -959,7 +959,7 @@ mod tests {
 
     /// The five group finance and vote calls answer [`super::SceneReply::Missing`]
     /// and nothing else, whatever the frame holds: the pin's five handlers
-    /// (`LLClientView.cs` 11815-11845) invoke events that no module subscribes
+    /// (`LLClientView.cs` 11815-11844) invoke events that no module subscribes
     /// at Pin10 `7dbaf74dd6` in any configuration — the declarations are
     /// `IClientAPI.cs` 1007-1015 and `LLClientView.cs` 269-277, and nothing in
     /// the tree joins one — and the five `Send*` methods that would answer them
