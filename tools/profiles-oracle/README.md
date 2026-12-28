@@ -220,8 +220,9 @@ is matched against all eighty rows and all fifty-one grammars, by bits.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll reads
 ```
 
-`reads` writes one JSON object with six sections — five arrays and the
-`ranks` object — and, like `scalars` and
+`reads` writes one JSON object with eight top-level keys — the five arrays
+`applied`, `ids`, `order`, `pairs` and `uri`, and `pin`, `culture` and `runtime`
+beside them — and, like `scalars` and
 `global-pos`, needs no database, no server and no stdin: every value is a
 literal in `ReadsCases.cs`, so the run is deterministic and
 [`fixtures/profiles/reads.json`](../../fixtures/profiles/reads.json) is its
@@ -238,8 +239,8 @@ at `GridInfo.cs` 47-175 and is read as well as run, and the run is what shows
 what its constructor answers for a text that is not a URI, which the source
 settles by the `catch` at 96-101 rather than by a number.
 
-`culture` and `runtime` come first and are what make the two collation arrays
-readable. `order` and `pairs` install the region's own culture before they
+`pin`, `culture` and `runtime` come first and are what make the two collation
+arrays readable. `order` and `pairs` install the region's own culture before they
 compare, the way `ProcessSetupService.cs` 31-35 does for a real region —
 `Culture.cs` 84 builds `new CultureInfo("en-US", false)` and 99-107 put it on
 the current thread and on `DefaultThreadCurrentCulture` — so a `string.Compare`
@@ -278,48 +279,53 @@ the send sits after it.
 `order` is the permutation `spicks.Sort((a, b) => string.Compare(a.Value,
 b.Value))` (`LLClientView.cs` 4387) produces under that culture, before and
 after the twenty-pick cut at 4389 with `Constants.MaxProfilePicks`
-(`Constants.cs` 41), over five name sets: the four names the review named,
+(`Constants.cs` 41), over six name sets: the four names the review named,
 twenty-three names with the case pair past the cut, twenty-four with it at the
-cut, the mixed-case name at the twentieth position, and the review's own
-boundary case — twenty-one picks named `01`–`19`, `Alpine` and `azalea`, where
-`Alpine` is in the twenty and `azalea` is not. `List.Sort` is an
-unstable introsort, so the permutation is recorded and not only the pairwise
-answers — names the culture calls equal can come out in either order.
+cut, the mixed-case name at the twentieth position, the second review's boundary
+case — twenty-one picks named `01`–`19`, `Alpine` and `azalea`, where `Alpine` is
+in the twenty and `azalea` is not — and the third review's, the same twenty-one
+picks with `Éclair` and `Elm` in the two places the cut lands between, where
+`Éclair` is in the twenty and `Elm` is not. `List.Sort` is an unstable
+introsort, so the permutation is recorded and not only the pairwise answers —
+names the culture calls equal can come out in either order. Five of the six
+answer a different twenty, or for the first a different order, than UTF-8 byte
+order does, and the sixth is the one the rank tables got wrong: U+00C9 is
+0xC3 0x89 and sorts after `Elm`'s 0x45 under bytes, while the culture sorts it
+before on the `c` against the `l`.
 
-`pairs` is the same comparator one pair at a time over the fifty-nine faces a
-pick name can carry, beside the ordinal and the ignore-case answers: `apple`
-against `Apple` is -1 where the ordinal is 32, which is the case difference the
-culture weighs and the byte order does not. The ignore-case column is
-`string.Compare(left, right, StringComparison.CurrentCultureIgnoreCase)`, and it
-is recorded because it is the measured reason the port's fold is `char.ToLower`
-and not an ignore-case comparison: over the fifty-nine pairs it answers **Equal
-for the five the runtime answers non-zero** — `apple` against `Apple` at -1, and
-`A` against `a`, `ﬁle` against `file`, `Ⅻ` against `XII` and `²` against `2` all
-at 1 — so it collapses the very difference the runtime keeps.
+`pairs` is the same comparator one pair at a time over 586 whole pick names —
+274 less, 280 greater and 32 equal, nine of them of different text — beside the
+ordinal and the ignore-case answers. The rows are the faces the three reviews of
+this item named — upper and lower case, precomposed and decomposed accents,
+digits, spaces, hyphens and apostrophes, punctuation, control characters, other
+scripts, one name the beginning of the other, an emoji — beside a systematic
+cross product of the 23 atoms a pick name is built from, a pair the faces
+already hold not recorded twice, so the 586 rows are one answer each and the
+count is the count of answers. `apple` against `Apple` is -1 where the ordinal is
+32, which is the case difference the culture weighs and the byte order does not.
+The ignore-case column is `string.Compare(left, right,
+StringComparison.CurrentCultureIgnoreCase)`, and over the 586 rows it answers
+**Equal for the twelve the runtime answers non-zero** — `apple` against `Apple`
+at -1 and the five other orderings of `apple`, `Apple` and `APPLE`, `A` against
+`a`, `ﬁle` against `file`, `Ⅻ` against `XII` and `²` against `2` all at 1, and
+`Éclair` against `e` + U+0301 `éclair` at 1 and at -1 — so it collapses the very
+difference the runtime keeps. It is recorded for that reason and not because any
+port reads a fold off it: nothing in `crates/ferroan-client` compares
+case-insensitively any more.
 [D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order](../../docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md)
-names the two faces the rank table cannot see, records the third — `Straße`
-against `STRASSE` — as closed by the fold, and gives what this measures of each.
+names the crate the port compares whole names with, the fifteen settings measured
+over these rows and what still differs.
 
-`ranks` is the same comparator over the code points a name can be built from,
-one character at a time: `blocks` the twenty ranges, `sorted` the 1,932 code
-points in the order the runtime gave them with `count` beside them, and `ties`
-the 258 adjacencies over 170 distinct code points the culture calls equal.
-`ReadsCases.cs` 510-514 breaks every one of those ties by the code point, so
-the permutation is a total order and the unstable sort cannot move it. A code
-point outside the twenty blocks has no rank and is recorded as having none,
-which is the table's one named gap. Beside them in the same object, `folded`
-and `folded_count` are the second table a whole-name compare needs: the 476 of
-those 1,932 code points whose case the installed culture changes, each as a
-`[from, to]` pair in code-point order, read off `char.ToLower` under that
-culture and not from a folding rule — a code point the culture leaves alone is
-not in it and neither is one outside the blocks. The rank table alone cannot
-answer `Alpine` against `azalea`, because it ranks `A` above `a` and a
-comparison that answers at the first unequal code point reaches that initial
-before the `l` against the `z` that decides the name.
-`crates/ferroan-client/src/pick_order.rs` holds `sorted` and `folded` as its two
-tables, and its `the_table_is_the_recorded_order` and
-`the_fold_is_the_recorded_lowercase` tests fail if a block is widened and either
-table is not regenerated, so the two cannot drift apart silently.
+There is no `ranks` section. Until the third review of Q860 this object held two
+tables the port weighed names with — `sorted`, the 1,932 code points of the
+twenty blocks in the order the runtime gave them with the 258 ties over 170
+distinct code points broken by the code point, and `folded` with `folded_count`,
+the 476 of those code points whose case the installed culture changes — and a
+rank per single character cannot answer `Éclair` against `Elm`, which the runtime
+decides on the `c` against the `l` and not on the accented initial. The tables
+are gone with `Ranks` and `Blocks` and with the comparator that read them, and
+[q860-pick-order-collation.md](../../notice/q860-pick-order-collation.md)
+records what replaced them and what it costs.
 
 `uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
 `GridInfo.cs` 57-102) over the eight texts `Initialise` accepts and refuses —
