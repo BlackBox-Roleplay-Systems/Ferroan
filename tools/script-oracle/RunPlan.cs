@@ -117,7 +117,7 @@ internal sealed class RunPlan
             "work", "child-" + Child!.Value.ToString(CultureInfo.InvariantCulture));
 
     public const string Usage =
-        "usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine] [--jobs <n>] [--only <set>[,<set>]], or hostlock probe|hold <seconds>|wait <seconds>";
+        "usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine] [--jobs <n>] [--only <set>[,<set>]], or hostlock probe|hold <seconds>|wait <seconds>, or tapwitness";
 
     /// <summary>Reads the arguments. Throws <see cref="UsageProblem"/> with the tool's own words.</summary>
     public static RunPlan Parse(string[] args)

@@ -64,6 +64,20 @@ internal static class WorkerState
     }
 
     /// <summary>
+    /// Gives this process a state folder outside a run. Only the tool's own witness
+    /// actions reach it: they build a harness, and a harness reaches <see
+    /// cref="Folder" />, which a run answers from the child's work folder and a
+    /// witness has no run root for. The caller owns the folder and removes it; a run
+    /// never calls this, and the folder a child is given comes from
+    /// <see cref="ChildRun.WorkFolder" /> as it always did.
+    /// </summary>
+    internal static void Give(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        s_folder = folder;
+    }
+
+    /// <summary>
     /// Points the config the pin's harness builds at this child's folder. The pin's
     /// harness adds the `InWorldz.Phlox` section before it calls a `configure` hook
     /// (`SchedulerHarness.cs` 72-79) and the engine reads the key at Initialise

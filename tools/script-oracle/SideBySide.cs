@@ -1161,29 +1161,7 @@ internal static class ChildRun
             {
                 if (!byName.TryGetValue(stem, out RecordingSet? set))
                     throw new InvalidOperationException($"the queue holds a set '{stem}' this build does not carry");
-                // A set that uses something of which the host has only one holds
-                // the one whole-host lock for the whole of its Record, exactly as
-                // it did before the run had children (Q840). The wait for that
-                // lock is not this set's own time: it is bounded by
-                // FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT — 1800 s by default, longer
-                // than the per-set bound — and it answers the contention code
-                // when it runs out. So the child keeps its busy file fresh while
-                // it waits and again once the lock is its own, and the parent's
-                // bound measures the recording and not the wait
-                // (WorkQueue.TouchBusy, HostLock.Acquire's waiting hook).
-                string text;
-                if (set.NeedsHostLock)
-                {
-                    using (HostLock.Acquire(plan.Action, stem, waiting: () => WorkQueue.TouchBusy(runRoot, child, entry)))
-                    {
-                        WorkQueue.TouchBusy(runRoot, child, entry);
-                        text = set.Record(plan.Revision, plan.Yengine);
-                    }
-                }
-                else
-                {
-                    text = set.Record(plan.Revision, plan.Yengine);
-                }
+                string text = RecordSet(stem, set, plan, runRoot, child, entry);
                 watch.Stop();
                 Stage(plan, utf8, set, text);
                 WorkQueue.Time(runRoot, entry,
@@ -1214,6 +1192,54 @@ internal static class ChildRun
         if (anyError) return 1;
         if (anyContention) return HostLock.ContentionExitCode;
         return 0;
+    }
+
+    /// <summary>
+    /// One set's recording, started again once when its tap lost an event and for no
+    /// other reason (Q853's ruling, point 3). A lost event is a race and not a defect
+    /// of the set: the scheduler took the post out of the pending list and disposed of
+    /// it before any observation named it (<see cref="EventTap.AccountPosts" />), so a
+    /// second attempt usually records it and the run's answer is that set's recording
+    /// and not a failure. A second loss is not caught here — it falls out to
+    /// <see cref="Run" />'s catch, which marks the run red. No other failure is
+    /// repeated: the host lock's contention, a queue entry this build does not carry
+    /// and an exception out of <c>Record</c> all answer on their first throw.
+    /// </summary>
+    private static string RecordSet(string stem, RecordingSet set, RunPlan plan, string runRoot, int child, string entry)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return RecordOne(set, plan, stem, runRoot, child, entry);
+            }
+            catch (LostEventException e) when (attempt == 0)
+            {
+                Console.Error.WriteLine(
+                    $"script oracle: child {child}: the set {stem} is incomplete and is started again once — {e.Describe(stem)}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// One attempt at one set's recording. A set that uses something of which the
+    /// host has only one holds the one whole-host lock for the whole of its Record,
+    /// exactly as it did before the run had children (Q840). The wait for that lock
+    /// is not this set's own time: it is bounded by
+    /// FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT — 1800 s by default, longer than the
+    /// per-set bound — and it answers the contention code when it runs out. So the
+    /// child keeps its busy file fresh while it waits and again once the lock is its
+    /// own, and the parent's bound measures the recording and not the wait
+    /// (<see cref="WorkQueue.TouchBusy" />, <c>HostLock.Acquire</c>'s waiting hook).
+    /// </summary>
+    private static string RecordOne(RecordingSet set, RunPlan plan, string stem, string runRoot, int child, string entry)
+    {
+        if (!set.NeedsHostLock) return set.Record(plan.Revision, plan.Yengine);
+        using (HostLock.Acquire(plan.Action, stem, waiting: () => WorkQueue.TouchBusy(runRoot, child, entry)))
+        {
+            WorkQueue.TouchBusy(runRoot, child, entry);
+            return set.Record(plan.Revision, plan.Yengine);
+        }
     }
 
     /// <summary>

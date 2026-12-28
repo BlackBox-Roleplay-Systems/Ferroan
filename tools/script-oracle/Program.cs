@@ -69,6 +69,13 @@ internal static partial class Program
         // before the generate/verify validation because it takes a different
         // shape of argument.
         if (rest.Length > 0 && rest[0] == "hostlock") return HostLock.RunTool(rest);
+        // `tapwitness` is the tool's own witness for the loss test in EventTap
+        // (Q853): it holds the work-arrived hook over a dataserver answer posted from
+        // another thread, lets a short handler finish inside one pass, and answers on
+        // whether the pass declared the event lost or returned normally with nothing
+        // recorded. Dispatched before the plan for the reason `hostlock` is — it takes
+        // a different shape of argument — and it sets its own working directory.
+        if (rest.Length > 0 && rest[0] == "tapwitness") return TapWitness.Run(rest);
         // Everything else is one run's plan (Q853): the action, the fixture
         // directory and the revision as before, and the children the run starts,
         // the sets `--only` takes and the per-set bound. A child is this same
