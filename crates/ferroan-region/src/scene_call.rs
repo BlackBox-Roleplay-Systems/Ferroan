@@ -306,6 +306,15 @@ pub(super) fn scene_call_with_address(
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
+        // Q451's review FIX B: the group the circuit's 387 names for the
+        // connected agent, posted beside the packet where the pin's
+        // `LLClientView.SendAgentDataUpdate` writes `ActiveGroupId` on the
+        // client view (`LLClientView.cs` 3162-3168). The groups module raises
+        // nothing for it, so it is not one of the bridge's calls and joins the
+        // no-answer posts beside it; the frame stores it on the presence for
+        // the flags-0 transfer leg to read as `GiveToTempWearer`'s second
+        // argument (`LSLSystemAPI.cs` 3981, over `SceneObjectGroup.cs` 3928).
+        SceneCall::ActiveGroup(group) => queued(frame.active_group(agent, group)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
                 agent,

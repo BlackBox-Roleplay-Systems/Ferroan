@@ -1126,6 +1126,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // The circuit posts the title it took off the activate's answer to
             // the frame (Q758), and a post with no answer reads as `Applied`.
             SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
+            // The group the 387 names for this agent (Q451), posted the same way
+            // and reading the same.
+            SceneCall::ActiveGroup(_) => Ok(SceneReply::Applied),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()

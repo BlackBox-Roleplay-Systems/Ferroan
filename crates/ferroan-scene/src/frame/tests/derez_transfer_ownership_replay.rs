@@ -2626,10 +2626,14 @@ fn the_frame_ticks_sweep_the_temporary_objects_on_their_own_cadence() {
 
 /// The flags-0 leg's `SetOwner` (3981 at Pin10 `7dbaf74dd6`, over
 /// `SceneObjectGroup.cs` 3918-3929) carries the **recipient's** active group
-/// into every part's `GroupID`. A viewer's group the region's circuit answers on
-/// the client side and never posts to the frame, so the frame holds one where it
-/// holds a wearer at all: an NPC's record, written from its create input. The
-/// deed to nil group is the divergence this witness refuses.
+/// into every part's `GroupID`. The pin reads that off the wearer's controlling
+/// client view, and Ferroan holds two carriers of it: an NPC's is its seat
+/// record's, written from its create input, and a viewer's is the group the
+/// region's circuit posted beside the 387 it sent (`frame/scene_active_group.rs`,
+/// Q451's review FIX B). The deed to nil group is the divergence this witness
+/// refuses for an NPC, and
+/// `the_flags_zero_leg_deeds_a_viewer_to_its_posted_group` the one it refuses
+/// for a viewer.
 #[test]
 fn the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group() {
     let interest = crate::culling::settings(true, false, 5000.0, 32.0);
@@ -2691,6 +2695,121 @@ fn the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group() {
     assert_eq!(
         root.group_id, group,
         "3981 carries `wearer.ControllingClient.ActiveGroupId` into `SetOwner` (3928), and the deed dropped it to nil"
+    );
+}
+
+/// One scene holding the flags-0 fixture's box, with `agent` seated as a viewer
+/// the region has admitted and no group named for it yet — a fresh client
+/// view's `ActiveGroupId` is the zero id until the first 387 says otherwise
+/// (`LLClientView.cs` 3165-3168 at Pin10 `7dbaf74dd6`).
+fn dto_viewer_scene(agent: Uuid) -> (Scene, u32) {
+    let mut scene = object_scene(
+        vec![dto_group(vec![dto_blank_part(
+            DTO_HOST_PART,
+            DTO_OWNER,
+            "own-box",
+            DTO_AT_HOST,
+            DTO_OWNER,
+            DTO_MASKS_ALL,
+        )])],
+        crate::culling::settings(true, false, 5000.0, 32.0),
+    );
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = scene
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    scene
+        .presences
+        .insert(agent, Avatar::new(agent, pose_at(DTO_AT_TARGET), false));
+    (scene, host_local)
+}
+
+/// The flags-0 leg for a **viewer**, the carrier Q451's review FIX B added: the
+/// group the region's circuit posted beside the 387 it sent this agent, stored
+/// on the presence by `Scene::active_group` and read back by
+/// `Scene::recipient_active_group`. Both halves run through the leg itself,
+/// because the field's one reader is the deed and a witness that read the field
+/// would prove nothing about what the deed carries.
+///
+/// The nil half is the pin's own and not a gap. `GiveToTempWearer` passes
+/// `wearer.ControllingClient.ActiveGroupId` (3981), and a client view its region
+/// never told a group carries the zero id, so the deed to no group is what the
+/// pin deeds for a wearer with no group. The posted half is the fix: before it
+/// the frame held no viewer's group at all, so every flags-0 deed to a viewer
+/// dropped it to nil whether or not the region knew better.
+#[test]
+fn the_flags_zero_leg_deeds_a_viewer_to_its_posted_group() {
+    const GROUP: u128 = 0x451_0000_0000_0000_0B70;
+    let viewer = Uuid::from_u128(DTO_TARGET);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let item = Uuid::from_u128(DTO_ITEM);
+
+    // A viewer whose circuit named no group: the pin's zero `ActiveGroupId`.
+    let (mut scene, host_local) = dto_viewer_scene(viewer);
+    assert_eq!(
+        scene
+            .presences
+            .get(&viewer)
+            .expect("the seated viewer")
+            .active_group,
+        Uuid::nil(),
+        "a seated presence starts at the zero group, as a fresh client view's `ActiveGroupId` does (3165-3168)"
+    );
+    let verdict =
+        scene.ll_transfer_ownership(host, viewer.to_string().into_bytes(), 0, false, item);
+    assert!(
+        matches!(verdict, TransferVerdict::Value(DTO_ANSWER_OK)),
+        "the flags-0 transfer to a viewer with no group posted answered {verdict:?}, not the pin's 0"
+    );
+    let (_part, root) = scene
+        .objects
+        .parts_of(host_local)
+        .expect("the host's parts");
+    assert_eq!(
+        root.group_id,
+        Uuid::nil(),
+        "a viewer its region never told a group is deed to no group, which is what 3981's zero `ActiveGroupId` carries into `SetOwner` (3928)"
+    );
+
+    // The same viewer with the group its circuit's 387 named. The post is the
+    // region's own door, so the leg reads what the wire carried.
+    let group = Uuid::from_u128(GROUP);
+    let (mut scene, host_local) = dto_viewer_scene(viewer);
+    scene.active_group(viewer, group);
+    assert_eq!(
+        scene
+            .presences
+            .get(&viewer)
+            .expect("the seated viewer")
+            .active_group,
+        group,
+        "the post the circuit's 387 made did not land on the presence"
+    );
+    let verdict =
+        scene.ll_transfer_ownership(host, viewer.to_string().into_bytes(), 0, false, item);
+    assert!(
+        matches!(verdict, TransferVerdict::Value(DTO_ANSWER_OK)),
+        "the flags-0 transfer to a viewer with a group posted answered {verdict:?}, not the pin's 0"
+    );
+    let (_part, root) = scene
+        .objects
+        .parts_of(host_local)
+        .expect("the host's parts");
+    assert_eq!(
+        root.group_id, group,
+        "3981 carries `wearer.ControllingClient.ActiveGroupId` into `SetOwner` (3928), and the deed dropped the group the circuit posted to nil"
+    );
+
+    // A post for an agent the region holds no presence for lands nowhere and
+    // seats nothing: the pin's write is guarded by the agent id it is sending
+    // for (3164) and `SendScenePresenceUpdate`'s null check
+    // (`GroupsModule.cs` 1515-1516) is the shape the frame's store takes.
+    let stranger = Uuid::from_u128(DTO_ABSENT);
+    scene.active_group(stranger, group);
+    assert!(
+        !scene.presences.contains_key(&stranger),
+        "a post for an agent with no presence seated one, so the frame's store does not take the null check's shape"
     );
 }
 

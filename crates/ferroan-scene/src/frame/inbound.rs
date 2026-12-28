@@ -982,6 +982,22 @@ pub(super) struct Avatar {
     /// presence. `None` for every presence the admission, hop and view-child
     /// paths seat; [`Scene::create_npc`] is the only writer.
     pub(super) npc: Option<NpcSeat>,
+    /// `LLClientView.ActiveGroupId`, the field
+    /// `SendAgentDataUpdate` writes at 3165–3168 for the agent it is sending
+    /// for: the group this agent's circuit was last told it is in. The region's
+    /// circuit posts it on every 387 it sends for the agent (Q451's review
+    /// FIX B), and the frame holds it because the pin's `GiveToTempWearer`
+    /// reads the recipient's active group off its controlling client
+    /// (`LSLSystemAPI.cs` 3981) and `SceneObjectGroup.SetOwner` writes it to
+    /// every part (3928) — a flags-0 transfer to a viewer therefore deeds the
+    /// object to no group rather than to the one the viewer is in.
+    ///
+    /// Runtime presence state the pin never persists, and it leaves with the
+    /// presence: a fresh presence starts at the zero group, as a fresh client
+    /// view's `ActiveGroupId` does. Nothing bounds it, because the one thing
+    /// that writes it is the presence's own circuit and the one that reads it
+    /// is a transfer to it.
+    pub(super) active_group: Uuid,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
     /// move of more than half a metre names a different parcel. Absent when
@@ -1649,6 +1665,9 @@ impl Avatar {
             gate: ChildGate::default(),
             presence: crate::npc::PresenceType::default(),
             npc: None,
+            // A fresh client view's `ActiveGroupId` is the zero id until the
+            // first 387 names one for it (3165–3168).
+            active_group: Uuid::nil(),
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,

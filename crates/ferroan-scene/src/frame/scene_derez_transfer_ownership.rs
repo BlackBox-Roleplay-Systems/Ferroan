@@ -129,19 +129,32 @@ impl Scene {
     /// `SceneObjectGroup.SetOwner` (3918-3929) writes to **every** part's
     /// `GroupID` through [`crate::buy::apply_set_owner`].
     ///
-    /// The frame holds that value where it holds a wearer at all: an NPC's
-    /// record carries the group it arrived with
-    /// ([`crate::npc::NpcRecord::active_group_id`], written from the NPC's
-    /// create input), so an NPC recipient keeps its group and a nil answer
-    /// there would deed the object to no group. A viewer's active group the
-    /// region's circuit answers on the client side and never posts to the
-    /// frame — the same gap the buy path's own `SetOwner` records — so a
-    /// viewer answers the nil group, as before.
+    /// The pin reads that value off one field, the wearer's controlling client
+    /// view, and Ferroan holds two carriers of it because it holds two kinds of
+    /// wearer. An NPC's is its seat record's
+    /// ([`crate::npc::NpcRecord::active_group_id`]), written from the NPC's own
+    /// create input at `create_npc`; a viewer's is `Avatar.active_group`
+    /// (`frame/scene_active_group.rs`), written from the 387 the region's
+    /// circuit sends it and the group `group_bridge.rs` 79 resolved for it
+    /// before it built that packet. The record is read first and the presence
+    /// second, so an NPC keeps the group it arrived with whether or not a 387
+    /// ever named one for it, and a viewer keeps the group its circuit last
+    /// named.
+    ///
+    /// A nil answer therefore means only what the pin's means: this wearer was
+    /// never told a group. It is not the viewer's answer by default, as it was
+    /// before Q451's review FIX B, when the frame held no viewer's group at all
+    /// and every flags-0 deed to a viewer dropped it to nil — the divergence
+    /// `the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group`
+    /// refuses for an NPC and `the_flags_zero_leg_deeds_a_viewer_to_its_posted_group`
+    /// refuses for a viewer.
     fn recipient_active_group(&self, agent: Uuid) -> Uuid {
-        self.npcs
+        if let Some(record) = self.npcs.get(&agent) {
+            return record.active_group_id;
+        }
+        self.presences
             .get(&agent)
-            .map(|record| record.active_group_id)
-            .unwrap_or(Uuid::nil())
+            .map_or(Uuid::nil(), |avatar| avatar.active_group)
     }
     // ── Q451's derez calls ─────────────────────────────────────────────────
 

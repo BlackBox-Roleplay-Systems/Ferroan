@@ -788,6 +788,15 @@ pub use scene_grab::GrabSurface;
 // variant, the public method and the dispatch arm are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_group_title;
+// Q451's review FIX B: the frame half of `LLClientView.SendAgentDataUpdate`
+// (3162–3168) — the active group the region's circuit names in every 387 it
+// sends this agent, stored on the presence so the flags-0 transfer leg can
+// read the recipient's own group the way `GiveToTempWearer` does
+// (`LSLSystemAPI.cs` 3981). New methods of this row land there and not in this
+// file, which is busy; the declaration, the `Request` variant, the public
+// method and the dispatch arm are the whole of its edit here, as
+// `scene_group_title`'s row is.
+mod scene_active_group;
 // Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
 // calls. New methods of this row land there and not in this file, which is
 // busy; the declaration and the seven dispatch arms are the whole of its edit
@@ -2726,6 +2735,18 @@ pub(crate) enum Request {
     AccountNames {
         accounts: Option<Arc<dyn AccountNames>>,
         reply: oneshot::Sender<()>,
+    },
+    /// The group the region's circuit named in the 387 it just sent this agent
+    /// (Q451's review FIX B), posted where the pin's
+    /// `LLClientView.SendAgentDataUpdate` writes `ActiveGroupId` on the client
+    /// view (3165–3168). The frame stores it on the presence, so the flags-0
+    /// transfer leg hands `GiveToTempWearer` the recipient's own active group
+    /// (`LSLSystemAPI.cs` 3981) instead of the nil it would otherwise deed to.
+    /// No answer: the circuit does not wait on the delivery, as
+    /// [`Self::GroupTitle`]'s does not.
+    ActiveGroup {
+        agent: Uuid,
+        group: Uuid,
     },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
@@ -7905,6 +7926,18 @@ impl TerrainFrame {
         self.request(Request::GroupTitle { agent, title })
     }
 
+    /// The group the region's circuit named in the 387 it sent this agent
+    /// (Q451's review FIX B), posted where the pin's
+    /// `LLClientView.SendAgentDataUpdate` writes `ActiveGroupId` on the client
+    /// view (3162–3168): the frame stores it on the presence, the body in
+    /// `frame/scene_active_group.rs`, so the flags-0 transfer leg hands
+    /// `GiveToTempWearer` the recipient's own group (3981) rather than the nil
+    /// it would otherwise deed to. The circuit does not wait on the delivery,
+    /// as it does not on the title's. A stopped frame refuses the post.
+    pub fn active_group(&self, agent: Uuid, group: Uuid) -> Result<(), TerrainError> {
+        self.request(Request::ActiveGroup { agent, group })
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -11128,6 +11161,9 @@ fn answer(
             // "no account" on every leg that would have read it.
             scene.account_names = accounts;
             let _ = reply.send(());
+        }
+        Request::ActiveGroup { agent, group } => {
+            scene.active_group(agent, group);
         }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
