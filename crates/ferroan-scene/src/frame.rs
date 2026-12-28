@@ -22937,10 +22937,12 @@ impl Scene {
         for root in &roots {
             self.offer_object_rez(local_id, *root);
         }
-        // The two seams this row left are both closed: the `object_rez` post is
-        // Q450c's and is made above, and the group's script items ride out in
-        // the answer for Q450e's walk, which logs its own summary. What is left
-        // is logged here and named in docs/found/Q450e.md.
+        // Of the three seams this path named, the one this row closes is the
+        // scripts: the rezzed group's items ride out in the answer below and the
+        // region worker starts them. The third, the `object_rez` post, was
+        // Q450c's and is made above. The velocity is the seam still open: the
+        // log below names it, `script_rez.rs`'s module doc names it, and
+        // docs/found/Q450e.md records why it stays open.
         if job.velocity != [0.0; 3] {
             // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
             // root actor. The actor is not the obstacle it was described as:
