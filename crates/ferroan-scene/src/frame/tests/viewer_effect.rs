@@ -136,8 +136,9 @@ fn the_sender_is_never_served_and_every_other_open_viewer_is() {
         served(&sender_feed).is_empty(),
         "the sender was served its own effect"
     );
-    assert_eq!(served(&near_feed), [blocks.clone()]);
-    assert_eq!(served(&far_feed), [blocks]);
+    let expected = vec![blocks];
+    assert_eq!(served(&near_feed), expected);
+    assert_eq!(served(&far_feed), expected);
 }
 
 /// 531-534 with the arguments the pin passes: the recipient's camera against
@@ -172,7 +173,7 @@ fn the_distance_test_reads_the_recipient_camera_against_the_sender_body() {
 
     assert_eq!(
         served(&near_feed),
-        [blocks.clone()],
+        vec![blocks],
         "a viewer a metre from the sender's body was not served, so the \
          distance test is not reading the sender's body"
     );

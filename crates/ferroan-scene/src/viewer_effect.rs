@@ -127,9 +127,10 @@ pub fn within_10_metres_squared(recipient_camera: [f32; 3], sender_position: [f3
 /// a fresh one and always sends zeros, which is what the pin means and the one
 /// field a viewer does not read.
 pub fn reply(effects: &[Block]) -> ferroan_protocol::msgs::ViewerEffect {
-    let mut packet = ferroan_protocol::msgs::ViewerEffect::default();
-    packet.effect = effects.to_vec();
-    packet
+    ferroan_protocol::msgs::ViewerEffect {
+        effect: effects.to_vec(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
