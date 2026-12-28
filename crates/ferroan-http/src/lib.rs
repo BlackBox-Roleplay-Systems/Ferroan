@@ -36,7 +36,9 @@ pub use query::{
 pub use serve::{ConnectionBudget, Limits, served};
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
-pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
+pub use xml::{
+    build_xml_response, parse_xml_response, parse_xml_response_limited, parse_xml_response_stream,
+};
 pub use xmlrpc::{
     Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, parse_response,
     serialize_call, serialize_reply,

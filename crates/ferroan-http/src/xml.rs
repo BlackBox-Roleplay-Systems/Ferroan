@@ -32,11 +32,24 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `ServerUtils.BuildXmlResponse` and `ParseXmlResponse`.
+//! `ServerUtils.BuildXmlResponse` and both of its `ParseXmlResponse`
+//! overloads.
 //!
-//! A document Tranquillity cannot read becomes an empty map: `ParseXmlResponse`
-//! swallows the exception. A document past the character cap or the depth cap
-//! is an error. Tranquillity's cap is the character count; it has no depth cap.
+//! The pin has two readers of a reply and they do not answer the same.
+//! `ParseXmlResponse(string)` (509-526) wraps the reader in a `try`, logs the
+//! failure and falls through to `return []` (525), so a document Tranquillity
+//! cannot read is indistinguishable from a document with nothing in it.
+//! `ParseXmlResponse(Stream)` (537-545) has no `catch`: the same document is
+//! an exception. Which one a reply goes through is a fact about the call site
+//! and not about the bytes — the service connectors read through the second,
+//! `XInventoryServicesConnector.MakePostDicRequest` (791) calling it at 841 and
+//! rethrowing at 847, from both of `MakeRequest`'s two forms (700 and 708) — so
+//! [`parse_xml_response`] and [`parse_xml_response_stream`] are two ports and
+//! not one port twice.
+//!
+//! A document past the character cap or the depth cap is an error in both, and
+//! neither overload catches it. Tranquillity's cap is the character count; it
+//! has no depth cap.
 
 use ferroan_diag::{self, HTTP_XML_CHARS, HTTP_XML_DEPTH, Kind};
 
@@ -47,6 +60,18 @@ use crate::{MAX_XML_CHARS, MAX_XML_DEPTH};
 enum Fail {
     Bad,
     Limit,
+}
+
+/// What one read of a reply produced, before either overload decides what a
+/// document it cannot parse is worth. The two overloads differ only in the
+/// middle of these three.
+enum Decoded {
+    Map(FieldMap),
+    /// The reader threw. `ParseXmlResponse(string)` catches it at 520; the
+    /// stream overload has nothing to catch it with.
+    Bad,
+    /// Past a cap. Both overloads return an error and neither catches it.
+    Limit(HttpError),
 }
 
 pub fn build_xml_response(fields: &FieldMap) -> Result<String, HttpError> {
@@ -64,6 +89,40 @@ pub fn parse_xml_response_limited(
     max_chars: usize,
     max_depth: usize,
 ) -> Result<FieldMap, HttpError> {
+    match parse_reply(data, max_chars, max_depth) {
+        Decoded::Map(map) => Ok(map),
+        // 520-525: the `catch` logs and falls through to `return []`, so an
+        // undecodable document answers the same empty map an empty one does.
+        Decoded::Bad => Ok(FieldMap::new()),
+        Decoded::Limit(error) => Err(error),
+    }
+}
+
+/// `ServerUtils.ParseXmlResponse(Stream)` (537-545), the overload the service
+/// connectors read their reply through and the one with no `catch`.
+///
+/// Ferroan takes a reply as already decoded text, so the name keeps the pin's
+/// overload rather than describing the argument: what separates the two is not
+/// where the bytes come from but that this one lets a document the reader
+/// cannot parse be an [`HttpError::Xml`]. A caller whose pin site catches the
+/// throw — `XInventoryServicesConnector.GetItem` (536-561) answers null for
+/// one — wants [`parse_xml_response`], and reaches the same null either way;
+/// the move is the call site that does not catch, and for it the decoding
+/// failure has to arrive as a failure.
+pub fn parse_xml_response_stream(data: &str) -> Result<FieldMap, HttpError> {
+    match parse_reply(data, MAX_XML_CHARS, MAX_XML_DEPTH) {
+        Decoded::Map(map) => Ok(map),
+        Decoded::Bad => Err(HttpError::Xml("undecodable reply")),
+        Decoded::Limit(error) => Err(error),
+    }
+}
+
+/// The caps and the read, shared by both overloads. The character count is
+/// checked first, as `MaxCharactersInDocument` is at 501 and 534, and an empty
+/// document answers an empty map without reaching the reader, as 511's
+/// `IsNullOrEmpty` does and as the stream overload's `ReadToFollowing` does at
+/// 541 when there is nothing to follow.
+fn parse_reply(data: &str, max_chars: usize, max_depth: usize) -> Decoded {
     let chars = data.chars().count();
     if chars > max_chars {
         ferroan_diag::refuse(
@@ -73,18 +132,18 @@ pub fn parse_xml_response_limited(
             chars as u64,
             "xml",
         );
-        return Err(HttpError::Limit {
+        return Decoded::Limit(HttpError::Limit {
             what: "xml",
             limit: max_chars,
             got: chars,
         });
     }
     if data.is_empty() {
-        return Ok(FieldMap::new());
+        return Decoded::Map(FieldMap::new());
     }
     match parse_document(data, max_depth) {
-        Ok(map) => Ok(map),
-        Err(Fail::Bad) => Ok(FieldMap::new()),
+        Ok(map) => Decoded::Map(map),
+        Err(Fail::Bad) => Decoded::Bad,
         Err(Fail::Limit) => {
             ferroan_diag::refuse(
                 HTTP_XML_DEPTH,
@@ -93,7 +152,7 @@ pub fn parse_xml_response_limited(
                 (max_depth + 1) as u64,
                 "xml",
             );
-            Err(HttpError::Limit {
+            Decoded::Limit(HttpError::Limit {
                 what: "xml depth",
                 limit: max_depth,
                 got: max_depth + 1,
@@ -432,6 +491,23 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Read past character data up to the next `<`, or to the end.
+    ///
+    /// `ReadToFollowing` (`ServerUtils.cs` 541) moves the reader node by node
+    /// and does not stop at character data, and the reader is built with
+    /// `ConformanceLevel.Fragment` (532), which allows text at the top level;
+    /// `ScanXmlResponse`'s child reads move the same way, so text before the
+    /// first child and between two is read past there too. A scan that refused
+    /// it would answer a document the pin answers, and — for a caller that
+    /// keeps a decode failure instead of swallowing it — would fail a move the
+    /// pin refuses. Only markup that does not parse is a failure here, and
+    /// `read_start`, `read_text` and `expect_end` are what report it.
+    fn skip_text(&mut self) {
+        while !self.eof() && !self.starts_with("<") {
+            self.bump();
+        }
+    }
+
     fn skip_comment(&mut self) -> Result<(), Fail> {
         if !self.starts_with("<!--") {
             return Err(Fail::Bad);
@@ -469,7 +545,12 @@ impl<'a> Cursor<'a> {
                 return Ok(FieldMap::new());
             }
             if !self.starts_with("<") {
-                return Err(Fail::Bad);
+                // Character data before the root, which the scan reads past
+                // rather than refuses; see [`Cursor::skip_text`]. The `continue`
+                // puts the next `<` back through `skip_misc`, so a comment or a
+                // processing instruction after the text is still skipped.
+                self.skip_text();
+                continue;
             }
             let saved = self.byte;
             let (name, _, empty) = self.read_start()?;
@@ -515,8 +596,17 @@ impl<'a> Cursor<'a> {
                 self.expect_end(&name)?;
                 return Ok(());
             }
-            if self.eof() || !self.starts_with("<") {
+            if self.eof() {
                 return Err(Fail::Bad);
+            }
+            if !self.starts_with("<") {
+                // Character data inside the element being skipped, which the
+                // scan reads past as it reads past text before the root: an
+                // element that is not the response does not end the search for
+                // it whatever text it carries, and only markup that does not
+                // parse does. See [`Cursor::skip_text`].
+                self.skip_text();
+                continue;
             }
             self.skip_element(depth + 1)?;
         }
@@ -526,8 +616,16 @@ impl<'a> Cursor<'a> {
         let mut map = FieldMap::new();
         loop {
             self.skip_misc()?;
-            if self.starts_with("</") || self.eof() {
+            if self.eof() || self.starts_with("</") {
                 break;
+            }
+            if !self.starts_with("<") {
+                // Character data before the first child or between two, which
+                // `ScanXmlResponse`'s reads move past as `ReadToFollowing` does
+                // before the root, so a child list carrying text still answers
+                // its children. See [`Cursor::skip_text`].
+                self.skip_text();
+                continue;
             }
             let (name, is_list, empty) = self.read_start()?;
             let value = if empty {
