@@ -73,7 +73,7 @@
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::caps::CapsRegistry;
-use crate::chat::{ChatSeat, RegionChat, ViewerBound};
+use crate::chat::{ChatSeat, REGION_CHAT_TYPE, RegionChat, ViewerBound};
 use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -124,11 +124,11 @@ use ferroan_protocol::msgs::{
     ParcelSetOtherCleanTime, RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
     RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
-    group_profile_reply, group_titles_reply, logout_reply, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply, packet_ack,
+    start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -479,6 +479,13 @@ pub enum SceneCall {
     /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
     /// return at 167, the fan-out at 185). The answer is a
     /// [`SceneReply::Places`].
+    ///
+    /// A `ScriptDialogReply` (Q368) rides the same call. `HandlerScriptDialogReply`
+    /// (`LLClientView.cs` 9107-9124 at Pin10 `7dbaf74dd6`) types the reply as
+    /// one `OSChatMessage` and raises the same `OnChatFromClient`, so the two
+    /// packets are one entry with a different `ChatTypeEnum` and no channel gate
+    /// of their own; the reply carries `REGION_CHAT_TYPE` and the label the
+    /// viewer pressed.
     ViewerChat(ferroan_scene::chat::ViewerChat, Vec<Uuid>),
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
@@ -2783,6 +2790,42 @@ impl State {
                     message.grant_data.token = uuid::Uuid::nil();
                     encode_payload(&message)?
                 }
+                // `SendLoadURL` (Q368) ends with `OutPacket(loadURL,
+                // ThrottleOutPacketType.Task)` (`LLClientView.cs` 3256) and the
+                // template marks 194 `Trusted Unencoded`
+                // (`message_template.msg` 4353), with the packet class setting
+                // no header field, so `encode_payload`'s two rules both apply as
+                // written. The packet carries no AgentData, so there is no
+                // session for this side to stamp.
+                AvatarPacket::LoadURL(packet) => encode_payload(packet.as_ref())?,
+                // `SendDialog` (3259-3289) and `SendTextBoxRequest`
+                // (13455-13484) both end with `OutPacket(dialog,
+                // ThrottleOutPacketType.Task)` and the template marks 190
+                // `Trusted Zerocoded` (`message_template.msg` 4279), which the
+                // packet class carries, so `encode_payload` answers the wire's
+                // zero coding and a reliable packet. The two `Variable` blocks
+                // go out under their one-byte counts, the labels cut at 24 and
+                // the text box's one marker at 255 as the frame's own builders
+                // cut them. The packet carries no AgentData, so there is no
+                // session for this side to stamp.
+                AvatarPacket::ScriptDialog(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptTeleportRequest` (Q368) sets
+                // `packet.Header.Zerocoded = true` by hand
+                // (`LLClientView.cs` 3874) over a template that marks 195
+                // `Trusted Unencoded` (`message_template.msg` 4371), then
+                // `OutPacket(packet, ThrottleOutPacketType.Task)` (3881). So
+                // this arm overrides `encode_payload`'s coding rule alone — the
+                // pin's own and not a guess, and the same override the
+                // `ViewerTime` arm above takes for the other half of its header
+                // — and leaves the reliability the template's `Trusted` gives
+                // it. Options 3 sends no block at all and the others send one,
+                // both under the one-byte count. The packet carries no AgentData,
+                // so there is no session for this side to stamp.
+                AvatarPacket::ScriptTeleportRequest(packet) => {
+                    let mut payload = encode_payload(packet.as_ref())?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -3836,6 +3879,52 @@ impl State {
                     speaker,
                     incoming.chat_data.type_,
                     incoming.chat_data.channel,
+                    &text,
+                    &places,
+                );
+            }
+        } else if packet.id == ScriptDialogReply::ID {
+            // `HandlerScriptDialogReply` (Q368, `LLClientView.cs` 9107–9124)
+            // types a script dialog reply as one client chat line and hands it
+            // to `OnChatFromClient`, reading the channel and the label off the
+            // packet's `Data` block and nothing else. It is the arm above then
+            // with one different byte, `ChatTypeEnum.Region` (39) in place of
+            // the packet's own type, and it rides the same call: the frame runs
+            // the region's registrations over the line on every channel —
+            // `ChatModule.OnChatFromClient` raises the trigger at 164 *before*
+            // the gate at 167, so a reply on a private channel still reaches
+            // the entry — and answers with the poses the fan-out behind that
+            // gate needs, which `publish` refuses off channel 0.
+            // `NeedValidateIDs` already dropped a packet whose agent or session
+            // mismatched the circuit, as 191's `AgentData` carries both ids.
+            if let Some(seat) = &self.chat
+                && let Ok(reply) = packet.decode::<ScriptDialogReply>()
+            {
+                let text = ferroan_protocol::field_str(&reply.data.button_label);
+                let audience = seat.hub.audience();
+                let speaker = expect.agent_id;
+                // The seat holds the arrival's first and last name, which is
+                // the name `DeliverSceneChat` reads off `chat.Sender` when the
+                // handler leaves the line's `From` empty (`PhloxEngine.cs`
+                // 1057-1072 at Pin10). An empty name matches only the wildcard
+                // registrations.
+                let name = audience.name(speaker).unwrap_or_default();
+                let places = self
+                    .viewer_chat(
+                        ferroan_scene::chat::ViewerChat {
+                            speaker,
+                            name: name.to_owned(),
+                            kind: REGION_CHAT_TYPE,
+                            channel: reply.data.chat_channel,
+                            message: text.to_owned(),
+                        },
+                        audience.seated_ids(),
+                    )
+                    .await;
+                audience.publish(
+                    speaker,
+                    REGION_CHAT_TYPE,
+                    reply.data.chat_channel,
                     &text,
                     &places,
                 );

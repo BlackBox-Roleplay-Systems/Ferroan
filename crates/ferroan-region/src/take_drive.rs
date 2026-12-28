@@ -128,9 +128,27 @@ async fn copy_job(
         action,
         destination,
         groups,
+        named_item,
     } = job;
-    let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
+    let bundles = ferroan_scene::plan_bundles_named(
+        agent,
+        action,
+        destination,
+        groups,
+        propagate,
+        named_item,
+    );
     let store_deletes = store_delete_ids(action, &bundles);
+    // Q512: a job that named an item has to answer the frame one way or the
+    // other, because the frame may be holding a ground drop's delete behind that
+    // item's reply. `copy_bundle` answers it with the item's own reply, or with
+    // the same notice when it makes no item; a plan that came out empty answers
+    // it here, since no bundle ran at all and so none will.
+    if bundles.is_empty()
+        && let Some(item) = named_item
+    {
+        report_unmade(agent, item, frame);
+    }
     for bundle in &bundles {
         if !copy_bundle(bundle, agent, action, frame, destination, inventory, assets).await {
             tracing::error!(
@@ -143,6 +161,20 @@ async fn copy_job(
         && !store_deletes.is_empty()
     {
         queue_store_deletes(backup_tx, store_deletes).await;
+    }
+}
+
+/// Tell the frame that a copy which named this item made no item, so a ground
+/// drop the frame is holding behind the item's reply is released instead of
+/// waiting for one that cannot come (Q512). A stopped frame refuses the post and
+/// the scene goes with it, so the failure is a line and not a retry. The frame
+/// ignores an id it never armed, which is every packet's take and every
+/// attachment copy whose reply rode.
+fn report_unmade(agent: Uuid, item: Uuid, frame: &Arc<TerrainFrame>) {
+    if let Err(error) = frame.attachment_copy_unmade(agent, item) {
+        tracing::error!(
+            "ferroan-region: the frame could not be told that the copy of item {item} made no item: {error}"
+        );
     }
 }
 
@@ -166,6 +198,14 @@ fn store_delete_ids(action: DerezAction, bundles: &[TakeBundle]) -> Vec<Uuid> {
 /// The position and rotation restores (547–567) change nothing for a
 /// non-attachment group, and attachments never reach this code. `false` is the
 /// refusal that stops the job.
+///
+/// A bundle that makes no item answers the frame before it goes (Q512): the
+/// reply at 623–640 is the only thing that releases a ground drop the frame is
+/// holding behind an item's name, so the two paths that make no reply — the
+/// zero-owner skip and the serialization refusal — post the frame's notice
+/// instead, keyed by the item this bundle named. Only the first bundle of a
+/// named job carries that id (`plan_bundles_named`), so the notice goes at most
+/// once and only from the bundle whose reply would have answered it.
 async fn copy_bundle(
     bundle: &TakeBundle,
     agent: Uuid,
@@ -179,19 +219,34 @@ async fn copy_bundle(
     // owner is zero — a group-owned delete whose last owner was never set —
     // is skipped whole: no folder lookup, no asset, no item, no reply. The
     // job's store rows still go, as the worker's `DeleteSceneObject` ignores
-    // the copy result.
+    // the copy result. `plan_bundles_named` gives a take-copy the taker as its
+    // item owner, so this cannot happen to the attachment copy the frame arms;
+    // the notice is here so its hold cannot leak whatever the plan does.
     if bundle.item_owner.is_nil() {
+        if let Some(item) = bundle.item_id {
+            report_unmade(agent, item, frame);
+        }
         return true;
     }
     let xml = if bundle.groups.len() > 1 {
         match to_coalesced_xml(&bundle.groups) {
             Some(text) => text,
-            None => return false,
+            None => {
+                if let Some(item) = bundle.item_id {
+                    report_unmade(agent, item, frame);
+                }
+                return false;
+            }
         }
     } else {
         match bundle.groups.first() {
             Some(group) => to_original_xml(group),
-            None => return false,
+            None => {
+                if let Some(item) = bundle.item_id {
+                    report_unmade(agent, item, frame);
+                }
+                return false;
+            }
         }
     };
     // `CreateAsset` stores the text `Utils.StringToBytes` produced (605–609,
@@ -252,7 +307,11 @@ async fn copy_bundle(
         .map(|elapsed| elapsed.as_secs() as i32)
         .unwrap_or(0);
     let mut item = InvItem {
-        id: Uuid::new_v4(),
+        // `CreateItemForObject` 881: `ID = UUID.Random()`. The attachment copy
+        // is the one admission whose caller already holds the id
+        // (`AttachmentsModule.cs` 1204–1205), and the item carries it, so the
+        // group's `FromItemID` and the row it names are one id and not two.
+        id: bundle.item_id.unwrap_or_else(Uuid::new_v4),
         asset_id: asset.id,
         folder,
         name: bundle.root.name.clone(),
@@ -542,6 +601,8 @@ mod tests {
             // A take's item owner is the taker; the delete test below moves
             // it to the object owner.
             item_owner: Uuid::from_u128(1),
+            // No admission but the attachment copy names its item.
+            item_id: None,
         }
     }
 
@@ -625,6 +686,13 @@ mod tests {
         adds: AtomicUsize,
         type_lookups: AtomicUsize,
         recorded: Mutex<Vec<(String, Vec<u8>)>>,
+        /// The asset store's gate (Q512). Empty for every case but the
+        /// delayed-copy one: [`MockServices::hold_asset_store`] leaves a
+        /// receiver here and the first `/assets/` call takes it and waits for
+        /// its sender, so that one copy's store leg lands after whatever the
+        /// frame posted next. A case that never arms it sees one uncontended
+        /// lock and no delay.
+        asset_gate: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     }
 
     impl MockServices {
@@ -672,6 +740,43 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .iter()
                 .map(|(path, _)| path.clone())
+                .collect()
+        }
+
+        /// Arm the gate for one copy and hand back the sender that releases it
+        /// (Q512's delayed copy). Call it before the copy's job rides: the next
+        /// `/assets/` call waits here until the sender is sent, and the case
+        /// after it is free to post whatever it likes to the frame.
+        async fn hold_asset_store(&self) -> tokio::sync::oneshot::Sender<()> {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            *self.asset_gate.lock().await = Some(receiver);
+            sender
+        }
+
+        /// What the inventory service saw, in order: each `/xinventory` call's
+        /// `METHOD` and the item ids it named. Two workers reach this service —
+        /// the copy's add and the delete worker's `DeleteItems` — and their
+        /// order is the whole of what a case reading it is for. The add names
+        /// its row in `ID` and the delete repeats `ITEMS[]` per id, so both
+        /// carry the uuid and the pair tells a case which item each call was
+        /// about and not merely that two calls went.
+        fn inventory_order(&self) -> Vec<(String, Vec<Uuid>)> {
+            self.recorded
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .iter()
+                .filter(|(path, _)| path == "/xinventory")
+                .map(|(_, body)| {
+                    let body = String::from_utf8_lossy(body).into_owned();
+                    let method = form_field(&body, "METHOD");
+                    let ids = body
+                        .split('&')
+                        .filter_map(|pair| pair.split_once('='))
+                        .filter(|(key, _)| *key == "ID" || *key == "ITEMS[]")
+                        .filter_map(|(_, value)| Uuid::parse_str(value.trim()).ok())
+                        .collect();
+                    (method, ids)
+                })
                 .collect()
         }
     }
@@ -773,6 +878,7 @@ mod tests {
             adds: AtomicUsize::new(0),
             type_lookups: AtomicUsize::new(0),
             recorded: Mutex::new(Vec::new()),
+            asset_gate: Arc::new(tokio::sync::Mutex::new(None)),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -782,6 +888,14 @@ mod tests {
             axum::routing::post(move |request: axum::extract::Request| {
                 let services = Arc::clone(&services);
                 async move {
+                    // The gate Q512's delayed copy holds: empty for every other
+                    // case, so this is one uncontended lock and no delay.
+                    {
+                        let mut gate = services.asset_gate.lock().await;
+                        if let Some(receiver) = gate.take() {
+                            let _ = receiver.await;
+                        }
+                    }
                     let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
                         .await
                         .unwrap();
@@ -948,6 +1062,50 @@ mod tests {
         assert_ne!(id, Uuid::nil());
         assert_eq!(asset_id, stored.asset.id);
         assert!(item["CreationDate"].parse::<i64>().unwrap() > 0);
+    }
+
+    /// The id an attachment copy's row carries (Q512): the frame names the item
+    /// before it enqueues the job and writes the same name into the group's
+    /// `FromItemID`, because `AttachmentsModule.cs` 1204-1205 reads `items[0].ID`
+    /// off the copy the worker made and puts that id on the group — and the
+    /// worker has no channel back to the frame (D6), so the name travels in the
+    /// job. The row below is therefore the row the group names, and a job that
+    /// lost its name would store a `Uuid::new_v4()` no group mentions, which the
+    /// 844-846 guard reads as a temporary wear and refuses to lift.
+    #[tokio::test]
+    async fn the_attachment_copy_stores_the_row_the_job_named() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let named = Uuid::from_u128(0x5120_0700);
+        copy_job(
+            TakeJob {
+                agent: Uuid::from_u128(1),
+                action: DerezAction::TakeCopy,
+                destination: Uuid::nil(),
+                groups: vec![root_group(700, 1)],
+                named_item: Some(named),
+            },
+            &inventory,
+            &assets,
+            None,
+            &test_frame(),
+            false,
+        )
+        .await;
+
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1, "the named copy stored no row");
+        let item = item_fields(&adds[0]);
+        assert_eq!(
+            item.get("ID").map(String::as_str),
+            Some(named.to_string().as_str()),
+            "the row carries the id the caller named"
+        );
     }
 
     /// A folder lookup that finds nothing leaves the packet's destination as
@@ -1596,6 +1754,7 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                named_item: None,
             })
             .await
             .unwrap();
@@ -2213,6 +2372,236 @@ mod tests {
             roots_of(&stored),
             vec![kept],
             "the deleted groups do not come back"
+        );
+    }
+
+    /// The delayed copy, end to end: the pin's wear copy is synchronous, so
+    /// 891's `DeleteItems` always runs after the 1205 add, and this is that
+    /// order with the copy held at the asset store.
+    ///
+    /// One frame over the fixture's parcels with one admitted copyable group,
+    /// the attachments module installed through the door the region uses at
+    /// startup, both workers wired over the mock services and the store armed
+    /// by the test before the wear rides. The wear names its item and the copy
+    /// takes it to the store and stops there; the drop the review of Q512
+    /// describes lands while it is still gated, so 891 waits for the reply and
+    /// the inventory service sees `ADDITEM` before `DELETEITEMS`, both naming
+    /// the one item the wear named. The wearer's own feed carries the two
+    /// packets in the same order, 623–640's reply and then 892's removal.
+    ///
+    /// Without the hold the two ride their own workers and nothing orders them:
+    /// the delete reaches the service while the copy is still gated and the add
+    /// lands behind it, which leaves the wearer holding the inventory copy and
+    /// the object on the ground — the duplicate the review found. No other case
+    /// in the workspace sees that order. Every one below reads a single worker's
+    /// own calls, and the frame-level halves of the hand-off are in
+    /// `crates/ferroan-scene/src/frame/tests/attach_copy_handoff.rs`.
+    #[tokio::test]
+    async fn the_delayed_attachment_copy_leaves_the_add_before_the_delete() {
+        use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
+        use std::sync::atomic::AtomicBool;
+
+        let owner = Uuid::from_u128(0x512);
+        let worn = Uuid::from_u128(0x51);
+        // The same door `with_objects` opens, with the parcel map the frame's
+        // own attach cases seat over: 854–855's `CanRezObject` reads the parcel
+        // at the wearer's pose and a frame with none refuses the drop at 441,
+        // before 891 is ever reached.
+        let frame = Arc::new(
+            TerrainFrame::with_object_settings(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+                Arc::new(vec![admitted_group(0x51, 20, owner)]),
+                None,
+                ferroan_scene::PhysicsScaleLimits::default(),
+                true,
+                true,
+                "q512-delayed-copy".to_owned(),
+                ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                    .expect("the ini the frame's own default carries"),
+            )
+            .expect("the frame opens over the fixture's parcels"),
+        );
+        // The module the region installs at startup (`startup.rs` 468–480),
+        // before the first client: 828–829's `if (!Enabled) return;` refuses
+        // both the wear and the drop of a group the module never took.
+        frame
+            .set_attachments_config(
+                ferroan_scene::attachments::AttachmentsModuleConfig::default(),
+                true,
+            )
+            .expect("the frame takes the config request")
+            .wait()
+            .await
+            .expect("the module installs past the gate");
+
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        // Armed before the wear rides, so the copy's first store call waits here
+        // for this sender and everything the frame posts next lands behind it.
+        let release = services.hold_asset_store().await;
+        let _copy = spawn(
+            frame.take_inbox().expect("the frame has a take inbox"),
+            inventory.clone(),
+            assets,
+            // A take-copy leaves the prims and queues no store rows, so the
+            // region's writer is not part of this shape.
+            None,
+            Arc::clone(&frame),
+            true,
+        );
+        let _delete = crate::item_delete::spawn(
+            frame
+                .item_delete_inbox()
+                .expect("the frame has an item delete inbox"),
+            inventory,
+        );
+
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                owner,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Wear".into(),
+                        last_name: "Proof".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .expect("the frame takes the attach")
+            .wait()
+            .await
+            .expect("the viewer seats");
+        frame
+            .post_login(
+                owner,
+                Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .expect("the frame takes the pose")
+            .wait()
+            .await
+            .expect("the wearer lands");
+
+        // Admission reassigns every part's local id from the frame's counter,
+        // so the id comes back off the admitted group as the store proof reads
+        // it and not off the fixture.
+        let local = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.uuid == worn)
+            .map(|part| part.local_id)
+            .unwrap_or_else(|| panic!("the frame admits {worn}"));
+
+        frame
+            .object_attach(owner, local, 1)
+            .expect("the frame takes the wear");
+        frame
+            .frames()
+            .expect("the frame counts")
+            .wait()
+            .await
+            .expect("the wear ran");
+        // The drop the review names: the same script raises it while the copy is
+        // still at the store.
+        frame
+            .object_drop(owner, local)
+            .expect("the frame takes the drop");
+        frame
+            .frames()
+            .expect("the frame counts")
+            .wait()
+            .await
+            .expect("the drop ran");
+
+        // The copy is free now, so its add and the delete held behind it both
+        // reach the service.
+        release
+            .send(())
+            .expect("the store handler still waits on the gate");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Every path that reaches the deadline assert assigns `order` first, as
+        // the store proof's loop does.
+        let mut order: Vec<(String, Vec<Uuid>)>;
+        loop {
+            order = services.inventory_order();
+            let seen = order
+                .iter()
+                .filter(|(method, _)| method == "ADDITEM" || method == "DELETEITEMS")
+                .count();
+            if seen == 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the service saw {order:?} after the gate opened"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let named = order
+            .iter()
+            .find(|(method, _)| method == "ADDITEM")
+            .and_then(|(_, ids)| ids.first())
+            .copied()
+            .expect("the add names its item");
+        let calls: Vec<(&str, Vec<Uuid>)> = order
+            .iter()
+            .filter(|(method, _)| method == "ADDITEM" || method == "DELETEITEMS")
+            .map(|(method, ids)| (method.as_str(), ids.clone()))
+            .collect();
+        assert_eq!(
+            calls,
+            vec![("ADDITEM", vec![named]), ("DELETEITEMS", vec![named]),],
+            "1205's add precedes 891's delete and both name the item the wear named; \
+             the folder lookups either side are not the pair this reads"
+        );
+
+        // The wearer's own feed carries the same order: 623–640's reply goes out
+        // inside the wear's copy, and 892's removal behind the delete the reply
+        // released. Neither names anything but the copied item, so the wear's
+        // and the drop's own object updates are not in this reading.
+        let packets: Vec<&str> = feed
+            .take_avatar_packets(usize::MAX)
+            .iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::CreateUpdate(update) => {
+                    (update.inventory_data[0].item_id == named).then_some("copy")
+                }
+                ferroan_scene::AvatarPacket::RemoveInventoryItem(message) => {
+                    (message.inventory_data[0].item_id == named).then_some("remove")
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            packets,
+            vec!["copy", "remove"],
+            "the reply and the removal, in the order the service saw them"
         );
     }
 }
