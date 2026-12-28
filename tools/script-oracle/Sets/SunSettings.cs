@@ -85,7 +85,7 @@
 // ── The clock ──────────────────────────────────────────────────────────────
 //
 // `GetDayFractionTime` reads `Util.UnixTimeSinceEpochSecs()` inside the method
-// (1016) and there is no seam to inject, so the three frozen sections take
+// (1016) and there is no seam to inject, so the four frozen sections take
 // Q547's rig: `DayLength` at `int.MaxValue` and `DayOffset` at
 // `round(target * DayLength - now)`, the achieved fraction required to equal the
 // target bit for bit before the rez and again after it, and every number that
@@ -136,7 +136,7 @@ internal static partial class Program
 
         public override IEnumerable<(string Name, string Text)> Inputs => SunSettingsInputFiles();
 
-        /// <summary>Three sections freeze the wall clock, so three carry a `clock ` line.</summary>
+        /// <summary>Four sections freeze the wall clock, so four carry a `clock ` line.</summary>
         public override bool ClockRecorded => true;
     }
 
