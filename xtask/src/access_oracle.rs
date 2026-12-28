@@ -159,6 +159,26 @@ fn run_inner_doc(
     http_port: Option<u16>,
     writing: bool,
 ) -> Result<(), String> {
+    run_inner_options(name, project, fixtures, doc, http_port, &[], writing)
+}
+
+/// [`run_inner_doc`] with the tool's own further arguments appended to the
+/// action.
+///
+/// The script oracle takes two more than the action, the fixture directory and
+/// the revision (Q853): `--jobs <n>`, how many child processes record the sets
+/// side by side, and `--only <set>[,<set>]`, which takes a part of a run. They
+/// are read and bounded by [`script_oracle_extra`] before anything is built, and
+/// passed on as whole arguments.
+fn run_inner_options(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: Option<&str>,
+    http_port: Option<u16>,
+    extra: &[String],
+    writing: bool,
+) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
     let reference =
@@ -186,6 +206,7 @@ fn run_inner_doc(
         args.push("--port".into());
         args.push(http_port.to_string());
     }
+    args.extend(extra.iter().cloned());
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
         return Err(after_failure(&reference, "C# observations failed"));
     }
@@ -378,6 +399,119 @@ fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
 fn contention_exit_code_in(text: &str) -> Option<i32> {
     let needle = "public const int ContentionExitCode = ";
     let start = text.find(needle)? + needle.len();
+    let rest = &text[start..];
+    let end = rest.find(';')?;
+    rest[..end].trim().parse().ok()
+}
+
+/// The most children one script-oracle run starts (Q853).
+///
+/// Several lanes record on this host at the same time, so the tool's default is
+/// small and this cap keeps a wrong number from starting a hundred processes.
+/// The C# twin is `RunPlan.MaxChildren` in `tools/script-oracle/RunPlan.cs`, and
+/// the test below reads it out of that file so the two cannot drift.
+const SCRIPT_ORACLE_MAX_CHILDREN: i64 = 16;
+
+/// `cargo xtask script-oracle generate|verify [tail]` (Q853).
+///
+/// The tail carries the tool's two further arguments and nothing else:
+/// `--jobs <n>`, how many child processes record the sets side by side, and
+/// `--only <set>[,<set>]`, which takes a part of a run and says that it did.
+/// Without them the run is the one it has always been, with the tool's own
+/// default number of children.
+pub fn run_script_oracle(writing: bool, tail: &[&str]) -> ExitCode {
+    let extra = match script_oracle_extra(tail) {
+        Ok(extra) => extra,
+        Err(problem) => {
+            eprintln!("oracle: {problem}");
+            eprintln!(
+                "usage: cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_inner_options(
+        "script",
+        "ScriptOracle",
+        "script-oracle",
+        None,
+        None,
+        &extra,
+        writing,
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Reads the tail into the whole arguments the tool is given, refusing anything
+/// else, so a wrong shape stops the runner before it builds the pin. The bounds
+/// are the tool's own, and `the_two_sides_name_one_child_cap` reads them out of
+/// its source.
+fn script_oracle_extra(tail: &[&str]) -> Result<Vec<String>, String> {
+    let mut extra: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tail.len() {
+        match tail[i] {
+            "--jobs" => {
+                let value = tail
+                    .get(i + 1)
+                    .ok_or_else(|| "--jobs needs a value".to_owned())?;
+                let children: i64 = value
+                    .parse()
+                    .map_err(|_| format!("--jobs needs a whole number, not '{value}'"))?;
+                if !(1..=SCRIPT_ORACLE_MAX_CHILDREN).contains(&children) {
+                    return Err(format!(
+                        "--jobs needs a whole number from 1 to {SCRIPT_ORACLE_MAX_CHILDREN}, not {children}"
+                    ));
+                }
+                extra.push("--jobs".to_owned());
+                extra.push(children.to_string());
+            }
+            "--only" => {
+                let value = tail
+                    .get(i + 1)
+                    .ok_or_else(|| "--only needs a value".to_owned())?;
+                let mut names = 0;
+                for part in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    if part.len() > 64
+                        || !part
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                    {
+                        return Err(format!(
+                            "--only names '{part}', which is not a recording set name (lowercase letters, digits and hyphens)"
+                        ));
+                    }
+                    names += 1;
+                }
+                if names == 0 {
+                    return Err("--only needs at least one recording set name".to_owned());
+                }
+                extra.push("--only".to_owned());
+                extra.push((*value).to_owned());
+            }
+            other => {
+                return Err(format!(
+                    "unknown option {other}; the script oracle takes --jobs and --only"
+                ));
+            }
+        }
+        i += 2;
+    }
+    Ok(extra)
+}
+
+/// One `public const int <name> = <n>;` out of the C# tool's source (Q853).
+/// Test-only: the bin target never reads the tool's source, and the bound it
+/// reads is the tool's own, so a change there has to move this test with it.
+#[cfg(test)]
+fn int_const_in(text: &str, name: &str) -> Option<i64> {
+    let needle = format!("public const int {name} = ");
+    let start = text.find(&needle)? + needle.len();
     let rest = &text[start..];
     let end = rest.find(';')?;
     rest[..end].trim().parse().ok()
@@ -611,5 +745,57 @@ mod tests {
             Some(7)
         );
         assert_eq!(contention_exit_code_in("nothing here"), None);
+    }
+
+    #[test]
+    fn the_two_sides_name_one_child_cap() {
+        // The C# twin is RunPlan.MaxChildren, and the default it starts with
+        // must be one it accepts: a drift would let the runner ask for more
+        // children than the tool takes, and the run would stop on a usage
+        // problem instead of recording (Q853).
+        let text = fs::read_to_string(crate::repo_root().join("tools/script-oracle/RunPlan.cs"))
+            .expect("the tool's run plan ships with the repository");
+        assert_eq!(
+            int_const_in(&text, "MaxChildren"),
+            Some(SCRIPT_ORACLE_MAX_CHILDREN),
+            "the C# twin and the runner's copy must agree"
+        );
+        let default =
+            int_const_in(&text, "DefaultChildren").expect("the tool names its own default");
+        assert!(
+            (1..=SCRIPT_ORACLE_MAX_CHILDREN).contains(&default),
+            "the tool's default of {default} children is outside its own cap"
+        );
+        assert_eq!(
+            int_const_in("    public const int MaxChildren = 3;", "MaxChildren"),
+            Some(3)
+        );
+        assert_eq!(int_const_in("nothing here", "MaxChildren"), None);
+    }
+
+    #[test]
+    fn the_tail_is_read_and_everything_else_is_refused() {
+        // Every case below must fail on a wrong implementation: dropping the
+        // bound check turns the fourth and fifth green, dropping the name check
+        // turns the eighth and ninth, and dropping the unknown-option arm turns
+        // the twelfth.
+        assert!(script_oracle_extra(&[]).is_ok());
+        assert_eq!(
+            script_oracle_extra(&["--jobs", "6"]).unwrap(),
+            ["--jobs", "6"]
+        );
+        assert_eq!(
+            script_oracle_extra(&["--only", "scale,expr"]).unwrap(),
+            ["--only", "scale,expr"]
+        );
+        assert!(script_oracle_extra(&["--jobs", "0"]).is_err());
+        assert!(script_oracle_extra(&["--jobs", "17"]).is_err());
+        assert!(script_oracle_extra(&["--jobs", "two"]).is_err());
+        assert!(script_oracle_extra(&["--jobs"]).is_err());
+        assert!(script_oracle_extra(&["--only", "Scale"]).is_err());
+        assert!(script_oracle_extra(&["--only", "a b"]).is_err());
+        assert!(script_oracle_extra(&["--only"]).is_err());
+        assert!(script_oracle_extra(&["--only", ","]).is_err());
+        assert!(script_oracle_extra(&["--yengine"]).is_err());
     }
 }
