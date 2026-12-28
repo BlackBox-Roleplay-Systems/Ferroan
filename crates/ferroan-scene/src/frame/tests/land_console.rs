@@ -679,6 +679,133 @@ async fn land_show_reads_the_live_snapshot_after_a_clear() {
     );
 }
 
+/// A two-band map with `Join` (1347-1414) run over (64, 0)-(256, 256), so one
+/// band is the master and the other the slave whose cells move to it and whose
+/// slot stays in the vector with its local id zeroed (`parcels/join.rs` 67-74,
+/// `performFinalLandJoin` 916). The same shape `ban_enforcement.rs`'s
+/// `joined_master_and_slave` builds, minus its ban list, and built here rather
+/// than imported from that module because the state is this test's subject and
+/// not its setup.
+///
+/// `test_parcel_bands` marks the cells and leaves `LandData.Area` at zero, and
+/// `Join`'s largest-by-area rule (1381-1382) reads that field, so each band's
+/// area is set to its own cells times sixteen square metres before the join or
+/// no master is chosen and `joined` answers nothing.
+fn joined_map_with_a_zeroed_slot() -> ParcelMap {
+    let owner = default_parcel_owner();
+    let bands = [
+        crate::parcels::ParcelBand {
+            min_x: 0,
+            max_x: 128,
+            owner,
+            group: Uuid::nil(),
+            flags: 0,
+            name: "west".to_owned(),
+        },
+        crate::parcels::ParcelBand {
+            min_x: 128,
+            max_x: 256,
+            owner,
+            group: Uuid::nil(),
+            flags: 0,
+            name: "east".to_owned(),
+        },
+    ];
+    let mut map = crate::parcels::test_parcel_bands(&bands);
+    let (_, rows) = map.extents();
+    for (index, band) in bands.iter().enumerate() {
+        let mut parcel = map.parcels()[index].clone();
+        let columns = (band.max_x - band.min_x) / 4;
+        parcel.area = columns * rows * 16;
+        map = map.replaced(parcel.local_id, parcel).expect("the band");
+    }
+    map.update_geometry(None);
+    let memberships = |_agent: Uuid| -> Option<u64> { None };
+    let join = map
+        .joined(
+            64,
+            0,
+            256,
+            256,
+            &crate::parcels::divide::DivideContext {
+                agent: owner,
+                memberships: &memberships,
+                administrator: false,
+                permissions: crate::client_flags::PermissionMode::Enforce,
+                estate_staff: false,
+                // The region's own setting on, the state every case that is not
+                // about the gate starts from.
+                allow_land_join_divide: true,
+            },
+        )
+        .expect("the join");
+    assert_eq!(join.removed.len(), 1, "the slave is the one removed");
+    assert!(
+        join.map.parcels().iter().any(|parcel| parcel.local_id == 0),
+        "the slave's slot stays in the vector, zeroed"
+    );
+    join.map
+}
+
+/// `land show 0` over a map a join left a zeroed slot in (Q703).
+///
+/// 2757 is `m_landList.TryGetValue(landLocalId)`, and the pin's dictionary never
+/// holds a key below 1: `AddLandObject` (755) assigns from `m_lastLandLocalID + 1`
+/// so the first parcel is 1, and `removeLandObject` (916) drops the slave's key
+/// rather than renumbering the rest. Ferroan's vector keeps the slot, so
+/// [`ParcelMap::by_local_id`] refuses an id below 1 for exactly that reason
+/// (632-646) and [`LandSnapshot::row`] — which serves the same lookup — has to
+/// refuse it too. A bare scan over `parcels()` finds the zeroed slot for the id 0
+/// and serves the whole detail report for a parcel the pin answers
+/// `No parcel found with local ID 0` (2759).
+///
+/// The map is a real join and not a slot written to zero by hand, because the
+/// state is the claim: `ban_enforcement.rs:257` asserts the same zeroed slot at
+/// the same index for the same reason, and a hand-zeroed slot would leave the
+/// question of where one comes from to the reader.
+#[tokio::test]
+async fn land_show_refuses_the_ids_a_join_never_gave_a_parcel() {
+    let parcels = Arc::new(joined_map_with_a_zeroed_slot());
+    let mut scene = scene_with(&parcels);
+    let snapshot = run_land_snapshot(&mut scene).expect("the scene holds a map");
+
+    // The slot is in the map, which is what makes the refusals below witnesses
+    // and not vacuous passes: a map holding no zeroed slot answers `row(0)`
+    // nothing with or without the refusal.
+    assert_eq!(
+        snapshot
+            .map
+            .parcels()
+            .iter()
+            .filter(|parcel| parcel.local_id == 0)
+            .count(),
+        1,
+        "the join left one zeroed slot for the id 0 to be found in"
+    );
+    for refused in [0, -1, i32::MIN] {
+        assert!(
+            snapshot.row(refused).is_none(),
+            "`m_landList.TryGetValue` (2757) holds no key below 1, so {refused} \
+             answers 2759's line and not a report"
+        );
+    }
+    // The master is still answered, so what the three above refuse is the id and
+    // not the map. Its local id is read off the map and not typed, because which
+    // band the tie at equal area keeps (1381-1382) is the join's answer and not
+    // this test's claim.
+    let survivor = snapshot
+        .map
+        .parcels()
+        .iter()
+        .find(|parcel| parcel.local_id != 0)
+        .expect("the master is still a parcel");
+    assert!(
+        snapshot.row(survivor.local_id).is_some(),
+        "the surviving band is still a parcel the detail leg can report, so the \
+         three refusals above are the id's and not the map's"
+    );
+}
+
 /// Q703 FIX 5: a clear samples the region's own terrain for the new parcel's two
 /// box corners (`LandObject.cs` 1309 and 1327 at Pin10), so the parcel
 /// properties a standing viewer is sent after the reset carry the corner heights

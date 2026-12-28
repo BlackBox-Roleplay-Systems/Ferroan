@@ -67,7 +67,9 @@ its line from — beside the `LandClearRefusal` that says why a reset did not ru
 pending land stores being at the `region.land-stores` bound behind a writer that has
 not moved. A scene holding no parcel map answers `reset: false` rather than
 nothing, because `open_scene` always gives one and the window it leaves is the
-shutdown's.
+shutdown's. Both refusals answer `reset: false`, so the handler matches on
+`refusal` and not on that flag — the two are different news, an empty map and a
+full writer queue behind an untouched one, and each names itself.
 
 The reset reserves its store before it publishes the map. `Clear` runs synchronously
 on the pin's own thread and so has no leg where the row is lost; Ferroan's frame
@@ -92,12 +94,21 @@ the last marked cell, which are the bounding box's corners only on a rectangular
 parcel and are not on an L-shaped one, which is why the summary's two columns are
 read off the walk and not off the parcel's `aabb_min` and `aabb_max`.
 
+`LandSnapshot::row` is 2757's `m_landList.TryGetValue(landLocalId)` and refuses an id
+below 1 before it scans, which is `ParcelMap::by_local_id`'s own rule and not a second
+opinion. The pin's dictionary never holds such a key — `AddLandObject` (755) assigns
+from `m_lastLandLocalID + 1`, so the first parcel is 1, and `removeLandObject` (916)
+drops the slave's key rather than renumbering the rest — while Ferroan's vector keeps
+the slot a join leaves with its local id zeroed (`parcels/join.rs` 67-74), so a bare
+scan would answer the id 0 with a whole detail report for a parcel the pin says it
+cannot find.
+
 The evidence is the pin's own and not a round trip.
 `fixtures/oar-parcels/parcels.json` records `LandChannel.Clear(setupDefaultParcel:
 true)` over a `FixtureScene` at Pin10 `7dbaf74dd6`, and its `no-land` case — an
 archive that offered no parcel — is the reset alone, which is what lets
 `src/frame/tests/land_console.rs` start from a region holding two parcels and still
-compare against a record taken from a different start. The six tests there are
+compare against a record taken from a different start. The seven tests there are
 the recording's field-for-field compare over the fields a reset can get wrong (the
 owner, the flags, the landing type, the two areas, the grid and the bitmap bytes,
 with the claim time compared against the region's clock because the recording
@@ -106,7 +117,9 @@ messages applied to a copied `fixtures/persist/seeded.db` the way `write_land`
 applies them, the region's `land` rows counted before and after, and the store read
 back through the loader the region's startup uses), `land show`'s two legs — the
 load-time map's and the live snapshot's — before and after a clear, a hilly region's
-two corner heights, and the full writer's refusal with the old map left in place.
+two corner heights, the full writer's refusal with the old map left in place, and
+`land show 0` over a map a real join left a zeroed slot in, where the three ids
+below 1 answer 2759's line and the master is still answered.
 `crate::parcels::oar::tests::every_install_matches_pin8`
 compares the same record against `installed_oar`, the archive path, and cannot see
 this one: `ParcelMap::cleared` is a different function behind a different door.

@@ -29,17 +29,25 @@ use crate::parcels::{Parcel, ParcelMap, PrimCounts};
 
 /// What `land clear` (Q703) answers once the frame has run the reset.
 ///
-/// [`Default`] is the answer for a scene holding no parcel map: the region's
-/// name is not known, nothing was reset, and the removal list is empty. The pin
-/// has no such leg — its module always holds a land list — so this is Ferroan's
-/// own, and the handler answers it with one line naming the refusal the way
-/// `estate console` answers a read that cannot reach the scene.
+/// [`Default`] is the empty form the two refusal legs build over and not an
+/// answer any of them sends: all three of the frame's returns fill in what the
+/// default leaves out, the no-map leg with
+/// [`LandClearRefusal::NoParcelMap`] and the full-writer leg with
+/// [`LandClearRefusal::WriterFull`] over `..Default::default()`
+/// (`frame/scene_land_console.rs` 114-117 and 147-150), and the reset's own
+/// return naming every field with `refusal: None` (170-177). The pin has neither
+/// refusal leg — its module always holds a land list and its `Clear` stores and
+/// deletes synchronously (874-897) — so both are Ferroan's own, and the handler
+/// answers each with the line that names it the way `estate console` answers a
+/// read that cannot reach the scene.
 #[derive(Debug, Default, PartialEq)]
 pub struct LandCleared {
     /// The region's name, `m_scene.Name` (`LandManagementModule.cs` 2729,
     /// 2733), read off the live scene the handler's two answers name.
     pub region: String,
-    /// Whether the reset ran. False when the scene holds no parcel map.
+    /// Whether the reset ran. False on both refusal legs, which is why the
+    /// handler matches on [`Self::refusal`] and not on this: the two reasons are
+    /// different news and each names itself.
     pub reset: bool,
     /// How many parcels the map holds after the reset. One: `Clear(true)`
     /// (874-897) leaves the region the single parcel `CreateDefaultParcel`
@@ -70,7 +78,10 @@ pub struct LandCleared {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandClearRefusal {
     /// The scene holds no parcel map: the window `open_scene` has not finished,
-    /// or a shutdown. `LandCleared::default`'s own leg.
+    /// or a shutdown. The frame builds that leg over [`LandCleared::default`]
+    /// with this in `refusal` (`frame/scene_land_console.rs` 114-117), and the
+    /// default on its own is not the leg: it leaves `refusal` as `None`, which
+    /// is the reset's own answer.
     NoParcelMap,
     /// The region's pending land stores are at
     /// [`crate::persist::MAX_PENDING_LAND_STORES`] behind a writer that has not
@@ -159,7 +170,20 @@ impl LandSnapshot {
 
     /// `m_landList.TryGetValue(landLocalId)` (2757): the parcel and its
     /// endpoints, or nothing for an id the live map holds no parcel for.
+    ///
+    /// An id below 1 answers nothing, which is [`ParcelMap::by_local_id`]'s own
+    /// rule and not a second opinion: the pin's dictionary never holds such a
+    /// key (`AddLandObject` 755 assigns from `m_lastLandLocalID + 1`, so the
+    /// first parcel is 1), and a parcel a join removed keeps its slot in the
+    /// vector with its local id zeroed (`parcels/join.rs` 67-74). A bare scan
+    /// over `parcels()` finds that slot for the id 0 and serves a whole report
+    /// for a parcel the pin answers `No parcel found with local ID 0`, so the
+    /// refusal comes first and the scan only ever runs on an id the map could
+    /// have been given.
     pub fn row(&self, local_id: i32) -> Option<(&Parcel, ParcelEndpoints)> {
+        if local_id < 1 {
+            return None;
+        }
         let index = self
             .map
             .parcels()

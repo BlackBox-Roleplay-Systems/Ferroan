@@ -34,10 +34,17 @@ Two of the handler's legs are Ferroan's own and not the pin's. The pin has no le
 where the read fails — its scene is beside the module — so a frame that cannot be
 reached answers `land console: the region has no scene` and a scene that cannot
 answer `land console: the region could not be read`, the way `estate console`
-answers a read that cannot reach the scene. A scene holding no parcel map answers
-`land console: the region holds no parcels` rather than claiming a clear, because
+answers a read that cannot reach the scene. A reset that did not run answers a line
+naming why, and there are two reasons and they are not the same news. A scene
+holding no parcel map answers `land console: the region holds no parcels`, because
 the pin's module always holds a land list and the window Ferroan leaves is the
-shutdown's.
+shutdown's. A region whose pending land stores are at the `region.land-stores`
+bound behind a writer that has not moved answers
+`land console: the region's land stores are full; nothing was reset`, because the
+reset's one store was refused before the map was published and the parcels, the
+removals and the viewer sends all stayed as they were — a region behind a full
+writer queue is not a region holding no parcels. The handler therefore matches on
+[`LandClearRefusal`] and not on `reset`, which both legs share.
 
 `land show` ports its two argument legs and both its report legs. `args.Length
 <= 2` (2744) is the summary leg; `ConsoleUtil.TryParseConsoleInt`
@@ -171,12 +178,17 @@ and `ProcessTreeLevel` run for both commands beside it, but it records neither t
 tree nor the help text either one builds, which is the reason `estate_console.rs`
 gives for the same two of its own.
 
-The twenty-two tests in `src/land_console.rs` carry the strings, the grammar, the two
-reports and not the reset. Ten are the first three: the question, the two output
-lines and the default, that only a typed `y` confirms, the three argument legs, that
-words after the local id are ignored, the two help trees against the pin's text, the
-header and the refusal a stopped region still answers, and the nil fake ID a parcel
-the grid marks no cell for prints. The other twelve are over the
+The twenty-three tests in `src/land_console.rs` carry the strings, the grammar, the two
+reports and not the reset. Eleven are the first three: the question, the two output
+lines and the default, each of the three answers `land clear` can serve naming its
+own reason and the two refusals not each other's, that only a typed `y` confirms, the
+three argument legs, that words after the local id are ignored, the two help trees
+against the pin's text, the header and the refusal a stopped region still answers, and
+the nil fake ID a parcel the grid marks no cell for prints. The refusal leg is here
+and not in the dispatch test below because a console test cannot put a region behind a
+full writer queue — that needs a map, a cleared reset and a queue the writer has not
+drained — while `TerrainFrame::start_without_map` is the one state it can, and so
+witnesses `NoParcelMap` and nothing else. The other twelve are over the
 `landConsole` recording — both report builders against the text the pin wrote, the
 captured table rebuilt from the captured columns, cells, indent and spacing so that
 the offsets every comparison reads are the pin's and not a re-implementation's, the
@@ -212,10 +224,11 @@ laying its own seven columns out with its own `format!` field lists — so the
 reproduction exists only to rebuild the captured text from the capture's own columns,
 cells, indent and spacing and make a comparison against the capture read the pin's
 geometry. Neither frame is a production one and the two differ on
-purpose: the first holds no parcel map, which is its own witness for the refusal
-above, and the second holds the parcel the pin was handed, under the recording's
-region name and its region handle, so 2772's header and 2813's fake ID are the
-recording's too. The second builds its frame before its runtime, because
+purpose: the first holds no parcel map, which is its own witness for the no-parcels
+refusal above and for nothing of the other, and the second holds the parcel the pin
+was handed, under the recording's region name and its region handle, so 2772's
+header and 2813's fake ID are the recording's too. The second builds its frame
+before its runtime, because
 `Pending::blocking_wait` refuses a thread that is driving asynchronous tasks, while
 production's handler runs on the `spawn_blocking` thread the console dispatch puts it
 on — the door the port waits through.
