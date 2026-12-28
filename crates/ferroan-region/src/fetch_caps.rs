@@ -5201,7 +5201,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .expect("a frame that is up takes a request")
