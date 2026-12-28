@@ -11,7 +11,10 @@
 the real `DefaultPermissionsModule` installed through the same two calls, real
 `LandObject`s added through the module's own `AddLandObject`, and three
 recording `IClientAPI` proxies that capture every packet the handlers send.
-Nothing here reimplements a decision.
+Nothing here reimplements a decision. The same file also carries a second group,
+`landConsole`, which records the two `land show` report legs the same module's
+`HandleShowCommand` (2737-2768) writes; [The land console recording](#the-land-console-recording)
+below describes it.
 
 Each record carries the input (`cases[].input`) and what the pin observed
 (`cases[].observed`). The observed half is:
@@ -49,6 +52,65 @@ two masks each also broken out bit by bit under the enum member's own name,
 `LandingType.Direct`, `ParcelCategory.None` and `ParcelStatus.Leased`.
 `console.commands` is what the real `AddRegion` registered through
 `RegisterCommands` (181 into 2698-2716).
+
+## The land console recording
+
+`landConsole` is Q703's. The 24 cases above install a stand-in console, because
+`RegisterCommands` (2700) faults on `MainConsole.Instance` being a null static;
+this group replaces that stand-in with the pin's real
+`CommandConsole("fixture> ")`, so `AddCommand` (290-330), `ProcessTreeLevel`
+(545-589), `RunCommand`'s parser and the argument array `HandleShowCommand`
+reads are all the pin's, and it reads the report back off `System.Console.Out`,
+which is where `ConsoleBase.Output` (82-84) writes. 2766 is one `Output` call of
+the whole `StringBuilder` and not one per row, so each recorded text is one
+console line with the report's own newlines inside it.
+
+The region is a real `RegionInfo` named `Fixture` at WorldLoc (1024, 2048), so
+the handle is 4398046513152 and 2772's header and 2813's fake id are both the
+recording's. One whole-region parcel goes in through the module's own
+`AddLandObject`, and two stand-ins answer the two services a bare process has
+none of: `IUserManagement.GetUserName`, which 2796 and 2827 read for the Owner
+cell, and `IPrimCountModule.GetPrimCounts`, which the module dereferences with no
+null test at 2844 and the six rows 2845-2850 read; the other two prim rows
+(2842-2843) the land object computes off the region's own capacity and object
+bonus, `LandObject.cs` 437's `GetParcelMaxPrimCount` and its neighbour
+`GetSimulatorMaxPrimCount` (463). `land show`, `land show 1`,
+`land show 99` and `land show not-a-number` are then typed through the console.
+
+- `package` is the assembly `ParcelFlags` lives in, by its simple name and
+  version — `OpenMetaverse` 1.2.0.0, which the `UtopiaSkye.OpenMetaverse` 1.2.9
+  package reference delivers.
+- `standIns` are the two answers above, and `parcel` is the parcel the two
+  builders were handed: the whole `LandData` field by field, plus the fake id,
+  the claim date, both AABB corners and the owner name the stand-in answered. Its
+  name is 55 characters over the 40-wide `Parcel Name` column on purpose, so
+  `GetFormatString`'s (105-123) no-truncate overflow is recorded and not assumed.
+- `summary` is the table's own geometry and text: `header` (2772), `columns` as
+  name-and-width pairs in `AddColumn` order, `indent`, `spacing`
+  (`DefaultTableSpacing`, 43), `cells` — the seven values 2798-2799 passed to
+  `AddRow` — and `text`, what the pin served.
+- `detail` is `localId` and the 44-row `text` 2806-2878 served.
+- `missing` and `badText` are the two argument legs: 2751-2757's
+  `No parcel found with local ID 99` and 2748-2749's
+  `ERROR: not-a-number is not a valid integer`, which carries the raw text and
+  not a trimmed one.
+- `enums` are the four OpenMetaverse name tables read off the assembly the pin
+  binds, member and value each: `ParcelFlags` (31 members), `LandingType` (3),
+  `ParcelStatus` (4) and `ParcelCategory` (15). `unnamed` is what each answers
+  for a value the assembly does not name, which is where `Enum.ToString()`'s
+  third leg shows: `ParcelFlags`' 2^24 is a gap between `LindenHome` 8388608 and
+  `AllowGroupScripts` 33554432, so `1 | (1 << 24)` answers `16777217` and not the
+  names of the bits beside it.
+
+The group is the whole of what the region tests read. `cargo test -p
+ferroan-region --lib land_console` runs the nine tests over it — both report
+builders against the served text, the captured table rebuilt from the captured
+columns, cells, indent and spacing so the offsets every comparison reads are the
+pin's, the four name tables member by member, each unnamed leg, and the five
+boolean rows — and `cargo test -p ferroan-region --test land_console_parcels`
+drives both report legs through a live `ferroan_log::Guard` and an HTTP session,
+comparing the served text with the recording byte for byte. No test decodes an
+expectation of its own.
 
 ## Case design
 
