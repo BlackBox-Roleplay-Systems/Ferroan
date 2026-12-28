@@ -120,6 +120,20 @@ const PER_SAMPLE_METRES: f32 = 0.001;
 /// window narrower than the clock drift would judge the clock and not the
 /// physics.
 const MOMENT_SAMPLES: u64 = 1;
+/// One frame of the pin's region loop, in milliseconds: `FrameTime = 0.0909` at
+/// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 204 of
+/// `7dbaf74dd6`, rounded up because a stamp is a whole millisecond and a window
+/// that closed at 90.9 would refuse the frame it was read from.
+///
+/// This is the clock's own heartbeat and not [`MOMENT_SAMPLES`]'s: the stamp of a
+/// block is when the watching circuit recorded it
+/// (`tools/bot/src/scenario/observer.rs` 216 reads `armed.elapsed()`), so it
+/// witnesses one client's view of arrival and not the two servers' agreement
+/// about the transition. The two witnesses part company on real recordings - the
+/// captured fixture's own consecutive stamps gap by 3,043 ms and repeat exactly -
+/// so the sample count stays the judged witness and this number is only ever the
+/// one that says the criterion cannot be judged from these recordings.
+const FRAME_MS: u64 = 91;
 /// The thickness `tools/bot/src/scenario/physics_course.rs` 168 rezzes the
 /// course's step at, in metres. It is the only piece of the course whose top a
 /// walker reaches without leaving the ground, and so the only step a change
@@ -1462,6 +1476,64 @@ reaches it is \"feet height / walking\"'s 1 mm of position per sample"
     }
 }
 
+/// What the two witnesses of a matched transition's timing say about it.
+///
+/// The table's row reads "the sample at which the transition happens either side
+/// by one heartbeat", and a recording carries two clocks for that one event: the
+/// sample index and the stamp. They are not the same witness. The index counts
+/// blocks the two servers sent, so it counts the same thing on both sides; the
+/// stamp is when this watching circuit recorded a block
+/// (`tools/bot/src/scenario/observer.rs` 216), so it measures one client's
+/// arrival and not the two servers' agreement, and on a real recording it both
+/// repeats exactly and gaps by hundreds of milliseconds.
+enum Timing {
+    /// The sample count is inside the window and the clock does not contradict
+    /// it, so the packet order is the judgment.
+    Inside,
+    /// The sample count is outside the window, which is the judged witness and
+    /// fails on its own whatever the clock says.
+    Outside,
+    /// The sample count is inside the window and the clock is wider than one
+    /// frame of the pin, so the two witnesses part company: the packet order
+    /// cannot certify on time what the clock says was late, and the criterion is
+    /// one these recordings cannot decide.
+    Parted,
+}
+
+/// Reads the two witnesses of one matched transition.
+fn timing(gap: u64, clock: u64) -> Timing {
+    if gap > MOMENT_SAMPLES {
+        Timing::Outside
+    } else if clock > FRAME_MS {
+        Timing::Parted
+    } else {
+        Timing::Inside
+    }
+}
+
+/// The line the two witnesses part company on.
+///
+/// The sample count is the judged witness and it is inside the window, so this is
+/// not a failure; but the stamps are wider than one frame of the pin, and a stamp
+/// is when this watching circuit recorded a block and not when the two servers
+/// agreed on the transition. Neither witness can simply be dropped for the other.
+/// Honouring the count alone certifies a landing the clock says was a second late,
+/// which is what the packet order was doing; honouring the clock alone judges a
+/// criterion the captured fixture's own stamps show these recordings do not carry,
+/// since they repeat exactly and gap by 3,043 ms between blocks that hold the same
+/// position. So the criterion is reported as one these recordings cannot decide,
+/// and the line carries both witnesses: `detail` already names the sample count
+/// and the clock gap, and what is added here is the frame the clock gap was
+/// measured against.
+fn parted(detail: &str, row: &str) -> String {
+    format!(
+        "{detail}, and the clock is wider than one frame of the pin, which is {FRAME_MS} ms, \
+while the row allows {MOMENT_SAMPLES} sample(s) of it: the two witnesses part company, so the \
+heartbeat criterion cannot be judged from these recordings and the packet order does not certify \
+it; against {row}"
+    )
+}
+
 /// One matched contact moment, judged against the row its kind reaches.
 ///
 /// The pair comes from [`pair_moments`], which matches on [`Moment::key`], so both
@@ -1506,51 +1578,44 @@ to {} at sample {} ({} ms), {} sample(s) and {} ms apart{}",
         // recorded before and after state goes with it, which is what the
         // feet-height step row asks for beside the window.
         (Change::StepUp, _) => {
-            if gap > MOMENT_SAMPLES {
-                report.push(
+            const ROW: &str = "\"obstacle collision / a step and a landing\": step-up or \
+no-step exact, and the sample at which the transition happens either side by one heartbeat";
+            match timing(gap, clock) {
+                Timing::Outside => report.push(
                     Verdict::Fail,
                     "contact moment",
-                    format!(
-                        "{detail}, more than one sample either side; against \"obstacle collision \
-/ a step and a landing\": step-up or no-step exact, and the sample at which the transition \
-happens either side by one heartbeat"
-                    ),
-                );
-            } else {
-                report.push(
+                    format!("{detail}, more than one sample either side; against {ROW}"),
+                ),
+                Timing::Inside => report.push(
                     Verdict::Print,
                     "contact moment",
-                    format!(
-                        "{detail}, inside the one-heartbeat window; against \"obstacle collision \
-/ a step and a landing\": step-up or no-step exact, and the sample at which the transition \
-happens either side by one heartbeat"
-                    ),
-                );
+                    format!("{detail}, inside the one-heartbeat window; against {ROW}"),
+                ),
+                Timing::Parted => {
+                    report.push(Verdict::Report, "contact moment", parted(&detail, ROW))
+                }
             }
         }
         // A step and a landing are both a ground contact that begins after the
         // recording's own opening one - every moment is, by construction, since
         // the opening contact is not a change - and the table gives them one row.
         (Change::Class, Face::Ground) => {
-            if gap > MOMENT_SAMPLES {
-                report.push(
+            const ROW: &str = "\"obstacle collision / a step and a landing\": the sample at \
+which the transition happens either side by one heartbeat";
+            match timing(gap, clock) {
+                Timing::Outside => report.push(
                     Verdict::Fail,
                     "contact moment",
-                    format!(
-                        "{detail}, more than one sample either side; against \"obstacle \
-collision / a step and a landing\": the sample at which the transition happens either side by \
-one heartbeat"
-                    ),
-                );
-            } else {
-                report.push(
+                    format!("{detail}, more than one sample either side; against {ROW}"),
+                ),
+                Timing::Inside => report.push(
                     Verdict::Print,
                     "contact moment",
-                    format!(
-                        "{detail}, inside the \
-one-heartbeat window; against \"obstacle collision / a step and a landing\""
-                    ),
-                );
+                    format!("{detail}, inside the one-heartbeat window; against {ROW}"),
+                ),
+                Timing::Parted => {
+                    report.push(Verdict::Report, "contact moment", parted(&detail, ROW))
+                }
             }
         }
         // The ramp has no contact-moment row, so this is printed and not judged.
@@ -2901,6 +2966,76 @@ reported",
                 .iter()
                 .any(|line| line.contains("inside the one-heartbeat window")),
             "the moment was not judged inside the window:\n{}",
+            transcript(&report)
+        );
+        dir.assert_removed();
+    }
+
+    /// **Packet order can certify a late landing as on time.**
+    ///
+    /// With the approach, the arrival, the positions and the plane bytes identical
+    /// and the landing and every later stamp 1,000 ms behind on one side, the
+    /// comparator printed "0 sample(s) and 1000 ms apart", called it inside one
+    /// heartbeat and exited 0: the index gap controlled the verdict and the clock
+    /// gap was computed and dropped.
+    ///
+    /// The two witnesses cannot both be honoured. `docs/found/Q834.md`'s first
+    /// reading records why the index is the one judged: the two C# legs this row
+    /// was built on carry identical positions at samples whose stamps differ by
+    /// 400-403 ms, and the captured fixture's own consecutive stamps gap by
+    /// 3,043 ms, so the stamp of a block is when the watching circuit received it
+    /// (`tools/bot/src/scenario/observer.rs` 216) and not when the two servers
+    /// agreed on it. The pin's frame is 90.9 ms
+    /// (`RegionServerDefaults.ini` 204 at `7dbaf74dd6`), which rounds up to 91 ms
+    /// because a stamp is a whole millisecond. So the index stays the judged
+    /// witness and a clock gap wider than one frame is reported as a criterion
+    /// these recordings cannot decide, rather than certified by the packet order.
+    ///
+    /// Source of the expectation: `RegionServerDefaults.ini` 204 at the pin for the
+    /// frame, the captured fixture's own stamps for what a stamp can and cannot
+    /// witness, and the table row as `docs/found/Q834.md` 22 carries it.
+    #[test]
+    fn a_late_landing_is_not_certified_on_time_by_its_packet_order() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-late");
+        let approach = format!("4867 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let mut side_a = approach.clone();
+        let mut side_b = approach;
+        for (left, right) in [
+            (5070_u64, 6070_u64),
+            (5273, 6273),
+            (5476, 6476),
+            (5679, 6679),
+        ] {
+            side_a.push_str(&format!("{left} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"));
+            side_b.push_str(&format!("{right} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n"));
+        }
+        let report = compare_pair(
+            dir.path(),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_a}")),
+            &recording("csharp", &format!("{CSHARP_ROWS}{side_b}")),
+        );
+        let moments = selected(&report, "PRINT", "contact moment");
+        assert!(
+            !moments
+                .iter()
+                .any(|line| line.contains("inside the one-heartbeat window")),
+            "a landing 1000 ms late was certified on time:\n{}",
+            transcript(&report)
+        );
+        let unjudged = selected(&report, "REPORT", "contact moment");
+        assert!(
+            unjudged
+                .iter()
+                .any(|line| line.contains("1000 ms") && line.contains("cannot be judged")),
+            "the report does not say the criterion cannot be judged:\n{}",
+            transcript(&report)
+        );
+        // Nothing else differs, so nothing is judged outside its envelope: the
+        // two witnesses part company and the run says so without going red.
+        assert_eq!(
+            report.failures,
+            0,
+            "the unjudgeable criterion was failed:\n{}",
             transcript(&report)
         );
         dir.assert_removed();
