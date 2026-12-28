@@ -250,15 +250,29 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// The profile request bridges one circuit may have in flight (Q860): the
 /// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
 /// and `pickinforequest`. C# registers all four as generic-message handlers
-/// (`UserProfileModule.cs` 433, 439, 440 and 445) and `HandleGenericMessage`
-/// (`LLClientView.cs` 8983-9014) invokes them **inline on the client's own
-/// packet thread**, so a handler's JSON-RPC call blocks that thread for up to the
-/// ten seconds `JsonRpcRequestManager.cs` 90 allows and nothing bounds how many a
-/// viewer may have in flight — the pin has one thread per client and the call is
-/// synchronous. Ferroan answers each off the circuit loop instead, the way Q758's
-/// group bridges do, and caps the in-flight bridges at 8 per circuit: every one
-/// holds one HTTP call with a ten-second timeout and a one-mebibyte reply bound.
-/// The bound and its readout are `client.profile-requests`
+/// (`UserProfileModule.cs` 433, 439, 440 and 445) and registers the *packet*
+/// async: `PacketType.GenericMessage` sits in `m_staticHandlers` as
+/// `new(HandleGenericMessage, true)` (`LLClientView.cs` 8536), so
+/// `ProcessPacketMethod` (777-791) queues `HandleGenericMessage` onto the
+/// client's `m_asyncPacketProcess` job engine at 786 and the packet thread goes
+/// on with pings, ACKs, movement and `AgentUpdate`s. That engine is
+/// `new JobEngine(name, name, 5000)` (555), whose third argument is the idle
+/// timeout and which leaves `m_concurrency` at its default of 1 (`JobEngine.cs`
+/// 71, 75-81), so the pin runs **one** generic message at a time per client: a
+/// handler's JSON-RPC call holds that single worker for up to the ten seconds
+/// `JsonRpcRequestManager.cs` 90 allows and every later message waits behind it,
+/// and past the engine's `BlockingCollection<Job>` of 5000 (66) `QueueJob`
+/// (182-215) refuses with a warning the caller discards. The four group requests
+/// are registered `true` on that same engine too (8534 and 8680-8682), and so is
+/// the (386) (8568), so a flood of generic messages starves group handling for
+/// that client there.
+/// Ferroan has no job engine for a circuit, so it answers each request off the
+/// circuit loop instead, the way Q758's group bridges do, and caps the in-flight
+/// bridges at 8 per circuit: every one holds one HTTP call with a ten-second
+/// timeout and a one-mebibyte reply bound. Eight at a time where the pin runs
+/// one, and a depth of eight where the pin's is 5000, are both divergences and
+/// neither is added to the groups' two. The bound and its readout are
+/// `client.profile-requests`
 /// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md)).
 const MAX_PROFILE_REQUESTS: usize = 8;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
@@ -1718,10 +1732,13 @@ enum GroupRequest {
 /// One circuit's profile request bridges (Q860): the four (261) generic-message
 /// methods `UserProfileModule` registers, on the same slot-and-task shape as
 /// [`GroupRequests`] and counting against [`MAX_PROFILE_REQUESTS`] rather than
-/// [`MAX_GROUP_REQUESTS`]. The two are never added together, because the pin runs
-/// them on two different threads: a group handler on the client's
-/// `m_asyncPacketProcess` job queue (`LLClientView.cs` 8534 and 8680-8683) and a
-/// generic-message handler inline on the packet thread (8983-9014).
+/// [`MAX_GROUP_REQUESTS`]. The two are never added together, because in the pin
+/// they are **one** queue: the four group requests are registered `true` on the
+/// client's `m_asyncPacketProcess` engine (`LLClientView.cs` 8534 and 8680-8682),
+/// and so is `PacketType.GenericMessage` (8536, queued at 786), and that engine
+/// runs one job at a time (`JobEngine.cs` 71, 75-81). Ferroan gives each its own
+/// channel and its own count, so a flood of generic messages cannot starve group
+/// handling for a client here and can starve it there.
 #[derive(Clone)]
 struct ProfileRequests {
     tx: mpsc::Sender<ProfileRequest>,
@@ -8808,10 +8825,12 @@ async fn serve_socket_reporting(
         group_request_rx = Some(rx);
     }
     // Q860's four profile requests bridge the same way, on a third channel and a
-    // third in-flight count: the pin runs a generic-message handler inline on the
-    // packet thread (`LLClientView.cs` 8983-9014) and a group handler on the
-    // client's job queue (8534, 8680-8683), so the two bounds count different
-    // work and are never added together.
+    // third in-flight count. In the pin the two are one engine and not two
+    // threads: a group handler and `HandleGenericMessage` are both registered
+    // `true` on the client's `m_asyncPacketProcess` job queue (`LLClientView.cs`
+    // 8534 and 8680-8682, 8536, queued at 786) and it runs one job at a time
+    // (`JobEngine.cs` 71), so the two bounds count work the pin runs serially and
+    // are never added together here.
     let mut profile_request_rx = None;
     if state.login_scene.is_some() {
         let (tx, rx) = mpsc::channel(MAX_PROFILE_REQUESTS);

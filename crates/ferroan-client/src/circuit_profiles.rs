@@ -8,21 +8,36 @@
 //! loop reads, and the four reply packets those answers turn into: the (42)
 //! classifieds, the (176) notes, the (178) picks and the (184) pick record.
 //!
-//! C# does **not** register these four the way it registers the group requests.
+//! C# registers the *packet*, not the handler, and the two halves are separate.
 //! `UserProfileModule.OnNewClient` (`UserProfileModule.cs` 433, 439, 440 and 445
 //! at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) calls
 //! `AddGenericPacketHandler`, which stores the handler in the client's
-//! `m_genericPacketHandlers` dictionary (380, 765-769), and
-//! `LLClientView.HandleGenericMessage` (8983-9014) then invokes it **inline on
-//! the client's own packet thread** inside a `try` whose `catch` logs and
-//! continues. So a handler's JSON-RPC call — up to the ten seconds
-//! `JsonRpcRequestManager.cs` 90 allows — blocks that client's packet handling
-//! outright, and nothing bounds how many a viewer may have in flight, because the
-//! pin has one thread per client and the call is synchronous. Ferroan answers each
-//! off the circuit loop instead, the way Q758's group bridges do, and caps the
-//! in-flight bridges at [`MAX_PROFILE_REQUESTS`]; the bound, its readout and the
-//! reason this count is never added to the groups' two are in
-//! [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+//! `m_genericPacketHandlers` dictionary (380, 765-770) and starts nothing. The
+//! dispatch belongs to `LLClientView.HandleGenericMessage` (8983-9014), and
+//! `PacketType.GenericMessage` sits in the static table as
+//! `new(HandleGenericMessage, true)` (8536) — the `true` being `doAsync` — so
+//! `ProcessPacketMethod` (777) queues the whole handler onto the client's
+//! `m_asyncPacketProcess` job engine (786) instead of running it where the packet
+//! arrived. That engine is `new JobEngine(name, name, 5000)` (555), whose third
+//! argument is the idle timeout in milliseconds and leaves `m_concurrency` at its
+//! default of 1 (`JobEngine.cs` 71 and 75-81, never reassigned), over a
+//! `BlockingCollection<Job>` of bounded capacity 5000 (66) that `QueueJob`
+//! (182-215) refuses past with a warning the caller at 786 discards. So the pin
+//! runs **one** generic message at a time per client and drops the 5001st, while
+//! the packet thread goes on answering pings, ACKs, movement and `AgentUpdate`s;
+//! inside the job, the handler the lookup found at 9008 is invoked synchronously
+//! in a `try` whose `catch` logs and continues, so one handler's JSON-RPC call —
+//! up to the ten seconds `JsonRpcRequestManager.cs` 90 allows — holds that single
+//! worker for its length and every message behind it waits.
+//!
+//! Ferroan has no job engine for a circuit, so it answers each request off the
+//! circuit loop the way Q758's group bridges do and caps the in-flight bridges at
+//! [`MAX_PROFILE_REQUESTS`]: eight at a time where the pin runs one, and a depth
+//! of eight where the pin's is 5000. The bound, its readout and the reason this
+//! count is never added to the groups' two — which in the pin share that one
+//! engine, the four group requests being registered `true` beside it (8534 and
+//! 8680-8682)
+//! — are in [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
 //!
 //! What the pin runs in the client stack and not in the module stays here, so the
 //! two halves keep the pin's split: the method name's `ToLower().Trim()` and the
@@ -141,9 +156,10 @@ impl State {
     /// [`MAX_PROFILE_REQUESTS`], and the finished answer back on the bounded
     /// channel the serve loop reads.
     ///
-    /// The pin runs these handlers inline on the packet thread
-    /// (`LLClientView.cs` 8983-9014), so the spawn is a divergence and the cap is
-    /// its cost; both are recorded in
+    /// The pin runs one generic message at a time per client, on the
+    /// `m_asyncPacketProcess` engine and not on the packet thread
+    /// (`LLClientView.cs` 8536 and 786, `JobEngine.cs` 71), so the spawn is a
+    /// divergence and the cap is its cost; both are recorded in
     /// [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
     /// The same-agent check every one of the four needs has already run: 261
     /// carries both ids in its `AgentData` block and `valid_packet_ids` is

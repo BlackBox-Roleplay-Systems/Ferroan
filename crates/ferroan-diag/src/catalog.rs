@@ -144,10 +144,13 @@ pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
 /// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10) — `avatarclassifiedsrequest`,
 /// `avatarpicksrequest`, `pickinforequest` and `avatarnotesrequest`. C# runs them
 /// on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per
-/// client and dropped past that (`JobEngine.cs` 66, 182-215), and each one holds
-/// one JSON-RPC call with a ten-second timeout
-/// (`WebUtil.PostToService(uri, request, 10000, true)`,
-/// `JsonRpcRequestManager.cs` 90). This counts the same shape of queue as
+/// client and dropped past that (`JobEngine.cs` 66, 182-215), and runs them **one
+/// at a time**: the packet is registered async (`LLClientView.cs` 8536, queued at
+/// 786) and `new JobEngine(name, name, 5000)` (555) passes the idle timeout and
+/// leaves `m_concurrency` at its default of 1 (71, 75-81), so one JSON-RPC call
+/// with its ten-second timeout (`WebUtil.PostToService(uri, request, 10000, true)`,
+/// `JsonRpcRequestManager.cs` 90) holds that single worker while every later
+/// message waits. This counts the same shape of queue as
 /// `client.group-requests` and is a third one, because the two answer from
 /// different services and a flood of one must not be able to starve the other.
 /// The configured count is the bound and the observed count is the bridges in
