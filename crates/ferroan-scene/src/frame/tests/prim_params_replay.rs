@@ -2285,9 +2285,15 @@ fn the_setter_answer_refuses_past_the_shout_cap() {
 /// script's shape the clause names beside it: under the posted repeat that lost
 /// every line past the first with a warning instead.
 ///
-/// The kill's own text is not written out. The list runs the same throwing rule
-/// alone first and the two answers must carry the same text, so what this
-/// witnesses is that the misses ride ahead of it and leave it alone.
+/// The kill's own text is the recording's and not this run's: `type-throw-int`'s
+/// own `terminated=` line, which the pin's `TerminateWithError` carried and
+/// which `the_type_throw_int_section_matches_the_phlox_recording` already binds
+/// the lone answer to. The list runs that same throwing rule alone first, so
+/// what this witnesses is that the misses ride ahead of the kill's text and
+/// leave it alone, with both halves able to fail: the tie to the recording when
+/// the rule's own refusal drifts from the pin, and the answer when the misses
+/// stop riding it. Taking the text from the alone run instead would have
+/// compared the implementation to itself and could never have failed.
 #[test]
 fn the_setter_answer_carries_every_miss_ahead_of_a_later_throws_kill() {
     let frame = pp_frame(pp_bound_group());
@@ -2323,6 +2329,17 @@ fn the_setter_answer_carries_every_miss_ahead_of_a_later_throws_kill() {
     let SceneAnswer::Failed(text) = alone else {
         panic!("the throwing rule alone did not refuse the call: {alone:?}")
     };
+    // The recording's own text for the same rule, which is what the compared
+    // shape carries: the pin's `TerminateWithError` line for `type-throw-int`,
+    // read out of the capture rather than written a second time here.
+    let expected: std::borrow::Cow<'static, str> = prim_params_recording()
+        .section("type-throw-int")
+        .stop_text()
+        .into();
+    assert_eq!(
+        text, expected,
+        "the throwing rule's own refusal is not the text the pin's status carries"
+    );
     let mut rules = pp_shout_rules(2);
     rules.extend(throwing());
     let answer = pp_scene_call_answer(
@@ -2345,7 +2362,7 @@ fn the_setter_answer_carries_every_miss_ahead_of_a_later_throws_kill() {
                 "Script error: Could not find sound 'bell 0'".to_owned(),
                 "Script error: Could not find sound 'bell 1'".to_owned(),
             ],
-            message: text,
+            message: expected,
         },
         "the two misses did not ride the refusal ahead of the kill 8398 raises"
     );
