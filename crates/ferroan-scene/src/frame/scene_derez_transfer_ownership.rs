@@ -832,10 +832,13 @@ impl Scene {
     /// ([`ferroan_scripting::ScriptThread::lane_answer`]), and the order is the
     /// channel's and not a timing: by the time that command runs the session is
     /// gone, so the lane's return is a late one and its guard drops it. The
-    /// post takes one [`script.command-queue`](../../../docs/limits/script.command-queue.md)
+    /// post takes one
+    /// [`script.command-queue`](../../../../docs/limits/script.command-queue.md)
     /// slot beside the end's own, which the queue's bound already reports, and
-    /// no bound of its own — the register the parked call sits in is bounded by
-    /// [`script.region-held`](../../../docs/limits/script.region-held.md).
+    /// no bound of its own: the register the parked call sits in is bounded by
+    /// [`region.take-jobs`](../../../../docs/limits/region.take-jobs.md) and
+    /// [`script.region-held`](../../../../docs/limits/script.region-held.md),
+    /// the argument for both standing on [`Scene::pending_transfers`]'s own doc.
     fn answer_after_teardown(&self, reply: &Sender<i32>, value: i32) -> TeardownAnswer {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             // No thread: no session was ever held on it, so nothing is left

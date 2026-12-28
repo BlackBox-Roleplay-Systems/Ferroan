@@ -1084,7 +1084,12 @@ pub(super) struct Scene {
     /// MAKE_TEMP leg started, keyed by the root's local id and holding the
     /// instant the pin's `ResetExpire` (`SceneObjectPart.cs` 2153-2156 at
     /// Pin10 `7dbaf74dd6`) would have stamped on the part.
-    /// [`Self::clean_temp_objects`] deletes what the clock has reached.
+    /// [`Self::clean_temp_objects`] deletes what the clock has reached. The map
+    /// holds no root that has lost the bit: the sweep's own `retain` keeps only
+    /// roots whose bit still answers `Some(true)`, and the MAKE_TEMP leg inserts
+    /// on the false→true transition alone, `SceneObjectPart.AddFlag` 2158-2169
+    /// being the same rule, so its size is the region's temporary roots and not
+    /// the temporary roots it has ever had.
     pub(super) temp_expiry: HashMap<u32, Instant>,
     /// Q451: the parked three-argument transfers whose copy leg is on the
     /// region's copy worker, keyed by the frame's identifier of the **call**
@@ -1094,6 +1099,29 @@ pub(super) struct Scene {
     /// holds the lane's reply from the call until [`Scene::take_verdict`]
     /// answers it, and stays past the verdict when a TAKE's delete recorded
     /// script ends the store still holds.
+    ///
+    /// No limit id of its own is owed, and the argument stands here because the
+    /// field's shape does not show it. An entry is inserted only where the copy
+    /// job is **in** the worker's channel: [`Scene::ll_transfer_ownership`]
+    /// answers `TransferVerdict::Pending` on `enqueue_derez_copies`'s `Ok(())`
+    /// alone (642-657) and every refusal answers the call inside the call, so a
+    /// refused enqueue parks nothing. The worker then posts a verdict for every
+    /// job carrying an identifier **whether its copy ran or not** —
+    /// `ferroan-region`'s `take_drive.rs` 123-131 posts on both arms of
+    /// `copied` — and `take_verdict` removes the entry before it reads it, so an
+    /// entry leaves when its verdict arrives however late the call was answered:
+    /// a lane deadline that freed the script leaves its entry only until that
+    /// verdict is late, and not for the scene's life. The post fails where the
+    /// frame is stopped or its channel is gone, which is a region stop and the
+    /// scene goes with it. What is left is bounded twice over by ids that
+    /// already report: the calls whose verdict is outstanding are jobs the queue
+    /// admits
+    /// ([`region.take-jobs`](../../../../docs/limits/region.take-jobs.md)), and
+    /// a parked call is one per held session, a script parking in one lane call
+    /// at a time
+    /// ([`script.region-held`](../../../../docs/limits/script.region-held.md));
+    /// and the entries a refused teardown leaves are retried on the frame loop
+    /// every iteration by [`Scene::publish_deferred_transfers`].
     pub(super) pending_transfers: HashMap<u64, PendingTransfer>,
     /// The next identifier [`Scene::ll_transfer_ownership`] gives a parked
     /// three-argument call (Q451). The frame thread is the only writer, and the
