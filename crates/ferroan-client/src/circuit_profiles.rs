@@ -127,7 +127,8 @@ const NOTES_TEXT_MAX: usize = 1022;
 /// (4532, 4535 and 4536).
 const PICK_TEXT_MAX: usize = 128;
 /// The per-pick name width is capped at 128 whatever `npicks` is (4391-4392), so
-/// eight or more picks all take the same width.
+/// nine or fewer picks all take the cap; from ten on the derived width is below
+/// it and decides — `(1400 - 128) / 10 - 1` is 126, and 20 picks take 62.
 const PICK_NAME_CAP: usize = 128;
 /// The one-argument `Utils.StringToBytes(str)` has no width of its own — TB298
 /// read both overloads out of libopenmetaverse `OpenMetaverse.Types/
