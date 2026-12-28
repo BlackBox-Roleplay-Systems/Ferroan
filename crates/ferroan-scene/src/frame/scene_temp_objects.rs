@@ -123,10 +123,15 @@
 //! no-op or an answer the pin's own late reply gets: `end_crossing_left`'s
 //! `remove_group` answers false and queues no second row delete,
 //! `end_crossing_kept` clears the transit ids before its `hidden` test and
-//! returns nothing, and `finish_crossing` drops the queued updates and clears the
-//! mark either way (`frame.rs` `finish_crossing`). The neighbour region is still
-//! sent the `CreateObject` the crossing carried, which is the pin's outcome for
-//! the same race.
+//! returns nothing, and `finish_crossing` drops the queued updates that are not
+//! kills and clears the mark either way (`frame.rs` `finish_crossing`). A queued
+//! kill survives that reply, because the pin's drain loop reads one ahead of the
+//! `inTransit` test (`LLClientView.cs` 5055-5061 against 5070) and nothing in its
+//! crossing path removes one — `ClearUpdateSchedule` clears the part's `UpdateFlag`
+//! word (`SceneObjectPart.cs` 2083) and not the queue — so "both kills go out"
+//! above holds all the way to the viewer and not only to the delete. The
+//! neighbour region is still sent the `CreateObject` the crossing carried, which
+//! is the pin's outcome for the same race.
 
 use super::*;
 

@@ -41,6 +41,11 @@ const TO_ROOT: u128 = 0x849_0001;
 /// beside the expired box, in the same block and not in the many-object one below.
 const TO_ROOT_NEIGHBOUR: u128 = 0x849_0002;
 const TO_ROOT_FURTHER: u128 = 0x849_0003;
+/// The two parts of the startup-loaded linkset
+/// `a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due`
+/// admits, in the row's small block and not in the many-object one below.
+const TO_LINK_ROOT: u128 = 0x849_0004;
+const TO_LINK_CHILD: u128 = 0x849_0005;
 const TO_AGENT: u128 = 0x849_0101;
 const TO_NPC: u128 = 0x849_0102;
 /// The recording's second viewer, the one it seats as a user sitter.
@@ -127,6 +132,20 @@ fn temp_box(sitter: bool, period: u64) -> (Scene, u32) {
     let scene = temp_scene(vec![to_group(vec![part])], period);
     let local_id = scene.objects.root_of_uuid(root).expect("the box");
     (scene, local_id)
+}
+
+/// One part of a temporary linkset. `blank_part` carries no permission masks and
+/// `ObjectDelink` reads `PERM_MODIFY` off the owner's (`object_permissions.rs`
+/// 264, over the `unlocked` bit `client_flags.rs` 150 reads off the root's
+/// `owner_mask`), so the part takes the three masks `link_part` gives the link
+/// tests' parts, beside the bit the sweep reads.
+fn to_temp_part(uuid: Uuid, owner: Uuid) -> ObjectPart {
+    let mut part = to_part(uuid, owner);
+    part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+    part.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+    part
 }
 
 /// Puts a deadline on the box, `ticks` from the wall clock: negative for one
@@ -527,6 +546,70 @@ fn a_due_box_is_deleted_while_its_crossing_is_in_flight() {
     );
 }
 
+/// The ordering the review's second FIX names (Q849): the sweep deletes an
+/// expired box that is crossing, and the crossing's success reply arrives
+/// **before** the viewer drains. The pin queues the delayed kill inside the
+/// delete the sweep runs — `DeleteSceneObject(grp, false)` forwarding with
+/// `removeScripts: true` (2923-2926) into `DeleteGroupFromScene(silent: false)`,
+/// whose `!silent` half sends the immediate `SendKillObject` (3044) and enqueues
+/// the delayed `SendEntityUpdate(part, PrimUpdateFlags.Kill)` (3046) — and its
+/// drain loop consumes a queued `Kill` **ahead of** the `inTransit` test
+/// (`LLClientView.cs` 5055-5061 against 5070), so the kill rides through a reply
+/// that finds the group gone. Nothing in the pin's crossing path removes one
+/// either: `CrossPrimGroupIntoNewRegion` calls `ClearUpdateSchedule` on the root
+/// (`EntityTransferModule.cs` 2975), which clears the part's `UpdateFlag` word
+/// (`SceneObjectPart.cs` 2083) and not the queue. Ferroan's `finish_crossing`
+/// emptied the queue whatever it held, taking the delayed kill with it and
+/// leaving the viewer holding an object the region had deleted — the immediate
+/// kill arrived and the delayed one never did.
+///
+/// `a_due_box_is_deleted_while_its_crossing_is_in_flight` above cannot see this,
+/// and the review names why: it drains the feed at its own line 491 before it
+/// exercises the storage completion methods, so the kill is already gone by the
+/// time the reply runs. This case starts the crossing through `start_crossing` —
+/// the door the frame's own border check reaches, and the one that populates
+/// `crossings`, where the store-level `begin_crossing` above does not — and
+/// answers the reply before any drain.
+#[test]
+fn a_crossing_reply_after_the_sweep_keeps_the_delayed_kill() {
+    let (mut scene, root) = temp_box(false, 3);
+    let agent = Uuid::from_u128(TO_AGENT);
+    let feed = arrive(&mut scene, agent);
+    age_box(&scene, root, -1);
+
+    scene.start_crossing(root, [264.0, 128.0, 40.0]);
+    assert!(
+        scene.crossings.contains_key(&root),
+        "the crossing is in flight, as `start_crossing` leaves it"
+    );
+
+    // The sweep deletes the box on its own frame, with both kills.
+    let _ = tick(&mut scene, None, 2);
+    assert!(
+        scene.objects.describe(root).is_none(),
+        "the sweep deleted the box while it was crossing"
+    );
+
+    // The reply, before the viewer drains anything.
+    scene.finish_crossing(root, true);
+    assert!(
+        !scene.crossings.contains_key(&root),
+        "and the mark is cleared"
+    );
+
+    let (immediate, delayed) = take_kills(&feed, root);
+    assert!(
+        immediate >= 1,
+        "the viewer took the immediate kill, {immediate} of them"
+    );
+    assert!(
+        delayed >= 1,
+        "the viewer took the delayed kill, {delayed} of them: the reply must not \
+         erase the kill the delete queued, as the pin's drain loop reads one ahead \
+         of the transit test (LLClientView.cs 5055-5061 against 5070)"
+    );
+}
+
 /// The member list a batch's deletions act on comes from the group's own span
 /// run, and this is the case that reddens if it comes from anywhere else: three
 /// solo boxes admitted one after another, the first due and the other two
@@ -735,6 +818,114 @@ fn a_permanent_box_is_never_a_candidate() {
         "the pass retired the entry whose bit had come off"
     );
 }
+
+/// The delink dress the review's first FIX names (Q849): a group the region
+/// admitted with two parts, its child delinked through `ObjectDelink`, and the
+/// child's deadline due. The pin builds a new group around the delinked part and
+/// reuses the part object it already holds, copying `Rezzed` onto it and nothing
+/// else of the kind (`SceneObjectGroup.cs` 4630-4632, `DelinkFromGroup` 4489
+/// reached from `SceneGraph.DelinkObjects` 2071), so the part carries the
+/// `m_expires` it had as a member into the group of one it becomes — and the pin's
+/// pass then offers it, because `CleanTempObjects` walks `GetEntities()` and tests
+/// `obj is SceneObjectGroup` before reading a root part (6015, 6022-6025).
+///
+/// Ferroan's candidate list is the deadline table and not the pin's entity list,
+/// and a group the region admitted holds no `link_of` entry for either part until
+/// the frame links them, so a filter reading the admitted structure alone keeps a
+/// delinked child out of the list for the life of the region: the box survives its
+/// minute with the deadline the delink handed on still standing in the table.
+/// `StoredScene`'s own `a_delinked_temporary_part_is_a_candidate_of_its_own` pins
+/// the filter; this one pins the sweep that reads it, which is the half a reader
+/// of the review's report would have seen.
+#[test]
+fn a_delinked_child_of_a_startup_linkset_is_deleted_when_its_deadline_is_due() {
+    // The owner arrives as the viewer: `ObjectDelink` reads the owner's modify
+    // permission and a hand-built scene has no administrator, `allows_by_id`
+    // pinning `is_god: false`.
+    let owner = Uuid::from_u128(TO_OWNER);
+    let root_uuid = Uuid::from_u128(TO_LINK_ROOT);
+    let child_uuid = Uuid::from_u128(TO_LINK_CHILD);
+    // A stored linkset's own link numbers: the root 1 and its first child 2, the
+    // shape `link_parts` leaves (`link.rs` 495-498 over `SceneObjectGroup.cs`
+    // 4404-4413 at Pin10) and the one `plan_delink` classifies on, its `< 2` test
+    // at 704 telling a root from a child. A part the region admitted carries what
+    // the store wrote and nothing has numbered it, so both halves are set here.
+    let mut root_part = to_temp_part(root_uuid, owner);
+    root_part.link_num = 1;
+    let mut child_part = to_temp_part(child_uuid, owner);
+    child_part.link_num = 2;
+    child_part.offset = [8.0, 0.0, 0.0];
+    let mut scene = temp_scene(vec![to_group(vec![root_part, child_part])], 3);
+    let root = scene
+        .objects
+        .root_of_uuid(root_uuid)
+        .expect("the linkset root");
+    let child = scene
+        .objects
+        .group_local_ids(root)
+        .expect("the linkset")
+        .into_iter()
+        .find(|id| *id != root)
+        .expect("the child");
+    let feed = arrive(&mut scene, owner);
+
+    // Only the child is due. Before the delink it is a member and not a
+    // candidate, and the root holds no deadline, so the pass offers nothing.
+    age_box(&scene, child, -crate::persist::TICKS_PER_MINUTE);
+    for frames in 0..9 {
+        let _ = tick(&mut scene, None, frames);
+    }
+    assert_stayed(&scene, &feed, child);
+    assert_stayed(&scene, &feed, root);
+    assert!(
+        scene.objects.temp_expiry_ticks(child).is_some(),
+        "the pass left a member's deadline alone, which is what makes the delink \
+         below hand a figure on rather than stamp a fresh minute"
+    );
+
+    // `ObjectDelink` on the child, through the inbound post the viewer's packet
+    // reaches (`inbound.rs` 1481) and so through the same door the pin's
+    // `HandleObjectDelink` (9642) reaches.
+    apply(
+        Inbound::ObjectDelink {
+            agent: owner,
+            local_ids: vec![child],
+        },
+        &mut scene,
+    );
+    assert_eq!(
+        scene.objects.root_local(child),
+        Some(child),
+        "the delinked part is a runtime solo and resolves as its own root"
+    );
+    assert_ne!(
+        scene
+            .objects
+            .view(child)
+            .expect("the delinked part")
+            .part
+            .flags
+            & crate::prim_flags::TEMPORARY_ON_REZ,
+        0,
+        "the bit travels with the part into the new group"
+    );
+    assert!(
+        scene.objects.temp_expiry_ticks(child).is_some(),
+        "the delink hands the deadline on untouched"
+    );
+
+    for frames in 0..9 {
+        let _ = tick(&mut scene, None, frames);
+    }
+    assert_deleted(&scene, &feed, child);
+    assert_stayed(&scene, &feed, root);
+    assert_eq!(
+        scene.objects.temp_expiry_ticks(child),
+        None,
+        "the deadline left with the group"
+    );
+}
+
 /// The pin's own recording, read back as a fixture:
 /// [observations.json](../../../../../fixtures/temp-objects/observations.json),
 /// written by `cargo xtask temp-objects generate` from the compiled

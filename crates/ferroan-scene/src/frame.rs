@@ -35655,10 +35655,13 @@ impl Scene {
             return;
         }
         // `DeleteSceneObject(grp, silent: true, removeScripts: true)`: no
-        // kill. The group stays in transit until every queued update for it
-        // is gone, as C#'s `inTransit` stays set on the deleted group. The
-        // delete fired the removal event, so the wind volumes of the group
-        // that crossed end with it.
+        // kill. The group stays in transit until the queued updates that are
+        // not kills are gone, as C#'s `inTransit` stays set on the deleted
+        // group; a queued kill survives the reply, because the pin's drain loop
+        // reads one ahead of the `inTransit` test (`LLClientView.cs`
+        // 5055-5061 against 5070) and a sweep that deleted this box mid-crossing
+        // queued one (`SceneObjectGroup.cs` 3046). The delete fired the removal
+        // event, so the wind volumes of the group that crossed end with it.
         if self.objects.end_crossing_left(root, root_id) {
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();

@@ -9851,15 +9851,22 @@ impl StoredScene {
     /// keeps a pass's deletions in local-id order, the way the pin's entity
     /// order is at least stable within one snapshot.
     ///
-    /// Membership is resolved in both layers by [`Self::is_group_member`]: the
-    /// runtime link map and the admitted structure beside it. The pin never has
-    /// to ask, because `GetEntities()` answers groups and `CleanTempObjects`
-    /// tests `obj is SceneObjectGroup` (6015) before it reads a root part, so a
-    /// child is not a candidate there in any dress. Ferroan's candidate list *is*
-    /// the deadline table, and a flag edit on a group the region admitted stamps
-    /// every part it changed (`note_temporary_expiry`) without putting them in
-    /// `link_of` — the edit lands in the posed overlay (`apply_flag_edit`) — so
-    /// the store has to answer the question the pin's entity list answers for it.
+    /// Rootness is resolved by [`Self::is_expiry_root`], which asks
+    /// [`Self::root_local`] and so reads the runtime layer before the admitted
+    /// structure. The pin never has to ask, because `GetEntities()` answers groups
+    /// and `CleanTempObjects` tests `obj is SceneObjectGroup` (6015) before it
+    /// reads a root part, so a child is not a candidate there in any dress.
+    /// Ferroan's candidate list *is* the deadline table, and a flag edit on a
+    /// group the region admitted stamps every part it changed
+    /// (`note_temporary_expiry`) without putting them in `link_of` — the edit
+    /// lands in the posed overlay (`apply_flag_edit`) — so the store has to answer
+    /// the question the pin's entity list answers for it. The order is the one
+    /// that answers it after a delink: `DelinkFromGroup` builds the new group
+    /// around the part (`SceneObjectGroup.cs` 4630-4632) and the pin's pass then
+    /// offers that group's root (6024), while a group the region admitted with two
+    /// parts holds no `link_of` entry for either until the frame links them, so a
+    /// filter reading the admitted structure alone would go on calling a delinked
+    /// child a member of the root it left and the box would never expire.
     ///
     /// A member's own entry stays where it is. The sweep's retirement is for a
     /// bit that came off, and dropping a member's deadline here would take away
@@ -9872,46 +9879,30 @@ impl StoredScene {
         let held: Vec<u32> = self.runtime().temp_expiry.keys().copied().collect();
         let mut roots: Vec<u32> = held
             .into_iter()
-            .filter(|id| !self.is_group_member(*id))
+            .filter(|id| self.is_expiry_root(*id))
             .collect();
         roots.sort_unstable();
         roots
     }
 
-    /// Whether `local_id` belongs to a group whose root is some other part
-    /// (Q849), in either layer.
+    /// Whether `local_id` is the root of the group it is in now (Q849), as
+    /// [`Self::temp_expiry_roots`] reads it.
     ///
-    /// The runtime link map first, the way every reader here resolves a member
-    /// before the admitted structure (`link_of`'s own note): it answers the root
-    /// for a group the frame linked or delinked this session, the root included.
-    /// Then the admitted structure, the resolution `parts_of` and `root_flag_bit`
-    /// take — the part's group index, that group's first part, and the test being
-    /// whether the first part is this one. An id in neither layer is a runtime
-    /// solo or a rezzed prim and answers its own id, the reading
-    /// `root_of_uuid`'s runtime branch takes.
-    ///
-    /// The two layers are not alternatives for one part in practice — a part the
-    /// frame links at runtime is in `runtime.parts` and its admitted twin's
-    /// membership is already answered through `link_of` — but the runtime test
-    /// comes first so a runtime member is never asked of the store, where its
-    /// admitted twin would answer for a group the link has since taken apart.
-    fn is_group_member(&self, local_id: u32) -> bool {
-        if let Some(&root) = self.runtime().link_of.get(&local_id) {
-            return root != local_id;
-        }
-        let Some(&index) = self.by_local_id.get(&local_id) else {
-            return false;
-        };
-        let Some(entry) = self.parts.get(index) else {
-            return false;
-        };
-        let Some(group) = self.groups.get(entry.group) else {
-            return false;
-        };
-        group
-            .parts
-            .first()
-            .is_some_and(|root| root.local_id != local_id)
+    /// [`Self::root_local`] answers it, and its order is the point: the runtime
+    /// link map and the runtime solos first, then the admitted structure, and an
+    /// id in neither layer is a rezzed prim answering its own id. A delinked part
+    /// is in `runtime.parts` and out of `link_of` — `dissolve` takes the member's
+    /// entry with it — so it resolves to its own id here however the structure it
+    /// was admitted with still reads, which is the reading `root_mesh_flags` and
+    /// `root_of_uuid`'s runtime branch take for the same question. Reading the
+    /// admitted structure alone — the membership question this replaced — would
+    /// leave a child delinked from a startup-loaded group a member of the root it
+    /// left for the life of the region: `dissolve` removes no entry the group
+    /// never had, the admitted twin still names the old root, and the deadline the
+    /// delink handed on would sit in the table with no pass offering it.
+    fn is_expiry_root(&self, local_id: u32) -> bool {
+        self.root_local(local_id)
+            .is_none_or(|root| root == local_id)
     }
 
     /// Writes `SceneObjectPart.Expires` for a part whose `TemporaryOnRez` bit
@@ -13143,13 +13134,96 @@ mod flag_tests {
         // that needs the question asked: admitted through the store, so neither
         // part is in `link_of` and the runtime link map alone would read the
         // child as a root of its own group. `temp_expiry_roots` resolves both
-        // layers (`is_group_member`), which is what the pin gets for free from
-        // `GetEntities()` answering groups.
+        // layers (`is_expiry_root` over `root_local`), which is what the pin gets
+        // for free from `GetEntities()` answering groups.
         assert_eq!(
             scene.temp_expiry_roots(),
             vec![root_id],
             "the stamped child is not a candidate while it is a child, although \
              the group was admitted and never linked at runtime"
+        );
+    }
+
+    /// A delinked temporary part is the sweep's candidate of its own (Q849).
+    /// `DelinkFromGroup` builds the new group around the part object it already
+    /// holds and copies `Rezzed` onto it and nothing else (`SceneObjectGroup.cs`
+    /// 4630-4632, the same line `note_temporary_expiry` cites), so the part
+    /// carries the `m_expires` it had as a member into the group of one it
+    /// becomes; and the pin's sweep then offers it, because `CleanTempObjects`
+    /// walks `GetEntities()` and the delinked part is a `SceneObjectGroup` root
+    /// now (6015-6025).
+    ///
+    /// The candidate list here is the deadline table and not an entity list, so
+    /// "is a root now" is resolved after the delink and not read off the
+    /// structure the group was admitted with. A startup-loaded group's parts are
+    /// in `link_of` only once the frame links them, so a child delinked without
+    /// ever being linked still answers the admitted structure as a member of the
+    /// old root's group — the reading [`Self::root_local`] avoids by testing the
+    /// runtime solos before the store, the order `root_mesh_flags` and
+    /// `root_of_uuid` take. The runtime dress has the same cause: `dissolve`
+    /// takes the member's `link_of` entry with it and `commit_solo` puts the part
+    /// in `runtime.parts`, so the live answer is the solo's own id either way.
+    #[test]
+    fn a_delinked_temporary_part_is_a_candidate_of_its_own() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert!(effect.stored);
+        // The fan-out stamped a minute on every part and set the bit on every
+        // part, which is what makes the delink below hand a deadline on rather
+        // than retire one (`note_temporary_expiry`, 11757-11769).
+        for id in [root_id, child_id] {
+            assert_ne!(
+                scene.view(id).expect("the part views").part.flags & super::TEMPORARY_ON_REZ,
+                0,
+                "the temporary edit set the bit on part {id}"
+            );
+            assert!(
+                scene.temp_expiry_ticks(id).is_some(),
+                "the fan-out stamped part {id}"
+            );
+            // Aged to the wall clock, the way a minute running out would, so a
+            // pass reading this list offers both parts.
+            scene.set_temp_expiry_for_test(id, crate::viewer_cache::utc_ticks());
+        }
+        assert_eq!(
+            scene.temp_expiry_roots(),
+            vec![root_id],
+            "the child is not a candidate while it is a member of the group it \
+             was admitted with"
+        );
+
+        // The delink: `DelinkFromGroup`'s new group around the child, built from
+        // the part and the update the frame's commit path holds.
+        let view = scene.view(child_id).expect("the admitted child views");
+        let member = super::LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: super::FULL_UPDATE,
+        };
+        assert!(scene.commit_solo(member, (uuid::Uuid::nil(), None)));
+        assert_eq!(
+            scene.root_local(child_id),
+            Some(child_id),
+            "the runtime solo is read before the admitted structure"
+        );
+        assert!(
+            scene.temp_expiry_ticks(child_id).is_some(),
+            "the delink hands the deadline on and stamps no fresh minute"
+        );
+
+        let mut both = [root_id, child_id];
+        both.sort_unstable();
+        assert_eq!(
+            scene.temp_expiry_roots(),
+            both,
+            "a delinked temporary part is a candidate of its own, as the pin's is \
+             once it is a group root"
         );
     }
 
