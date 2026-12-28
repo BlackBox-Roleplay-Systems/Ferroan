@@ -1,9 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The lure's arrival half (Q863, P5.110): `TeleportLureRequest` (71), the
-//! packet the lured viewer sends to the region it is heading for, from the
-//! region's post through the frame's request queue to Q482c's
+//! The lure's arrival half (Q863, P5.110): `TeleportLureRequest` (71), which
+//! the lured viewer sends on the circuit it is already on
+//! (`OpenMetaverse/AgentManager.cs` 2993) and not to the region it is heading
+//! for — the region that reaches it is the one that offered the lure, and its
+//! own scene initiates the move, the pin's handler reading the far handle out
+//! of the lure id and calling `Scene.RequestTeleportLocation` from it — from
+//! the region's post through the frame's request queue to Q482c's
 //! server-initiated-teleport door.
 //!
 //! This file exists while `frame.rs` is being split (Q795c): the row's new
