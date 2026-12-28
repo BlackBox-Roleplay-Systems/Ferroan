@@ -568,7 +568,7 @@ fn vehicle_part(uuid: Uuid, flags: u32, item: u128) -> ObjectPart {
 
 /// The stock ini the vehicle replays run on, a copy of the config
 /// `TerrainFrame::with_objects` hands its worker (`default_jolt_config`,
-/// `crates/ferroan-scene/src/frame.rs` 14931-14936): `[Startup] physics = Jolt`
+/// `crates/ferroan-scene/src/frame.rs` 15445-15448): `[Startup] physics = Jolt`
 /// and `[InWorldz.Phlox] ChatThrottle = false`.
 ///
 /// The chat switch is off, and that is a choice of this file's and not the
@@ -869,7 +869,7 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
         // throttled runs below measure on the answer's `sleep_ms`. The recording
         // carries no figure of its own for any of this, and the number read here
         // is the engine's remaining sleep at the end of the drive
-        // (`executor.cpp` 10654-10656, `Script::getSleep`) and not the
+        // (`executor.cpp` 14488-14491, `Script::getSleep`) and not the
         // handler's, so it reads zero rather than a count of milliseconds.
         assert_eq!(
             sleep, 0.0,

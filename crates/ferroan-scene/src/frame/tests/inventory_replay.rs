@@ -497,7 +497,7 @@ fn inv_part(uuid: Uuid, owner: Uuid) -> crate::objects::ObjectPart {
 /// `with_objects`, which takes no config, because this section witnesses the
 /// park: `start_inv_script` below asserts the creator miss's `ChatSleep` left
 /// the start parked. [`TerrainFrame::with_objects`] hands the scene
-/// `default_jolt_config` (`crates/ferroan-scene/src/frame.rs` 14931-14936),
+/// `default_jolt_config` (`crates/ferroan-scene/src/frame.rs` 15445-15448),
 /// which is the workspace's one shared test config and carries
 /// `[InWorldz.Phlox] ChatThrottle = false` — right for the replays, whose
 /// recordings were taken by the pin's own harness, wrong for the handful of

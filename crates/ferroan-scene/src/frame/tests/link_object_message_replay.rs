@@ -2775,7 +2775,7 @@ const LOM_FANOUT_FILLER: u128 = 0x2750_0100;
 /// that dropped its whole call apart from one that posted up to the bound and
 /// cut the rest. The entry says a line because the rez path's default-script
 /// runner refuses a run whose `state_entry` says nothing (`state_entry did not
-/// say`, `run_compiled` in `executor.cpp` 10517).
+/// say`, `run_compiled` in `executor.cpp` 11222).
 const LOM_FANOUT_LISTENER_SOURCE: &str = r#"// Q275's fan-out bound witness: the listener.
 default
 {

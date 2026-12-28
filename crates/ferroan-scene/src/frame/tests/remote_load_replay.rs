@@ -905,7 +905,7 @@ fn remote_load_stored(
 /// scene `default_jolt_config`, which carries `[InWorldz.Phlox]
 /// ChatThrottle = false` — the switch the recordings were taken under, because
 /// the pin's harness serves the sleep its engine writes (`frame.rs`
-/// 15209-15212, and the Q364 sink test's comment on the same constant).
+/// 15445-15448, and the Q364 sink test's comment on the same constant).
 fn remote_load_scene(
     loader: RemoteLoadLoader,
     dest: Option<RemoteLoadDest>,
@@ -2119,7 +2119,7 @@ const REMOTE_LOAD_CALL_PARAM: i32 = 777001;
 
 /// The timer interval the copy arms after its `state_entry`, in seconds. The
 /// engine floors a request at `MIN_TIMER_INTERVAL_SECONDS` 0.1
-/// (`ferroan-scripting/src/thread.rs` 2427-2439), so 1.0 is applied as written
+/// (`ferroan-scripting/src/thread.rs` 2456-2468), so 1.0 is applied as written
 /// and the later event's wake is one second past the arming drive.
 const REMOTE_LOAD_TIMER_SECONDS: u64 = 1;
 
@@ -2155,7 +2155,7 @@ impl ScriptChatSink for RemoteLoadCollect {
 /// job the pin posts for its copy, and the copy's held start with both channels
 /// its lines ride — the scene-chat sink for the whispers, which are scene
 /// calls, and the outbox's notes for the `llSay`s, which ride the drive
-/// (`frame.rs` 41721-41726: the sink never sees an `llSay`).
+/// (`frame.rs` 41974-41979: the sink never sees an `llSay`).
 struct RemoteLoadPauseRig {
     /// Held for its lifetime and read by nothing: the frame's thread owns the
     /// copy's held session, but the scene owns the frame, and a scene dropped
@@ -2559,7 +2559,7 @@ fn the_pin_loaded_copy_answers_a_later_event_after_its_state_entry() {
 ///
 /// The reader is the held session's probe and not `llGetStartParameter`, which
 /// is Q508's and no row has landed: the parameter rides the session's record
-/// (`executor.cpp` 16141) exactly where the pin's registry holds it beside the
+/// (`executor.cpp` 16243) exactly where the pin's registry holds it beside the
 /// item (`PhloxExecutionScheduler.cs` 368, 371-372), and this is the reader
 /// that answers from it.
 #[test]
