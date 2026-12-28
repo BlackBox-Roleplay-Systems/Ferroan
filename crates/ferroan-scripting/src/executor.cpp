@@ -2390,6 +2390,16 @@ static_assert(offsetof(FerroanSceneArgs, list_slots) == 208, "list_slots sits wh
 static_assert(offsetof(FerroanSceneArgs, list_tops) == 224, "list_tops sits where the Rust mirror does");
 static_assert(offsetof(FerroanSceneArgs, list_count) == 240, "list_count sits where the Rust mirror does");
 
+/// One shout a scene answer runs inside the call, mirroring
+/// `FerroanSceneShout` in executor.rs: the bytes and the capacity
+/// `ferroan_scene_free_result` rebuilds a `Vec` from, the way the list
+/// block's elements and strings ride.
+struct FerroanSceneShout {
+    const uint8_t *text;
+    size_t text_len;
+    size_t text_cap;
+};
+
 /// The result slot `ferroan_scene_call` writes, mirroring
 /// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
 /// call returns says which fields carry the answer.
@@ -2405,12 +2415,19 @@ struct FerroanSceneResult {
     /// The milliseconds a value answer leaves the script asleep (Q375); 0
     /// leaves it alone.
     int32_t sleep_ms;
-    /// The shout a value answer runs inside the call (Q375), cut and prefixed
-    /// as the pin's `ShoutError` cuts and prefixes it; null when the answer
-    /// carries none. `ferroan_scene_free_result` frees it after the shim
-    /// spoke it, the way the text block rides.
-    uint8_t *shout;
-    size_t shout_len;
+    /// The shouts a value answer runs inside the call (Q375), cut and
+    /// prefixed as the pin's `ShoutError` cuts and prefixes it, in the order
+    /// the pin spoke them; `shout_count` of them and no array at all when the
+    /// answer carries none. One call can speak more than one: the pin's
+    /// `ShoutError` speaks each miss inside the rule and the walk runs on
+    /// (`SetPrimParams` 7801-7854 at Pin10), so a `llSetPrimitiveParams`
+    /// list whose two collision-sound names miss speaks twice before the say
+    /// the script runs after the call, and the array is what carries both
+    /// inside the call rather than after its slice (Q504's review FIX).
+    /// `ferroan_scene_free_result` frees the array and every block it holds
+    /// after the shim spoke them all, the way the list block rides.
+    FerroanSceneShout *shouts;
+    size_t shout_count;
     size_t shout_cap;
 };
 
@@ -3367,28 +3384,35 @@ int scene_push_entry(lua_State *L) {
 thread_local std::string t_scene_kill;
 
 // The pause a value answer carries (Q375, P4.F3.11's notecard reads): the
-// shout the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
-// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first, protected the way the
-// result push is, and then the sleep `ScriptSleep` (241-252) leaves, set the
-// way `format_invoke`'s answer sets it: the pin's `ScriptSleep` replaces
-// `NextWakeup`, so this writes the sleep without the add. The pin's order is
-// the shout's, then the sleep's, then the return; the stack is left as this
-// function found it, and an environment without an `ll.Say` (the quanta print
-// record) drops the shout the way `say_on_debug_channel` drops it. A refused
-// shout — the call frame is the VM's allocation, and a memory refusal at the
-// script's limit is a longjmp — frees the answer's blocks, restores the
-// stack, drains the list arena and re-raises the VM's own error, as the
-// result push's refusal does, so the script dies as the engine's memory error
-// kills it and not as a new failure of the shim's.
+// shouts the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
+// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first and in the order the pin
+// spoke them, protected the way the result push is, and then the sleep
+// `ScriptSleep` (241-252) leaves, set the way `format_invoke`'s answer sets
+// it: the pin's `ScriptSleep` replaces `NextWakeup`, so this writes the sleep
+// without the add. The pin's order is the shouts', then the sleep's, then the
+// return; the stack is left as this function found it, and an environment
+// without an `ll.Say` (the quanta print record) drops them the way
+// `say_on_debug_channel` drops one. A refused shout — the call frame is the
+// VM's allocation, and a memory refusal at the script's limit is a longjmp —
+// frees the answer's blocks, restores the stack, drains the list arena and
+// re-raises the VM's own error, as the result push's refusal does, so the
+// script dies as the engine's memory error kills it and not as a new failure
+// of the shim's. More than one rides the answer where the pin's own rule
+// speaks more than one inside the call: `SetPrimParams` (7801-7854 at Pin10)
+// lets `ShoutError` speak each miss and the walk run on, so a list whose two
+// collision-sound names miss speaks twice before the line the script runs
+// after the call, and neither may wait for the command loop the frame's own
+// posted repeats ride (Q504's review FIX).
 void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
-    if (result->shout != nullptr) {
+    for (size_t index = 0; index < result->shout_count; index++) {
+        const FerroanSceneShout *shout = result->shouts + index;
         lua_getglobal(L, "ll");
         if (lua_istable(L, -1)) {
             lua_rawgetfield(L, -1, "Say");
             if (lua_isfunction(L, -1)) {
                 luaSL_pushnativeinteger(L, kDebugChannel);
-                lua_pushlstring(L, reinterpret_cast<const char *>(result->shout),
-                                result->shout_len);
+                lua_pushlstring(L, reinterpret_cast<const char *>(shout->text),
+                                shout->text_len);
                 int shouted = lua_pcall(L, 2, 0, 0);
                 if (shouted != 0) {
                     // The refusal left the VM's error object on the stack.

@@ -8190,14 +8190,31 @@ pub(crate) struct FerroanSceneList {
     pub top_count: usize,
 }
 
+/// One shout a scene answer runs inside the call, mirroring
+/// `FerroanSceneShout` in `executor.cpp`: the bytes and the capacity
+/// [`ferroan_scene_free_result`] rebuilds a `Vec` from, the way the list
+/// block's elements and strings ride.
+#[repr(C)]
+pub(crate) struct FerroanSceneShout {
+    pub text: *const u8,
+    pub text_len: usize,
+    pub text_cap: usize,
+}
+
 /// The result slot [`ferroan_scene_call`] writes, mirroring
 /// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
 /// status the call returns says which fields carry the answer. The pause
 /// fields (Q375) ride every value status: `sleep_ms` the milliseconds the
 /// pin's `ScriptSleep` leaves on the script — 0 leaves it alone — and the
-/// `shout` block the pin's `ShoutError` runs inside the call, already cut
-/// and prefixed as the pin cuts and prefixes it; the shim frees it with
-/// [`ferroan_scene_free_result`] after it spoke it, the way the text block.
+/// `shouts` array the pin's `ShoutError` runs inside the call, already cut
+/// and prefixed as the pin cuts and prefixes it and in the order the pin
+/// spoke them. One call can speak more than one, because the pin's
+/// `SetPrimParams` (7801-7854 at Pin10) lets `ShoutError` speak each miss
+/// and the walk run on, so the array is what keeps a list's diagnostics
+/// inside the call instead of on the command loop after its slice (Q504's
+/// review FIX); the shim frees the array and every block it holds with
+/// [`ferroan_scene_free_result`] after it spoke them all, the way the text
+/// block.
 #[repr(C)]
 pub(crate) struct FerroanSceneResult {
     pub integer: c_int,
@@ -8209,8 +8226,8 @@ pub(crate) struct FerroanSceneResult {
     pub text_cap: usize,
     pub list: *mut FerroanSceneList,
     pub sleep_ms: c_int,
-    pub shout_ptr: *mut u8,
-    pub shout_len: usize,
+    pub shouts: *mut FerroanSceneShout,
+    pub shout_count: usize,
     pub shout_cap: usize,
 }
 
@@ -8265,17 +8282,23 @@ thread_local! {
 }
 
 /// The pause a [`SceneAnswer::ValueDelayed`] answer carried (Q375): the
-/// sleep's milliseconds and the shout's bytes. The generated arm is a
+/// sleep's milliseconds and the shouts' bytes, in the order the pin spoke
+/// them. The generated arm is a
 /// pass-through expression with no room to answer twice, so the slot the
 /// [`scene_arm`] sets carries the pause to [`ferroan_scene_call`], which
 /// reads it back into the result slot right after the dispatch — the
 /// thread's own, as [`SCENE_BLOCKS_IN_FLIGHT`] is, and safe on the same
 /// rule: one call is in flight per thread ([`SceneBridge`] refuses a
 /// second concurrent caller), and the drive-facts pattern
-/// ([`set_drive_facts`]) covers the same shape.
+/// ([`set_drive_facts`]) covers the same shape. More than one shout rides
+/// it where the pin's own rule speaks more than one inside the call
+/// (Q504's review FIX): the shim speaks them all before it pushes, so a
+/// say the script runs after the call cannot precede any of them.
 struct ScenePause {
     sleep_ms: u32,
-    shout: Option<Vec<u8>>,
+    /// The shouts the call runs, in the order the pin spoke them; empty
+    /// when the call runs none.
+    shouts: Vec<Vec<u8>>,
 }
 
 thread_local! {
@@ -8496,12 +8519,38 @@ fn scene_arm(
             SCENE_PAUSE.with(|slot| {
                 *slot.borrow_mut() = Some(ScenePause {
                     sleep_ms,
-                    shout: shout.map(String::into_bytes),
+                    shouts: shout.into_iter().map(String::into_bytes).collect(),
                 });
             });
             Ok(value)
         }
         SceneAnswer::ValueDelayed { .. } => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        // Q504's review FIX: the same admission and the same pause slot as
+        // [`SceneAnswer::ValueDelayed`]'s, with every shout the pin spoke
+        // inside the call riding together, so the shim speaks them in the
+        // order it spoke them before it pushes and none of them waits for the
+        // command loop a posted repeat rides.
+        SceneAnswer::ValueSpoken {
+            value,
+            sleep_ms,
+            shouts,
+        } if value.expect() == expect => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms,
+                    shouts: shouts.into_iter().map(String::into_bytes).collect(),
+                });
+            });
+            Ok(value)
+        }
+        SceneAnswer::ValueSpoken { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -8525,7 +8574,21 @@ fn scene_arm(
             SCENE_PAUSE.with(|slot| {
                 *slot.borrow_mut() = Some(ScenePause {
                     sleep_ms: 0,
-                    shout: Some(shout.into_bytes()),
+                    shouts: vec![shout.into_bytes()],
+                });
+            });
+            write_err(err, err_cap, &message);
+            Err(SCENE_THROW)
+        }
+        // The same, over every shout the pin spoke before it threw (Q504's
+        // review FIX): a list whose rules missed twice and whose `case
+        // PRIM_TYPE` then raised carries both diagnostics ahead of the kill,
+        // the order the pin's own bodies run in.
+        SceneAnswer::FailedSpoken { shouts, message } => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms: 0,
+                    shouts: shouts.into_iter().map(String::into_bytes).collect(),
                 });
             });
             write_err(err, err_cap, &message);
@@ -8778,39 +8841,52 @@ fn encode_scene_result(
 }
 
 /// Fills the result slot with the pause the call's answer carried (Q375):
-/// the sleep's milliseconds and, when the answer had one, the shout's heap
-/// block — written the way [`write_scene_text`] writes a text answer's, and
-/// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
-/// shout. The slot the thread's arm set is taken here, so a second read of
-/// it finds nothing. It runs for a value status, whose slot
-/// [`encode_scene_result`] just wrote and checked the null of, and for the
-/// throw a shouted refusal answers, whose caller tests the slot for null
-/// before this runs; the two share the empty-slot return, so a refusal with
-/// nothing spoken writes nothing.
+/// the sleep's milliseconds and, when the answer had shouts, the array of
+/// their heap blocks — each written the way [`write_scene_text`] writes a
+/// text answer's, and freed by the shim with [`ferroan_scene_free_result`]
+/// after it spoke them all, in order. The slot the thread's arm set is taken
+/// here, so a second read of it finds nothing. It runs for a value status,
+/// whose slot [`encode_scene_result`] just wrote and checked the null of,
+/// and for the throw a shouted refusal answers, whose caller tests the slot
+/// for null before this runs; the two share the empty-slot return, so a
+/// refusal with nothing spoken writes nothing.
 fn write_scene_pause(result: *mut FerroanSceneResult) {
     let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
         return;
     };
     let sleep_ms = i32::try_from(pause.sleep_ms).unwrap_or(i32::MAX);
+    // The blocks and the array that names them, both left to the shim's free
+    // exactly as [`write_scene_list`] leaves the list's elements and its
+    // boxed header: neither `Vec` is dropped here, and the free rebuilds
+    // each from the pointer, length and capacity recorded below.
+    let mut slots: Vec<FerroanSceneShout> = Vec::with_capacity(pause.shouts.len());
+    for mut block in pause.shouts {
+        // The free rebuilds a Vec from the recorded pointer, so an empty
+        // shout reserves a byte the way an empty text answer does; the
+        // pin's shout texts are never empty, and the reservation keeps the
+        // empty case from crossing a dangling pointer either way.
+        if block.is_empty() {
+            block.reserve(1);
+        }
+        let block = std::mem::ManuallyDrop::new(block);
+        slots.push(FerroanSceneShout {
+            text: block.as_ptr(),
+            text_len: block.len(),
+            text_cap: block.capacity(),
+        });
+    }
+    let mut slots = std::mem::ManuallyDrop::new(slots);
     // SAFETY: the caller passes the writable result slot of the call that is
-    // in flight, and the shim reads the slot and frees the shout block with
-    // `ferroan_scene_free_result` on this same thread. The call runs on the
-    // script thread alone, so no other thread reads or frees the slot while
-    // this writes it.
+    // in flight, and the shim reads the slot and frees the array and every
+    // block it names with `ferroan_scene_free_result` on this same thread.
+    // The call runs on the script thread alone, so no other thread reads or
+    // frees the slot while this writes it.
     unsafe {
         (*result).sleep_ms = sleep_ms;
-        if let Some(shout) = pause.shout {
-            let mut block = std::mem::ManuallyDrop::new(shout);
-            // The free rebuilds a Vec from the recorded pointer, so an empty
-            // shout reserves a byte the way an empty text answer does; the
-            // pin's shout texts are never empty, and the reservation keeps
-            // the empty case from crossing a dangling pointer either way.
-            if block.is_empty() {
-                block.reserve(1);
-            }
-            (*result).shout_ptr = block.as_mut_ptr();
-            (*result).shout_len = block.len();
-            (*result).shout_cap = block.capacity();
+        if !slots.is_empty() {
+            (*result).shouts = slots.as_mut_ptr();
+            (*result).shout_count = slots.len();
+            (*result).shout_cap = slots.capacity();
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
         }
     }
@@ -8943,9 +9019,10 @@ fn write_scene_list(
 }
 
 /// Frees the blocks [`ferroan_scene_call`] wrote: a text block for a text or
-/// key answer, the boxed list for a list answer. The shim calls it after its
-/// push copied the bytes, on the push's success and on the VM's refusal of
-/// the push both. A null slot frees nothing.
+/// key answer, the boxed list for a list answer, and — when the call spoke
+/// any — the shout array and every block it names, each of them. The shim
+/// calls it after its push copied the bytes, on the push's success and on
+/// the VM's refusal of the push both. A null slot frees nothing.
 ///
 /// # Safety
 ///
@@ -8975,14 +9052,24 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
-        if !slot.shout_ptr.is_null() {
-            drop(Vec::from_raw_parts(
-                slot.shout_ptr,
-                slot.shout_len,
-                slot.shout_cap,
-            ));
-            slot.shout_ptr = ptr::null_mut();
-            slot.shout_len = 0;
+        if !slot.shouts.is_null() {
+            // The array and every block it names. Each inner `Vec` is
+            // rebuilt from the pointer, length and capacity the write
+            // recorded and dropped before the array's own buffer goes, so
+            // nothing reads a block through memory the array's drop has
+            // already returned. The counter takes one for the field, as the
+            // list's does for its three allocations: the free releases the
+            // whole field or none of it.
+            let array = Vec::from_raw_parts(slot.shouts, slot.shout_count, slot.shout_cap);
+            for shout in array {
+                drop(Vec::from_raw_parts(
+                    shout.text as *mut u8,
+                    shout.text_len,
+                    shout.text_cap,
+                ));
+            }
+            slot.shouts = ptr::null_mut();
+            slot.shout_count = 0;
             slot.shout_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
@@ -14232,8 +14319,8 @@ seen = 1
                 text_cap: 0,
                 list: ptr::null_mut(),
                 sleep_ms: 0,
-                shout_ptr: ptr::null_mut(),
-                shout_len: 0,
+                shouts: ptr::null_mut(),
+                shout_count: 0,
                 shout_cap: 0,
             };
             let mut err = [0 as c_char; 512];
@@ -14302,8 +14389,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -14640,8 +14727,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15101,10 +15188,10 @@ seen = 1
 
     /// The entry's own contract for an answer that speaks (Q432d): the value
     /// encodes under its own status and the shout text rides the result's
-    /// heap block — the pause channel Q375 built, this row the first
-    /// consumer of its shout — which the shim frees with
-    /// `ferroan_scene_free_result` after it spoke it. The block the call
-    /// wrote is freed here exactly once, as every direct entry test frees
+    /// shout array as its one block — the pause channel Q375 built, this row
+    /// the first consumer of its shout — which the shim frees with
+    /// `ferroan_scene_free_result` after it spoke them. The blocks the call
+    /// wrote are freed here exactly once, as every direct entry test frees
     /// its own.
     #[test]
     fn a_shout_answer_rides_its_value_through_the_entry() {
@@ -15130,8 +15217,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15161,16 +15248,18 @@ seen = 1
             "the shout's value is not the empty text"
         );
         assert_eq!(result.sleep_ms, 0, "the shout's call left a sleep");
+        assert_eq!(
+            result.shout_count, 1,
+            "the answer that speaks one shout carried more than one"
+        );
         // SAFETY: the call wrote the shout's heap block into the slot on
-        // this thread, and `shout_len` is the block's own length; the slice
+        // this thread, and `text_len` is the block's own length; the slice
         // borrows it until the free below, and no other call runs on this
         // thread between the two.
         let text = unsafe {
-            std::str::from_utf8(std::slice::from_raw_parts(
-                result.shout_ptr as *const u8,
-                result.shout_len,
-            ))
-            .expect("the shout block is valid UTF-8")
+            let shout = &*result.shouts;
+            std::str::from_utf8(std::slice::from_raw_parts(shout.text, shout.text_len))
+                .expect("the shout block is valid UTF-8")
         };
         assert_eq!(text, "Script error: material \"no-such\" not found");
         // SAFETY: the block, if the call wrote one, came from this call and
@@ -15226,8 +15315,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15266,11 +15355,15 @@ seen = 1
         );
         // The refused answer's pause never crossed: the entry cleared the
         // thread's slot at the call's start and the refusal arm set nothing,
-        // so the result carries no sleep and no shout block.
+        // so the result carries no sleep and no shout array.
         assert_eq!(result.sleep_ms, 0, "the refused answer left its sleep");
         assert!(
-            result.shout_ptr.is_null(),
+            result.shouts.is_null(),
             "the refused answer left its shout"
+        );
+        assert_eq!(
+            result.shout_count, 0,
+            "the refused answer left a shout in its array"
         );
         // SAFETY: the slot is this test's own and came from the
         // `ferroan_scene_call` above; the refusal writes no block, and the
