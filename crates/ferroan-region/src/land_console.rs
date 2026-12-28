@@ -2158,12 +2158,21 @@ mod capture {
                 )
         };
 
+        // The pin's own miss text, written down here and not read off
+        // [`UNKNOWN_GROUP`]: an expected value taken from the constant the code
+        // under test prints is a tautology, so changing that constant's text would
+        // leave every assertion below green. The literal is
+        // `ownerName = (rec is not null) ? rec.GroupName : "Unknown Group";`
+        // (`LandManagementModule.cs` 2792, and again at 2823) at Pin10
+        // `7dbaf74dd6`.
+        const PIN_MISS: &str = "Unknown Group";
+
         // The miss leg: no groups module, so 2792's `else` answers its literal.
         let console = LandConsole::new(Arc::clone(&frame), &capture.region_name);
         let snapshot = read_snapshot(&console).expect("the console's frame holds a map");
         let mut report = String::new();
         append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
-        assert_eq!(owner_value(&report), UNKNOWN_GROUP, "2792's literal");
+        assert_eq!(owner_value(&report), PIN_MISS, "2792's literal");
         assert!(
             !report.contains(&capture.stand_ins.parcel_owner_name),
             "a group-owned parcel printed its owner's resident name: {report}"
@@ -2171,7 +2180,7 @@ mod capture {
         let mut summary = String::new();
         append_parcels_summary_report(&console, Some(&snapshot), &mut summary)
             .expect("the summary builds");
-        assert!(summary.contains(UNKNOWN_GROUP), "{summary}");
+        assert!(summary.contains(PIN_MISS), "{summary}");
 
         // The record leg: the seam answers the record's `GroupName` and that name
         // is the cell, in both reports.
@@ -2182,12 +2191,12 @@ mod capture {
         let mut report = String::new();
         append_parcel_report(&console, &parcel, &snapshot, &mut report).expect("the detail builds");
         assert_eq!(owner_value(&report), "The Group", "2823's `rec.GroupName`");
-        assert!(!report.contains(UNKNOWN_GROUP), "{report}");
+        assert!(!report.contains(PIN_MISS), "{report}");
         let mut summary = String::new();
         append_parcels_summary_report(&console, Some(&snapshot), &mut summary)
             .expect("the summary builds");
         assert!(summary.contains("The Group"), "{summary}");
-        assert!(!summary.contains(UNKNOWN_GROUP), "{summary}");
+        assert!(!summary.contains(PIN_MISS), "{summary}");
     }
 
     /// FIX 1's case end to end: a `land clear` followed by both `land show` forms,
