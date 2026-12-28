@@ -209,7 +209,16 @@ pub(super) struct ExperienceBatch {
     /// so a client in the burst answers once and with its latest invoice; a
     /// dictionary with no removal enumerates in insertion order, as this `Vec`
     /// does.
-    replies: Vec<(Uuid, Uuid)>,
+    ///
+    /// Each entry is `(agent, session, invoice)` and the session is part of the
+    /// key, because the pin's key is the **client object** and not the agent
+    /// (`Dictionary<IClientAPI, UUID>`, 1319): an agent whose session was
+    /// replaced inside the burst is two clients there and two replies, and an
+    /// agent-keyed key would let the second overwrite the first's entry and
+    /// answer the replacement under the old invoice. The flush re-reads the
+    /// session before it sends, so an entry whose session is no longer current
+    /// is dropped there rather than answered on whichever feed holds the agent.
+    replies: Vec<(Uuid, Uuid, Uuid)>,
     /// The pin's `sentAllowedFull` (1323): at most one full-list alert for the
     /// whole run, and gone when the run ends.
     sent_full: bool,
@@ -235,10 +244,19 @@ impl ExperienceBatch {
     /// 1489, 1510, 1545, 1566): a client already in the burst takes the
     /// **latest** invoice and keeps the place it first asked in, so the flush
     /// answers it once (1344–1345) and not once per request.
-    fn queue_reply(&mut self, agent: Uuid, invoice: Uuid) {
-        match self.replies.iter_mut().find(|(seated, _)| *seated == agent) {
-            Some(entry) => entry.1 = invoice,
-            None => self.replies.push((agent, invoice)),
+    ///
+    /// The lookup is by agent **and** session, the two halves of the pin's
+    /// `remote_client` key: a second session of the same agent inside one burst
+    /// is a different client there, gets its own entry and is answered with its
+    /// own invoice, and overwrites nothing the first session asked for.
+    fn queue_reply(&mut self, agent: Uuid, session: Uuid, invoice: Uuid) {
+        match self
+            .replies
+            .iter_mut()
+            .find(|(seated, seated_session, _)| *seated == agent && *seated_session == session)
+        {
+            Some(entry) => entry.2 = invoice,
+            None => self.replies.push((agent, session, invoice)),
         }
     }
 }
@@ -273,15 +291,24 @@ impl Scene {
     pub(super) fn estate_experience_gate(
         &mut self,
         agent: Uuid,
+        session: Uuid,
         send: &crate::estate::EstateExperienceDeltaSend,
     ) -> Option<crate::estate::EstateExperienceVerdict> {
         let door = self.experience_door.as_ref()?;
-        if !door.session_active(agent) {
+        if !door.session_current(agent, session) {
             // 1359–1360: `remote_client = req.remote_client; if
             // (!remote_client.IsActive) continue;`. The client went while the
             // request waited, and the pin discards it without a word — no
             // branch, no alert, no reply and no store — so the next request in
             // the batch is the one that reaches the flush.
+            //
+            // The question names the **session** and not only the agent, because
+            // 1359 tests the object the request carries (1271–1277) and not the
+            // agent's presence: an agent that logged out and back in inside the
+            // wait has a live session and a dead client, and the pin discards. An
+            // agent-keyed answer would say yes to the replacement and apply the
+            // old request to it, editing the lists the new session never asked
+            // for and then answering the new connection under the old invoice.
             return Some(self.experience_discarded());
         }
         if send.alert.is_some() {
@@ -349,6 +376,7 @@ impl Scene {
     pub(super) fn estate_experience_delta(
         &mut self,
         agent: Uuid,
+        session: Uuid,
         send: &crate::estate::EstateExperienceDeltaSend,
     ) -> crate::estate::EstateExperienceVerdict {
         // `queued` cannot be true without a payload and every payload carries
@@ -418,7 +446,11 @@ impl Scene {
         // 1566). `queued` cannot be true without an invoice, and every payload
         // carries the request's one.
         if let Some(invoice) = queued.then_some(invoice).flatten() {
-            self.experience_batch.queue_reply(agent, invoice);
+            // Keyed by agent **and** session, as the pin's dictionary is keyed by
+            // the client object (1319): two sessions of one agent inside one
+            // burst are two entries and two replies, and neither answers the
+            // other's invoice.
+            self.experience_batch.queue_reply(agent, session, invoice);
         }
         // Q720: the fan-out facts carry the administrator flag the gate computed
         // where the circuit answered the packet, and the region's worker filters
@@ -545,7 +577,26 @@ impl Scene {
                 None => self.admit_estate_write(true),
             }
         }
-        for (agent, invoice) in replies {
+        // The flush answers the **connection** the request arrived on and not
+        // whichever connection holds the agent when the flush runs (Q720). The
+        // pin's `sendExperienceLists` is keyed by the client object (1319) and
+        // `SendEstateExperienceLists` stamps the packet with that object's own
+        // `AgentId` and `SessionId` (`LLClientView.cs` 6571–6572 at Pin10
+        // `7dbaf74dd6`), so a session replaced inside the idle interval is a
+        // different client there and gets no reply to the old request's invoice.
+        // Ferroan resolves a send by agent, so the same question is asked again
+        // here and an entry whose session is no longer current is dropped. The
+        // store above is **not** dropped with it: the pin's 1339 precedes its
+        // 1344–1345 and nothing between the two reads the client, so the edit
+        // this run accepted is still stored and the replacement viewer is simply
+        // not answered under an invoice it never sent.
+        let door = self.experience_door.clone();
+        for (agent, session, invoice) in replies {
+            if let Some(door) = door.as_ref()
+                && !door.session_current(agent, session)
+            {
+                continue;
+            }
             // 1344–1345, through `SendEstateExperienceLists` 1305–1310.
             let estate = &self.region_info.estate;
             for packet in crate::estate::estate_experience_packets(

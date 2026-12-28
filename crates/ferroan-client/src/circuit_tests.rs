@@ -1077,7 +1077,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
-            | SceneCall::EstateExperienceDelta(_)
+            | SceneCall::EstateExperienceDelta(..)
             | SceneCall::BakeTerrain
             | SceneCall::RequestTerrain(_)
             | SceneCall::UploadTerrain(_)
@@ -11128,7 +11128,7 @@ async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
         assert!(
             !posted
                 .iter()
-                .any(|call| matches!(call, SceneCall::EstateExperienceDelta(_))),
+                .any(|call| matches!(call, SceneCall::EstateExperienceDelta(..))),
             "the access packet posted nothing on this case's arm"
         );
         posted.len()
@@ -11167,9 +11167,17 @@ async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
         .unwrap();
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), before + 1, "the short list posted nothing");
-    let SceneCall::EstateExperienceDelta(delta) = &seen[seen.len() - 1] else {
+    let SceneCall::EstateExperienceDelta(delta, session) = &seen[seen.len() - 1] else {
         panic!("not an EstateExperienceDelta post");
     };
+    // The circuit's own session rides beside the packet's three fields, as the
+    // pin's request carries its `remote_client` beside them
+    // (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`). The packet's
+    // own `AgentData` names the same session — `NeedValidateIDs` refuses a
+    // packet whose two ids are not this circuit's — so what this witnesses is
+    // that the call carries the session at all and not a nil, which is the field
+    // the region's dequeue liveness test and its flush's reply are read against.
+    assert_eq!(*session, expect.session_id, "this circuit's session");
     assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
     assert_eq!(delta.access_type, 5, "`Convert.ToInt16` of parameter 1");
     assert_eq!(

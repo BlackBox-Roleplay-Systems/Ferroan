@@ -2120,10 +2120,23 @@ fn estate_access_delta(
 /// it, and the place is given back by the frame's arm through the same door on
 /// every path out — the two dequeue-time discards included — or here, when the
 /// frame refused the post and queued nothing.
+///
+/// `session` is the circuit's own session id and not part of the packet. The
+/// pin's request carries the connection it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test (1359–1360)
+/// and its flush's reply (1344–1345) are both answered against **that
+/// connection** and not against the agent; carrying the session here is what
+/// lets a viewer who logs out and back in inside the idle interval leave the
+/// queued edit's work behind instead of handing it to the replacement. Nothing
+/// is asked of it at ingress — the pin adds to its collection unconditionally
+/// (1283–1289) and asks only at dequeue — so it travels to the frame and is
+/// spent there.
 fn estate_experience_delta(
     frame: &TerrainFrame,
     staff: StaffGate,
     agent: Uuid,
+    session: Uuid,
     delta: ferroan_client::EstateExperienceDeltaMessage,
     estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     door: &ferroan_region::estate_experience_door::ExperienceDoor,
@@ -2156,7 +2169,7 @@ fn estate_experience_delta(
     // The gate's facts for the walk (1369, `doOtherEstates`), read before
     // `send` moves into the frame call.
     let want_fanout = send.fan_out.is_some();
-    match frame.estate_experience_delta(agent, send) {
+    match frame.estate_experience_delta(agent, session, send) {
         Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
             ferroan_region::estate_fanout::admit_fanout(
                 sender,
@@ -4412,6 +4425,13 @@ mod tests {
         RegionConfig::from_configs(&server, &regions).expect("the region config reads")
     }
 
+    /// A session id for the two bound tests below, which post a delta and read
+    /// the frame's answer to it. Neither seats an agent, so the frame's dequeue
+    /// liveness test (1359–1360) discards both requests and the place comes back
+    /// through the door — the path this test reads is the bound's, not the
+    /// branch's.
+    const EXPERIENCE_SESSION: Uuid = Uuid::from_u128(0x721);
+
     /// One estate Experience delta naming `experience` as a key add — bit 4,
     /// `EXPERIENCE_KEY_ADD` (`staff.rs`), with neither fan-out bit and the
     /// 1024 no-reply bit clear, so the gate routes it and owes a reply.
@@ -4482,6 +4502,7 @@ mod tests {
                 &frame,
                 staff.clone(),
                 owner,
+                EXPERIENCE_SESSION,
                 experience_key_add(Uuid::from_u128(0x11), Uuid::from_u128(0x22)),
                 None,
                 &door,
@@ -4541,6 +4562,7 @@ mod tests {
                 &frame,
                 staff.clone(),
                 owner,
+                EXPERIENCE_SESSION,
                 experience_key_add(Uuid::from_u128(0x12), Uuid::from_u128(0x23)),
                 None,
                 &door,

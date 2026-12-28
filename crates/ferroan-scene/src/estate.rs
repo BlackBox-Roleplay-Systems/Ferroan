@@ -977,10 +977,27 @@ impl EstateExperienceDeltaSend {
 /// checks installs a spy.
 pub trait EstateExperienceDoor: Send + Sync + 'static {
     /// The pin's `remote_client.IsActive` skip (1359–1360): `false` when the
-    /// requesting session has gone. The frame then discards the request
-    /// silently — no branch runs, no alert, no reply and no store, exactly as
-    /// the pin's `continue` leaves the rest of its batch alone.
-    fn session_active(&self, agent: Uuid) -> bool;
+    /// session that posted the request is no longer the agent's current one. The
+    /// frame then discards the request silently — no branch runs, no alert, no
+    /// reply and no store, exactly as the pin's `continue` leaves the rest of its
+    /// batch alone.
+    ///
+    /// The session is asked and not only the agent, because the pin's question is
+    /// about the **connection**: `EstateExperienceDeltaRequest` carries
+    /// `public IClientAPI remote_client;` (`EstateManagementModule.cs` 1271–1277
+    /// at Pin10 `7dbaf74dd6`) and 1359 tests that object, so an agent who logs
+    /// out and back in inside the queue's wait meets a dead client there and a
+    /// discarded request. An agent-keyed answer would say yes to the replacement
+    /// and apply the old request to it.
+    ///
+    /// The flush asks this again before it sends a queued reply, for the same
+    /// reason and from the other end: the pin's `sendExperienceLists` dictionary
+    /// is keyed by that client object (1319) and `SendEstateExperienceLists`
+    /// answers it (1344–1345), stamping the packet with the client's own
+    /// `AgentId` and `SessionId` (`LLClientView.cs` 6571–6572), so the reply
+    /// reaches the connection the request arrived on and not whichever connection
+    /// answers the agent when the flush runs.
+    fn session_current(&self, agent: Uuid, session: Uuid) -> bool;
 
     /// The pin's rights recheck (1376–1382), read now and not when the packet
     /// arrived: `Some(text)` is the alert the pin sends before its `continue`,

@@ -1042,7 +1042,22 @@ pub enum SceneCall {
     /// 816–817) has no counterpart in `handleEstateExperienceDeltaRequest`
     /// (1283–1299) — and answers the requesting client with the alert or the
     /// `setexperience` reply the pin sends; a refused post waits on nothing.
-    EstateExperienceDelta(crate::estate_owner_message::EstateExperienceDeltaMessage),
+    ///
+    /// The second field is **not** part of the packet: it is this circuit's own
+    /// session id (`CircuitExpect::session_id`), which the packet never carries
+    /// and which the pin's request holds beside it instead —
+    /// `EstateExperienceDeltaRequest` carries `public IClientAPI remote_client;`
+    /// (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`), so its
+    /// dequeue liveness test (1359–1360) and its flush's reply (1344–1345) both
+    /// reach the connection the request arrived on and not merely the agent.
+    /// Carrying the session keeps that: a viewer who logs out and back in while
+    /// one of its edits is queued meets a replacement session at consumption,
+    /// and the pin discards the old request there rather than applying it and
+    /// answering the new connection under the old invoice.
+    EstateExperienceDelta(
+        crate::estate_owner_message::EstateExperienceDeltaMessage,
+        Uuid,
+    ),
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
     /// terrain tool asks for the bake. The case carries no field beyond the
@@ -5284,7 +5299,15 @@ impl State {
                 // and there is no future for `post_scene` to drop.
                 if let Some(delta) = crate::estate_owner_message::estate_experience_delta(&message)
                 {
-                    self.post_scene(expect.agent_id, SceneCall::EstateExperienceDelta(delta));
+                    // The circuit's own session rides beside the packet's three
+                    // fields, as the pin's request carries its `remote_client`
+                    // beside them (1271–1277): the region's dequeue liveness test
+                    // and its flush's reply both reach this connection and not
+                    // merely this agent.
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::EstateExperienceDelta(delta, expect.session_id),
+                    );
                 }
                 // Q664: `simulatormessage` (11165–11174) and `instantmessage`
                 // (11175–11201) are the two blue-box cases that follow the
@@ -9796,7 +9819,7 @@ mod tests {
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
-                | SceneCall::EstateExperienceDelta(_)
+                | SceneCall::EstateExperienceDelta(..)
                 | SceneCall::BakeTerrain
                 | SceneCall::RequestTerrain(_)
                 | SceneCall::UploadTerrain(_)

@@ -711,7 +711,7 @@ pub(super) fn scene_call_with_address(
             // the gate and the manager list are not in hand.
             SceneAnswer::Ready(Err(SceneRefused))
         }
-        SceneCall::EstateExperienceDelta(_) => {
+        SceneCall::EstateExperienceDelta(..) => {
             // The login-scene closure routes this call to the estate experience
             // delta handler before it reaches the frame (Q720); the arm keeps
             // the match exhaustive and refuses if it is reached directly, where

@@ -77,6 +77,17 @@ const DO_OTHER_ESTATES_MASK: i32 = 1 | 2;
 const DO_OTHER_ESTATES: i32 = 1;
 const NO_REPLY: i32 = 1024;
 
+/// The session a delta is posted on through [`Door::post`] and
+/// [`Door::run`], and the one [`SpyDoor::new`] seats as the agent's current
+/// session, so the two agree and the dequeue gate at 1359–1360 passes for every
+/// test that does not mean it to (Q720).
+const SESSION: Uuid = Uuid::from_u128(0x31);
+/// The session a replacement login seats. The pin's request carries the client
+/// object it arrived on (`EstateManagementModule.cs` 1271–1277 at Pin10
+/// `7dbaf74dd6`), so a request posted on [`SESSION`] after the agent's session
+/// became this one is the request 1359–1360 discards.
+const REPLACEMENT_SESSION: Uuid = Uuid::from_u128(0x32);
+
 /// The recheck's refusal (`EstateManagementModule.cs` 1380), the access worker's
 /// own sentence at 931 down to its comment's typo. The region's gate builds it
 /// into `EstateExperienceDeltaSend::alert` and the frame never raises it; the
@@ -306,11 +317,29 @@ impl Door {
         estate: EstateInfo,
         send: &EstateExperienceDeltaSend,
     ) -> (EstateExperienceVerdict, Vec<AvatarPacket>, EstateInfo) {
+        self.run_on(actor, SESSION, estate, send)
+    }
+
+    /// [`Self::run`] with a session of its own (Q720).
+    fn run_on(
+        &self,
+        actor: Uuid,
+        session: Uuid,
+        estate: EstateInfo,
+        send: &EstateExperienceDeltaSend,
+    ) -> (EstateExperienceVerdict, Vec<AvatarPacket>, EstateInfo) {
         self.install(estate);
         let _ = self.drain(actor);
-        let verdict = self.post(actor, send);
+        let verdict = self.post_on(actor, session, send);
         let queued = self.flushed(actor);
         (verdict, queued, self.model())
+    }
+
+    /// The estate writer's inbox, taken once: the flush's admission is the row
+    /// the region's writer would store (1338–1339), and reading it is how the
+    /// store leg is witnessed without a writer of its own.
+    fn inbox(&self) -> Option<crate::estate_write::EstateWriteInbox> {
+        self.frame.estate_write_inbox()
     }
 
     /// Replace the estate model, for the single-delta cases that want a model of
@@ -330,8 +359,20 @@ impl Door {
     /// replaced, so two of these in a row are one burst and not two runs - which
     /// is what the idle flush is for.
     fn post(&self, actor: Uuid, send: &EstateExperienceDeltaSend) -> EstateExperienceVerdict {
+        self.post_on(actor, SESSION, send)
+    }
+
+    /// [`Self::post`] on a session of its own (Q720). The frame resolves a send
+    /// by agent and not by session, so the session matters at the dequeue gate
+    /// (1359–1360) and at the flush's reply (1344–1345) and nowhere else.
+    fn post_on(
+        &self,
+        actor: Uuid,
+        session: Uuid,
+        send: &EstateExperienceDeltaSend,
+    ) -> EstateExperienceVerdict {
         self.frame
-            .estate_experience_delta(actor, send.clone())
+            .estate_experience_delta(actor, session, send.clone())
             .unwrap()
             .blocking_wait()
             .unwrap()
@@ -393,7 +434,7 @@ fn feed_parts(queued: &[AvatarPacket]) -> (Vec<String>, Vec<ExperienceReply>) {
 #[test]
 fn the_key_add_commits_the_id_and_answers_all_three_lists() {
     let mut scene = experience_scene();
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, false, ADDED));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(true, false, ADDED));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![ADDED],
@@ -423,7 +464,7 @@ fn the_key_add_commits_the_id_and_answers_all_three_lists() {
 fn the_key_remove_takes_the_id_and_answers() {
     let mut scene = experience_scene();
     scene.region_info.estate.key_experiences = vec![STRANGER, ADDED];
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(false, true, STRANGER));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(false, true, STRANGER));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![ADDED],
@@ -439,7 +480,11 @@ fn the_key_remove_takes_the_id_and_answers() {
 #[test]
 fn the_allowed_and_blocked_pairs_commit_on_their_own_lists() {
     let mut scene = experience_scene();
-    scene.estate_experience_delta(OWNER, &send(None, Some(delta(true, false, ADDED)), None));
+    scene.estate_experience_delta(
+        OWNER,
+        SESSION,
+        &send(None, Some(delta(true, false, ADDED)), None),
+    );
     assert_eq!(
         scene.region_info.estate.allowed_experiences,
         vec![ADDED],
@@ -449,7 +494,11 @@ fn the_allowed_and_blocked_pairs_commit_on_their_own_lists() {
     assert!(scene.region_info.estate.blocked_experiences.is_empty());
 
     let mut scene = experience_scene();
-    scene.estate_experience_delta(OWNER, &send(None, None, Some(delta(true, false, STRANGER))));
+    scene.estate_experience_delta(
+        OWNER,
+        SESSION,
+        &send(None, None, Some(delta(true, false, STRANGER))),
+    );
     assert_eq!(
         scene.region_info.estate.blocked_experiences,
         vec![STRANGER],
@@ -470,7 +519,7 @@ fn the_duplicate_add_commits_nothing_but_still_answers() {
     scene.region_info.estate.key_experiences = vec![STRANGER];
     let hits = || crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_EXPERIENCES, "refuse");
     let before = hits();
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, false, STRANGER));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(true, false, STRANGER));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![STRANGER],
@@ -493,7 +542,8 @@ fn the_zero_id_add_is_skipped_and_still_answers() {
     scene.region_info.estate.key_experiences = vec![ADDED];
     let hits = || crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_EXPERIENCES, "refuse");
     let before = hits();
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, false, Uuid::nil()));
+    let verdict =
+        scene.estate_experience_delta(OWNER, SESSION, &key_send(true, false, Uuid::nil()));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![ADDED],
@@ -511,7 +561,7 @@ fn the_zero_id_add_is_skipped_and_still_answers() {
 fn the_remove_miss_is_silent_and_still_answers() {
     let mut scene = experience_scene();
     scene.region_info.estate.key_experiences = vec![ADDED];
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(false, true, STRANGER));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(false, true, STRANGER));
     assert_eq!(scene.region_info.estate.key_experiences, vec![ADDED]);
     assert!(verdict.key_remove, "1456 runs whatever the remove found");
 }
@@ -541,7 +591,7 @@ fn the_cap_refuses_each_of_the_three_lists_and_commits_nothing() {
             "allowed" => send(None, Some(delta(true, false, ADDED)), None),
             _ => send(None, None, Some(delta(true, false, ADDED))),
         };
-        let verdict = scene.estate_experience_delta(OWNER, &payload);
+        let verdict = scene.estate_experience_delta(OWNER, SESSION, &payload);
         assert_eq!(
             scene.region_info.estate.key_experiences.len()
                 + scene.region_info.estate.allowed_experiences.len()
@@ -701,7 +751,7 @@ fn the_boundary_add_commits_the_eighth_and_the_remove_has_no_cap() {
     scene.region_info.estate.key_experiences =
         experience_run(DELTA_SEED, ESTATE_EXPERIENCE_LIMIT - 1);
     let verdict =
-        scene.estate_experience_delta(OWNER, &key_send(true, false, seeded_experience(7)));
+        scene.estate_experience_delta(OWNER, SESSION, &key_send(true, false, seeded_experience(7)));
     assert!(verdict.key_add);
     assert_eq!(
         scene.region_info.estate.key_experiences,
@@ -713,6 +763,7 @@ fn the_boundary_add_commits_the_eighth_and_the_remove_has_no_cap() {
     scene.region_info.estate.blocked_experiences = full_experiences();
     let verdict = scene.estate_experience_delta(
         OWNER,
+        SESSION,
         &send(None, None, Some(delta(false, true, seeded_experience(0)))),
     );
     assert!(verdict.blocked_remove, "1551 reads no cap");
@@ -736,7 +787,7 @@ fn the_no_reply_bit_changes_the_lists_and_owes_no_reply() {
         need_reply: false,
         ..delta(true, false, ADDED)
     };
-    let verdict = scene.estate_experience_delta(OWNER, &send(Some(payload), None, None));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &send(Some(payload), None, None));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![ADDED],
@@ -803,7 +854,7 @@ fn the_recorded_no_reply_bits_are_the_experience_pairs() {
 #[test]
 fn the_owner_targeting_the_owner_commits() {
     let mut scene = experience_scene();
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, false, OWNER));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(true, false, OWNER));
     assert_eq!(
         scene.region_info.estate.key_experiences,
         vec![OWNER],
@@ -821,7 +872,11 @@ fn the_owner_targeting_the_owner_commits() {
 fn the_id_on_both_lists_answers_in_both_runs() {
     let mut scene = experience_scene();
     scene.region_info.estate.blocked_experiences = vec![STRANGER];
-    scene.estate_experience_delta(OWNER, &send(None, Some(delta(true, false, STRANGER)), None));
+    scene.estate_experience_delta(
+        OWNER,
+        SESSION,
+        &send(None, Some(delta(true, false, STRANGER)), None),
+    );
     assert_eq!(scene.region_info.estate.blocked_experiences, vec![STRANGER]);
     assert_eq!(scene.region_info.estate.allowed_experiences, vec![STRANGER]);
 }
@@ -836,6 +891,7 @@ fn a_key_bit_and_an_allowed_bit_answer_once_with_both_lists() {
     let mut scene = experience_scene();
     scene.estate_experience_delta(
         OWNER,
+        SESSION,
         &send(
             Some(delta(true, false, ADDED)),
             Some(delta(true, false, ADDED)),
@@ -873,7 +929,7 @@ fn a_key_bit_and_an_allowed_bit_answer_once_with_both_lists() {
 fn both_key_bits_run_add_then_remove() {
     let mut scene = experience_scene();
     scene.region_info.estate.key_experiences = vec![ADDED];
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, true, ADDED));
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &key_send(true, true, ADDED));
     assert!(
         scene.region_info.estate.key_experiences.is_empty(),
         "the remove ran after the add's duplicate skip and took the entry"
@@ -893,7 +949,8 @@ fn a_refused_add_beside_a_remove_bit_still_runs_the_remove() {
     // The cap's own 8-run, with the remove's target on it: the add is refused
     // for the count and the remove takes the first occurrence.
     scene.region_info.estate.key_experiences = full_experiences();
-    let verdict = scene.estate_experience_delta(OWNER, &key_send(true, true, seeded_experience(0)));
+    let verdict =
+        scene.estate_experience_delta(OWNER, SESSION, &key_send(true, true, seeded_experience(0)));
     assert!(verdict.key_remove, "1442 is a separate `if` from 1407");
     assert!(!verdict.key_add, "1409 refused the add");
     assert_eq!(
@@ -1111,6 +1168,7 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
     frame
         .estate_experience_delta(
             OWNER,
+            SESSION,
             send(
                 Some(EstateExperienceListDelta {
                     invoice: first,
@@ -1126,6 +1184,7 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
     frame
         .estate_experience_delta(
             OWNER,
+            SESSION,
             send(
                 None,
                 Some(EstateExperienceListDelta {
@@ -1245,6 +1304,7 @@ fn a_reload_inside_the_idle_interval_leaves_the_accepted_edits_in_the_store() {
     frame
         .estate_experience_delta(
             OWNER,
+            SESSION,
             send(
                 Some(EstateExperienceListDelta {
                     invoice: first,
@@ -1260,6 +1320,7 @@ fn a_reload_inside_the_idle_interval_leaves_the_accepted_edits_in_the_store() {
     frame
         .estate_experience_delta(
             OWNER,
+            SESSION,
             send(
                 None,
                 Some(EstateExperienceListDelta {
@@ -1386,7 +1447,7 @@ fn the_ticks_own_deadline_answers_a_delta_no_test_flushed() {
     let (_, feed, _) = attach(&frame, OWNER);
 
     frame
-        .estate_experience_delta(OWNER, key_send(true, false, ADDED))
+        .estate_experience_delta(OWNER, SESSION, key_send(true, false, ADDED))
         .expect("the frame is running")
         .blocking_wait()
         .expect("the key add ran");
@@ -1505,6 +1566,7 @@ fn an_experience_delta_admits_one_row_and_a_restart_reads_the_lists_back() {
     frame
         .estate_experience_delta(
             Uuid::from_u128(7),
+            SESSION,
             send(
                 Some(delta(true, false, ADDED)),
                 Some(delta(false, true, Uuid::from_u128(5))),
@@ -1581,7 +1643,7 @@ fn a_refused_delta_admits_no_row() {
         .expect("the model installs");
 
     frame
-        .estate_experience_delta(Uuid::from_u128(7), key_send(true, false, ADDED))
+        .estate_experience_delta(Uuid::from_u128(7), SESSION, key_send(true, false, ADDED))
         .unwrap()
         .blocking_wait()
         .unwrap();
@@ -1631,6 +1693,11 @@ const DOOR_SENTENCE: &str = "the door's own sentence";
 /// whether the place comes back — is witnessed without a region.
 struct SpyDoor {
     active: bool,
+    /// The session the region holds for the agent, which is what 1359–1360
+    /// tests against the request's own session (Q720). [`Self::new`] seats
+    /// [`SESSION`], so a test that posts with the default session passes the
+    /// dequeue gate and one that posts after [`Self::replace_session`] does not.
+    current: std::sync::Mutex<Uuid>,
     rights: Option<&'static str>,
     /// 1376's `isadmin`, read at consumption and asked apart from the recheck
     /// because the fan-out filter needs the two apart (Q720).
@@ -1638,23 +1705,52 @@ struct SpyDoor {
     settled: std::sync::atomic::AtomicUsize,
     asked: std::sync::atomic::AtomicUsize,
     asked_admin: std::sync::atomic::AtomicUsize,
+    /// The sessions the frame asked the dequeue gate's question with, in order.
+    /// The list and not a count is the witness: it says the flush asks again
+    /// **and** asks it with the entry's own session and not with a nil, which a
+    /// count alone cannot tell apart.
+    asked_sessions: std::sync::Mutex<Vec<Uuid>>,
 }
 
 impl SpyDoor {
     fn new(active: bool, rights: Option<&'static str>) -> Arc<SpyDoor> {
         Arc::new(SpyDoor {
             active,
+            current: std::sync::Mutex::new(SESSION),
             rights,
             admin: std::sync::atomic::AtomicBool::new(true),
             settled: std::sync::atomic::AtomicUsize::new(0),
             asked: std::sync::atomic::AtomicUsize::new(0),
             asked_admin: std::sync::atomic::AtomicUsize::new(0),
+            asked_sessions: std::sync::Mutex::new(Vec::new()),
         })
     }
 
     /// How many requests gave their place back.
     fn settled(&self) -> usize {
         self.settled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The agent's session is replaced, which is what a logout and a login
+    /// inside the queue's wait do to the pin's `remote_client` (Q720): the row
+    /// the region holds names the new session, so the old session's request
+    /// answers `false` at 1359–1360 and its queued reply is dropped at the
+    /// flush. `seat_generation` overwrites the row the same way
+    /// (`ferroan-region/src/simulation.rs`), which is what makes this the same
+    /// move and not a look-alike.
+    fn replace_session(&self, session: Uuid) {
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = session;
+    }
+
+    /// The sessions the frame asked the dequeue gate's question with.
+    fn asked_sessions(&self) -> Vec<Uuid> {
+        self.asked_sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     /// How many times the frame asked the rights question.
@@ -1675,8 +1771,20 @@ impl SpyDoor {
 }
 
 impl crate::estate::EstateExperienceDoor for SpyDoor {
-    fn session_active(&self, _agent: Uuid) -> bool {
-        self.active
+    /// 1359–1360, read against the request's own session and not only against
+    /// the agent (Q720): a door that ignored the session would answer `true` for
+    /// a replaced one and the frame would apply the old request to the
+    /// replacement, which is the divergence the two tests below redden.
+    fn session_current(&self, _agent: Uuid, session: Uuid) -> bool {
+        self.asked_sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(session);
+        let current = *self
+            .current
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.active && current == session
     }
 
     fn lost_rights_alert(&self, _agent: Uuid) -> Option<&'static str> {
@@ -1754,6 +1862,142 @@ fn a_queued_delta_from_a_gone_session_is_discarded_without_a_word() {
         1,
         "the discarded request still gives its place back: a place spent by a \
          request the pin throws away is a place the next viewer's edit waits for"
+    );
+}
+
+/// **The dequeue gate is asked for the session and not only for the agent**
+/// (Q720). `EstateExperienceDeltaRequest` carries the client object the packet
+/// arrived on (`EstateManagementModule.cs` 1271–1277 at Pin10
+/// `7dbaf74dd6`), and 1359–1360 tests that object against the agent's viewer now:
+/// a logout and a login inside the queue's wait leaves a request on
+/// [`SESSION`] that the agent's current session no longer names, and the pin
+/// `continue`s past it without a word. A question asked for the agent alone
+/// answers yes there, and the frame would apply the old session's edit to the
+/// estate its replacement now sits in.
+///
+/// The replacement is installed **before** the post and not raced against it:
+/// the frame consumes its request channel on its own thread, so a test that
+/// posted first and replaced second could be read on either side of the swap and
+/// would pass or fail on the interleaving rather than on the code. What this
+/// witnesses is therefore the state at consumption - the request carries
+/// [`SESSION`], the door holds [`REPLACEMENT_SESSION`], and the answer is no. The
+/// swap itself is the region's own door's test.
+#[test]
+fn an_edit_queued_by_a_session_replaced_before_the_dequeue_changes_nothing() {
+    let door = Door::new(&[OWNER]);
+    // Active and entitled, so the session is the only thing wrong: a door that
+    // refused for either of the other two reasons would pass this test as well.
+    let spy = SpyDoor::new(true, Some(DOOR_SENTENCE));
+    install_spy(&door.frame, &spy);
+    spy.replace_session(REPLACEMENT_SESSION);
+
+    let (verdict, queued, estate) = door.run_on(
+        OWNER,
+        SESSION,
+        experience_estate(),
+        &key_send(true, false, ADDED),
+    );
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(
+        alerts.is_empty(),
+        "1359-1360's `continue` raises nothing, so the feed carries no alert"
+    );
+    assert!(
+        replies.is_empty(),
+        "nothing was queued, so the flush has no reply to ask about"
+    );
+    assert!(
+        !any_branch_ran(&verdict),
+        "no branch ran, so the verdict carries no fan-out flag"
+    );
+    assert!(
+        verdict.fan_out.is_none(),
+        "1369's `doOtherEstates` is read after the skip, so the region walks nothing"
+    );
+    assert!(
+        estate.key_experiences.is_empty(),
+        "the list the request named is untouched, and so no row is admitted"
+    );
+    assert_eq!(
+        spy.asked_sessions(),
+        vec![SESSION],
+        "asked with the session the packet arrived on and not with the agent's \
+         current one, and asked once - the flush has no entry to ask about"
+    );
+    assert_eq!(
+        spy.settled(),
+        1,
+        "the discarded request gives its place back"
+    );
+}
+
+/// **The flush asks the session again, and drops the reply and not the row**
+/// (Q720). The pin's `sendExperienceLists` is keyed by the client object (1319)
+/// and `SendEstateExperienceLists` stamps the packet with that object's own
+/// `AgentId` and `SessionId` (`LLClientView.cs` 6571–6572 at Pin10
+/// `7dbaf74dd6`), so a session replaced inside the idle interval is a different
+/// client there and gets no reply to an invoice it never sent. The store at
+/// 1338–1339 precedes 1344–1345 and nothing between the two reads the client, so
+/// the edit this run accepted is still stored.
+///
+/// The replacement lands between the two here: the post passes the dequeue gate
+/// on [`SESSION`], the branch commits and the row is admitted, and only then does
+/// the agent's session change - the frame's idle interval is the pin's 500 ms
+/// wait, and this is the swap inside it.
+#[test]
+fn a_session_replaced_before_the_flush_keeps_the_edit_and_gets_no_reply() {
+    let door = Door::new(&[OWNER]);
+    // The store leg needs a base row to carry the retained lists onto, which is
+    // what a region that loaded an estate has and a fresh grid has not.
+    let mut row = crate::estate_store::default_stored(120);
+    row.owner = OWNER;
+    row.managers = vec![MANAGER];
+    let mut inbox = door.inbox().expect("the frame owns one estate queue");
+    door.frame
+        .set_estate_base(Some(row.clone()))
+        .expect("the base posts")
+        .blocking_wait()
+        .expect("the base installs");
+    door.install(EstateInfo::from_stored(&row));
+    let spy = SpyDoor::new(true, None);
+    install_spy(&door.frame, &spy);
+
+    // The dequeue gate passes on the session the packet arrived on, the branch
+    // commits, and the reply is queued under that session.
+    let verdict = door.post(OWNER, &key_send(true, false, ADDED));
+    assert!(verdict.key_add, "1419: the branch committed");
+    assert_eq!(door.model().key_experiences, vec![ADDED], "the list moved");
+    assert_eq!(
+        spy.asked_sessions(),
+        vec![SESSION],
+        "asked once so far, where the request was dequeued"
+    );
+
+    // Now the agent's session becomes the replacement's.
+    spy.replace_session(REPLACEMENT_SESSION);
+    let queued = door.flushed(OWNER);
+
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(
+        alerts.is_empty(),
+        "the flush raises nothing of its own, and a dropped reply is not an alert"
+    );
+    assert!(
+        replies.is_empty(),
+        "1319 keys the reply by the client object, so the replacement is not \
+         answered under an invoice it never sent"
+    );
+    assert_eq!(
+        spy.asked_sessions(),
+        vec![SESSION, SESSION],
+        "the flush asks the entry's own session and not the agent's current one, \
+         which is what makes the answer no"
+    );
+    let job = inbox.try_recv().expect("the edit is still stored");
+    assert_eq!(
+        job.row.key_experiences,
+        vec![ADDED],
+        "1338-1339 precedes 1344-1345, so the store is not dropped with the reply"
     );
 }
 
@@ -1954,7 +2198,7 @@ fn a_frame_with_no_door_keeps_the_ingress_administrator_flag() {
         }),
         ..key_send(true, false, ADDED)
     };
-    let verdict = scene.estate_experience_delta(OWNER, &send);
+    let verdict = scene.estate_experience_delta(OWNER, SESSION, &send);
     assert!(verdict.key_add, "the branch ran");
     assert!(
         verdict

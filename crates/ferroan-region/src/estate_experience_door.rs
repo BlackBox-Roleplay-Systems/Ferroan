@@ -55,9 +55,10 @@
 //!
 //! # The two questions
 //!
-//! [`ferroan_scene::EstateExperienceDoor::session_active`] is the pin's
-//! `IsActive`, read off [`SimulationState::session_active`] — whether the agent
-//! still holds a live session in this region — and
+//! [`ferroan_scene::EstateExperienceDoor::session_current`] is the pin's
+//! `IsActive`, read off [`SimulationState::same_session`] — whether the agent
+//! still holds a live session in this region **and** the session the request
+//! arrived on is the one that session holds now — and
 //! [`ferroan_scene::EstateExperienceDoor::lost_rights_alert`] is the recheck,
 //! read off [`StaffGate::holds_estate_rights`], with the pin's sentence at 1380
 //! carried as text because the sentence is this crate's constant and the frame
@@ -78,16 +79,26 @@
 //! no place bounded. The region installs one before it serves a login, through
 //! [`TerrainFrame::set_experience_door`](ferroan_scene::TerrainFrame::set_experience_door).
 //!
-//! # What the door does not carry
+//! # What the door carries beside the agent
 //!
-//! The pin keys its queue by the client object that sent the request, and this
-//! keys it by the agent, so the two disagree in one case: an agent who logs out
-//! and back in while one of its requests is still queued meets a live session
-//! here and a dead client there, and the request is applied where the pin
-//! discards it. Carrying the session id through would mean carrying it through
-//! the circuit's scene-call closure, whose signature is `(Uuid, SceneCall)`, and
-//! every arm of it would grow a parameter for one delta on one worker;
-//! `docs/found/Q720.md` records the divergence.
+//! The pin keys its queue by the client object that sent the request
+//! (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+//! 1271–1277 at Pin10 `7dbaf74dd6`), so both of its dequeue-time answers are
+//! about that connection and not about the agent: 1359 tests the object and
+//! 1344–1345 replies to it. An agent-keyed answer disagrees in one case, an
+//! agent who logs out and back in while one of its requests is still queued: it
+//! meets a live session here and a dead client there, and the request would be
+//! applied to the replacement and answered on the replacement's feed under the
+//! old invoice.
+//!
+//! The session id therefore rides the request. It is **not** part of the packet —
+//! `estateexperiencedelta` (`LLClientView.cs` 11156–11164) carries the invoice,
+//! the access type and the experience and nothing else — so the circuit stamps
+//! its own `CircuitExpect::session_id` onto
+//! `SceneCall::EstateExperienceDelta` beside the parsed message, and the region
+//! passes it to the frame's request, which asks the door with it at consumption
+//! and again before the flush sends. Nothing else changed shape: the login-scene
+//! closure is still `(Uuid, SceneCall)` and no other arm carries a session.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -188,9 +199,17 @@ impl ExperienceDoor {
 }
 
 impl ferroan_scene::EstateExperienceDoor for ExperienceDoor {
-    /// The pin's `remote_client.IsActive` (1359–1360), read at consumption.
-    fn session_active(&self, agent: Uuid) -> bool {
-        self.simulation.session_active(agent)
+    /// The pin's `remote_client.IsActive` (1359–1360), read at consumption and
+    /// read against the **session** the request arrived on (Q720).
+    ///
+    /// `SimulationState::same_session` is the pin's question: its row is keyed by
+    /// agent and holds the session id the last login seated, so a replacement
+    /// session overwrites it and the old session's request answers `false` here
+    /// exactly as the pin's dead client answers `false` at 1359. `session_active`
+    /// alone — the agent still holds a live row — would answer `true` for the
+    /// replacement and apply the old request to it.
+    fn session_current(&self, agent: Uuid, session: Uuid) -> bool {
+        self.simulation.same_session(agent, session)
     }
 
     /// The pin's rights recheck (1376–1382), read at consumption, with the
@@ -250,6 +269,11 @@ mod tests {
     /// stores for the seated agent.
     const GENERATION: Uuid = Uuid::from_u128(4);
     const SESSION: Uuid = Uuid::from_u128(5);
+    /// The generation and the session id of the login that **replaces** the one
+    /// above, which is what makes the old session's queued request the one the
+    /// pin discards at 1359–1360 (Q720).
+    const REPLACEMENT_GENERATION: Uuid = Uuid::from_u128(6);
+    const REPLACEMENT_SESSION: Uuid = Uuid::from_u128(7);
 
     /// A region in the **enforced** permissions world, so the recheck has
     /// something to refuse: with no module loaded both events have no handler
@@ -364,24 +388,49 @@ mod tests {
     }
 
     /// The pin's `remote_client.IsActive` (1359–1360), read off the region's
-    /// sessions: an agent with a live row is active and a queued request from
-    /// it runs, and an agent with no row has gone and its request is discarded.
-    /// The second half is the witness — a door that read `true` for everyone
-    /// would pass the first and fail this.
+    /// sessions and read against the **session** the request arrived on (Q720):
+    /// an agent with a live row under that session is active and its queued
+    /// request runs, an agent with no row has gone, and an agent whose session
+    /// was replaced holds a live row and a dead client — the case the pin's
+    /// object-keyed queue answers and an agent-keyed one would not.
+    ///
+    /// The last two clauses are the witness for carrying the session at all: a
+    /// door that read only the agent would answer `true` for the replaced
+    /// session, and the frame would then apply the old request to the
+    /// replacement and answer it under the old invoice.
     #[test]
     fn the_door_reads_the_session_the_pin_reads_at_dequeue() {
         let simulation = simulation();
         simulation.seat_generation(OWNER, GENERATION, SESSION);
-        let door = ExperienceDoor::new(gate(OWNER, &[]), simulation);
+        // The clone shares the session map (`sessions` is an `Arc`), so the
+        // replacement seated below lands where the door reads.
+        let door = ExperienceDoor::new(gate(OWNER, &[]), simulation.clone());
         let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
             Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
         assert!(
-            installed.session_active(OWNER),
-            "the seated agent holds a live session in this region"
+            installed.session_current(OWNER, SESSION),
+            "the seated agent holds a live session in this region under this session"
         );
         assert!(
-            !installed.session_active(STRANGER),
+            !installed.session_current(STRANGER, SESSION),
             "an agent with no row has gone, which is the request the pin discards at 1359-1360"
+        );
+        assert!(
+            !installed.session_current(OWNER, REPLACEMENT_SESSION),
+            "the agent holds a session, but not the one this request arrived on"
+        );
+        // The replacement, seated exactly as the login path seats it:
+        // `seat_generation` overwrites the row, so the old session's request now
+        // answers `false` where the pin's dead client answers `false` at 1359,
+        // and the new session's own request runs.
+        simulation.seat_generation(OWNER, REPLACEMENT_GENERATION, REPLACEMENT_SESSION);
+        assert!(
+            !installed.session_current(OWNER, SESSION),
+            "the request the replaced session posted is discarded, not applied to its replacement"
+        );
+        assert!(
+            installed.session_current(OWNER, REPLACEMENT_SESSION),
+            "and the replacement's own request runs"
         );
     }
 
