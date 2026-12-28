@@ -19,19 +19,21 @@
 //! tests here would read each other's lines. The phases below therefore run in
 //! order and each one drains what the last left.
 //!
-//! The frame holds no parcel map, because `TerrainFrame::start_without_map` is
-//! the constructor an integration test can reach and the map builders in
-//! `ferroan_scene` are `cfg(test)`. What that costs and what it leaves: the reset
-//! itself, its two queues, the viewer sends and the restart are witnessed in
+//! The frame holds no parcel map, and that is this file's own witness and not a
+//! limit on what an integration test can reach: `ferroan_scene`'s map builders are
+//! `#[doc(hidden)] pub` for region tests, and
+//! `crates/ferroan-region/tests/land_console_parcels.rs` is the same wiring over a
+//! frame that holds one, where `land show`'s two report legs are answered. What
+//! that costs and what it leaves: the reset itself, its two queues, the viewer
+//! sends and the restart are witnessed in
 //! `crates/ferroan-scene/src/frame/tests/land_console.rs`, behind the frame's own
 //! door. What is witnessed here is the wiring and nothing else — that both
 //! commands are registered and served once each, that `land clear` asks the
 //! pin's question over the name the registration captured, that an `n` takes
 //! 2732's leg and a `y` reaches the frame, that a frame holding no parcels
 //! refuses instead of claiming a clear, and that `land show`'s legs serve the
-//! summary's silence, the raw-text complaint, 2751-2757's not-found and the extra
-//! words 2748-2750 ignore. A `land show` over an id the region *does* hold needs
-//! a map and is the scene file's third test.
+//! summary's header and table header with no parcels under them, the raw-text
+//! complaint, 2751-2757's not-found and the extra words 2748-2750 ignore.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -210,9 +212,10 @@ async fn the_land_console_commands_answer_through_the_console_router() {
     // Three lines and not the two phase 1 served: the refusal warns, and the
     // console mirrors every event at `Settings::default_level`, which is INFO
     // (`ferroan-log`'s layer, `lib.rs` 573-574), so a warning the region logs is
-    // a line the operator can read. That is the difference between this leg and
-    // `land show`'s two report legs, which log at debug precisely so that they
-    // leave no such line.
+    // a line the operator can read. `land show`'s two report legs are the other
+    // side of that: a report is the handler's own answer and not an event, and
+    // the only thing they log is `read_parcels`'s no-map line, which is a debug
+    // and so below the level the console mirrors.
     assert_eq!(served.matches("<Line ").count(), 3, "{served}");
     assert!(served.contains("Input=\"true\">y</Line>"), "{served}");
     assert!(

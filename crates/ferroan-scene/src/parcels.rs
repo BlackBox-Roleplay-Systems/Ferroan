@@ -1146,16 +1146,50 @@ impl ParcelMap {
 /// input: the live parcel map comes from the parcel store at startup.
 #[doc(hidden)]
 pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
-    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
-    #[allow(clippy::expect_used)]
-    let mut map = ParcelMap::empty([256, 256]).expect("region");
     let mut parcel = Parcel::estate_land(owner, 1);
     parcel.flags = flags;
     parcel.local_id = 1;
     parcel.area = 256 * 256;
     parcel.simwide_area = parcel.area;
+    test_parcel_cover_with(parcel)
+}
+
+/// A [`Parcel`] at the estate defaults, exported the way [`test_parcel_cover`] is
+/// so a test outside this crate can build one field by field. Every field of the
+/// struct is public and its own constructor (`estate_land`, the `LandData`
+/// constructor plus `CreateDefaultParcel`'s estate owner and claim time) is not,
+/// so this is the door a region test has; [`test_parcel_cover_with`] then takes
+/// the parcel it returns.
+#[doc(hidden)]
+pub fn test_parcel_blank() -> Parcel {
+    Parcel::estate_land(Uuid::nil(), 0)
+}
+
+/// One parcel covering a 256 m region, carried by the caller instead of built
+/// here, so a test that needs a parcel holding the fields some code reads holds
+/// the parcel and not a builder's guess at it. The cell grid takes the parcel's
+/// own local id and the estate row names its owner, exactly as
+/// [`test_parcel_cover`] does, which is what makes
+/// [`ParcelMap::parcel_fake_id`] answer the same cell for both: a whole-region
+/// parcel's last cell is (63, 63) either way.
+///
+/// Exported the way [`test_parcel_cover`] is, for the same reason: a region test
+/// compiles this crate as a dependency and builds its frame with it, so
+/// `cfg(test)` would hide the constructor. This is a test fixture builder, not a
+/// region input: the live parcel map comes from the parcel store at startup.
+#[doc(hidden)]
+pub fn test_parcel_cover_with(parcel: Parcel) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let owner = parcel.owner;
+    // INFALLIBLE: a fixture parcel's local id names its cells, and the grid holds
+    // it as a `u32`; the id a store read answers is never negative, and a fixture
+    // builder sets it.
+    #[allow(clippy::expect_used)]
+    let local_id = u32::try_from(parcel.local_id).expect("a fixture parcel's local id");
     map.parcels.push(parcel);
-    Arc::make_mut(&mut map.cells).fill(1);
+    Arc::make_mut(&mut map.cells).fill(local_id);
     map.set_estate(Some(owner), Vec::new(), false);
     map
 }
