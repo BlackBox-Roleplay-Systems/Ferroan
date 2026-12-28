@@ -115,6 +115,24 @@ use uuid::Uuid;
 pub(crate) const INVALID_COLLISION_SOUND: Uuid =
     Uuid::from_u128(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff);
 
+/// `SceneObjectPart.CollisionSound`'s setter (1693-1712): the type a saved
+/// collision-sound uuid carries. The pin's four restore paths assign the saved
+/// uuid through that property and so derive the type from it, and no store
+/// column carries a type — `SceneObjectSerializer.cs` 1128 for XML and OAR,
+/// `SQLiteSimulationData.cs` 1870, `MySQLSimulationData.cs` 1198 and
+/// `PGSQLSimulationData.cs` 1422 for the three databases. The disabled uuid
+/// answers -1, the zero uuid 0 and any other 1; the field's own initialiser, 0
+/// (424), is what a part carries before any of those runs.
+pub(crate) fn saved_collision_sound_type(sound: Uuid) -> i8 {
+    if sound == INVALID_COLLISION_SOUND {
+        -1
+    } else if sound == Uuid::nil() {
+        0
+    } else {
+        1
+    }
+}
+
 /// `CollisionSounds.m_PartPart` (105-113), the pin's flat 49-entry array
 /// spelled row-major as seven rows: the pin indexes it
 /// `thisMatScaled + otherMaterial` (161, 238), which reads row `this`,
@@ -765,6 +783,26 @@ mod tests {
         assert_eq!(material_index(7), 3, "Light reads as wood");
         assert_eq!(material_index(200), 3, "a stored material reads as wood");
         assert_eq!(material_index(u8::MAX), 3);
+    }
+
+    /// `SceneObjectPart.CollisionSound`'s setter (1693-1712), the rule the four
+    /// restore paths run when they assign the saved uuid: the disabled uuid
+    /// answers -1, the zero uuid 0 and any other 1. The recording witnesses the
+    /// same derivation from the other side — `type-minus-one-skipped` and
+    /// `type-one-selected` in `case avatar-collision-sound` carry the type read
+    /// back off the pin after its rig set the property — and
+    /// `fixtures/regionstore/objects-xml.json`'s first group carries the third
+    /// case's uuid, `00000000-0000-0000-0000-0000000000bb`.
+    #[test]
+    fn the_saved_sound_uuid_derives_the_type_the_setter_writes() {
+        assert_eq!(saved_collision_sound_type(INVALID_COLLISION_SOUND), -1);
+        assert_eq!(saved_collision_sound_type(Uuid::nil()), 0);
+        assert_eq!(saved_collision_sound_type(Uuid::from_u128(0xbb)), 1);
+        assert_eq!(
+            saved_collision_sound_type(Uuid::from_u128(0x6203)),
+            1,
+            "any other uuid selects the sound"
+        );
     }
 
     /// The gate, the order and the cap, at the recording's own bits: every

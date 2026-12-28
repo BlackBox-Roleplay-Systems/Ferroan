@@ -944,6 +944,100 @@ fn a_wearer_on_a_quiet_parcel_still_clears_its_state_on_an_empty_delivery() {
     );
 }
 
+// --- Q842b3 (P4.20d2c): the restored sound's derived type --------------------
+
+/// The three collision-sound fields the pin's first recorded XML2 object saved,
+/// read through [`crate::from_xml2`] — the reader the restore paths run — from
+/// `fixtures/regionstore/objects-xml.json`, whose `<CollisionSound>` cell carries
+/// `00000000-0000-0000-0000-0000000000bb` at volume 0.25.
+///
+/// `disabled` swaps that one cell for the pin's `invalidCollisionSoundUUID`
+/// (`SceneObjectPart.cs` 1666), the cell a script-disabled part saves back. The
+/// swap is this rig's own: the fixture carries no disabled sound, and the
+/// recording's `type-minus-one-skipped` probe reaches the same cell by setting
+/// the property the reader's derivation answers.
+fn saved_collision_sound(disabled: bool) -> (Uuid, i8, f32) {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/regionstore/objects-xml.json"
+    ))
+    .expect("the region store's XML fixture parses");
+    let xml = fixture["groups"][0]["xml2"]
+        .as_str()
+        .expect("the first group carries XML2");
+    let xml = if disabled {
+        xml.replace(
+            "00000000-0000-0000-0000-0000000000bb",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        )
+    } else {
+        xml.to_string()
+    };
+    let group = crate::from_xml2(&xml).expect("the pin's recorded group reads");
+    assert_eq!(group.parts.len(), 1, "one saved object, one part");
+    let part = &group.parts[0];
+    (
+        part.collision_sound,
+        part.collision_sound_type,
+        part.collision_sound_volume,
+    )
+}
+
+/// The restore paths assign the saved uuid through `SceneObjectPart`'s
+/// `CollisionSound` property and so derive the type from it
+/// (`SceneObjectSerializer.cs` 1128 for XML and OAR, `SQLiteSimulationData.cs`
+/// 1870, `MySQLSimulationData.cs` 1198 and `PGSQLSimulationData.cs` 1422 for the
+/// three databases; the setter at 1693-1712). Ferroan's readers kept the uuid and
+/// left the type at the field initialiser, 0, so an avatar's door read a restored
+/// selected sound as a default one and played the material row at the capped
+/// curve instead. The pin plays the saved uuid at the part's own volume (292-293:
+/// no speed gate, no scaling, no material row), which is what this hears.
+#[test]
+fn a_restored_selected_sound_plays_its_own_uuid_at_its_own_volume() {
+    let saved = saved_collision_sound(false);
+    assert_eq!(
+        saved.0,
+        Uuid::from_u128(0xbb),
+        "the cell the fixture carries"
+    );
+    assert_eq!(saved.1, 1, "the setter derived the type from the uuid");
+    assert_eq!(saved.2, 0.25, "and the volume beside it");
+
+    let (mut scene, feed, agent) =
+        avatar_parcel_scene_with_struck_sound(true, true, false, Some(saved));
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    let heard = sounds_in(&feed);
+    assert_eq!(heard.len(), 1, "292-293 plays the selected sound once");
+    assert_eq!(heard[0].sound_id, Uuid::from_u128(0xbb));
+    assert_eq!(
+        heard[0].gain, 0.25,
+        "the part's own volume, not the material curve"
+    );
+    assert_eq!(last_state(&scene, agent), (vec![2], false));
+}
+
+/// The same cell holding the pin's disabled uuid: the setter derives -1 and
+/// 290-291 skips the part before any type arm reads it. Ferroan used to derive 0
+/// and play the material row, so a sound a script disabled came back as a noise
+/// the part never asked for.
+#[test]
+fn a_restored_disabled_sound_is_skipped_before_the_type_arms() {
+    let saved = saved_collision_sound(true);
+    assert_eq!(
+        saved.0,
+        crate::collision_sounds::INVALID_COLLISION_SOUND,
+        "the swapped cell is the pin's disabled uuid"
+    );
+    assert_eq!(saved.1, -1, "the setter derived the type from the uuid");
+
+    let (mut scene, feed, _agent) =
+        avatar_parcel_scene_with_struck_sound(true, true, false, Some(saved));
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "290-291 refuses a part whose sounds a script disabled"
+    );
+}
+
 // --- Q842b3 (P4.20d2c): the public door's routing ---------------------------
 
 /// [`TerrainFrame::collision_sound`] is the delivery dispatch's second caller and
