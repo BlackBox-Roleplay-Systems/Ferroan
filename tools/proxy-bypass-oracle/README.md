@@ -75,8 +75,13 @@ The probe opens no socket and resolves no name. `IsBypassed` matches the bypass
 list against the URI's own text and `bypassOnLocal` against literal addresses, so
 the hosts are documentation names and loopback literals and the run is the same on
 a machine with no network. The `CONNECT` rows open nothing either: their callback
-throws before the handler connects, and the endpoint .NET appends comes out of the
-request's own URI, which is what keeps them literal and the same on every machine.
+throws before the handler connects, the handler sets `UseProxy = false` as the pin
+does when no proxy is configured (`HttpRequestModule.cs` 158-159), and the endpoint
+.NET appends comes out of the request's own URI, which is what keeps them literal
+and the same on every machine. The flag is what keeps a machine exporting
+`http_proxy` off them too: without it the handler takes the environment's proxy,
+connects there and appends the proxy's endpoint, and the rows that name the
+target's port name the proxy's instead.
 None of them carries a real socket error's wording, because that wording is the
 operating system's own; divergence (5) in
 [D-Q843](../../docs/decisions/D-Q843-the-installed-proxy-route.md) records what

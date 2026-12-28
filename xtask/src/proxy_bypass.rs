@@ -23,9 +23,11 @@
 //! `Regex` and `SocketsHttpHandler` are BCL, and the answers belong to the
 //! runtime that gives them, which is what the `RUNTIME` line records and what
 //! the crates' tests read. The probe opens no socket and resolves no name, the
-//! `CONNECT` rows included: their callback throws before the handler connects
-//! and the endpoint .NET appends comes out of the request's own URI, so the run
-//! is the same on a machine with no network. Build output goes under
+//! `CONNECT` rows included: their callback throws before the handler connects,
+//! the handler sets `UseProxy = false` as the pin does when no proxy is
+//! configured (`HttpRequestModule.cs` 158-159), and the endpoint .NET appends
+//! comes out of the request's own URI, so the run is the same on a machine with
+//! no network and on one exporting `http_proxy`. Build output goes under
 //! `.scratch/proxy-bypass-oracle/artifacts`, never into the checkout.
 
 use std::{fs, process::ExitCode};

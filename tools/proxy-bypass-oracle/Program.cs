@@ -425,8 +425,19 @@ static string PatternRow(string entry)
 /// copied below rather than approximated.
 static string ConnectRow(string shape, Exception thrown)
 {
+    // `UseProxy = false` is the pin's own choice on the branch this recording
+    // models: `HttpRequestModule.cs` 158-159 sets `shhnc.UseProxy = false` when
+    // `proxy is null`, and a region that configures no proxy never asks the
+    // machine's. `SocketsHttpHandler` defaults to the environment's, so on a host
+    // exporting `http_proxy` with no `no_proxy` the handler connected to the
+    // proxy and the SENTENCE and MARKER rows named the proxy's port in place of
+    // the target's, which is what `fixtures/proxy-bypass/bypass.txt` 84 and 86
+    // record as `127.0.0.1:1`. The REFUSAL row is unaffected: the filter throws
+    // before a connection is opened. The row's subject is the connect callback's
+    // throw, and the callback is reached on the direct connection the pin makes.
     var handler = new SocketsHttpHandler
     {
+        UseProxy = false,
         ConnectCallback = (_, __) => ValueTask.FromException<Stream>(thrown),
     };
     using var client = new HttpClient(handler);
