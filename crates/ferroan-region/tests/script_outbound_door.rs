@@ -345,6 +345,23 @@ impl Server {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                // **The accepted stream goes back to blocking before either
+                // timeout is set.** An accepted stream inherits the listener's
+                // non-blocking mode on Windows and does not on Linux, and
+                // `set_read_timeout` and `set_write_timeout` have no effect on a
+                // non-blocking stream, so on Windows both were inert: the read
+                // below answered `WouldBlock` in the window before the request
+                // arrived, `read_path` broke out with an empty buffer and the
+                // reply went to a client that had not been read. Closing a
+                // socket whose receive buffer still holds the request's bytes
+                // sends a reset on Windows, and the client saw that as
+                // `Failure { status_code: None, message: "" }` -- the two route
+                // runs' own panic, on `checks (windows-latest)` for PR #1150.
+                // Blocking mode is what Linux already handed this stream, so the
+                // two platforms now agree and the 2 s bounds below bind.
+                stream
+                    .set_nonblocking(false)
+                    .expect("an accepted stream goes blocking");
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .expect("a read timeout");
