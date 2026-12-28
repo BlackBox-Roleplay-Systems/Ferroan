@@ -56,28 +56,30 @@
 //! and not one: the two stop texts differ, and a port that wrapped either in the
 //! other's words would pass a single section.
 //!
-//! ## What the recording carries that Ferroan has no door for
+//! ## What the recording carries that Ferroan raises on another door
 //!
 //! The `update <localID>` lines are the pin's `UpdateLandObject` event
-//! (`LandObject.cs`), and Ferroan has no land channel to raise it on: the stored
-//! map *is* that state and the setter has already replaced it. The replay therefore
-//! compares their **count** against the sends Ferroan made and not their ids,
-//! because the pin's local ids run from zero and `test_parcel_media_bands`
-//! assigns Ferroan's from one. The `said 0 <name>` lines are the script's own
-//! `llSay` labels: the frame-channel drive produces no say of its own, because all
-//! three bodies are `void` and the label is the statement after the call, and the
-//! rez-door drive compares every one.
+//! (`LandObject.cs`), and Ferroan has no land channel to raise it on: the setter
+//! queues that row on the backup channel and the walk sends the parcel properties
+//! either way. The replay compares their **count** against the sends Ferroan made
+//! and not their ids, because the pin's local ids run from zero and
+//! `test_parcel_media_bands` assigns Ferroan's from one. The `said 0 <name>` lines
+//! are the script's own `llSay` labels: the frame-channel drive produces no say of
+//! its own, because all three bodies are `void` and the label is the statement
+//! after the call, and the rez-door drive compares every one.
 //!
-//! ## The one divergence
+//! ## The bound, and the recording's longest url
 //!
-//! `owner-media-long` is the case the pin and Ferroan disagree on, and the
-//! disagreement is the bound. The pin bounds no length on this path — its
-//! absolute-`Uri` check bounds the form of the text alone — so it stores and sends
-//! all 262 bytes; Ferroan refuses past the `parcel.script-url-bytes` bound of 255
-//! (docs/limits/parcel.script-url-bytes.md, docs/found/Q521.md). The replay asserts
-//! both halves: the recording's own `after`, `sent` and `stored` lines carry the
-//! whole url, and Ferroan's band holds what the case before it left while its walk
-//! sends nothing.
+//! `owner-media-long` is the case the two differ on the *bound* and no longer on
+//! the text. The pin bounds no length on this path — its absolute-`Uri` check
+//! bounds the form of the text alone — so it stores and sends all 262 bytes, and
+//! Ferroan's `parcel.script-url-bytes` is measured against the carrier that
+//! carries the url to a viewer and not against a packet field's width, so 262 is
+//! inside it (docs/limits/parcel.script-url-bytes.md, docs/found/Q521.md). The
+//! replay compares that case in full on both sides: the recording's `after`,
+//! `sent` and `stored` lines carry the whole url, and Ferroan's band and its walk
+//! hold the same 262 bytes. The bound's own edge — a url at the budget and one
+//! byte past it — is the test in this module named for it.
 //!
 //! `parcel-media-sip-owner.lsl`, `parcel-media-sip-other.lsl`,
 //! `parcel-media-sip-gate-master.lsl` and `parcel-media-sip-gate-function.lsl`,
@@ -147,11 +149,12 @@ const SIP_STORED_REST: [&str; 7] = [
 const SIP_PART_AT_A: [f32; 3] = [12.5, 12.5, 23.0];
 
 /// The `parcel.script-url-bytes` bound (docs/limits/parcel.script-url-bytes.md),
-/// restated here so the boundary test names the number the recording's own
-/// 262-byte case sits past.
-const SIP_URL_BYTES: usize = 255;
+/// taken from the constant the setter measures against rather than restated as a
+/// number, so the edge test cannot drift from the code and the recording's own
+/// 262-byte case names what sits inside it.
+const SIP_URL_BYTES: usize = crate::parcels::TEXT_BYTES as usize;
 
-/// The url prefix the recording's bound case is built on, which the boundary test
+/// The url prefix the recording's long case is built on, which the edge test
 /// measures into and past.
 const SIP_URL_PREFIX: &str = "http://oracle.invalid/";
 
@@ -232,12 +235,6 @@ struct SipSent {
     parcel: Uuid,
     music: Vec<u8>,
     media: Vec<u8>,
-}
-
-impl SipSent {
-    fn matches(&self, other: Option<&SipSent>) -> bool {
-        other.is_some_and(|want| want == self)
-    }
 }
 
 /// One `after` line: one band's two urls after one case.
@@ -1372,45 +1369,6 @@ fn sip_field_value(fields: &[(String, String)], name: &str) -> String {
         .clone()
 }
 
-/// One stored group's field by name, rewritten in place.
-fn sip_set_field(group: &mut [(String, String)], name: &str, value: &str) {
-    group
-        .iter_mut()
-        .find(|(field, _)| field == name)
-        .unwrap_or_else(|| panic!("a stored group holds no {name}"))
-        .1 = value.to_owned();
-}
-
-/// The recording's stored group for one band, with the bound band's media url set to
-/// the value Ferroan's bound leaves it there: the case before the bound one's.
-///
-/// This is the one place the divergence is stated for the stored fields, and the
-/// recording's own line is kept as the counter-witness rather than dropped: the group
-/// is first asserted to end on a url past the bound, which is the pin storing a
-/// script's whole argument, and only then is that one field replaced. A band that is
-/// not the bound's, and a section with no bound case, come back untouched.
-fn sip_expected_stored(section: &SipSection, band_index: usize) -> Vec<(String, String)> {
-    let mut group = section.stored[band_index].clone();
-    if band_index != 0 {
-        return group;
-    }
-    let Some(previous) = sip_bound_previous(section) else {
-        return group;
-    };
-    let recorded = sip_field_value(&group, "media-url");
-    let bytes = sip_hex_field(&recorded, "a stored field").len();
-    assert!(
-        bytes > SIP_URL_BYTES,
-        "the {} section's band {} ends on {} stored bytes, which is not past the {}-byte bound",
-        section.name,
-        section.bands[0].id,
-        bytes,
-        SIP_URL_BYTES
-    );
-    sip_set_field(&mut group, "media-url", &sip_hex(&previous.media));
-    group
-}
-
 /// One group's nine fields compared against the recording's, field by field.
 ///
 /// `media-auto-scale` is the one whose encoding could differ: the pin's `LandData`
@@ -1770,78 +1728,6 @@ fn sip_gate_shout(asset: Uuid, message: &str) -> String {
     format!("Script error: Script {asset} encountered a problem and was stopped: {message}")
 }
 
-// ── The bound case ───────────────────────────────────────────────────────────
-
-/// The index of the first case whose band-A media url is past Ferroan's bound, which
-/// is the one the pin stored and walked and Ferroan refused, or `None` for a section
-/// carrying no url that long.
-///
-/// The url stays stored once written, so every case after it reads the same 262 bytes
-/// and not only the one that wrote it: the first is the divergence and the rest carry
-/// it on. That is what makes the index the right key — keying on the bytes alone would
-/// name two cases and the section's own `after` lines would then have no first.
-fn sip_bound_case(section: &SipSection) -> Option<usize> {
-    let band = &section.bands[0];
-    let hits: Vec<usize> = section
-        .after
-        .iter()
-        .enumerate()
-        .filter(|(_, after)| after.min_x == band.min_x && after.media.len() > SIP_URL_BYTES)
-        .map(|(index, _)| index / section.bands.len())
-        .collect();
-    let first = *hits.first()?;
-    let bytes = &section.after[first * section.bands.len()].media;
-    for index in hits {
-        assert_eq!(
-            section.after[index * section.bands.len()].media,
-            *bytes,
-            "the {} section's recording holds two different urls past the {}-byte bound, and one divergence is the whole of it",
-            section.name,
-            SIP_URL_BYTES
-        );
-    }
-    Some(first)
-}
-
-/// The case before the bound one, whose `after` line is what Ferroan's band holds from
-/// the bound case on: the pin stored the whole url there and Ferroan's bound refused
-/// it, so the two agree on every case up to it and on nothing after.
-fn sip_bound_previous(section: &SipSection) -> Option<&SipAfter> {
-    let bound = sip_bound_case(section)?;
-    assert!(
-        bound > 0,
-        "the {} section's bound case is its first, so it has no case before it to compare against",
-        section.name
-    );
-    Some(&section.after[(bound - 1) * section.bands.len()])
-}
-
-/// The recorded send the bound case accounts for: the pin's own line for the url past
-/// Ferroan's bound, which Ferroan refuses and therefore never sends. Exactly one, and
-/// its media url is the bound case's own `after` line's, which ties the two
-/// identifications together.
-fn sip_bound_witness(section: &SipSection) -> Option<SipSent> {
-    let bound = sip_bound_case(section)?;
-    let line = &section.after[bound * section.bands.len()];
-    let past: Vec<&SipSent> = section
-        .sent
-        .iter()
-        .filter(|sent| sent.media.len() > SIP_URL_BYTES)
-        .collect();
-    assert!(
-        past.len() == 1,
-        "the {} section's bound case made {} sends past the bound, not one",
-        section.name,
-        past.len()
-    );
-    assert_eq!(
-        past[0].media, line.media,
-        "the {} section's bound send and its bound case disagree",
-        section.name
-    );
-    Some((*past[0]).clone())
-}
-
 // ── The frame-channel drive ──────────────────────────────────────────────────
 
 /// What one section's frame-channel drive produced.
@@ -1860,8 +1746,6 @@ struct SipDriven {
 /// stored fields of every band at the end.
 fn sip_drive(section: &SipSection) -> SipDriven {
     let (frame, sink) = sip_frame(section);
-    let bound = sip_bound_case(section);
-    let previous = sip_bound_previous(section);
     let mut sent: Vec<SipSent> = Vec::new();
     let mut shouts: Vec<HostSay> = Vec::new();
 
@@ -1946,56 +1830,31 @@ fn sip_drive(section: &SipSection) -> SipDriven {
         }
 
         // The two bands after the case, against the recording's `after` lines.
+        // Every case, including the one carrying the recording's 262-byte url: the
+        // bound is the carrier's budget and that url is inside it, so no case leaves
+        // Ferroan's band holding anything other than the pin's.
         for (band_index, each) in section.bands.iter().enumerate() {
             let got = sip_read_band(&frame, &sink, section, each);
             let recorded = &section.after[index * section.bands.len() + band_index];
             assert_eq!(recorded.case, case.name);
             assert_eq!(recorded.min_x, each.min_x);
             assert_eq!(recorded.max_x, each.max_x);
-            if band_index == 0 && bound.is_some_and(|first| index >= first) {
-                // The divergence, and both halves of it. The pin stored and walked the
-                // whole url and every case after it reads that url back; Ferroan's
-                // bound refused it, so Ferroan's band holds what the case before the
-                // bound one left, and the recording's own line is the counter-witness
-                // that the pin has no bound here.
-                let previous = previous.expect("a bound case has a case before it");
-                assert_eq!(
-                    sip_field_value(&got, "music-url"),
-                    sip_hex(&previous.music),
-                    "the bound case moved the music url, which it does not write"
-                );
-                assert_eq!(
-                    sip_field_value(&got, "media-url"),
-                    sip_hex(&previous.media),
-                    "the bound case wrote a media url past the {}-byte bound",
-                    SIP_URL_BYTES
-                );
-                assert!(
-                    recorded.media.len() > SIP_URL_BYTES,
-                    "the {} section's recording carries {} bytes for case {}, which is not past the {}-byte bound",
-                    section.name,
-                    recorded.media.len(),
-                    recorded.case,
-                    SIP_URL_BYTES
-                );
-            } else {
-                assert_eq!(
-                    sip_field_value(&got, "music-url"),
-                    sip_hex(&recorded.music),
-                    "the {} section's band {} holds a different music url after case {}",
-                    section.name,
-                    each.id,
-                    case.name
-                );
-                assert_eq!(
-                    sip_field_value(&got, "media-url"),
-                    sip_hex(&recorded.media),
-                    "the {} section's band {} holds a different media url after case {}",
-                    section.name,
-                    each.id,
-                    case.name
-                );
-            }
+            assert_eq!(
+                sip_field_value(&got, "music-url"),
+                sip_hex(&recorded.music),
+                "the {} section's band {} holds a different music url after case {}",
+                section.name,
+                each.id,
+                case.name
+            );
+            assert_eq!(
+                sip_field_value(&got, "media-url"),
+                sip_hex(&recorded.media),
+                "the {} section's band {} holds a different media url after case {}",
+                section.name,
+                each.id,
+                case.name
+            );
         }
     }
 
@@ -2008,7 +1867,7 @@ fn sip_drive(section: &SipSection) -> SipDriven {
                 "the {} section's band {} after the drive",
                 section.name, each.id
             ),
-            &sip_expected_stored(section, band_index),
+            &section.stored[band_index],
             &got,
         );
         stored.push(got);
@@ -2021,54 +1880,30 @@ fn sip_drive(section: &SipSection) -> SipDriven {
     }
 }
 
-/// Ferroan's sends compared against the recording's in order, the bound case's line
-/// set aside, and the pin's `UpdateLandObject` count against the two counts Ferroan's
-/// bound makes of them.
+/// Ferroan's sends compared against the recording's in order and in full, every
+/// line including the one carrying the recording's 262-byte url, and the pin's
+/// `UpdateLandObject` count against the sends both sides made.
 fn sip_compare_sent(what: &str, section: &SipSection, driven: &SipDriven) {
-    let witness = sip_bound_witness(section);
-    let recorded: Vec<&SipSent> = section
-        .sent
-        .iter()
-        .filter(|sent| !sent.matches(witness.as_ref()))
-        .collect();
     assert_eq!(
         driven.sent.len(),
-        recorded.len(),
-        "{what}: Ferroan made {} sends and the recording holds {} beside its bound case's",
+        section.sent.len(),
+        "{what}: Ferroan made {} sends and the recording holds {}",
         driven.sent.len(),
-        recorded.len()
+        section.sent.len()
     );
-    for (index, want) in recorded.iter().enumerate() {
+    for (index, want) in section.sent.iter().enumerate() {
         assert_eq!(
-            driven.sent[index], **want,
+            driven.sent[index], *want,
             "{what}: send {index} is not the pin's, whose own line is {want:?}"
         );
     }
-    // The divergence, stated positively in both directions: the pin made the bound
-    // case's send and walked its 262 bytes, and Ferroan's bound refused it, so Ferroan
-    // sent nothing past the bound and the recording holds exactly the one line the pin
-    // made.
-    for line in &driven.sent {
-        assert!(
-            line.media.len() <= SIP_URL_BYTES,
-            "{what}: Ferroan sent {} bytes past the {}-byte bound, which the pin's own line is not the witness of",
-            line.media.len(),
-            SIP_URL_BYTES
-        );
-    }
-    if let Some(witness) = &witness {
-        assert!(
-            witness.media.len() > SIP_URL_BYTES,
-            "{what}: the recording's bound send carries {} bytes, which is not past the bound",
-            witness.media.len()
-        );
-    }
     // The pin raised one update per send and Ferroan's walk ran on every write the
-    // pin's did but the bound one, so its count is the pin's minus that line.
+    // pin's did, so the two counts are one number and not one minus a line set
+    // aside.
     assert_eq!(
         section.updates.len(),
-        recorded.len() + usize::from(witness.is_some()),
-        "{what}: the pin raised {} updates and made {} sends, one of them the bound case's; Ferroan made {}",
+        driven.sent.len(),
+        "{what}: the pin raised {} updates and made {} sends; Ferroan made {}",
         section.updates.len(),
         section.sent.len(),
         driven.sent.len()
@@ -2311,28 +2146,30 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
             );
         }
     }
-    // The bound case's url is the one past Ferroan's bound, and the pin stored and
-    // sent it whole.
-    let bound = owner
+    // The recording's longest url is the case the independent review caught the
+    // bound refusing: the pin stored and sent all 262 bytes, and Ferroan's bound is
+    // the carrier's budget and not a packet field's width, so the case sits inside
+    // it and the section's first band ends on the url the pin stored.
+    let long = owner
         .after
         .iter()
         .find(|after| after.case == "owner-media-long" && after.min_x == owner.bands[0].min_x)
-        .expect("the owner section holds no bound case");
+        .expect("the owner section holds no long-url case");
     assert_eq!(
-        bound.media.len(),
+        long.media.len(),
         262,
-        "the bound case carries {} bytes, not the pin's 262",
-        bound.media.len()
+        "the long-url case carries {} bytes, not the pin's 262",
+        long.media.len()
     );
     assert!(
-        bound.media.len() > SIP_URL_BYTES,
-        "the bound case is not past the {}-byte bound",
+        long.media.len() <= SIP_URL_BYTES,
+        "the long-url case is past the {}-byte bound, which the carrier cannot hold",
         SIP_URL_BYTES
     );
     assert_eq!(
         owner.stored_value(0, "media-url"),
-        sip_hex(&bound.media),
-        "the owner section's first band does not end holding the bound url the pin stored"
+        sip_hex(&long.media),
+        "the owner section's first band does not end holding the url the pin stored"
     );
 
     let other = recording.section("other-owner");
@@ -2403,14 +2240,10 @@ fn the_recording_is_the_pins_and_its_ties_hold() {
 
 /// The `owner` section on the frame's request channel: the two bands after every one
 /// of its nine cases, the walk's sends, its one shout and the nine stored fields of
-/// both bands at the end — and the bound case's divergence on both sides.
+/// both bands at the end — and the recording's 262-byte url compared in full on both
+/// sides, which is the case the bound was first measured to refuse.
 #[test]
 fn the_owner_section_replays_on_the_frame_channel() {
-    // This section drives the recording's own 262-byte refusal and so moves
-    // `parcel.script-url-bytes`'s counter, which the bound test reads across the
-    // crate's lock; without it here the two could run together and that test read
-    // this section's report as its own.
-    let _limits = crate::parcels::limits_lock();
     let recording = sip_recording();
     let section = recording.section("owner");
     let driven = sip_drive(section);
@@ -2425,36 +2258,39 @@ fn the_owner_section_replays_on_the_frame_channel() {
             .collect::<Vec<_>>(),
         "the owner section's shouts are not the pin's"
     );
-    // The bound case's own send, which Ferroan refused: the recording holds it, and
-    // Ferroan's list does not, which is the whole of the divergence and the reason
-    // `sip_compare_sent` sets that one line aside rather than comparing it.
-    let witness = sip_bound_witness(section).expect("the owner section carries a bound case");
-    assert_eq!(
-        witness.media.len(),
-        262,
-        "the pin's bound send carries {} bytes, not the 262 the script wrote",
-        witness.media.len()
-    );
+    // The recording's 262-byte send, which Ferroan makes: the bound is the carrier's
+    // budget and the case is inside it, so `sip_compare_sent` has compared this line
+    // already and what is left is the byte count and the band it ended on.
+    let long = section
+        .sent
+        .iter()
+        .find(|sent| sent.media.len() == 262)
+        .expect("the owner section holds no 262-byte send");
     assert!(
-        !driven.sent.contains(&witness),
-        "Ferroan made the bound case's send, so its bound refused nothing"
+        driven.sent.contains(long),
+        "Ferroan did not make the recording's 262-byte send, so its bound still refuses the case the pin stored"
     );
-    // Band A ends on the two fields the row writes with the two empties the cases left
-    // it: the blank music case emptied the music url and no later case refilled it, and
-    // the bound case wrote nothing to the media url. The pin's band ends on the 262
-    // bytes instead, which is the divergence and not a difference in the replay.
+    // Band A ends on the two fields the row writes: the blank music case emptied the
+    // music url and no later case refilled it, and the long case's 262 bytes are the
+    // media url the pin's own band ends on.
     assert!(
         sip_field_value(&driven.stored[0], "music-url").is_empty(),
         "the owner section's band A ends holding a music url no case emptied"
     );
-    assert!(
-        sip_field_value(&driven.stored[0], "media-url").is_empty(),
-        "the owner section's band A ends holding a media url the bound case wrote past the bound"
+    let stored_media = sip_hex_field(
+        &sip_field_value(&driven.stored[0], "media-url"),
+        "the owner section's band A media url",
     );
-    assert_ne!(
-        sip_field_value(&driven.stored[0], "media-url"),
+    assert_eq!(
+        stored_media.len(),
+        262,
+        "the owner section's band A ends on {} bytes, not the pin's 262",
+        stored_media.len()
+    );
+    assert_eq!(
+        sip_hex(&stored_media),
         section.stored_value(0, "media-url"),
-        "the owner section's band A ends where the pin's does, so the bound is not witnessed"
+        "the owner section's band A does not end on the media url the pin stored"
     );
 }
 
@@ -2575,26 +2411,22 @@ fn the_owner_section_runs_through_the_rez_door() {
     for (band_index, each) in section.bands.iter().enumerate() {
         sip_stored_matches(
             &format!("the owner section's band {} after the rez door", each.id),
-            &sip_expected_stored(section, band_index),
+            &section.stored[band_index],
             &rezzed.stored[band_index],
         );
     }
-    let witness = sip_bound_witness(section);
-    let recorded: Vec<&SipSent> = section
-        .sent
-        .iter()
-        .filter(|sent| !sent.matches(witness.as_ref()))
-        .collect();
+    // Every send, the recording's 262-byte line included: the rez door runs the same
+    // nine cases as the frame channel and the bound refuses none of them.
     assert_eq!(
         rezzed.sent.len(),
-        recorded.len(),
-        "the rez door made {} sends and the recording holds {} beside the bound case's",
+        section.sent.len(),
+        "the rez door made {} sends and the recording holds {}",
         rezzed.sent.len(),
-        recorded.len()
+        section.sent.len()
     );
-    for (index, want) in recorded.iter().enumerate() {
+    for (index, want) in section.sent.iter().enumerate() {
         assert_eq!(
-            rezzed.sent[index], **want,
+            rezzed.sent[index], *want,
             "the rez door's send {index} is not the pin's"
         );
     }
@@ -2669,102 +2501,200 @@ fn the_two_gate_sections_are_killed_through_the_rez_door() {
     }
 }
 
+/// A url of exactly `length` bytes on the recording's own prefix, which the edge
+/// test measures into and past. The prefix keeps it an absolute URI, so the bound
+/// is what refuses a text past it and not the pin's constructor.
+fn sip_probe_url(length: usize) -> String {
+    let mut tail = String::new();
+    while tail.len() + SIP_URL_PREFIX.len() < length {
+        tail.push('a');
+    }
+    let url = format!("{SIP_URL_PREFIX}{tail}");
+    assert_eq!(
+        url.len(),
+        length,
+        "the probe url is {} bytes, not {length}",
+        url.len()
+    );
+    url
+}
+
 /// The `parcel.script-url-bytes` bound at its own edge, which the recording's one
-/// 262-byte case cannot give: 255 bytes are stored and walked, 256 are refused with no
-/// write and no walk, and the pin's counter-witness is the recording's own line, which
-/// stores and sends all 262, and the readout each end leaves in `ferroan-diag` is
-/// read back across the crate's lock.
+/// long case cannot give on its own. Three rows, each on a frame of its own so no
+/// row's write reads as another's:
+///
+/// * the recording's own 262 bytes, inside the bound: stored on the band, queued
+///   on the land row and sent to the viewer with all 262 bytes on it;
+/// * a url of exactly the budget, which the bound admits and the carrier then
+///   refuses — this rig's parcel carries text of its own above the empty element,
+///   so the element is past `parcel.text`'s limit and the walk sends nothing. The
+///   store still happened, and the backup inbox is what witnesses it: the band
+///   read-back door builds an element too, and on this row that door refuses;
+/// * one byte past the budget, which the bound refuses before the store, the queue
+///   and the walk, and reports as its own id.
+///
+/// The readouts are part of the bound. `docs/limits/` promises a limit hit always
+/// leaves one, and a report no test reads is a report a port can drop without
+/// anything moving, so both counters are read across the crate's lock at every
+/// row: `parcel.script-url-bytes` for the bound and `parcel.text` for the carrier.
 #[test]
-fn the_script_url_bound_refuses_at_256_bytes() {
+fn the_script_url_bound_refuses_one_byte_past_the_carrier_budget() {
     let recording = sip_recording();
     let section = recording.section("owner");
-    let counter_witness =
-        sip_bound_witness(section).expect("the recording carries no url past the bound");
+    let band = section.part_band();
+
+    let _limits = crate::parcels::limits_lock();
+    let script_hits = || {
+        crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse")
+    };
+    let text_hits = || crate::parcels::limit_hits(ferroan_diag::PARCEL_TEXT, "refuse");
+
+    // ── The recording's 262 bytes, which the bound now lets through in full ──────
+    let long: Vec<u8> = section
+        .sent
+        .iter()
+        .find(|sent| sent.media.len() == 262)
+        .expect("the owner section holds no 262-byte send")
+        .media
+        .clone();
+    let (frame, sink) = sip_frame(section);
+    let mut backup = frame
+        .take_backup_inbox()
+        .expect("the backup inbox is the region task's to take once");
+    let mark = sink.lock().expect("the sink is not poisoned").len();
+    let before = (script_hits(), text_hits());
+    let answer = sip_answer(&frame, sip_build_call(section, "osSetParcelMediaURL", &long));
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the recording's 262-byte url answered {answer:?}"
+    );
+    let sends = sip_drain(&sink, mark);
     assert_eq!(
-        counter_witness.media.len(),
-        262,
-        "the pin's url is not the 262 bytes the recording carries"
+        sends.len(),
+        1,
+        "the recording's 262-byte url made {} sends, and the walk runs on a stored write",
+        sends.len()
+    );
+    let walked = sip_render_sent(&frame, sends[0].0, &sends[0].1);
+    assert_eq!(
+        walked.media, long,
+        "the walk carried {} bytes and the recording's line carries 262",
+        walked.media.len()
+    );
+    let got = sip_read_band(&frame, &sink, section, band);
+    assert_eq!(
+        sip_field_value(&got, "media-url"),
+        sip_hex(&long),
+        "the recording's 262-byte url, which is inside the bound, was not stored"
+    );
+    let job = backup
+        .try_recv()
+        .expect("the 262-byte write queued no land store");
+    assert_eq!(
+        job.land.expect("the queued job carries no land store").parcel.media_url,
+        String::from_utf8_lossy(&long),
+        "the queued land row does not hold the url the band holds"
+    );
+    assert_eq!(
+        (script_hits(), text_hits()),
+        before,
+        "the recording's 262-byte url is inside the bound and inside the carrier's budget, and neither reports"
     );
 
-    // The bound's readout is part of the bound. `docs/limits/` promises a limit hit
-    // always leaves one, and a report no test reads is a report a port can drop
-    // without anything moving, so the counter is read across the crate's lock and
-    // compared at both ends of the loop: inside the bound nothing reports, and past
-    // it the refusal reports the id exactly once.
-    let _limits = crate::parcels::limits_lock();
-    let hits = || crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse");
-    let before = hits();
+    // ── A url of exactly the budget: stored and queued, and the carrier refuses ──
+    let at_budget = sip_probe_url(SIP_URL_BYTES);
+    let (frame, sink) = sip_frame(section);
+    let mut backup = frame
+        .take_backup_inbox()
+        .expect("the backup inbox is the region task's to take once");
+    let mark = sink.lock().expect("the sink is not poisoned").len();
+    let before = (script_hits(), text_hits());
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMediaURL", at_budget.as_bytes()),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a url at the budget answered {answer:?}"
+    );
+    let sends = sip_drain(&sink, mark);
+    assert!(
+        sends.is_empty(),
+        "a {}-byte url made {} sends, and this rig's parcel text leaves the element no room for it",
+        SIP_URL_BYTES,
+        sends.len()
+    );
+    assert_eq!(
+        script_hits() - before.0,
+        0,
+        "a url at the budget is inside the bound and must not report it"
+    );
+    assert_eq!(
+        text_hits() - before.1,
+        1,
+        "the element refused a url at its own budget and the refusal reports `parcel.text` once"
+    );
+    let job = backup.try_recv().expect(
+        "a url at the budget is inside the bound, and its write must queue the land store",
+    );
+    let land = job.land.expect("the queued job carries no land store");
+    assert_eq!(land.parcel.id, band.id, "the queued row is another band's");
+    assert_eq!(
+        land.parcel.media_url, at_budget,
+        "the queued land row does not hold the url the bound admitted"
+    );
 
-    for (length, stored) in [(SIP_URL_BYTES, true), (SIP_URL_BYTES + 1, false)] {
-        let (frame, sink) = sip_frame(section);
-        let band = section.part_band();
-        let mut tail = String::new();
-        while tail.len() + SIP_URL_PREFIX.len() < length {
-            tail.push('a');
-        }
-        let url = format!("{SIP_URL_PREFIX}{tail}");
-        assert_eq!(
-            url.len(),
-            length,
-            "the probe url is {} bytes, not {length}",
-            url.len()
-        );
-        let mark = sink.lock().expect("the sink is not poisoned").len();
-        let answer = sip_answer(
-            &frame,
-            sip_build_call(section, "osSetParcelMediaURL", url.as_bytes()),
-        );
-        assert!(
-            matches!(answer, SceneAnswer::Value(SceneValue::Void)),
-            "a {length}-byte url answered {answer:?}"
-        );
-        let sends = sip_drain(&sink, mark);
-        let got = sip_read_band(&frame, &sink, section, band);
-        if stored {
-            assert_eq!(
-                sip_field_value(&got, "media-url"),
-                sip_hex(url.as_bytes()),
-                "a {length}-byte url, which is inside the bound, was not stored"
-            );
-            assert_eq!(
-                sends.len(),
-                1,
-                "a {length}-byte url made {} sends, and the walk runs on a stored write",
-                sends.len()
-            );
-            assert_eq!(
-                hits(),
-                before,
-                "a {length}-byte url is inside the bound and must not report"
-            );
-        } else {
-            assert_eq!(
-                sip_field_value(&got, "media-url"),
-                sip_hex(&band.media_url),
-                "a {length}-byte url, which is past the bound, was stored"
-            );
-            assert!(
-                sends.is_empty(),
-                "a {}-byte url made {} sends, and the bound's refusal walks nobody",
-                length,
-                sends.len()
-            );
-            assert_eq!(
-                hits() - before,
-                1,
-                "a {length}-byte url is past the bound and the refusal reports the id once"
-            );
-        }
-    }
+    // ── One byte past the budget: refused before the store, the queue and the walk ─
+    let past = sip_probe_url(SIP_URL_BYTES + 1);
+    assert!(
+        ferroan_llsd::absolute_uri_accepts(&past),
+        "the probe past the bound is not an absolute URI, so the constructor and not the bound would refuse it"
+    );
+    let (frame, sink) = sip_frame(section);
+    let mut backup = frame
+        .take_backup_inbox()
+        .expect("the backup inbox is the region task's to take once");
+    let mark = sink.lock().expect("the sink is not poisoned").len();
+    let before = (script_hits(), text_hits());
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMediaURL", past.as_bytes()),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a past-the-budget url answered {answer:?}"
+    );
+    let sends = sip_drain(&sink, mark);
+    assert!(
+        sends.is_empty(),
+        "a {}-byte url made {} sends, and the bound's refusal walks nobody",
+        past.len(),
+        sends.len()
+    );
+    assert_eq!(
+        script_hits() - before.0,
+        1,
+        "a {}-byte url is past the bound and the refusal reports the id once",
+        past.len()
+    );
+    assert_eq!(
+        text_hits(),
+        before.1,
+        "the refusal is the bound's and not the carrier's, so `parcel.text` reports nothing"
+    );
+    assert!(
+        backup.try_recv().is_err(),
+        "a url past the bound was stored, and the bound's refusal writes nothing"
+    );
 }
 
 // ── The bound's place in the order ───────────────────────────────────────────
 
 /// The bound runs **before** the absolute-`Uri` constructor and not after it,
-/// which the recording cannot witness: its one over-bound case is a valid
-/// absolute URI, so both orders refuse it at the store and neither logs. This is
-/// the text the two orders disagree on — past the bound *and* not an absolute
-/// URI — and what they disagree about is the report.
+/// which the recording cannot witness: its longest case is a valid absolute URI
+/// inside the bound, so both orders store it and neither logs. This is the text the
+/// two orders disagree on — past the bound *and* not an absolute URI — and what they
+/// disagree about is the report.
 ///
 /// On the pin the text is nothing special. `new Uri(text, UriKind.Absolute)`
 /// (2030 / 2055) throws `UriFormatException` on a text with no scheme, the

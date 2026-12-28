@@ -128,11 +128,22 @@ use super::*;
 /// (docs/limits/parcel.script-url-bytes.md): the bytes one script-supplied
 /// parcel URL may carry before the write refuses. The pin bounds no length on
 /// this path — its absolute-`Uri` check bounds the form of the text alone —
-/// and 255 is the width every path that carries `MusicURL` or `MediaURL` to a
-/// viewer gives the field (`parcel.update-text`, `parcel.media-text`). A text
-/// past it is refused whole, in the shape of the pin's own `catch` arm: no
-/// write, no land update, and the report through `ferroan_diag`.
-const PARCEL_SCRIPT_URL_BYTES: usize = 255;
+/// and the bound Ferroan adds is the carrier's and not a packet's. The URL
+/// reaches a viewer inside the `ParcelProperties` event, which the pin opens at
+/// `LLClientView.cs` 6773 and writes both URLs into as LLSD strings (6798
+/// `MediaURL`, 6800 `MusicURL`), and Ferroan's element for that event carries
+/// `parcel.text`'s whole text budget above the empty form, which is
+/// `crate::parcels::TEXT_BYTES` and is tied here and not restated. A text past
+/// that budget can never travel in any parcel whatever else the parcel holds,
+/// so the budget is the ceiling on this path. The one-byte `Variable 1` fields
+/// the bound was first measured against belong to the inbound
+/// `ParcelPropertiesUpdate` (198) and `ParcelMediaUpdate` (420) packets
+/// (`message_template.msg` 4548-4549 and 8994) and not to this path. A text
+/// past the bound is refused whole, in the shape of the pin's own `catch` arm:
+/// no write, no land update, and the report through `ferroan_diag`. A text
+/// inside it is stored, queued and walked; the element's own `parcel.text`
+/// refusal is what catches a parcel whose other text leaves no room for it.
+const PARCEL_SCRIPT_URL_BYTES: usize = crate::parcels::TEXT_BYTES as usize;
 
 /// The field [`Scene::land_set_parcel_url`] writes: the two the pin's two
 /// setters differ in.
@@ -286,12 +297,13 @@ impl Scene {
     /// text to UTF-16 and walk all of it — and lets the `warn` on its refusal
     /// format the same text into one line — before any length is refused; the
     /// bound would then guard the store and nothing else. Measured first, the
-    /// refusal is the first work an over-bound text gets. Nothing inside the
-    /// bound moves: the recording's 262-byte case is a valid absolute URI, so
-    /// both orders refuse it here and store nothing, and the order itself is
-    /// witnessed by the test in the frame's `tests` that drives a text past the
-    /// bound and not an absolute URI — which reports the bound under one order
-    /// and only logs under the other.
+    /// refusal is the first work an over-bound text gets. The recording's
+    /// 262-byte case is inside the bound: it is a valid absolute URI, so it
+    /// stores here, queues its land row and walks, and the replay compares that
+    /// case against the recording in full, in the band and in the send. The
+    /// order itself is witnessed by the test in the frame's `tests` that drives
+    /// a text past the bound and not an absolute URI — which reports the bound
+    /// under one order and only logs under the other.
     fn land_set_parcel_url(&mut self, local_id: i32, url: &str, field: ParcelUrlField) {
         // `String.IsNullOrWhiteSpace(url)` (2024 / 2049): true for the empty
         // text and for a text of nothing but whitespace, which is the arm that
@@ -301,9 +313,9 @@ impl Scene {
         if !blank {
             // Ferroan's refusal and not the pin's: the pin stores a script's
             // whole argument. It returns in the same shape as the constructor's
-            // throw below, so the two read alike, and it carries the bound's own
-            // id.
-            // docs/limits/parcel.script-url-bytes.md.
+            // throw below, so the two read alike, and it reports the bound's own
+            // id, `parcel.script-url-bytes`
+            // (docs/limits/parcel.script-url-bytes.md).
             if !self.parcel_url_within_bounds(url, field) {
                 return;
             }
@@ -314,7 +326,8 @@ impl Scene {
             // [`ferroan_llsd::absolute_uri_accepts`], and its throw is this
             // `return`: no write, no `UpdateLandObject`, no walk. The text is
             // inside the bound by the time it runs, so the UTF-16 copy the
-            // constructor makes and the `{url:?}` this formats are both bounded.
+            // constructor makes and the `{url:?}` this formats are both bounded,
+            // by the same 8192 bytes the carrier can hold.
             if !ferroan_llsd::absolute_uri_accepts(url) {
                 log::warn!(
                     "ferroan-scene: [LAND OBJECT]: {} error: the absolute Uri constructor refused {url:?}",

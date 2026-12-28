@@ -112,11 +112,12 @@
 // `sent properties` line per write and the recording would show it.
 //
 // `owner-media-long` carries a 262-byte URL. The pin has no bound on the text it
-// stores — `LandData.MediaURL = url` at 2031 is the whole of its write — so this
-// line is the recording's witness that the bound Ferroan adds
-// (`parcel.script-url-bytes`, `docs/limits/parcel.script-url-bytes.md`) is a
-// departure and not a port, and the Rust compare reads the two answers side by
-// side rather than one against the other.
+// stores — `LandData.MediaURL = url` at 2031 is the whole of its write — and the
+// bound Ferroan adds (`parcel.script-url-bytes`,
+// `docs/limits/parcel.script-url-bytes.md`) is measured against the carrier that
+// takes the URL to a viewer, the `ParcelProperties` element's text budget, so 262
+// bytes sit inside it. This line is the recording's witness that the two agree on
+// the text, and the Rust compare reads the band and the send against it in full.
 //
 // The Rust compare is
 // `crates/ferroan-scene/src/frame/tests/parcel_media_sip_replay.rs`, and it runs
@@ -128,12 +129,11 @@
 // lines beside them. The `update` lines enter that compare as a **count** and
 // not as ids, because the pin's local ids run from zero and
 // `test_parcel_media_bands` assigns Ferroan's from one: the pin raised one per
-// write, so the recording's count is set against the sends Ferroan's walk made
-// plus the one the bound case's refusal withheld. The second drive rezzes
-// `owner` and both gate sections through `TerrainFrame::start_rez_script`, the
-// door the agent-inventory rez runs, and compares every say the engine handed
-// over in order beside that section's kill, its run state, its stored fields and
-// its sends.
+// write, so the recording's count is set against every send Ferroan's walk made.
+// The second drive rezzes `owner` and both gate sections through
+// `TerrainFrame::start_rez_script`, the door the agent-inventory rez runs, and
+// compares every say the engine handed over in order beside that section's kill,
+// its run state, its stored fields and its sends.
 
 using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.Framework.Interfaces;
@@ -232,7 +232,8 @@ internal static partial class Program
     private const int SipStartMediaHeight = 200;
 
     /// <summary>A URL the absolute `Uri` constructor accepts and that is 262
-    /// bytes long: past the bound Ferroan adds and inside none the pin has.
+    /// bytes long: inside the text budget Ferroan's bound is tied to, and inside
+    /// none the pin has either.
     /// Measured on .NET 10.0.114 for Linux, and by this crate's own port in
     /// `crates/ferroan-llsd/src/dotnet_uri.rs`'s
     /// `matches_the_dotnet_absolute_constructor_on_the_q521_corpus`.</summary>

@@ -99,7 +99,13 @@ const ACCESS_BAN: u32 = 2;
 /// One multi-parcel reply sends at most this many elements (D127).
 const REPLY_CAP: usize = 256;
 /// Bytes of parcel text allowed above the empty element for the region (D127).
-const TEXT_BYTES: u64 = 8192;
+///
+/// `pub(crate)` because one other bound is measured against it:
+/// `parcel.script-url-bytes`, the ceiling on a script-supplied music or media
+/// url. That text travels to a viewer inside this element and nowhere else, so
+/// a text past the element's whole text budget can never be carried in any
+/// parcel whatever else the parcel holds, and the url bound is that budget.
+pub(crate) const TEXT_BYTES: u64 = 8192;
 
 /// One `ParcelPropertiesRequest` after the circuit has decoded it.
 #[derive(Clone, Copy, Debug, PartialEq)]
