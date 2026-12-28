@@ -432,10 +432,10 @@ impl Scene {
         // door installed never asks and keeps the ingress flag, as
         // [`crate::estate::EstateExperienceDoor`]'s document names.
         let mut fan_out = send.fan_out.clone();
-        if let Some(door) = self.experience_door.as_ref() {
-            if let Some(facts) = fan_out.as_mut() {
-                facts.is_admin = door.is_administrator(agent);
-            }
+        if let Some(door) = self.experience_door.as_ref()
+            && let Some(facts) = fan_out.as_mut()
+        {
+            facts.is_admin = door.is_administrator(agent);
         }
         // The verdict: the pin reads this estate's id and owner before its loops
         // (1372, 1387) and walks the owner's other estates from the store, so
