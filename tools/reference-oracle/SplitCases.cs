@@ -46,6 +46,44 @@ internal static partial class PacketCases
     /// <summary>The room <c>SendPacket</c> adds to <c>packet.Length</c>.</summary>
     const int TriggerMargin = 20;
 
+    // The shape `LLClientView.SendEstateExperiences` gives the estate reply, and
+    // the values it writes. Recorded as its own case and not as a row of the
+    // matrix below: the matrix fills every variable parameter with four sample
+    // bytes and the method with raw ASCII, and the sender terminates both and
+    // writes 16-byte ids. See `AddSenderShapedEstateReply`.
+    const string SenderShape = "SendEstateExperiences";
+
+    /// <summary>The estate id 6589 writes as a terminated decimal.</summary>
+    const int SenderEstateId = 1234;
+
+    /// <summary>The three stored lists' lengths, which 6592-6594 write: 251 ids, so 256 blocks.</summary>
+    const int SenderBlocked = 3;
+    const int SenderTrusted = 4;
+    const int SenderAllowed = 244;
+
+    /// <summary>
+    /// The first id of each stored list. The pin's own come from the estate's
+    /// stored lists and are not reproducible; these are the values
+    /// `an_estate_reply_of_251_ids_leaves_as_four_datagrams` sends in
+    /// `crates/ferroan-client/src/circuit_tests.rs`, so that the recording and
+    /// the circuit's own output are the same packet.
+    /// </summary>
+    const int SenderBlockedFirst = 1000;
+    const int SenderTrustedFirst = 2000;
+    const int SenderAllowedFirst = 3000;
+
+    /// <summary>
+    /// The four header sentinels the recorded reply carries, as the 32
+    /// hexadecimal digits `Uuid::from_u128` answers for them in Rust. 6570 fills
+    /// the transaction id with `UUID.Random()`, which a fixture cannot, and the
+    /// session id the circuit leaves at its default; the rest are the circuit
+    /// test's own, so the recording and the circuit agree byte for byte.
+    /// </summary>
+    const string SenderAgentId = "00000000-0000-0000-0000-000000000051";
+    const string SenderSessionId = "00000000-0000-0000-0000-000000000000";
+    const string SenderTransactionId = "00000000-0000-0000-0000-000000000009";
+    const string SenderInvoice = "00000000-0000-0000-0000-00000000004d";
+
     // name, block counts, and the datagram counts the pin writes for them.
     // Each message carries a count under its trigger and a count over it, the
     // 255 count byte and several hundred blocks. The counts per datagram come
@@ -154,8 +192,13 @@ internal static partial class PacketCases
             }
         }
 
+        (int senderCases, int senderDatagrams) = AddSenderShapedEstateReply(list);
+        cases += senderCases;
+        datagrams += senderDatagrams;
+
         Console.WriteLine(
-            "split: " + SplitMatrix.Length + " messages, " + cases + " cases, " + datagrams + " datagrams");
+            "split: " + SplitMatrix.Length + " messages and the sender's estate reply, "
+            + cases + " cases, " + datagrams + " datagrams");
     }
 
     /// <summary>
@@ -268,10 +311,26 @@ internal static partial class PacketCases
             }
 
             object value;
+            bool sender = name == "EstateOwnerMessage"
+                && parms?["shape"]?.GetValue<string>() == SenderShape;
             bool vary = index >= 0
                 && (info.FieldType == typeof(UUID)
                     || (info.FieldType == typeof(byte[]) && field.Type == "Variable"));
-            if (vary)
+            if (sender && index >= 0 && spec.Name == "ParamList")
+            {
+                value = SenderParameter(index, parms);
+            }
+            else if (sender && info.FieldType == typeof(UUID) && SenderId(parms, field.Name, out UUID sentinel))
+            {
+                value = sentinel;
+            }
+            else if (sender && spec.Name == "MethodData" && field.Name == "Method")
+            {
+                // 6574: the one-argument `Utils.StringToBytes`, which terminates
+                // the text, so `MethodData` is 31 bytes and not the matrix's 30.
+                value = Utils.StringToBytes(parms["method"].GetValue<string>());
+            }
+            else if (vary)
             {
                 value = info.FieldType == typeof(UUID) ? IndexedId(index) : IndexedData(index);
             }
@@ -299,5 +358,191 @@ internal static partial class PacketCases
     static byte[] IndexedData(int index)
     {
         return new byte[] { (byte)(index >> 8), (byte)index, 0x22, 0x33 };
+    }
+
+    /// <summary>
+    /// The 256-block estate reply the circuit sends, recorded from the pinned
+    /// assembly (Q884).
+    ///
+    /// `LLClientView.SendEstateExperiences` (LLClientView.cs 6567-6619 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) does not write a bare list of
+    /// ids, and the shape decides the split. 6574 puts `"setexperience"` through
+    /// the one-argument `Utils.StringToBytes`, which terminates it
+    /// (`UtilsConversions.cs` 1976-1988: `nbytes + 1` bytes with a NUL at the
+    /// end), so `MethodData` is 31 bytes and not the 30 the matrix above
+    /// records. 6582 then allocates `5 + numberIDs` blocks whose first five the
+    /// sender fills itself — the estate id as a terminated decimal (6589),
+    /// `"0"` for send-to-agent-only (6591) and the blocked, trusted and allowed
+    /// counts as terminated decimals (6592-6594) — and only then writes the ids,
+    /// blocked first (6598-6602), then trusted (6604-6608), then allowed
+    /// (6610-6614), each `UUID.GetBytes()`: 16 bytes (`UUID.cs` 512-518).
+    ///
+    /// Three blocked, four trusted and 244 allowed are 251 ids and **256
+    /// parameter blocks**, and the matrix above cannot record that layout: its
+    /// parameters are four bytes each, so 256 of them sit under the 1400-byte
+    /// trigger and write one datagram whose count byte wraps (TB455). At 17 bytes
+    /// a block the same 256 are 4,377 bytes and far past the trigger, so
+    /// `Packet.ToBytesMultiple`'s 1200-byte budget shares them 69, 65, 65 and 57
+    /// — the four datagrams
+    /// `crates/ferroan-client/src/circuit_tests.rs`
+    /// `an_estate_reply_of_251_ids_leaves_as_four_datagrams` now compares
+    /// against, byte for byte, instead of deriving their share from the rule
+    /// other rows witness.
+    ///
+    /// The ids are the three stored lists in the order 6598, 6604 and 6610 write
+    /// them, so a transposed list or a dropped id changes the bytes; each
+    /// datagram goes through `SendPacketData` with its own zero-coding, as every
+    /// row above does.
+    /// </summary>
+    static (int Cases, int Datagrams) AddSenderShapedEstateReply(List<Fixture> list)
+    {
+        Load();
+        TemplateMessage message = template.Single(item => item.Name == "EstateOwnerMessage");
+        const int blocks = 5 + SenderBlocked + SenderTrusted + SenderAllowed;
+
+        byte[][] wire = SplitDatagrams("EstateOwnerMessage", blocks, SenderParms(message, 0, 1, blocks));
+        if (wire.Length != 4)
+        {
+            throw new InvalidOperationException(
+                "the sender's 256 blocks: expected 4 datagrams, ToBytesMultiple wrote "
+                + wire.Length);
+        }
+
+        for (int i = 0; i < wire.Length; i++)
+        {
+            if (wire[i].Length < 7 || wire[i].Length > 1400)
+            {
+                throw new InvalidOperationException(
+                    "the sender's estate reply: a datagram of " + wire[i].Length
+                    + " bytes is outside 7..1400");
+            }
+
+            JsonObject parms = SenderParms(message, i, wire.Length, blocks);
+            JsonObject decodedNode = Codec.Decode("split", "datagram", wire[i], parms);
+            if (Codec.IsError(decodedNode))
+            {
+                throw new InvalidOperationException(
+                    "the sender's estate reply did not decode: " + parms.ToJsonString()
+                    + " " + decodedNode.ToJsonString());
+            }
+
+            list.Add(new Fixture
+            {
+                Id = "split/EstateOwnerMessage-" + blocks + "-" + i,
+                Family = "split",
+                Format = "datagram",
+                File = "split/EstateOwnerMessage-" + blocks + "-" + i + ".bin",
+                Payload = wire[i],
+                Decoded = decodedNode,
+                Params = parms,
+                RoundTrip = Codec.RoundTrips("split", "datagram", wire[i], parms),
+            });
+        }
+
+        return (wire.Length, wire.Length);
+    }
+
+    /// <summary>
+    /// One recorded case's parameters, and a fresh node every call: a
+    /// <see cref="JsonObject"/> takes one parent, and the four datagrams of this
+    /// case are four fixtures. The shape keys are what
+    /// <see cref="FillSplitBlock"/> reads to fill the packet, so the same node
+    /// serves the recording and the re-encoding <see cref="Codec.RoundTrips"/>
+    /// runs against it.
+    /// </summary>
+    static JsonObject SenderParms(TemplateMessage message, int index, int datagrams, int blocks)
+    {
+        return new JsonObject
+        {
+            ["name"] = "EstateOwnerMessage",
+            ["shape"] = SenderShape,
+            ["method"] = SetExperience,
+            ["estate"] = SenderEstateId,
+            ["blocked"] = SenderBlocked,
+            ["trusted"] = SenderTrusted,
+            ["allowed"] = SenderAllowed,
+            ["AgentID"] = SenderAgentId,
+            ["SessionID"] = SenderSessionId,
+            ["TransactionID"] = SenderTransactionId,
+            ["Invoice"] = SenderInvoice,
+            ["frequency"] = message.Frequency,
+            ["number"] = (int)message.Number,
+            ["blocks"] = blocks,
+            ["index"] = index,
+            ["datagrams"] = datagrams,
+            ["zerocoded"] = message.Zerocoded,
+        };
+    }
+
+    /// <summary>
+    /// One parameter block of the sender's reply: the five the sender fills
+    /// itself (6589-6594), then the blocked, trusted and allowed ids in the
+    /// order it writes them (6598-6614).
+    /// </summary>
+    static byte[] SenderParameter(int index, JsonObject parms)
+    {
+        int blocked = parms["blocked"].GetValue<int>();
+        int trusted = parms["trusted"].GetValue<int>();
+        if (index < 5)
+        {
+            string[] text =
+            {
+                parms["estate"].GetValue<int>().ToString(CultureInfo.InvariantCulture),
+                "0",
+                blocked.ToString(CultureInfo.InvariantCulture),
+                trusted.ToString(CultureInfo.InvariantCulture),
+                parms["allowed"].GetValue<int>().ToString(CultureInfo.InvariantCulture),
+            };
+            return Utils.StringToBytes(text[index]);
+        }
+
+        int offset = index - 5;
+        if (offset < blocked)
+        {
+            return StoredId(SenderBlockedFirst + offset).GetBytes();
+        }
+
+        offset -= blocked;
+        if (offset < trusted)
+        {
+            return StoredId(SenderTrustedFirst + offset).GetBytes();
+        }
+
+        return StoredId(SenderAllowedFirst + offset - trusted).GetBytes();
+    }
+
+    /// <summary>
+    /// One stored id: the 16 bytes `UUID.GetBytes()` answers for the value
+    /// `Uuid::from_u128` carries in Rust, written here as the same 32
+    /// hexadecimal digits. The text order is the byte order, which the split
+    /// family's `IndexedId` already witnesses through its recorded datagrams.
+    /// </summary>
+    static UUID StoredId(int value)
+    {
+        return UUID.Parse(((ulong)value).ToString("x16", CultureInfo.InvariantCulture)
+            .PadLeft(32, '0'));
+    }
+
+    /// <summary>
+    /// The sentinel a header block's UUID field carries in the sender's reply,
+    /// keyed by the template's own field name, and null where the reply leaves
+    /// the field to the standard fill.
+    /// </summary>
+    static bool SenderId(JsonObject parms, string field, out UUID sentinel)
+    {
+        sentinel = default;
+        if (parms is null)
+        {
+            return false;
+        }
+
+        var node = parms[field];
+        if (node is null)
+        {
+            return false;
+        }
+
+        sentinel = UUID.Parse(node.GetValue<string>());
+        return true;
     }
 }

@@ -15059,6 +15059,134 @@
         "length": 1094,
         "flags": 64
       }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 379,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-1.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 360,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-2.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 359,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-3.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 319,
+        "flags": 192
+      }
     }
   ]
 }

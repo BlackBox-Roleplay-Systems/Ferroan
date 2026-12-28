@@ -79,13 +79,55 @@ fn indexed_data(index: usize) -> Vec<u8> {
     vec![(index >> 8) as u8, index as u8, 0x22, 0x33]
 }
 
-/// One recorded split case rebuilt from its name and block count: the
+/// The estate reply `LLClientView.SendEstateExperiences` (LLClientView.cs
+/// 6567-6619 at Pin10) writes, rebuilt from the values
+/// `SplitCases.cs`'s `SenderParms` recorded it from: the terminated method 6574
+/// puts through the one-argument `Utils.StringToBytes`, the five parameters 6589
+/// to 6594 fill itself, and the three stored lists 6598, 6604 and 6610 write in
+/// that order, each `UUID.GetBytes()` — 16 bytes (`UUID.cs` 512-518). 251 ids
+/// are 256 blocks, and at 17 bytes a block the reply is far past the wire
+/// trigger, so `Packet.ToBytesMultiple` shares it over four datagrams.
+fn sender_shaped_estate_reply() -> EstateOwnerMessage {
+    let terminated = |text: &str| ParamList {
+        parameter: ferroan_protocol::string_to_bytes_uncapped(text),
+    };
+    let stored = |value: u128| ParamList {
+        parameter: Uuid::from_u128(value).as_bytes().to_vec(),
+    };
+    let mut param_list = vec![
+        terminated("1234"),
+        terminated("0"),
+        terminated("3"),
+        terminated("4"),
+        terminated("244"),
+    ];
+    param_list.extend((1000..1003).map(stored));
+    param_list.extend((2000..2004).map(stored));
+    param_list.extend((3000..3244).map(stored));
+    assert_eq!(param_list.len(), 256, "the sender's 5 + 251 blocks");
+    EstateOwnerMessage {
+        agent_data: EstateAgentData {
+            agent_id: Uuid::from_u128(0x51),
+            session_id: Uuid::nil(),
+            transaction_id: Uuid::from_u128(9),
+        },
+        method_data: MethodData {
+            method: ferroan_protocol::string_to_bytes_uncapped("setexperience"),
+            invoice: Uuid::from_u128(0x4d),
+        },
+        param_list,
+        omitted_trailing_blocks: 0,
+    }
+}
+
+/// One recorded split case rebuilt from its name, block count and shape: the
 /// datagrams [`Msg::split_datagrams`] answers for it, and whether the message
 /// is a zerocoded one. The fill mirrors `PacketCases.FillSplitBlock` in the
 /// oracle — Single blocks take the standard values, the Variable blocks vary
 /// with their index — so a reordered, duplicated or dropped block changes the
-/// bytes this test compares.
-fn split_message(name: &str, blocks: usize) -> (Vec<Vec<u8>>, bool) {
+/// bytes this test compares. `shape` is the one case where the sender's own
+/// layout replaces that fill.
+fn split_message(name: &str, blocks: usize, shape: Option<&str>) -> (Vec<Vec<u8>>, bool) {
     match name {
         "OnlineNotification" => {
             let msg = OnlineNotification {
@@ -116,22 +158,29 @@ fn split_message(name: &str, blocks: usize) -> (Vec<Vec<u8>>, bool) {
             )
         }
         "EstateOwnerMessage" => {
-            let msg = EstateOwnerMessage {
-                agent_data: EstateAgentData {
-                    agent_id: sample_id(),
-                    session_id: sample_id(),
-                    transaction_id: sample_id(),
+            let msg = match shape {
+                Some("SendEstateExperiences") => {
+                    assert_eq!(blocks, 256, "the sender's reply is one shape");
+                    sender_shaped_estate_reply()
+                }
+                None => EstateOwnerMessage {
+                    agent_data: EstateAgentData {
+                        agent_id: sample_id(),
+                        session_id: sample_id(),
+                        transaction_id: sample_id(),
+                    },
+                    method_data: MethodData {
+                        method: b"setexperience".to_vec(),
+                        invoice: sample_id(),
+                    },
+                    param_list: (0..blocks)
+                        .map(|i| ParamList {
+                            parameter: indexed_data(i),
+                        })
+                        .collect(),
+                    omitted_trailing_blocks: 0,
                 },
-                method_data: MethodData {
-                    method: b"setexperience".to_vec(),
-                    invoice: sample_id(),
-                },
-                param_list: (0..blocks)
-                    .map(|i| ParamList {
-                        parameter: indexed_data(i),
-                    })
-                    .collect(),
-                omitted_trailing_blocks: 0,
+                Some(other) => panic!("no split case for the {other} shape"),
             };
             (
                 msg.split_datagrams().unwrap(),
@@ -235,7 +284,7 @@ fn every_split_datagram_matches_openmetaverse() {
         let zerocoded = params["zerocoded"].as_bool().unwrap();
         let bytes = fs::read(root.join(case["file"].as_str().unwrap())).unwrap();
 
-        let (split, coded) = split_message(name, blocks);
+        let (split, coded) = split_message(name, blocks, params["shape"].as_str());
         assert_eq!(coded, zerocoded, "{id}: the message's zerocoded flag");
         assert_eq!(split.len(), datagrams, "{id}: the datagram count");
         assert!(
@@ -271,11 +320,11 @@ fn every_split_datagram_matches_openmetaverse() {
         per_case.entry((name, blocks)).or_default().push(index);
     }
 
-    assert_eq!(seen, 89, "saw {seen} split fixtures");
+    assert_eq!(seen, 93, "saw {seen} split fixtures");
     let expected: BTreeMap<&str, u32> = [
         ("AlertMessage", 8),
         ("BulkUpdateInventory", 33),
-        ("EstateOwnerMessage", 8),
+        ("EstateOwnerMessage", 12),
         ("OfflineNotification", 20),
         ("OnlineNotification", 20),
     ]
