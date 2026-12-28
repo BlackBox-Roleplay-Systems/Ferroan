@@ -1,0 +1,9 @@
+owner-music-accepted	osSetParcelMusicURL("http://oracle.invalid/q521-music"); llSay(0, "owner-music-accepted");
+owner-music-refused	osSetParcelMusicURL("not a url"); llSay(0, "owner-music-refused");
+owner-music-upper	osSetParcelMusicURL("HTTP://ORACLE.INVALID/UPPER"); llSay(0, "owner-music-upper");
+owner-music-blank	osSetParcelMusicURL("   "); llSay(0, "owner-music-blank");
+owner-media-accepted	osSetParcelMediaURL("https://oracle.invalid:8443/stream?a=1#b"); llSay(0, "owner-media-accepted");
+owner-media-refused	osSetParcelMediaURL("oracle.invalid/q521"); llSay(0, "owner-media-refused");
+owner-media-blank	osSetParcelMediaURL(""); llSay(0, "owner-media-blank");
+owner-media-long	osSetParcelMediaURL("http://oracle.invalid/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); llSay(0, "owner-media-long");
+owner-sip	osSetParcelSIPAddress("sip:owner@oracle.invalid"); llSay(0, "owner-sip");
