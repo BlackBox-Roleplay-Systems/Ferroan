@@ -12,14 +12,18 @@
 // The C# source is not copied: the enum, the two constants and the one reader
 // below are new Ferroan code under MIT that follows the pin, and the ported part
 // stays under the Mozilla Public License, v. 2.0, which applies file by file
-// (docs/PORTING.md). None of the pin's other members is ported, because none has
-// a caller here. `ForViewer` (58), `ViewerRuntime` (69), `RegionOnlyFlags` (75),
-// `CarriesChoice` (81), `ApplySaveTarget` (99), `Parse` (123), `ToViewerValue`
-// (136) and `WithTarget` (156) all serve the script-upload capability that names
-// a target at save time and writes it back, and Ferroan parses no such field;
-// `ScriptEngineChoices` (187–262) serves the
-// engine half of the running-state event, which Ferroan's seed flags cannot ask
-// for and `frame/scene_script_control.rs` records.
+// (docs/PORTING.md). The rest of the C# file is already ported in
+// `ferroan-scripting`'s `routing.rs`, which has held `ScriptEngineChoices`
+// 187–262 and the write side of `ScriptCompileTargets` since Q294 —
+// `choice_from_flags` is its `FromFlags` (245–249), reaching `NameFor` (215–223)
+// over the table at 208–212, and `parse_save_target`, `with_save_target` and
+// `apply_save_target` are `Parse` (123), `WithTarget` (156) and `ApplySaveTarget`
+// (99) — so the event's engine half and the save path both reach a port that is
+// already there, and no rule from there is repeated here. The two constants below
+// are the pin's two `public const`s of `ScriptCompileTargets`, the pair
+// `routing.rs` keeps private for its own reader. Ported nowhere: `ForViewer` (58),
+// `ViewerRuntime` (69), `RegionOnlyFlags` (75), `CarriesChoice` (81) and
+// `ToViewerValue` (136).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -38,12 +42,16 @@
 //!
 //! A Ferroan item's flags reach this the way the pin's do: stored with the task
 //! inventory item (`objects.rs`'s `flags`) and read here and nowhere else for a
-//! running-state answer. Ferroan rez's and rezzes one script target — SLua — and
-//! writes no Luau subtype and no [`LSL_ON_LUAU_FLAG`] bit, so every item this
-//! crate answers today takes the [`ScriptCompileTarget::Unspecified`] arm. The
-//! other two arms are ported because the pin's reader has them and because the
-//! flags are stored, saved and copied like every other item field: an item that
-//! arrived from an OAR or an IAR carrying one reads back as the pin reads it.
+//! running-state answer. Both of the other two arms are reachable and neither is
+//! hypothetical. `ferroan_scripting::with_save_target` is the only writer of the
+//! subtype and of the [`LSL_ON_LUAU_FLAG`] bit, `apply_save_target` — the port of
+//! `ScriptCompileTargets.ApplySaveTarget` (99–120) — is the only door to it, and
+//! `ferroan-region`'s script-upload capability reaches that door: a script a
+//! viewer saves naming the "luau" or "lsl-luau" target leaves that target in the
+//! item's own flags, and this reader answers the arm the flags then carry. An
+//! item no save named a target for starts at `0` and takes the
+//! [`ScriptCompileTarget::Unspecified`] arm, and one that arrived from an OAR or
+//! an IAR carrying a target reads back as the pin reads it.
 
 /// The compile target a viewer's script editor asked for when it saved a script,
 /// kept in the item's flags.
@@ -102,12 +110,12 @@ mod tests {
     /// The four arms the pin's doc states (143–147), each on a flag word the
     /// doc's own rule produces: the low byte alone for the subtype, the bit
     /// alone for "LSL on Lua", both for the tie the doc says the subtype wins,
-    /// and neither for everything else. The last row is the one Ferroan's own
-    /// items land on, with the permission bits a viewer's item flags carry set
-    /// around it — 46–48 names bits 8, 12, 16–20, 21 and 30, and `0x4021_1500`
-    /// is bits 8, 10, 12, 16, 21 and 30 — so a reader that masked the wrong
-    /// word would still answer `Unspecified` here and would not answer `Luau`
-    /// for row one.
+    /// and neither for everything else. The last row is the one an item no save
+    /// named a target for lands on, with the permission bits a viewer's item
+    /// flags carry set around it — 46–48 names bits 8, 12, 16–20, 21 and 30, and
+    /// `0x4021_1500` is bits 8, 10, 12, 16, 21 and 30 — so a reader that masked
+    /// the wrong word would still answer `Unspecified` here and would not answer
+    /// `Luau` for row one.
     #[test]
     fn the_target_reads_off_the_low_byte_and_the_one_flag_bit() {
         for (flags, want) in [
