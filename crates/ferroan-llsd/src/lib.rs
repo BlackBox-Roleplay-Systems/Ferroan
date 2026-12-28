@@ -64,6 +64,11 @@ pub use binary::{from_binary, from_binary_local, to_binary, to_binary_framed};
 pub use dotnet::{
     base64_decoded_len, from_base64, parse_double, parse_uuid_lenient_str, parse_uuid_str,
 };
+// The pin's `Uri` constructor, public since Q521: `LandObject.SetMusicUrl` and
+// `SetMediaUrl` store the text they are given only where
+// `new(url, UriKind.Absolute)` returns, and the scene's two parcel setters
+// follow that decision rather than copying the parser a second time.
+pub use dotnet_uri::absolute_uri_accepts;
 pub use notation::{from_notation, to_notation, to_notation_full};
 // `OSD.AsString` of a real, reused by ports that model the OSD layer (Q222).
 pub use number::format_real;

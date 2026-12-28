@@ -100,6 +100,22 @@ pub async fn post_form_with(
     post_form_with_client(&client()?, url, fields, options).await
 }
 
+/// [`post_form_with`] without the parse: the reply text.
+///
+/// `SynchronousRestFormsRequester.MakeRequest` answers the text
+/// (`WebUtil.cs` 1227-1313), and a connector that reads the body before
+/// parsing it needs that split — `PresenceServicesConnector.GetAgents`
+/// (`PresenceServicesConnector.cs` 322-326) and
+/// `GroupsServiceRemoteConnector` (720-721) both check the length first, where
+/// an empty body is their `null` and never reaches `ParseXmlResponse`.
+pub async fn post_form_text(
+    url: &str,
+    fields: &FieldMap,
+    options: FormOptions,
+) -> Result<String, HttpError> {
+    post_form_with_client_text(&client()?, url, fields, options).await
+}
+
 /// A form call on a caller-supplied client. The client's redirect policy is
 /// kept. A checked call fails on the final non-2xx status before the body is
 /// read. Errors omit request URLs and response bodies.
@@ -122,6 +138,22 @@ pub async fn post_form_with_client(
 /// 720-721), so a zero-length body is the connector's null and never reaches
 /// `ParseXmlResponse`. The status policy, the bounds and the utf-8 refusal are
 /// [`post_form_with_client`]'s.
+///
+/// The rule at 1280 is about the framing and not only the length, and it is
+/// followed here: the body is read only when the reply declares a `Content-Length`
+/// that is a number and is not zero. A chunked reply declares none, so
+/// `respstring` keeps its `string.Empty` initialisation and 1312 returns it
+/// however long the body would have been — a distinction a caller can observe,
+/// because `PresenceServicesConnector.GetAgents` (`PresenceServicesConnector.cs`
+/// 322-326) answers its `null` on exactly that empty text and the presence
+/// module's two lists then both stay empty and nothing is sent. Every
+/// `SynchronousRestFormsRequester` helper carries the same rule (1280, 1369,
+/// 1519 and 1613), so it belongs in the one place all of them come through.
+///
+/// A reply the rule skips is not read, and not read is not buffered: nothing of
+/// its body is copied, so `max_response_bytes` never engages and no bound is
+/// needed for it. The connection is not returned to the pool, which is what the
+/// pin's disposed `responseMessage` does as well.
 pub async fn post_form_with_client_text(
     client: &reqwest::Client,
     url: &str,
@@ -141,6 +173,16 @@ pub async fn post_form_with_client_text(
         return Err(HttpError::Status {
             status: response.status().as_u16(),
         });
+    }
+    // 1280: `responseMessage.Content.Headers.ContentLength is long contentLength`
+    // is false when the header is absent, which is a chunked reply, and
+    // `contentLength != 0` drops the declared-empty reply. reqwest reads the same
+    // header the same way, so `None` here is the pin's null.
+    let Some(declared) = response.content_length() else {
+        return Ok(String::new());
+    };
+    if declared == 0 {
+        return Ok(String::new());
     }
     let bytes = bounded_response_bytes(
         response,

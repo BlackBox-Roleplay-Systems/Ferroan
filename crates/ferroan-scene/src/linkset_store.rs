@@ -795,10 +795,35 @@ impl LinksetStore {
             return None;
         }
         let payload = payloads::parse_linkset(text)?;
-        // `Data` null: the pin hands back a store whose `Data` is null and
-        // throws on the first read of it, which no column this crate wrote
-        // holds. `parse_linkset` answers that document as `entries: None`.
-        let entries = payload.entries?;
+        Self::from_payload(&payload)
+    }
+
+    /// [`Self::from_column`] after its parse: the store a payload of
+    /// `payloads::LinksetData` fields becomes.
+    ///
+    /// The same three figures of the pin are kept as it reads them — the two
+    /// account numbers verbatim rather than recomputed, a blank key kept, and
+    /// a null value or password read as the empty text — and so is the one
+    /// refusal: `Data` null answers [`None`], because the pin hands back a
+    /// store whose `Data` is null and throws on the first read of it, which no
+    /// payload this crate parsed holds. `parse_linkset` answers such a document
+    /// as `entries: None`, and the asset path reaches this through
+    /// `SceneObjectSerializer.ProcessLinksetData` 923–936 at Pin10
+    /// `7dbaf74dd6` → `SceneObjectPart.DeserializeLinksetData` 6209–6215 →
+    /// `LinksetData.DeserializeLinksetData` 69–115, which answers null the same
+    /// way.
+    ///
+    /// No bound is measured here and none is needed. The text a column carries
+    /// is another server's cell, so [`Self::from_column`] measures it before it
+    /// parses; a payload has already been parsed by the time it arrives, and the
+    /// document that produced it went through a bound on the way in —
+    /// `OBJECT_XML_BYTES` for an asset
+    /// (`crates/ferroan-scene/src/xml_read.rs` 109) or the region store's own
+    /// row reader for a cell. An empty store is built as an empty store, which
+    /// is observationally equal to no store at all through every
+    /// `llLinksetData*` call, as the module comment records.
+    pub fn from_payload(payload: &payloads::LinksetData) -> Option<LinksetStore> {
+        let entries = payload.entries.as_ref()?;
         let mut store = LinksetStore {
             entries: BTreeMap::new(),
             bytes_used: payload.bytes_used,
@@ -806,10 +831,10 @@ impl LinksetStore {
         };
         for entry in entries {
             store.entries.insert(
-                entry.key,
+                entry.key.clone(),
                 LinksetStoreEntry {
-                    value: entry.value.unwrap_or_default(),
-                    password: entry.password.unwrap_or_default(),
+                    value: entry.value.clone().unwrap_or_default(),
+                    password: entry.password.clone().unwrap_or_default(),
                 },
             );
         }

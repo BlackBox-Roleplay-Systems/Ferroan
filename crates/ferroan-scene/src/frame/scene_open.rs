@@ -318,6 +318,17 @@ impl TerrainFrame {
         // outside the frame thread reads the stamps the loop writes without
         // waiting on a frame, the shape `stats` and `time_dilation` already use.
         let health = Arc::new(crate::frame_health::FrameHealth::new());
+        // The live god flags (Q858 FIX 3 and FIX 4), one value shared with the
+        // handle for exactly the reason `health` is: the frame thread writes
+        // this at attach, toggle and departure and the region reads it off the
+        // handle for the god-mark pre-check and the group profile override, and
+        // D39 keeps the scene on that thread, so the handle's copy is the only
+        // one the region can reach. Two `LiveGodFlags::new()` calls here would
+        // be two maps that never meet — the region would read `None` for every
+        // agent and refuse every god mark and every override, and no test in
+        // either crate would see it, since the scene's own tests read the scene
+        // and the region's read the handle.
+        let live_god_flags = crate::frame::LiveGodFlags::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -407,6 +418,7 @@ impl TerrainFrame {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -510,6 +522,7 @@ impl TerrainFrame {
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             health: Arc::clone(&health),
+            live_god_flags: live_god_flags.clone(),
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
@@ -593,6 +606,7 @@ impl TerrainFrame {
             sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -658,6 +672,7 @@ impl TerrainFrame {
             watch,
             time_dilation,
             health,
+            live_god_flags,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -730,6 +745,14 @@ impl TerrainFrame {
     #[must_use]
     pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
         Arc::clone(&self.health)
+    }
+
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    #[must_use]
+    pub fn live_god_flags(&self) -> crate::frame::LiveGodFlags {
+        self.live_god_flags.clone()
     }
 
     /// The region task takes this once and writes each queued batch.
