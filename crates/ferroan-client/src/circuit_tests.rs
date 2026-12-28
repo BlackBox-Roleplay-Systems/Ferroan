@@ -991,11 +991,17 @@ fn lure_id() -> Uuid {
     Uuid::parse_str("00000100-0000-0100-0400-020008000000").unwrap()
 }
 
+/// One recorded post: the agent the circuit's own endpoint holds, and the call
+/// the frame's arm made for it. Under a name because `clippy::type_complexity`
+/// refuses the nested tuple a helper's return carries, the way
+/// `frame/tests/targets_replay.rs` 220-232 does for its own.
+type LurePost = (Uuid, SceneCall);
+
 /// A seated state whose every post is recorded with the agent it was posted
 /// for, for the lure's two tests. The agent is recorded because the pin's
 /// handler reads the caller off the client and not off the packet, so the pair
 /// is what the arm decides.
-fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<(Uuid, SceneCall)>>>) {
+fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<LurePost>>>) {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let seen = Arc::new(Mutex::new(Vec::new()));
