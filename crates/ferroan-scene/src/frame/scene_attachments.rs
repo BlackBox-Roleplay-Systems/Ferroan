@@ -612,7 +612,13 @@ impl Scene {
     /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
     pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
         self.remove_attachment(agent, root);
+        // 1372's delete is the two-argument form, so its `removeScripts` is true
+        // (`Scene.cs` 2923-2926) and the group's `Control` records end with it,
+        // by the one rule every removal door here follows. A group that never ran
+        // a script answers an empty list and this drops nothing.
+        let leaving = self.leaving_group_items(root);
         self.objects.remove_group(root);
+        self.retire_control_records(&leaving);
     }
 
     /// The sending half of `CopyAttachments` (`AttachmentsModule.cs` 315–345

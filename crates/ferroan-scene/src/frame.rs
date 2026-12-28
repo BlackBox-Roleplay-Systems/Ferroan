@@ -3094,6 +3094,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
     },
+    /// One script item's `Control` record, for the cases that read the record
+    /// itself rather than what it lets happen (Q799's review FIX). Test-only,
+    /// on [`Request::ControlState`]'s pattern: the record's three words are
+    /// scene state no LSL function reads back, so a recording cannot carry one
+    /// and a case has to ask the frame that owns the map.
+    #[cfg(test)]
+    ControlRecord {
+        item: Uuid,
+        reply: oneshot::Sender<Option<(u32, i32, i32)>>,
+    },
     /// One script item's taken controls released because its script stopped
     /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
     /// (`LSLSystemAPI.cs` 761-773 at Pin10 `7dbaf74dd6`) from `OnScriptStopped`
@@ -10686,6 +10696,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One script item's `Control` record — the three words it holds, or `None`
+    /// when the region holds none (Q799's review FIX). Tests only, on
+    /// [`Self::control_state`]'s pattern: the record's lifetime is the item's,
+    /// the pin keeping it on the script instance's own runtime state, and a case
+    /// that holds that lifetime has to read the map the frame owns rather than
+    /// infer it from what a later request does.
+    #[cfg(test)]
+    pub(crate) fn control_record(
+        &self,
+        item: Uuid,
+    ) -> Result<Pending<Option<(u32, i32, i32)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ControlRecord { item, reply })?;
+        Ok(answer)
+    }
+
     /// One presence's kept camera words — the center and the rotation the
     /// two camera getters answer — read the way the recording's direct
     /// camera reads carry them (Q480b). Tests only: the camera getters'
@@ -11649,6 +11675,11 @@ fn answer(
                 pose_control_flags: avatar.pose.control_flags,
             });
             let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::ControlRecord { item, reply } => {
+            let take = scene.control_records.get(&item);
+            let _ = reply.send(take.map(|take| (take.controls, take.accept, take.pass_on)));
         }
         Request::ControlsRelease { item, reply } => {
             // The control release a script stop asks for (Q799's review FIX
@@ -25186,6 +25217,52 @@ impl Scene {
         );
     }
 
+    /// The script item ids of one group, read while its parts are still live
+    /// (Q799's review FIX): the ids [`Self::control_records`] is keyed by, which
+    /// [`Self::retire_control_records`] drops when the group leaves. The read has
+    /// to run *before* [`StoredScene::remove_group`], which marks every part id
+    /// the group held and so makes [`StoredScene::script_item_ids`] answer `None`
+    /// for all of them. The bound is the two the fan-out walk names —
+    /// `region.linkset-prims` parts and `object.task-items` items per part — and
+    /// the walk clones neither a part nor an inventory row, taking only each row's
+    /// id.
+    fn leaving_group_items(&self, root: u32) -> Vec<Uuid> {
+        let Some(ids) = self.objects.group_local_ids(root) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for id in ids {
+            if let Some(part) = self.objects.script_item_ids(id) {
+                items.extend(part);
+            }
+        }
+        items
+    }
+
+    /// Drop the `Control` records of items that have left the region (Q799's
+    /// review FIX). The pin's record is a word of the script instance's own
+    /// runtime state — `m_thisScript.ScriptState.MiscAttributes[(int)
+    /// MiscAttr.Control]` (`LSLSystemAPI.cs` 3439 at Pin10 `7dbaf74dd6`, over the
+    /// dictionary the instance's constructor opens at `RuntimeState.cs` 401) — so
+    /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
+    /// 2934-2940) ends it through `RemoveScriptInstances` →
+    /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
+    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
+    /// its state. It unregisters no presence on the way, so the stale
+    /// registration's deferral [`crate::controls`] states is the pin's own and
+    /// not a Ferroan one.
+    ///
+    /// Ferroan keeps the record per item on the scene instead, so the same end
+    /// needs an end of its own here. Without it a region that deletes, takes or
+    /// derezzes accumulates one record per departed item for as long as it runs,
+    /// and only the restart's [`Request::PruneSavedScripts`] drops them — the
+    /// entry outliving the item it named, which is the harm this review names.
+    fn retire_control_records(&mut self, items: &[Uuid]) {
+        for item in items {
+            self.control_records.remove(item);
+        }
+    }
+
     /// `llReleaseControls` (Q475): the pin's one line (3449) over
     /// `EndPermissions(PERMISSION_TAKE_CONTROLS, releaseControls: true,
     /// forgetControls: true)` (3472-3500) — the holder's unregistration with
@@ -35343,9 +35420,15 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The edge delete is the pin's `DeleteSceneObject(sog, false)`
+            // (`SceneObjectGroup.cs` 1199), whose two-argument form is
+            // `removeScripts: true` (`Scene.cs` 2923-2926), so the group's
+            // `Control` records end with it; the items are read before the
+            // removal hides the parts.
+            let leaving = self.leaving_group_items(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
-                // The edge delete is `DeleteSceneObject`, and the wind volumes
-                // of the group end with it.
+                self.retire_control_records(&leaving);
+                // The wind volumes of the group end with it.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
@@ -35395,12 +35478,21 @@ impl Scene {
             self.keep_after_crossing(root, &ids);
             return;
         }
-        // `DeleteSceneObject(grp, silent: true, removeScripts: true)`: no
-        // kill. The group stays in transit until every queued update for it
-        // is gone, as C#'s `inTransit` stays set on the deleted group. The
-        // delete fired the removal event, so the wind volumes of the group
-        // that crossed end with it.
+        // `DeleteSceneObject(grp, silent, removeScripts)`: no kill. The group
+        // stays in transit until every queued update for it is gone, as C#'s
+        // `inTransit` stays set on the deleted group. The delete fired the
+        // removal event, so the wind volumes of the group that crossed end with
+        // it, and so do the group's `Control` records, whose items are read
+        // before the removal hides the parts. The pin's own argument is
+        // `removeScripts: true` on the road with no sitters
+        // (`SceneObjectGroup.cs` 1322) and `false` on the one carrying avatars
+        // (1480), where the instances are only stopped; either way the item has
+        // left this region and no start in it can read a record back, which is
+        // the lifetime the review's FIX names. Carrying a record across with the
+        // saved grant is Q287's, the review's DISCUSS follow-on.
+        let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
+            self.retire_control_records(&leaving);
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
         }
@@ -38246,7 +38338,10 @@ impl Scene {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
-                // volumes end with it.
+                // volumes end with it. The group's script items are read first:
+                // `remove_group` hides the parts, and with them the `Control`
+                // records the pin's `DeleteSceneObject` ends with the group.
+                let leaving = self.leaving_group_items(root);
                 let root_uuid = self
                     .objects
                     .parts_of(root)
@@ -38274,6 +38369,10 @@ impl Scene {
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
+                    // And the group's `Control` records leave with it, as the
+                    // pin's `removeScripts: true` ends the instances that
+                    // carried them (`Scene.cs` 2938-2939).
+                    self.retire_control_records(&leaving);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -38737,9 +38836,15 @@ impl Scene {
         for agent in &npc_sitters {
             self.stand_up_presence(*agent);
         }
+        // The group's script items are read before the removal, whose `remove_group`
+        // hides the parts and with them the `Control` records the pin's
+        // `DeleteSceneObject(grp, silent, removeScripts: true)` ends with the group
+        // (`Scene.cs` 2934-2940).
+        let leaving = self.leaving_group_items(root);
         if !self.objects.remove_group(root) {
             return false;
         }
+        self.retire_control_records(&leaving);
         // The viewer sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
         // (`SceneObjectGroup.cs` 3014-3032) — every one of them,

@@ -29,7 +29,7 @@ use ferroan_scripting::ListenManager;
 
 /// The three words one `llTakeControls` call arrived with, the Ferroan home of
 /// the pin's `MiscAttributes[(int)MiscAttr.Control]` record
-/// (`LSLSystemAPI.cs` 3443 at Pin10 `7dbaf74dd6`, written by the call itself
+/// (`LSLSystemAPI.cs` 3439-3440 at Pin10 `7dbaf74dd6`, written by the call itself
 /// and read back by `ReleaseControlsOnUnload` 761-773, `OnScriptInjected`
 /// 910-936 and `OnGroupCrossedAvatarReady` 1341-1350).
 ///
@@ -40,13 +40,20 @@ use ferroan_scripting::ListenManager;
 /// 3), and the granter can go and come back in between — and the registration
 /// itself stays on the presence, where [`ControlState`] keeps it.
 ///
-/// The entry count is the count of LSL items that took controls and had no end
-/// drop their record: the pin's is the same count, bounded by the region's
-/// stored items, and [`Request::PruneSavedScripts`]'s `keep` set drops one for
-/// every item the restart's walk passed over. A record whose item was removed
-/// or derezzed mid-run outlives it until that prune, the deferral
-/// `crate::controls` already states for a stale registration
-/// (`RemoveScriptsPermissions`, `XMRInstRun.cs` 923).
+/// The entry count is the count of LSL items that took controls and whose group
+/// is still in the region: the pin's is the same count, bounded by the region's
+/// stored items, because its record is a word of the script instance's own
+/// runtime state and `DeleteSceneObject(group, silent, removeScripts: true)`
+/// ends the instance — and with it the record — when the group leaves
+/// (`Scene.cs` 2934-2940). Ferroan's map is scene state rather than instance
+/// state, so `Scene::retire_control_records` gives it that same end at every
+/// door a group leaves by: the derez delete and the take, the border crossing
+/// and its `DIE_AT_EDGE` delete, and the attachment's own four, which reach the
+/// pin's end through 588's two-argument delete or through an explicit
+/// `RemoveScriptInstances(true)` (`AttachmentsModule.cs` 946, 1275) even where
+/// Q450 records that Ferroan holds no script instance to remove there.
+/// [`Request::PruneSavedScripts`]'s `keep` set stays the restart's own sweep for
+/// an item the walk passed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ControlTake {
     /// `controls`, the mask the script asked for, as `u32` — the words
