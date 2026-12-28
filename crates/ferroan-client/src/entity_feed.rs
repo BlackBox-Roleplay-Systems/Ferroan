@@ -356,6 +356,30 @@ pub enum AvatarPacket {
     /// `Experience` block is a separate template group the encoder writes
     /// always, which `fixtures/oracle/packet/ScriptQuestion.bin` measures.
     ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
+    /// `SendScriptRunningReply` (Q846, `LLClientView.cs` 3694–3717): the
+    /// `ScriptRunningReply` (244) a viewer's (243) `GetScriptRunning` — the
+    /// Running checkbox's read — answers, with the object and item ids the
+    /// viewer asked about and whether the script runs. C# writes it through
+    /// `LLClientView.OutPacket` on the `Task` category (3706), the template
+    /// marks 244 `Unencoded` (`message_template.msg` 5464) and the pin's own
+    /// capture of it carries flag byte 64 — `PacketFlags::RELIABLE` with
+    /// `ZEROCODED` (128) off — so the circuit writes it reliable and plain, as
+    /// it does `ScriptQuestion` above. The packet carries no `AgentData`, so
+    /// there is no session to stamp. The pin's other answer form,
+    /// `IEventQueue.ScriptRunningEvent` (`EventQueueGetHandlers.cs` 409–435),
+    /// is the one a default region reaches, and Q846 delivers it: the region
+    /// installs a sink over `CapsRegistry::enqueue_raw_for`, the frame queues
+    /// the element through it and this feed carries nothing
+    /// (`crates/ferroan-scene/src/frame/scene_script_control.rs` 222–236).
+    /// Only the element's `Engine` and `EngineChoice` pair is undelivered, and
+    /// that pair cannot be: it rides `WantsScriptEngines`
+    /// (`LLClientView.cs` 3720–3724), which reads
+    /// `Caps.CapsFlags.ScriptEngineChoice`, a seed flag
+    /// `crates/ferroan-scene/src/light_share.rs` 118–119 gives no bit for. No
+    /// bytes exist to check the element against either way — no capture
+    /// carries it — so its literals come from the pin's encoder with the
+    /// emitter named per field (docs/found/Q846.md).
+    ScriptRunningReply(Box<ferroan_protocol::msgs::ScriptRunningReply>),
     /// `SendRemoveInventoryItem` (270, Q571d): the worn item a ground detach
     /// dropped leaves the viewer's inventory
     /// (`AttachmentsModule.cs` 892 at Pin10). The pin's sender sets

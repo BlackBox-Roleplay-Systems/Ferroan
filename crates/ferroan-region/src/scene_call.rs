@@ -527,6 +527,29 @@ pub(super) fn scene_call_with_address(
             item_id,
             questions,
         } => queued(frame.script_answer(agent, task_id, item_id, questions)),
+        // Q846's three viewer packets. All three are one post and no answer:
+        // the pin's handlers return void, and the one thing that goes back out
+        // — the answer to a `GetScriptRunning` — leaves from inside the frame
+        // (`Scene::get_script_running`), not down this channel. A shipped
+        // region answers it as the LLSD element `IEventQueue.ScriptRunningEvent`
+        // through the sink `startup.rs` 1953–1967 installs over
+        // `CapsRegistry::enqueue_raw_for`; the `ScriptRunningReply` packet is
+        // the branch the pin takes only where the region holds no event queue
+        // (`LLClientView.cs` 3697–3717), and the one this frame takes when no
+        // sink is installed (`scene_script_control.rs` 222–236). A full inbound
+        // queue refuses the post, which at the pin is the same silence a
+        // refusal produces.
+        SceneCall::GetScriptRunning { object_id, item_id } => {
+            queued(frame.get_script_running(agent, object_id, item_id))
+        }
+        SceneCall::SetScriptRunning {
+            object_id,
+            item_id,
+            running,
+        } => queued(frame.set_script_running(agent, object_id, item_id, running)),
+        SceneCall::ScriptReset { object_id, item_id } => {
+            queued(frame.reset_script(agent, object_id, item_id))
+        }
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
