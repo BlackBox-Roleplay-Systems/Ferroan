@@ -1124,12 +1124,22 @@ mod tests {
         );
     }
 
-    /// This region's own world location, packed as `Util.UIntsToLong` does
-    /// (`Source/OpenSim.Framework/Util.cs` 398-401 at Pin10
-    /// `7dbaf74dd6`): `RegionLocX` in the handle's high word and `RegionLocY` in
-    /// its low, which is also how `IGridService.cs` 496-499 answers a region row.
-    const OWN_WORLD_X: u32 = 1000;
-    const OWN_WORLD_Y: u32 = 1001;
+    /// This region's own world location, and the handle it packs to.
+    /// `RegionInfo.RegionHandle` is `Util.UIntsToLong(WorldLocX, WorldLocY)`
+    /// (`Source/OpenSim.Framework/RegionInfo.cs` 426-430 at Pin10
+    /// `7dbaf74dd6`, over `Util.cs` 398-401), which is also how
+    /// `IGridService.cs` 495-498 answers a region row, so the handle's high word
+    /// is the world X and its low word the world Y - and *not* `RegionLocX`,
+    /// which is the same figure divided by `Constants.RegionSize` (256,
+    /// `Constants.cs` 46) and is what `SceneHelpers.SetupScene`'s x and y
+    /// arguments are (`RegionInfo.cs` 397-401's setter scales by it). The pair
+    /// here is that legacy (1000, 1001) scaled, so it is a location the pin's own
+    /// rig builds and a world location any multiple of 256 is:
+    /// `fixtures/lure-acceptance` records the acceptance over exactly this
+    /// handle, and `Util.CompareRegionHandles` (`Util.cs` 455-467) reads
+    /// `region.WorldLocX` beside the lure's own high word.
+    const OWN_WORLD_X: u32 = 256_000;
+    const OWN_WORLD_Y: u32 = 256_256;
     const OWN_HANDLE: u64 = ((OWN_WORLD_X as u64) << 32) | OWN_WORLD_Y as u64;
 
     /// `TeleportFlags.ViaLure`, measured out of the pin's compiled enum by
@@ -1238,8 +1248,9 @@ mod tests {
                 Arc::new(NoGrid),
             );
             let address = circuit.local_addr().unwrap();
-            // The region this one is: a 256 m square at (1000, 1001), so a lure
-            // over `OWN_HANDLE` lands inside it and the move stays within-grid.
+            // The region this one is: a 256 m square at world (256000, 256256),
+            // map tile (1000, 1001), so a lure over `OWN_HANDLE` lands inside it
+            // and the move stays within-grid.
             let arrival = ArrivalConfig {
                 position: [128.0, 128.0, 25.0],
                 look_at: LOOK,
@@ -1575,6 +1586,378 @@ mod tests {
             ferroan_protocol::field_str(&refusal.info.reason),
             "Could not process the teleport",
             "the sentence `ferroan-client`'s `teleport::FAIL_PROCESS` holds, which the pin's own leg sends"
+        );
+    }
+
+    /// `fixtures/lure-acceptance/answer.txt`, the pin's own answer to the packet
+    /// beside it: `key value...` lines under `#` comments. Small by construction -
+    /// a digest of one exchange and not a dump - so it is read whole at compile
+    /// time and owes no run-time bound.
+    const ANSWER: &str = include_str!("../../../fixtures/lure-acceptance/answer.txt");
+
+    /// `fixtures/lure-acceptance/request.bin`, the bytes the pinned OpenMetaverse
+    /// encoder wrote for that exchange, replayed below unedited.
+    const REQUEST: &[u8] = include_bytes!("../../../fixtures/lure-acceptance/request.bin");
+
+    /// The answer's rows, as the key and the rest of the line split on spaces.
+    /// Comments and blank lines are dropped, so a fixture that grows a header
+    /// cannot slide a row into another row's place.
+    fn answer_rows() -> Vec<(&'static str, Vec<String>)> {
+        ANSWER
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let mut fields = line.split(' ');
+                let key = fields.next().unwrap_or("");
+                (key, fields.map(String::from).collect())
+            })
+            .collect()
+    }
+
+    /// Every recorded row under `key`, in the file's order.
+    fn answer_rows_for(key: &'static str) -> Vec<Vec<String>> {
+        answer_rows()
+            .into_iter()
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    /// The recorded value of `key`. A fixture that lost the line fails here by
+    /// name rather than passing one row off as another's.
+    fn answer_value(key: &str) -> String {
+        let (_, value) = answer_rows()
+            .into_iter()
+            .find(|(name, _)| *name == key)
+            .unwrap_or_else(|| panic!("answer.txt carries no `{key}` line"));
+        match value.into_iter().next() {
+            Some(text) => text,
+            None => panic!("the `{key}` line of answer.txt carries no value"),
+        }
+    }
+
+    /// The number a single-value answer line carries.
+    fn answer_number(key: &str) -> u64 {
+        let text = answer_value(key);
+        match text.parse() {
+            Ok(number) => number,
+            Err(error) => panic!("answer.txt's `{key}` figure {text:?} is not a number: {error}"),
+        }
+    }
+
+    /// The text a recorded row carries after `tag`.
+    fn recorded_text(values: &[String], tag: &str) -> String {
+        let start = values
+            .iter()
+            .position(|value| value == tag)
+            .unwrap_or_else(|| panic!("the recorded row carries no `{tag}`: {values:?}"));
+        match values.get(start + 1) {
+            Some(text) => text.clone(),
+            None => panic!("the `{tag}` figure is missing: {values:?}"),
+        }
+    }
+
+    /// The number a recorded row carries after `tag`.
+    fn recorded_number(values: &[String], tag: &str) -> u64 {
+        let text = recorded_text(values, tag);
+        match text.parse() {
+            Ok(number) => number,
+            Err(error) => panic!("the recorded `{tag}` figure {text:?} is not a number: {error}"),
+        }
+    }
+
+    /// The three numbers a recorded row carries after `tag`.
+    fn recorded_vector(values: &[String], tag: &str) -> [f32; 3] {
+        let start = values
+            .iter()
+            .position(|value| value == tag)
+            .unwrap_or_else(|| panic!("the recorded row carries no `{tag}`: {values:?}"));
+        let tail = values
+            .get(start + 1..start + 4)
+            .unwrap_or_else(|| panic!("the `{tag}` figures are short: {values:?}"));
+        let mut figures = [0f32; 3];
+        for (slot, value) in figures.iter_mut().zip(tail) {
+            match value.parse() {
+                Ok(number) => *slot = number,
+                Err(error) => {
+                    panic!("the recorded `{tag}` figure {value:?} is not a number: {error}")
+                }
+            }
+        }
+        figures
+    }
+
+    /// Q863's closing FIX, and the only one of the three that replays a *success*.
+    ///
+    /// The review's words: both earlier tests could pass without replaying a
+    /// successful request of the kind the reference client sends. `a_lure_acceptance_reaches_the_viewer_over_a_real_circuit`
+    /// builds its packet 71 with Ferroan's own encoder and compares the answer
+    /// against `fixtures/script-teleport/neighbour.cap`, whose leg is an LSL
+    /// `llTeleportAgent` and carries `ViaLocation`; this one sends a recorded
+    /// packet unedited and compares the answer against the recording of the pin
+    /// answering those very bytes.
+    ///
+    /// The fixture is one exchange taken in one run
+    /// ([tools/lure-acceptance-oracle](../../../tools/lure-acceptance-oracle/README.md)):
+    /// `request.bin` is packet 71 as `UtopiaSkye.OpenMetaverse` 1.2.9's encoder
+    /// writes it for a lure the reference client accepts, and `answer.txt` is the
+    /// ordered `TeleportStart` and `TeleportLocal` the pin's
+    /// `LureModule.OnTeleportLureRequest` (192-201) and `EntityTransferModule`'s
+    /// within-region leg (695-775) answered *those* bytes with - the program
+    /// decodes them again with the pinned decoder, the read
+    /// `LLClientView.HandleTeleportLureRequest` 12280-12287 makes, and drives the
+    /// handler from what it read. Every expectation below is read out of that
+    /// file. Nothing here decodes the packet with Ferroan's own reader: that
+    /// would be a round trip and proves nothing (D150).
+    ///
+    /// What the recording carries that neither earlier test does: a request whose
+    /// handle *is* this region's, so the acceptance succeeds; the flag word a lure
+    /// actually carries, `ViaLure`, on both packets of the answer; and the
+    /// (1, 0, 0) look the pin writes for the `Vector3.Zero` its handler passes
+    /// (`EntityTransferModule.cs` 753-759). The rig's premises are recorded beside
+    /// them - a normal resident and not the rig's default god, a walking presence
+    /// and not a flying one, movement allowed, and nothing sent to the viewer
+    /// beside the pair - because each of those would fold another bit into the
+    /// flags or refuse the request outright, and a recording that did not say so
+    /// could not be told from a different exchange.
+    #[tokio::test]
+    async fn a_recorded_lure_acceptance_lands_the_viewer_where_the_pin_landed_it() {
+        let agent = Uuid::from_u128(0x863_0001);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.set_lure_module(true).unwrap().wait().await.unwrap();
+
+        let viewer = Viewer::open(frame, agent).await;
+
+        // The recording's premises, read before the wire is touched.
+        assert_eq!(
+            Uuid::parse_str(&answer_value("agent")).ok(),
+            Some(viewer.expect.agent_id),
+            "the recorded packet is for the circuit's own agent, which is what `circuit.rs` 3939 posts for"
+        );
+        assert_eq!(
+            Uuid::parse_str(&answer_value("session")).ok(),
+            Some(viewer.expect.session_id),
+            "and carries the session id `Viewer::open` seats"
+        );
+        assert_eq!(
+            answer_number("region-handle"),
+            OWN_HANDLE,
+            "the pin's own `RegionInfo.RegionHandle` (`RegionInfo.cs` 426-430) is the handle this circuit installs"
+        );
+        assert_eq!(
+            answer_number("handle"),
+            OWN_HANDLE,
+            "and so is the figure the program packed the lure from"
+        );
+        assert_eq!(
+            answer_number("region-world-x") as u32,
+            OWN_WORLD_X,
+            "the region's world X, the handle's high word"
+        );
+        assert_eq!(
+            answer_number("region-world-y") as u32,
+            OWN_WORLD_Y,
+            "the region's world Y, the handle's low word"
+        );
+        assert_eq!(
+            answer_number("region-tile-x"),
+            u64::from(OWN_WORLD_X / 256),
+            "the same region as the map tile `SceneHelpers.SetupScene` was handed, `Constants.RegionSize` 256 apart"
+        );
+
+        let lure = match Uuid::parse_str(&answer_value("lure")) {
+            Ok(id) => id,
+            Err(error) => panic!("answer.txt's `lure` is not a UUID: {error}"),
+        };
+        let (handle, x, y, z) = ferroan_scene::land_id::parse_fake_parcel_id_with_z(lure);
+        assert_eq!(
+            handle, OWN_HANDLE,
+            "the lure's handle is this region's, which is what makes the acceptance within-grid and not a refusal"
+        );
+        assert_eq!(
+            (x, y, z),
+            (
+                LEG_TARGET[0] as u32,
+                LEG_TARGET[1] as u32,
+                LEG_TARGET[2] as u32,
+            ),
+            "and the point inside it the lure names, read back by `Util.ParseFakeParcelID`'s five-argument body (2521-2528)"
+        );
+        assert_eq!(
+            ferroan_scene::land_id::build_fake_parcel_id_z(OWN_HANDLE, x, y, z),
+            lure,
+            "Ferroan's builder and the pin's `Util.BuildFakeParcelID` (2497-2507) agree on the recorded lure id, byte for byte"
+        );
+
+        assert_eq!(
+            answer_number("request-bytes") as usize,
+            REQUEST.len(),
+            "the answer describes the request the fixture carries"
+        );
+        assert_eq!(
+            answer_number("request-flags"),
+            u64::from(VIA_LURE),
+            "the request carries `TeleportFlags.ViaLure`"
+        );
+        assert_eq!(
+            answer_value("request-flag-name"),
+            "ViaLure",
+            "the flag word's own name in the pin's enum, the second witness beside `fixtures/estate-handler/teleport-flags.json`"
+        );
+        // The pinned decoder's read-back of the bytes the pinned encoder wrote:
+        // what the rig was driven from is what the file carries, so the answer
+        // below is an answer to *these* bytes and not to figures beside them.
+        assert_eq!(
+            answer_value("decoded-agent"),
+            answer_value("agent"),
+            "the decoder reads the agent back off the bytes it was written from"
+        );
+        assert_eq!(
+            answer_value("decoded-session"),
+            answer_value("session"),
+            "and the session with it"
+        );
+        assert_eq!(
+            answer_value("decoded-lure"),
+            answer_value("lure"),
+            "and the lure id"
+        );
+        assert_eq!(
+            answer_number("decoded-flags"),
+            answer_number("request-flags"),
+            "and the flag word"
+        );
+        assert_eq!(
+            answer_value("sent-other"),
+            "-",
+            "the region sent the viewer nothing beside the pair, so the two rows below are the whole answer"
+        );
+        assert_eq!(
+            answer_value("grid-god"),
+            "0",
+            "a normal resident: `IsGridGod` answers true with no handler registered (`Scene.Permissions.cs` 897-910) and `Teleport` folds `Godlike` into the flags at 626-629"
+        );
+        assert_eq!(
+            answer_value("flying"),
+            "0",
+            "a walking presence, so `TeleportAgentWithinRegion` folds no `IsFlying` at 746-747"
+        );
+        assert_eq!(
+            answer_value("allow-movement"),
+            "1",
+            "`Teleport` refuses a frozen agent at 656-661"
+        );
+
+        let events = answer_rows_for("event");
+        assert_eq!(
+            events.len(),
+            2,
+            "the pin answered one start and one local and nothing else"
+        );
+        assert_eq!(
+            events[0].first().map(String::as_str),
+            Some("1"),
+            "the rows are numbered in the order they went out"
+        );
+        assert_eq!(
+            events[0].get(1).map(String::as_str),
+            Some("TeleportStart"),
+            "the first is the start"
+        );
+        assert_eq!(events[1].first().map(String::as_str), Some("2"));
+        assert_eq!(
+            events[1].get(1).map(String::as_str),
+            Some("TeleportLocal"),
+            "the second is the local"
+        );
+        let recorded_start_flags = recorded_number(&events[0], "flags");
+        let recorded_local_flags = recorded_number(&events[1], "flags");
+        let recorded_position = recorded_vector(&events[1], "position");
+        let recorded_look = recorded_vector(&events[1], "look");
+        assert_eq!(
+            recorded_start_flags, recorded_local_flags,
+            "one flag word on both packets, as `TeleportAgentWithinRegion` passes it from `SendTeleportStart` (752) to `SendLocalTeleport` (761)"
+        );
+        assert_eq!(
+            recorded_local_flags,
+            answer_number("request-flags"),
+            "with `flying` and `grid-god` both 0 the leg folds nothing into the flags, so what went in is what came out"
+        );
+        assert_eq!(
+            recorded_position, LEG_TARGET,
+            "the recording lands on the point the lure names, so it is the same target the test above builds"
+        );
+
+        // The recorded packet, unedited, over the installed circuit.
+        viewer.send_raw(REQUEST).await;
+
+        let starts = viewer.await_id(TeleportStart::ID).await;
+        let locals = viewer.await_id(TeleportLocal::ID).await;
+        assert_eq!(
+            (starts.len(), locals.len()),
+            (1, 1),
+            "the pin's leg answered one start and one local, and so must this one"
+        );
+        assert!(
+            starts[0].0 < locals[0].0,
+            "the start precedes the local, in the order the pin's leg writes them (`EntityTransferModule.cs` 752, 761)"
+        );
+        assert!(
+            viewer.hits(TeleportFailed::ID).is_empty(),
+            "the recording is an acceptance, so a refusal on the wire is the wrong answer"
+        );
+        let sent_start = parse_packet(&starts[0].1)
+            .unwrap()
+            .decode::<TeleportStart>()
+            .unwrap();
+        let landed = parse_packet(&locals[0].1)
+            .unwrap()
+            .decode::<TeleportLocal>()
+            .unwrap();
+        assert_eq!(
+            u64::from(sent_start.info.teleport_flags),
+            recorded_start_flags,
+            "the start carries the flags the pin recorded"
+        );
+        assert_eq!(
+            landed.info.agent_id, viewer.expect.agent_id,
+            "the answer names the circuit's own agent"
+        );
+        assert_eq!(
+            landed.info.location_id, LOCATION_ID,
+            "`LLClientView.SendLocalTeleport`'s location id (2299-2306), which the recording's packet carries"
+        );
+        assert_eq!(
+            landed.info.position.to_array(),
+            recorded_position,
+            "the viewer lands where the pin landed it"
+        );
+        assert_eq!(
+            landed.info.look_at.to_array(),
+            recorded_look,
+            "and looks where the pin made it look"
+        );
+        assert_eq!(
+            u64::from(landed.info.teleport_flags),
+            recorded_local_flags,
+            "the local carries the same flag word, `ViaLure` and nothing folded into it"
         );
     }
 }
