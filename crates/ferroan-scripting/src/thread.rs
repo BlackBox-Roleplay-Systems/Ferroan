@@ -17343,9 +17343,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// The shape is the one a re-rez racing the previous start produces, and the
     /// refusal is the arm's own: `started.contains_key` answers
     /// [`ScheduleError::Engine`] ahead of the held limit, so no filler sessions
-    /// and no park are needed. The synchronous start that holds the subject
-    /// publishes no count of its own — only the async posters do — so the posting
-    /// below is the one entry the item has and its refusal is the last count-out.
+    /// and no park are needed. The synchronous start that holds the subject is no
+    /// fourth route into the count — it hands a reply channel to
+    /// [`Self::region_start_async`] as the completion and waits on it — and its
+    /// posting has left, latched, by the time it returns, so the posting below is
+    /// the one entry the item has, its refusal is the last count-out, and the
+    /// mark the hold left standing is what makes that entry's `placeholder`
+    /// false.
     /// The three records a live session publishes are set before it and read
     /// after, behind a read command posted on the same channel: the completion
     /// answers while the refusal's arm is still running and the posting's count
@@ -17367,8 +17371,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let runtime = thread.shared_runtime();
         let source = b"default { state_entry() { } }";
 
-        // The subject's own life, held. The synchronous start publishes no
-        // posting, so the item has no count of its own yet.
+        // The subject's own life, held. The start is a wrapper on the async
+        // poster and waits on it, so its posting has left and latched the entry
+        // by the time it returns: no count of the start stands, and the mark its
+        // hold put in `marks` is the one the load below finds standing.
         thread
             .region_start(
                 item_id,

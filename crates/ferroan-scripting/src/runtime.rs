@@ -430,10 +430,14 @@ struct PostedLoads {
     /// holds only on its `Ok` path and settles its own posting through
     /// `guard_admission`, which runs `admitted()` before the count leaves; the
     /// fourth, a kill that keeps a terminated session, re-inserts an item
-    /// whose admission settled long before. The holder therefore raises the
-    /// latch on the entry it shares with every sibling poster, `|=` never
-    /// takes it down while the entry stands, and a count-out reading
-    /// `placeholder` last reads the latch the holder raised.
+    /// whose admission settled long before. The four synchronous starts are no
+    /// fourth route into the count: each hands a reply channel to one of the
+    /// three async posters as the completion and waits on it, so it posts and
+    /// settles exactly as its async form does, and `admit_posted` stands behind
+    /// that one caller and no other. The holder therefore raises the latch on
+    /// the entry it shares with every sibling poster, `|=` never takes it down
+    /// while the entry stands, and a count-out reading `placeholder` last reads
+    /// the latch the holder raised.
     admitted: bool,
 }
 
@@ -605,9 +609,14 @@ impl SharedRuntime {
     /// last count-out of an entry whose latch is false and `forget` runs on a
     /// session the thread still holds — taking back its run-time mark, its sleep
     /// depth, its detect records, its damage handoff and any retirement entry its
-    /// departure owed. The synchronous start that holds the item publishes no
-    /// posting of its own, so the shape needs no race between two posters: one
-    /// refused or failed load for an item the thread already holds is enough.
+    /// departure owed. The shape needs no race between two posters: one refused
+    /// or failed load for an item the thread already holds is enough, and the
+    /// hold may be one whose own posting left before the refusal was posted. The
+    /// synchronous starts are no fourth route into the count — each of the four
+    /// hands a reply channel to one of the three async posters as the completion
+    /// and waits on it — so a hold latches the entry it shares with every
+    /// sibling poster, and the mark it leaves standing is what makes a later
+    /// poster's `placeholder` false rather than the absence of a count.
     ///
     /// Where another posting for the same item still stands, nothing is taken
     /// back either way: that posting may be the one the mark now belongs to,
