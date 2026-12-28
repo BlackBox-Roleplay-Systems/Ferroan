@@ -3383,7 +3383,7 @@ no later one",
             .lines()
             .next()
             .expect("the fixture carries no rows");
-        let all_the_same = vec![first_row; 4].join("\n");
+        let all_the_same = [first_row; 4].join("\n");
         let repeats = recording("csharp", &all_the_same);
         let (report, _) = both_orders(dir.path(), &repeats, &honest);
         assert_eq!(
