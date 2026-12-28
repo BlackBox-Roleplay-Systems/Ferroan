@@ -482,7 +482,6 @@ async fn round_trip_sqlx(url: &str, postgres: bool) {
     // The web-key-only service reads the key once before consuming it. Use
     // its own pool so the race helper controls the order of its database calls.
     let race_pool = ferroan_db::Pool::connect_sqlx_url(url).await.unwrap();
-    let info_pool = ferroan_db::Pool::connect_sqlx_url(url).await.unwrap();
     let webkeys = |pool| AuthService::new(AuthStore::new(pool, "auth").unwrap(), AuthKind::Webkey);
     if postgres {
         let connections = race_pool.postgres().unwrap().clone();
@@ -491,11 +490,18 @@ async fn round_trip_sqlx(url: &str, postgres: bool) {
         let connections = race_pool.mysql().unwrap().clone();
         reset_racing_a_consume(&connections, &webkeys(race_pool)).await;
     }
-    // QR39: the same race for `setauthinfo`, seeded through the store above and
-    // raced over its own pool of the same database.
+    // QR39: the same race driven through the handler, over a pool of its own so
+    // the ordering inside it is what puts the consume between the post's read
+    // and the post's write.
+    let info_pool = ferroan_db::Pool::connect_sqlx_url(url).await.unwrap();
     let info_id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
-    let info_key = seed_setauthinfo_race(&store, info_id).await;
-    setauthinfo_racing_a_consume(&webkeys(info_pool), info_id, &info_key).await;
+    if postgres {
+        let connections = info_pool.postgres().unwrap().clone();
+        setauthinfo_post_racing_a_consume(info_pool, &connections, info_id).await;
+    } else {
+        let connections = info_pool.mysql().unwrap().clone();
+        setauthinfo_post_racing_a_consume(info_pool, &connections, info_id).await;
+    }
     let service = AuthService::new(store, AuthKind::WebkeyOrPassword);
     let id = principal();
     assert!(service.set_password(id, "harness-secret").await.unwrap());
@@ -746,12 +752,14 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
 const RACE_PRINCIPAL: &str = OTHER;
 
 #[tokio::test]
-async fn sqlite_setauthinfo_racing_a_consume_keeps_the_key_spent() {
-    let (dir, store, closer) = sqlite_store().await;
+async fn sqlite_setauthinfo_post_racing_a_consume_keeps_the_key_spent() {
+    let (path, dir) = scratch_auth();
+    let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"]).await.unwrap();
+    let connections = pool.sqlite().unwrap().clone();
+    let closer = connections.clone();
+    let id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
     let outcome = ferroan_testkit::caught(async move {
-        let id = Uuid::parse_str(RACE_PRINCIPAL).unwrap();
-        let key = seed_setauthinfo_race(&store, id).await;
-        setauthinfo_racing_a_consume(&AuthService::new(store, AuthKind::Webkey), id, &key).await;
+        setauthinfo_post_racing_a_consume(pool, &connections, id).await
     })
     .await;
     ferroan_db::close_sqlx_pool(&closer).await;
@@ -777,45 +785,85 @@ async fn seed_setauthinfo_race(store: &AuthStore, id: Uuid) -> String {
     key
 }
 
-/// The order the handler runs in: it reads the row, a web-key login consumes the
-/// key, and the handler writes. Ferroan writes only the column the request named,
-/// so the spent key stays spent and the columns the request did not name keep the
-/// values the store holds; a store that hands back the row it read would write the
-/// key it saw before the login (TB136, D79).
-async fn setauthinfo_racing_a_consume(service: &AuthService, id: Uuid, key: &str) {
-    // The handler's read.
-    let read = service.get(id).await.unwrap().unwrap();
-    assert_eq!(read.web_login_key, key);
-    assert_eq!(read.account_type, "initial");
-    // A web-key login consumes the key between that read and the handler's write.
-    assert!(
-        !service.authenticate(id, key, 30).await.unwrap().is_empty(),
-        "the seeded key must authenticate once"
+/// The race R39 names, driven through the HTTP handler on whichever backend
+/// `connections` belongs to: a `setauthinfo` post naming one field, and a
+/// web-key login that consumes the key between that post's read and its write.
+/// Ferroan writes only the column the request named, so the account type changes
+/// and the spent key stays spent while the columns the request did not name keep
+/// the values the store holds; a handler that stores the whole row it read would
+/// write the key it saw before the login back over the consume (TB136, D79).
+///
+/// The order is the pool's and not a sleep's. Every connection is held before
+/// the join, so each database call queues behind the one before it, and
+/// `biased` polls the login first and the post second. The queue then runs the
+/// login's read, the post's read, the login's consume and the post's write, in
+/// that order, whatever a call costs; a call that never gets its turn answers
+/// the pool's acquire timeout rather than passing quietly.
+///
+/// What that order witnesses is the mutation. With a whole-row write the post's
+/// write lands after the consume and puts the key back, so the assertions below
+/// fail. With this write set the final row is the same whichever of the two
+/// writes ran last, so the order is read off the failing run and not off the
+/// passing one.
+async fn setauthinfo_post_racing_a_consume<DB: sqlx::Database>(
+    pool: ferroan_db::Pool,
+    connections: &sqlx::Pool<DB>,
+    id: Uuid,
+) {
+    let store = AuthStore::new(pool, "auth").unwrap();
+    let key = seed_setauthinfo_race(&store, id).await;
+    // One service for both posts, as the process runs it: the in-process login
+    // and the HTTP handler share one (Q36g1), so both queue on one pool.
+    let app = http(AuthService::new(store, AuthKind::Webkey));
+    let mut held = Vec::new();
+    for _ in 0..connections.options().get_max_connections() {
+        held.push(connections.acquire().await.unwrap());
+    }
+    let login_body = format!("METHOD=authenticate&PRINCIPAL={id}&PASSWORD={key}");
+    let post_body = format!("METHOD=setauthinfo&PRINCIPAL={id}&AccountType=changed");
+    let (login, post, ()) = tokio::join!(biased;
+        call(app.clone(), "/auth/plain", &login_body),
+        call(app.clone(), "/auth/plain", &post_body),
+        async {
+            drop(held.pop().unwrap());
+        }
     );
-    // The handler's write: the one column the request named.
+    drop(held);
+    let (status, body) = login;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        service
-            .set_info(
-                id,
-                &AuthInfoFields {
-                    account_type: Some("changed".to_string()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap()
+        body.contains("<Token>"),
+        "the seeded key must log in once: {body}"
     );
-    let saved = service.get(id).await.unwrap().unwrap();
-    assert_eq!(saved.account_type, "changed");
+    let (status, body) = post;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("<Result>Success</Result>"), "{body}");
+    let (_, info) = call(
+        app.clone(),
+        "/auth/plain",
+        &format!("METHOD=getauthinfo&PRINCIPAL={id}"),
+    )
+    .await;
     assert!(
-        saved.web_login_key == ZERO_KEY,
-        "the consumed key must stay cleared"
+        info.contains("<AccountType>changed</AccountType>"),
+        "{info}"
     );
-    assert_eq!(saved.password_hash, "h0");
-    assert_eq!(saved.password_salt, "s0");
     assert!(
-        service.authenticate(id, key, 30).await.unwrap().is_empty(),
-        "a spent key must not issue a second token"
+        info.contains(&format!("<WebLoginKey>{ZERO_KEY}</WebLoginKey>")),
+        "the consumed key must stay cleared: {info}"
+    );
+    assert!(info.contains("<PasswordHash>h0</PasswordHash>"), "{info}");
+    assert!(info.contains("<PasswordSalt>s0</PasswordSalt>"), "{info}");
+    let (status, body) = call(
+        app,
+        "/auth/plain",
+        &format!("METHOD=authenticate&PRINCIPAL={id}&PASSWORD={key}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("<Result>Failure</Result>"),
+        "a spent key must not issue a second token: {body}"
     );
 }
 
