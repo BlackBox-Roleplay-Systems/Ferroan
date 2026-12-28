@@ -701,6 +701,17 @@ mod tests {
     /// reached the cap keep their counts. The scene's future never resolves, so
     /// each spawn holds its slot for the whole probe.
     #[tokio::test]
+    // The ninth request's refusal moves the process-global
+    // `client.profile-requests` counter that every bound test in the crate reads,
+    // so it runs under `BOUNDS_SERIAL`, the convention `circuit.rs`'s own bound
+    // probes and `crates/ferroan-services/src/groups/tests.rs` follow. The probe
+    // yields to let the eight spawns take their slots and the refusal happens
+    // after that yield, so the guard spans an await: the hazard the lint names —
+    // blocking an executor thread on a mutex — does not apply to a test-only
+    // mutex on this runtime, and nothing the eight spawns run takes the lock.
+    // `crates/ferroan-scene/src/objects.rs`'s bound tests carry the same allow for
+    // the same reason.
+    #[allow(clippy::await_holding_lock)]
     async fn a_ninth_profile_request_is_refused_and_reported() {
         let _serial = lock_bounds();
         let agent = Uuid::from_u128(0x01);

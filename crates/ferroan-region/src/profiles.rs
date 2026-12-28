@@ -207,11 +207,12 @@ pub struct ProfileCacheEntry {
 /// [`ProfileCache::refusal`] tests, so a decision and its commit cannot disagree.
 fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
     let mut total = 0u64;
-    for lists in [&entry.picks_list, &entry.classifieds_lists] {
-        if let Some(rows) = lists {
-            total += rows.len() as u64 * 16;
-            total += rows.iter().map(|(_, name)| name.len() as u64).sum::<u64>();
-        }
+    for rows in [&entry.picks_list, &entry.classifieds_lists]
+        .into_iter()
+        .flatten()
+    {
+        total += rows.len() as u64 * 16;
+        total += rows.iter().map(|(_, name)| name.len() as u64).sum::<u64>();
     }
     if let Some(picks) = &entry.picks {
         total += picks.len() as u64 * 16;

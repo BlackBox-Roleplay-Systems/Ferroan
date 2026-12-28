@@ -111,7 +111,7 @@ pub(super) fn generic_message(
 enum Rows {
     /// The rows, in the array's order, a repeated id collapsed into the place
     /// the first one took ([`push_row`]).
-    Rows(Vec<(Uuid, String)>),
+    Read(Vec<(Uuid, String)>),
     /// Every exit past the argument gate that answers the pin's empty list: a
     /// blank endpoint (551-555 and 913-917), a call that answered `false`
     /// (564-567 and 925-928) and a `result` that is not an array (570-574 and
@@ -172,7 +172,7 @@ pub(super) fn classifieds_request(
         )
         .await
         {
-            Rows::Rows(rows) => rows,
+            Rows::Read(rows) => rows,
             Rows::Empty => Vec::new(),
             Rows::Abort => return Ok(SceneReply::Missing),
         };
@@ -228,7 +228,7 @@ pub(super) fn picks_request(
     }
     SceneAnswer::wait(async move {
         let rows = match list_rows(&profiles, "avatarpicksrequest", target, "pickuuid").await {
-            Rows::Rows(rows) => rows,
+            Rows::Read(rows) => rows,
             Rows::Empty => Vec::new(),
             Rows::Abort => return Ok(SceneReply::Missing),
         };
@@ -409,7 +409,7 @@ async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &
         };
         push_row(&mut rows, id, row_name(item, "name"));
     }
-    Rows::Rows(rows)
+    Rows::Read(rows)
 }
 
 /// `UUID.TryParse(args[index], …)` (507, 881, 1026, 1029 and 1406), through the
@@ -541,7 +541,7 @@ mod tests {
             .is_none()
         );
         let plain = "11111111-1111-0000-0000-000100bba000".to_owned();
-        assert_eq!(uuid_arg(&[plain.clone()], 0), Some(MR_OPEN_SIM));
+        assert_eq!(uuid_arg(std::slice::from_ref(&plain), 0), Some(MR_OPEN_SIM));
         assert_eq!(uuid_arg(&[plain], 1), None, "the index is the caller's");
     }
 
