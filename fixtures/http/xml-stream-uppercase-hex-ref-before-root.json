@@ -1,0 +1,6 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "<p>Inventory unavailable &#X2014; retry later</p><ServerResponse><item><ID>00000000-0000-0000-0000-0000000000d1</ID><Name>one</Name></item><item><ID>00000000-0000-0000-0000-0000000000d2</ID><Name>two</Name></item></ServerResponse>",
+  "string_parsed": {},
+  "stream_error": "XmlException"
+}
