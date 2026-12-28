@@ -119,6 +119,13 @@ const PER_SAMPLE_METRES: f32 = 0.001;
 /// carry the same positions at samples whose clocks differ by 400–403 ms, so a
 /// window narrower than the clock drift would judge the clock and not the
 /// physics.
+///
+/// It is one of the two witnesses of a matched transition's timing and nothing
+/// else. It does not decide which events may pair the samples around them -
+/// every event both sides made cuts the recordings into segments, whatever the
+/// gap - and it does not decide the timing alone: [`Timing`] reads it and the
+/// clock together, and where the two part company the criterion is reported as
+/// unjudged rather than settled on either one.
 const MOMENT_SAMPLES: u64 = 1;
 /// One frame of the pin's region loop, in milliseconds: `FrameTime = 0.0909` at
 /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 204 of
@@ -127,12 +134,16 @@ const MOMENT_SAMPLES: u64 = 1;
 ///
 /// This is the clock's own heartbeat and not [`MOMENT_SAMPLES`]'s: the stamp of a
 /// block is when the watching circuit recorded it
-/// (`tools/bot/src/scenario/observer.rs` 216 reads `armed.elapsed()`), so it
+/// (`tools/bot/src/scenario/observer.rs` 217 reads `armed.elapsed()`), so it
 /// witnesses one client's view of arrival and not the two servers' agreement
-/// about the transition. The two witnesses part company on real recordings - the
-/// captured fixture's own consecutive stamps gap by 3,043 ms and repeat exactly -
-/// so the sample count stays the judged witness and this number is only ever the
-/// one that says the criterion cannot be judged from these recordings.
+/// about the transition, and the two watchers' arms are not the same instant. The
+/// two witnesses part company on real recordings - the captured fixture's own
+/// consecutive stamps gap by 3,043 ms and repeat exactly, and the two C# legs
+/// carry identical positions at stamps 400 ms apart - so a transition is judged
+/// on both and not on either: both inside, both outside, or, where they part, a
+/// reported difference saying the criterion cannot be judged from these
+/// recordings. A clock-alone rule would settle it on the witness the measurement
+/// above shows to be the least reliable of the two.
 const FRAME_MS: u64 = 91;
 /// The thickness `tools/bot/src/scenario/physics_course.rs` 168 rezzes the
 /// course's step at, in metres. It is the only piece of the course whose top a
@@ -513,21 +524,30 @@ a contact {other} did not make"
     }
 }
 
-/// A contact both sides made inside the window, and the samples it was read at.
+/// An event both sides made at samples that are not the same index, and the two
+/// samples it was read at.
 #[derive(Clone, Copy)]
 struct Anchor {
     /// The sample of the first recording the transition is read at.
     first: usize,
     /// The sample of the second recording the same transition is read at.
     second: usize,
-    /// How many samples apart, inside the window by construction.
+    /// How many samples apart, never zero by construction.
     gap: usize,
     /// What both sides changed to, which is what names the contact.
     to: Face,
+    /// Whether that gap is inside the table's own one-heartbeat window, read as
+    /// samples of the recording. An event outside it moves the pairing all the
+    /// same - a sample read against the other side's by its index across an event
+    /// the two sides took at different samples pairs two states of the run rather
+    /// than the same state - and is judged on both witnesses in `contacts`, which
+    /// is why the two are told apart in the alignment line and not by one being
+    /// left out of it.
+    inside: bool,
 }
 
 /// Which sample of the second recording lines up with a given sample of the
-/// first, and the events both sides made inside the window that it was cut by.
+/// first, and the events both sides made that it was cut by.
 ///
 /// Two recordings read by index alone pair a sample one side has already left
 /// with a sample the other side has not reached, and the plane and position
@@ -546,6 +566,17 @@ struct Anchor {
 /// length pairs only as far as the shorter one reaches, and the samples past
 /// that have no pair and are named rather than read against a sample the other
 /// side does not hold.
+///
+/// Every event both sides made cuts the segments, and not only the ones inside
+/// the window. The window is the table's criterion for *one* thing - the sample
+/// at which a transition happens - and `timing` judges that on both witnesses;
+/// it is not a filter on which matched events may pair the samples around them.
+/// Two runs of one course that reach the same piece at different samples have to
+/// be read against each other from there on whatever the gap, or every sample
+/// past it is refused by the phase gate and the comparison says nothing at all
+/// about the part of the course the two runs did share. The gap is therefore
+/// named in the alignment line whether or not it is inside the window, so a
+/// reader can see which of the two an event is.
 ///
 /// # Why the pairing does not move with the arguments
 ///
@@ -572,13 +603,13 @@ struct Alignment {
     /// `index` of the first, or `None` where no sample of the second does.
     to: Vec<Option<usize>>,
     /// The events both sides made at samples that are not the same index, in the
-    /// order they fall in the first recording.
+    /// order [`pair_order`] reads them, which is the same order either way round.
     anchors: Vec<Anchor>,
 }
 
 impl Alignment {
     /// The pairing the two recordings' samples are read through, and the events
-    /// both sides made inside the window that it was read off.
+    /// both sides made that it was read off.
     fn of(
         pairs: &[Pair],
         moments_a: &[Moment],
@@ -602,7 +633,11 @@ impl Alignment {
             .iter()
             .filter_map(|&(first, second, to)| {
                 let gap = first.max(second) - first.min(second);
-                (gap != 0 && gap <= window).then_some(Anchor {
+                // Every event the two sides made at different samples moves the
+                // pairing, and the window decides only how the event itself is
+                // judged, so all of them are named and told apart there.
+                (gap != 0).then_some(Anchor {
+                    inside: gap <= window,
                     first,
                     second,
                     gap,
@@ -658,10 +693,13 @@ impl Alignment {
         }
     }
 
-    /// One line naming the contacts the pairing was read off, pushed ahead of
-    /// the measures it changes: a reader meeting "sample 9 - b (csharp) at 10"
-    /// in a line below has to be able to see why that sample was read against
-    /// that one.
+    /// One line naming the events the pairing was read off, pushed ahead of the
+    /// measures it changes: a reader meeting "sample 8 - b (ferroan) at 14" in a
+    /// line below has to be able to see why that sample was read against that
+    /// one. Every event both sides made at samples that are not the same index is
+    /// named, the ones inside the window and the ones wider than it alike, because
+    /// every one of them moved the pairing and a line naming only the first would
+    /// leave the rest of the shift with nothing behind it.
     fn note(&self, report: &mut Report, a: &Recording, b: &Recording) {
         if self.anchors.is_empty() {
             return;
@@ -671,17 +709,34 @@ impl Alignment {
         // and a `String` would move out of itself the first time one of them
         // read it.
         let (side_a, side_b) = (side_a.as_str(), side_b.as_str());
+        // Each entry names the lower sample first whatever order the two
+        // recordings went in, so reversing the arguments moves no number in this
+        // line and only exchanges the two side names.
         let listed = self
             .anchors
             .iter()
             .map(|anchor| {
+                let (low, high) = (
+                    anchor.first.min(anchor.second),
+                    anchor.first.max(anchor.second),
+                );
+                let (low_side, high_side) = if anchor.first <= anchor.second {
+                    (side_a, side_b)
+                } else {
+                    (side_b, side_a)
+                };
                 format!(
-                    "{side_a} and {side_b} both changed to {} at sample {} and sample {}, {} \
-sample(s) apart",
-                    anchor.to.name(),
-                    anchor.first + 1,
-                    anchor.second + 1,
-                    anchor.gap
+                    "sample {} on {low_side} and sample {} on {high_side}, {} sample(s) apart, {} \
+the one-heartbeat window; both changed to {}",
+                    low + 1,
+                    high + 1,
+                    anchor.gap,
+                    if anchor.inside {
+                        "inside"
+                    } else {
+                        "wider than"
+                    },
+                    anchor.to.name()
                 )
             })
             .collect::<Vec<String>>()
@@ -690,12 +745,14 @@ sample(s) apart",
             Verdict::Print,
             "alignment",
             format!(
-                "{} event(s) inside the one-heartbeat window that the two sides show at samples \
-that are not the same index: {listed}. The samples between two of them are read against the other \
-side's by their offset from the event and not by their index, and only as far as the shorter of \
-the two sides reaches, so a line below names the sample of the second recording it read against \
-and a sample past that shorter end has no pair and is not judged; against \"obstacle collision / \
-a step and a landing\": the sample at which the transition happens either side by one heartbeat",
+                "{} event(s) both sides made at samples that are not the same index: {listed}. \
+The samples between two of them are read against the other side's by their offset from the event \
+and not by their index, and only as far as the shorter of the two sides reaches, so a line below \
+names the sample of the second recording it read against and a sample past that shorter end has \
+no pair and is not judged; an event inside the window is the table's own criterion for the \
+transition sample, against \"obstacle collision / a step and a landing\": the sample at which the \
+transition happens either side by one heartbeat, and one wider than the window moves the pairing \
+all the same and is judged on both witnesses by the contact lines below against the same row",
                 self.anchors.len()
             ),
         );
@@ -1083,9 +1140,9 @@ side {} ({} ms), and the repeats among them carry nothing new and are not judged
 /// The collision plane, on every paired sample: the normal within one degree,
 /// the depth within a millimetre and the walkable verdict exact.
 ///
-/// The pairing is the `Alignment`'s and not the two recordings' own
-/// indices, so a contact one side made inside the window is not read against a
-/// sample the other side had not reached yet.
+/// The pairing is the `Alignment`'s and not the two recordings' own indices, so
+/// a sample is not read against one the other side had not reached yet, and the
+/// two are read against each other only where they were in the same phase.
 fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignment) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
@@ -1801,7 +1858,7 @@ reaches it is \"feet height / walking\"'s 1 mm of position per sample"
 /// sample index and the stamp. They are not the same witness. The index counts
 /// blocks the two servers sent, so it counts the same thing on both sides; the
 /// stamp is when this watching circuit recorded a block
-/// (`tools/bot/src/scenario/observer.rs` 216), so it measures one client's
+/// (`tools/bot/src/scenario/observer.rs` 217), so it measures one client's
 /// arrival and not the two servers' agreement, and on a real recording it both
 /// repeats exactly and gaps by hundreds of milliseconds.
 enum Timing {
@@ -1843,9 +1900,13 @@ enum Timing {
 ///
 /// So both are read as absolute differences and they have to agree: both inside,
 /// the row prints; both outside, the row fails; and where they part company the
-/// criterion is unjudged. A gap of one sample with a clock of 1,000 ms is the
-/// second of those three, and a gap of two samples with a clock of 0 ms is the
-/// first, and each was a failure before.
+/// criterion is unjudged. Both of the review's own cases land in the third of
+/// those three and neither was decided that way before: repeating one airborne
+/// block at the same millisecond put the two landings two samples and zero
+/// milliseconds apart, which parts the witnesses and is reported, where the count
+/// decided alone and failed it; and an unchanged packet index with the two
+/// landings 1,000 ms apart parts them too and is reported, where the clock was
+/// dropped out of the comparison altogether and the landing passed.
 fn timing(gap: u64, clock: u64) -> Timing {
     let outside = gap > MOMENT_SAMPLES;
     let late = clock > FRAME_MS;
@@ -3528,7 +3589,7 @@ no later one",
     /// was built on carry identical positions at samples whose stamps differ by
     /// 400-403 ms, and the captured fixture's own consecutive stamps gap by
     /// 3,043 ms, so the stamp of a block is when the watching circuit received it
-    /// (`tools/bot/src/scenario/observer.rs` 216) and not when the two servers
+    /// (`tools/bot/src/scenario/observer.rs` 217) and not when the two servers
     /// agreed on it. The pin's frame is 90.9 ms
     /// (`RegionServerDefaults.ini` 204 at `7dbaf74dd6`), which rounds up to 91 ms
     /// because a stamp is a whole millisecond. So the index stays the judged
@@ -3605,10 +3666,12 @@ no later one",
     /// The last assertion pins the wording of the coverage row rather than a
     /// verdict, and it is the row `docs/found/Q834.md` discloses as imprecise:
     /// that row is pushed from the two files' lengths before the alignment
-    /// exists, so on this pair it names sample 9 as unjudged and the run then
-    /// judges it. Deriving that row from the pairing is a rewording of every
-    /// transcript whose sides differ in length and is left open; whichever way
-    /// it goes, the sample the pairing leaves unpaired has to stay named.
+    /// exists, so on this pair - nine samples judged on one side and seven on the
+    /// other - it names sample 8 as the first unpaired and the run then judges
+    /// sample 8 against the second recording's sample 7. Deriving that row from
+    /// the pairing is a rewording of every transcript whose sides differ in length
+    /// and is left open; whichever way it goes, the sample the pairing leaves
+    /// unpaired has to stay named.
     ///
     /// Source of the expectation: the bound the pairing has to respect is
     /// [`SAMPLES_LIMIT`], the file bound `live.course-samples-bytes` reports
@@ -3635,7 +3698,7 @@ no later one",
         assert!(
             selected(&report, "PRINT", "alignment")
                 .iter()
-                .any(|line| line.contains("1 sample(s) apart")),
+                .any(|line| line.contains("1 sample(s) apart, inside the one-heartbeat window")),
             "the pairing the samples were read off is not named:\n{}",
             transcript(&report)
         );
@@ -3728,6 +3791,16 @@ no later one",
     /// blocks each watcher happened to receive. Each is a real witness of the row
     /// and each is wrong on its own, so where they disagree the row is unjudged.
     ///
+    /// The pair also witnesses what the window is *not*. It cuts the two
+    /// recordings into segments at every event both sides made and not only at the
+    /// ones inside the window, because a sample read against the other side's by
+    /// its index across an event the two sides took at different samples pairs two
+    /// states of the run rather than the same state; the window is the table's
+    /// criterion for the transition sample and nothing more. So the landing here
+    /// moves the pairing by two samples and the alignment line has to name that
+    /// move and say the window does not reach it, or a reader meeting "sample 8 -
+    /// b (csharp) at 10" eleven lines below has nothing behind it.
+    ///
     /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
     /// "the sample at which the transition happens either side by one heartbeat",
     /// read against the pin's own frame time at
@@ -3766,6 +3839,23 @@ no later one",
                     && line.contains("cannot be judged")),
             "the landing was not reported as one these recordings cannot decide:\n{}",
             transcript(&report)
+        );
+        let named = selected(&report, "PRINT", "alignment");
+        assert_eq!(
+            named.len(),
+            1,
+            "the pairing was cut by an event the alignment line does not name:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            named[0].contains("2 sample(s) apart, wider than the one-heartbeat window"),
+            "the event wider than the window is not told apart from one inside it:\n{}",
+            named[0]
+        );
+        assert!(
+            named[0].contains("both changed to flat ground"),
+            "the alignment line does not name what both sides changed to:\n{}",
+            named[0]
         );
         dir.assert_removed();
     }
