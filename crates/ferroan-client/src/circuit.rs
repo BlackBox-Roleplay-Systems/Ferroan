@@ -4733,6 +4733,15 @@ impl State {
                     // `im.imSessionID` is `MessageBlock.ID` (9142), the same
                     // session field the inventory acceptor reads at 3954.
                     //
+                    // Q754 adds the six the fan-out carries to the recipient:
+                    // the name (9132), the text (9133), `fromGroup` (9140),
+                    // `Offline != 0` (9143), `Position` (9144) and the bucket
+                    // (9145), each read off the same block by the same switch
+                    // as the inventory response above. The three the pin's own
+                    // scene constructor stamps — `ParentEstateID`, `RegionID`
+                    // and the `addTimestamp` `timestamp` — are the region's to
+                    // read, and are not here.
+                    //
                     // All four are posted and the module decides. Its
                     // `OnInstantMessage` (649-725) acts on 15 and 17; 13 and 18
                     // are read only by `ProcessMessageFromGroupSession`
@@ -4745,6 +4754,14 @@ impl State {
                             from_agent: expect.agent_id,
                             to_agent: block.to_agent_id,
                             session: block.id,
+                            from_agent_name: ferroan_protocol::field_to_string(
+                                &block.from_agent_name,
+                            ),
+                            from_group: block.from_group,
+                            message: message_str(&block.message),
+                            offline: u8::from(block.offline != 0),
+                            position: block.position.to_array(),
+                            bucket: block.binary_bucket.clone(),
                         }),
                     );
                 }

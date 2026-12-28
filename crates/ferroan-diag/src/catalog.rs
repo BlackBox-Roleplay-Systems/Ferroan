@@ -902,6 +902,36 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// Members one group chat fan-out walks (Q754). `SendMessageToGroup`
+/// (`GroupsMessagingModule.cs` 289-427) asks the groups connector for every
+/// member of the group (298), asks presence for all of them (311-312) and then
+/// walks the online ones (350-421), sending each a copy of the viewer's own
+/// packet. The pin bounds nothing: `GETGROUPMEMBERS` carries no service cap
+/// (`docs/limits/groups.reply-rows.md`, Q824), so the list is bounded only by
+/// the store's `groups.store-rows` — 100,000 rows in one read — and one viewer
+/// packet could put that many sends on the frame's request channel, which is
+/// unbounded and refuses only when the region is stopping. Ferroan walks the
+/// first 1,024 online members and reports the rest; the cut is past the region's
+/// `MaxAgents` (100 by default, `RegionInfo.cs` 698) by an order of magnitude,
+/// so no group a real region holds is cut, and a group that is reports rather
+/// than amplifying.
+pub const REGION_GROUP_CHAT_FANOUT: &str = "region.group-chat-fanout";
+/// Groups the online-members cache holds (Q754). `m_usersOnlineCache`
+/// (`GroupsMessagingModule.cs` 74-76) keeps each group's `PresenceInfo[]` for
+/// `m_usersOnlineCacheExpirySeconds` — 20 — so a room full of talkers does not
+/// ask presence per line; the pin's cache is unbounded in its keys and Ferroan's
+/// holds 256. A group past the bound is not cached, so its next line asks
+/// presence again, which is what the pin does with an empty cache; the members
+/// reached and the order they are reached in are the same either way.
+pub const REGION_GROUP_CHAT_PRESENCE_CACHE: &str = "region.group-chat-presence-cache";
+/// Bytes one group chat message's bucket holds (Q754). 334-339 fills an empty
+/// or lone-zero-byte bucket with `Util.StringToBytes256` of the group's name,
+/// which is `Utils.StringToBytes(str, 255)` (`Util.cs` 2880-2883) and so holds
+/// 254 bytes of text, cut on a character boundary, with one NUL appended. The
+/// name comes from the groups service and is outside input; the same conversion
+/// already carries `script.instant-message-bucket` for the script's own bucket
+/// text, and this is the group chat's call of it, under its own id.
+pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself

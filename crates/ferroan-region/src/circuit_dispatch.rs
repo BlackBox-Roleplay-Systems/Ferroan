@@ -139,16 +139,14 @@ pub(super) async fn dispatch_circuits(
     // event queues, and neither is the frame's. The gate is
     // `[Groups] MessagingModule` (83-127), which the shipped region leaves
     // unset, so `active()` answers false and the arm below posts nothing. The
-    // caps handle is copied out here because the terrain block below moves it.
-    let group_chat = ferroan_region::group_chat::GroupChat::new(
-        config.group_chat.clone(),
-        groups.clone(),
-        caps.clone(),
-    );
+    // module itself is built inside the terrain block: Q754 gave it two seams,
+    // the presence connector and the frame, and only the second needs a region
+    // with a frame at all.
     // The places a session packet may hold in flight, one region's worth. The
-    // module's two connector calls are async here and the circuit posts the
-    // packet fire-and-forget, so its work rides a spawned task and this is
-    // what bounds those tasks (`group_chat_post`).
+    // module's connector calls are async here and the circuit posts the packet
+    // fire-and-forget, so its work rides a spawned task and this is what bounds
+    // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
+    // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     // The arrival walk's book and its inventory client (Q571e1). Built here and
     // not inside the frame block below because the login-scene closure is
@@ -185,6 +183,51 @@ pub(super) async fn dispatch_circuits(
     circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
+        // Q754: the two values `GridInstantMessage`'s scene constructor stamps
+        // (`GridInstantMessage.cs` 95-99 at Pin10) and that neither the circuit
+        // nor the module carries, because the circuit holds the viewer's packet
+        // and not the region's `RegionInfo`. The region id is the configured one:
+        // `main.rs` 275-287 proves the stored row is looked up by it and so
+        // carries it, which is what the frame's own `im_region_id` resolves to.
+        // The estate parent is read off the live model once per region start, the
+        // way `estate_connector.rs` 421-437 reads the covenant for its seed; a
+        // frame that does not answer leaves it at the default a stock region
+        // carries (`region_info.rs` 448 and 527) and says so. The divergence is
+        // recorded in `docs/found/Q754.md`: the pin reads it per message, so an
+        // estate whose parent changes after this start is picked up there and not
+        // here until the next start.
+        let parent_estate_id = match frame.region_info_state() {
+            Ok(pending) => match pending.wait().await {
+                Ok((model, _)) => model.estate.parent_estate_id,
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the group chat session's estate parent was not read off the frame: {error}; using the stock default"
+                    );
+                    ferroan_scene::region_info::EstateInfo::default().parent_estate_id
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the group chat session's estate parent was not asked of the frame: {error}; using the stock default"
+                );
+                ferroan_scene::region_info::EstateInfo::default().parent_estate_id
+            }
+        };
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            config.group_chat.clone(),
+            groups.clone(),
+            caps.clone(),
+            Arc::new(ferroan_region::group_chat::RegionPresence::new(
+                presence.clone(),
+            )),
+            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
+                &frame,
+            ))),
+            ferroan_region::group_chat::Identity {
+                region_id: config.id,
+                parent_estate_id,
+            },
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();

@@ -4204,6 +4204,15 @@ mod tests {
             from_agent: by,
             to_agent: by,
             session: group,
+            // The six Q754's fan-out carries, at the values a viewer packet with
+            // none of them decodes to. This test drives 659-682, which reads none
+            // of them; they are here because the struct grew.
+            from_agent_name: String::new(),
+            from_group: false,
+            message: String::new(),
+            offline: 0,
+            position: [0.0; 3],
+            bucket: Vec::new(),
         }
     }
 
@@ -4248,6 +4257,12 @@ mod tests {
             .expect("the gate reads"),
             groups.clone(),
             caps,
+            Arc::new(ferroan_region::group_chat::NoSeams),
+            Arc::new(ferroan_region::group_chat::NoSeams),
+            ferroan_region::group_chat::Identity {
+                region_id: Uuid::nil(),
+                parent_estate_id: 1,
+            },
         );
         assert!(
             group_chat.active(),

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q753's group chat session tests, in two halves.
+//! Q753's group chat session tests, and Q754's fan-out, in three halves.
 //!
 //! The gate and the session state machine are tested here, against the
 //! committed groups seed, because both turn on a fact the groups service
@@ -12,6 +12,14 @@
 //! the encoder that writes it would be a round trip, which AGENTS.md 6 refuses,
 //! and the one order assertion below is transcribed from the C# calls and says
 //! so.
+//!
+//! The third half replays the fan-out rows the same oracle recorded from the
+//! pin's `SendMessageToGroup`, and it is the only place in the crate whose
+//! expected values come from a C# run rather than from a C# reading: the
+//! recipients, their order, the presence ask and the bucket's bytes are read off
+//! `fixtures/group-chat/session.json`, and the groups store each row is driven
+//! over is built from the same rows, so the ids, the powers and the group name
+//! are the pin's and are never transcribed.
 //!
 //! The last test closes the gap the first-pass review found in that split: it
 //! drives a start through `on_instant_message` over the seeded connector and
@@ -28,7 +36,10 @@
 //! it names `EventQueue/EventQueueGetHandlers.cs`, which is the same partial
 //! class and carries the two element builders.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use ferroan_client::{
@@ -36,15 +47,18 @@ use ferroan_client::{
     DIALOG_SESSION_SEND, GroupChatPacket,
 };
 use ferroan_config::Config;
+use ferroan_scene::instant_message::OutboundMessage;
 use ferroan_services::groups::{ALL_POWERS, JOIN_CHAT};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    Gate, GroupChat, MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, Outcome,
+    Delivery, DeliveryError, Gate, GroupChat, Identity, MAX_FANOUT, MAX_PRESENCE_CACHE,
+    MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, Presence,
     agent_list_updates, start_reply,
 };
 
+use crate::grid::PresenceRow;
 use crate::groups::GroupsClient;
 
 /// The listener a seated agent's caps live on. Nothing binds it: the registry
@@ -66,6 +80,28 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
 VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000001'),
        ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000002');";
+
+/// A Chat role for East carrying `GroupPowers.JoinChat` for **one** principal
+/// only, so a fan-out holds a sender who may chat and a member of the same group
+/// who may not. `CHAT_ROLE` grants it to both East members, which leaves 372
+/// with nobody to skip and the row's closing clause with nothing to measure.
+const CHAT_ROLE_ONE: &str = "\
+INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','Chat','Chat',65536);
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000001');";
+
+/// A third principal in East holding no `GroupPowers` bit at all, so 372 has
+/// somebody to skip. The seed's two East members cannot serve: the owner holds
+/// every power (`the_groups_owner_holds_every_power_on_the_seed`) and the member
+/// holds `JoinChat` under [`CHAT_ROLE_ONE`], which 713-718 needs the sender to
+/// hold before the fan-out runs at all. East's `Everyone` role carries 8
+/// (`fixtures/group-memberships/seed.sql`), which is not the bit 372 tests.
+const SILENT_MEMBER: &str = "\
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000');
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000003');";
 
 /// The ids `fixtures/group-memberships/seed.sql` stores.
 fn east() -> Uuid {
@@ -98,7 +134,229 @@ fn packet(dialog: u8, from: Uuid, to: Uuid, session: Uuid) -> GroupChatPacket {
         from_agent: from,
         to_agent: to,
         session,
+        // The six Q754's fan-out carries, at the values a viewer packet with none
+        // of them decodes to: `LLClientView.cs` 9132-9145 reads each off the
+        // block, and an absent one is the empty text, the false flag, the zero
+        // byte, the zero position and the empty bucket.
+        from_agent_name: String::new(),
+        from_group: false,
+        message: String::new(),
+        offline: 0,
+        position: [0.0; 3],
+        bucket: Vec::new(),
     }
+}
+
+/// A `SessionSend` carrying the six, at the values
+/// `ferroan_client`'s `a_group_chat_session_dialog_posts_the_scene_call`
+/// asserts its decoder produces from a viewer packet: a name, a line, the
+/// viewer's own `Offline` byte read as the pin's 1 (`MessageBlock.Offline != 0`,
+/// 9143), a position and a bucket. `bucket` is what 334 tests and 338 replaces
+/// from the group's name when it is empty or a lone zero byte, so the two cases
+/// the fan-out's own bucket rule turns on are both reachable from here.
+fn sent(by: Uuid, to: Uuid, group: Uuid, bucket: Vec<u8>) -> GroupChatPacket {
+    GroupChatPacket {
+        dialog: DIALOG_SESSION_SEND,
+        from_agent: by,
+        to_agent: to,
+        session: group,
+        from_agent_name: "Viewer".to_owned(),
+        from_group: true,
+        message: "hello".to_owned(),
+        offline: 1,
+        position: [96.0, 128.0, 20.0],
+        bucket,
+    }
+}
+
+/// A module over the seeded connector with both Q754 seams silent. The tests
+/// that predate the fan-out drive 13, 15 and 18 or call
+/// [`GroupChat::from_group_session`] directly, and none of them reaches 312 or
+/// 584; [`recorded`] is what the fan-out's own tests build.
+fn quiet(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> GroupChat {
+    GroupChat::new(
+        gate,
+        region.client(),
+        caps.clone(),
+        Arc::new(NoSeams),
+        Arc::new(NoSeams),
+        Identity {
+            region_id: REGION,
+            parent_estate_id: 1,
+        },
+    )
+}
+
+/// The region id every test's identity carries. The pin stamps
+/// `Scene.RegionInfo.RegionID` (`GridInstantMessage.cs` 98) and Ferroan holds it
+/// as the configured one, which `crates/ferroan-region/src/main.rs` 275-287
+/// proves is the same value; nothing here reads it back, so a fixed id is the
+/// whole of what a test needs.
+const REGION: Uuid = Uuid::from_u128(0x754);
+
+/// Q754's two seams, recorded. `asked` is one entry per fan-out: the agents 311
+/// put to presence. `online` is what the fake answers them with, and `fail` is
+/// what makes the ask answer nothing at all. `delivered` is what 584 handed to
+/// the frame, in the pin's own order — 344's self delivery first, then the member
+/// loop at 350-421.
+///
+/// None of the three is a wire. The bytes a recipient hears are witnessed once,
+/// in `ferroan_client`'s `the_captured_csharp_instant_message_is_the_packet_the_door_builds`,
+/// against a C# standalone's own 191-byte datagram; what this book witnesses is
+/// *who* is reached, in what order, and with which of the thirteen fields.
+#[derive(Default)]
+struct Seams {
+    asked: Mutex<Vec<Vec<Uuid>>>,
+    online: Mutex<Vec<Uuid>>,
+    fail: Mutex<bool>,
+    delivered: Mutex<Vec<(Uuid, OutboundMessage)>>,
+}
+
+impl Seams {
+    /// The agents 311-312 asked presence about, one entry per fan-out.
+    fn asked(&self) -> Vec<Vec<Uuid>> {
+        self.asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// How many times presence was asked. 309-314's cache is the only thing
+    /// between two lines and one ask.
+    fn asks(&self) -> usize {
+        self.asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
+    /// The recipients 584 reached, in order.
+    fn delivered(&self) -> Vec<Uuid> {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .map(|(to, _)| *to)
+            .collect()
+    }
+
+    /// The message 584 last handed to one recipient, or none.
+    fn message(&self, to: Uuid) -> Option<OutboundMessage> {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .rev()
+            .find(|(agent, _)| *agent == to)
+            .map(|(_, message)| message.clone())
+    }
+
+    /// Who 312 answers online. 303-304: "In V2 we always only send to online
+    /// members. Sending to offline members is not an option."
+    fn seat_online(&self, agents: &[Uuid]) {
+        self.online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(agents);
+    }
+
+    /// 312's ask answers nothing at all, which is what the pin's connector does
+    /// when it throws and the module does not catch.
+    fn fail(&self) {
+        *self
+            .fail
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = true;
+    }
+}
+
+/// One limit's hit count, read the way the crate's other counter tests read
+/// theirs — `main.rs` 22171-22177 — as the metrics text's one line per
+/// (limit, action) pair. No serial lock is taken, because the id is one only the
+/// fan-out's cut reports and only one test in this file drives it; the count is
+/// read before and after that one test's line and the difference is the witness.
+fn limit_hits(limit: &str, action: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// 312: `m_presenceService.GetAgents`, answered from [`Seams::online`] and
+/// recorded in [`Seams::asked`]. The row's `region_id` is the region's own:
+/// 398 reads it for the grid forward's per-region dedup, which is P5.23h's and
+/// nothing here reaches.
+struct RecordingPresence(Arc<Seams>);
+
+impl Presence for RecordingPresence {
+    fn get_agents(
+        &self,
+        agents: &[Uuid],
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<PresenceRow>>> + Send + '_>> {
+        let asked = agents.to_vec();
+        let book = Arc::clone(&self.0);
+        Box::pin(async move {
+            book.asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(asked.clone());
+            if *book
+                .fail
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+            {
+                return None;
+            }
+            let online = book
+                .online
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            Some(
+                online
+                    .iter()
+                    .filter(|agent| asked.contains(agent))
+                    .map(|agent| PresenceRow {
+                        user_id: agent.to_string(),
+                        region_id: REGION,
+                    })
+                    .collect(),
+            )
+        })
+    }
+}
+
+/// 584: `client.SendInstantMessage(im)`, recorded rather than sent. The pin's
+/// `LLClientView.SendInstantMessage` (1167-1256) returns void, so there is no
+/// answer to give and [`DeliveryError`] has nothing to say.
+struct RecordingDelivery(Arc<Seams>);
+
+impl Delivery for RecordingDelivery {
+    fn send(&self, to: Uuid, message: &OutboundMessage) -> Result<(), DeliveryError> {
+        self.0
+            .delivered
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((to, message.clone()));
+        Ok(())
+    }
+}
+
+/// A module with both seams recorded, and the book it writes into.
+fn seamed(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> (GroupChat, Arc<Seams>) {
+    let book = Arc::new(Seams::default());
+    let chat = GroupChat::new(
+        gate,
+        region.client(),
+        caps.clone(),
+        Arc::new(RecordingPresence(Arc::clone(&book))),
+        Arc::new(RecordingDelivery(Arc::clone(&book))),
+        Identity {
+            region_id: REGION,
+            parent_estate_id: 1,
+        },
+    );
+    (chat, book)
 }
 
 /// The viewer's `SessionGroupStart` (659-682). The viewer's packet carries the
@@ -185,6 +443,15 @@ fn seated(agents: &[Uuid]) -> CapsRegistry {
 /// fixture beside it, because the local service opens both pools
 /// (`GroupsServiceBase.cs` 36-37, 84-90).
 async fn seeded(chat_power: bool) -> Seeded {
+    seeded_with(if chat_power { CHAT_ROLE } else { "" }).await
+}
+
+/// [`seeded`] with `extra` applied over the committed seed. Q754's fan-out needs
+/// a group whose members do not all hold the same powers, which the seed's three
+/// East roles and `CHAT_ROLE` between them cannot give: 372 skips a member whose
+/// roles lack `JoinChat`, and every seeded member has to hold it or 713-718
+/// refuses the sender before the fan-out runs at all.
+async fn seeded_with(extra: &str) -> Seeded {
     let dir = ferroan_testkit::TempDir::new("ferroan-q753");
     let groups = dir.path().join("groups.db");
     let user = dir.path().join("griduser.db");
@@ -197,8 +464,8 @@ async fn seeded(chat_power: bool) -> Seeded {
         include_str!("../../../../fixtures/group-memberships/seed.sql"),
     )
     .await;
-    if chat_power {
-        apply_sql(&groups, CHAT_ROLE).await;
+    if !extra.is_empty() {
+        apply_sql(&groups, extra).await;
     }
     let mut config = Config::parse(
         "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
@@ -298,7 +565,7 @@ async fn the_module_is_off_on_a_stock_region() {
         let want = label == "the module on";
         assert_eq!(parsed.enabled(), want, "{label}");
         let caps = seated(&[member()]);
-        let chat = GroupChat::new(parsed, region.client(), caps.clone());
+        let chat = quiet(parsed, &region, &caps);
         // `active` is the pin's own two tests: `AddRegion`'s
         // `m_groupMessagingEnabled` (131-132) and `RegionLoaded`'s connector
         // test (154-167). Both answer here, and nothing the viewer sees tells
@@ -390,7 +657,7 @@ async fn messaging_enabled_false_stops_the_module_before_the_debug_keys() {
     assert!(!gate.debug());
     let region = seeded(true).await;
     let caps = seated(&[member()]);
-    let chat = GroupChat::new(gate, region.client(), caps.clone());
+    let chat = quiet(gate, &region, &caps);
     assert!(!chat.active());
     assert_eq!(
         chat.on_instant_message(member(), &start(member(), east()))
@@ -449,7 +716,7 @@ fn the_debug_flag_reads_the_outer_key_when_both_are_present() {
 async fn a_viewer_who_may_not_open_a_session_is_answered_with_nothing() {
     let region = seeded(false).await;
     let caps = seated(&[member(), owner(), stranger()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
     assert!(
         chat.active(),
         "the module is on and the connector is registered"
@@ -526,7 +793,7 @@ async fn the_groups_owner_holds_every_power_on_the_seed() {
     assert_eq!(ALL_POWERS & JOIN_CHAT, JOIN_CHAT, "the bit is in the set");
     let region = seeded(false).await;
     let caps = seated(&[owner()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
     assert_eq!(
         chat.on_instant_message(owner(), &start(owner(), east()))
             .await,
@@ -553,7 +820,7 @@ async fn the_groups_owner_holds_every_power_on_the_seed() {
 async fn a_drop_followed_by_a_new_start_invites_the_agent_again() {
     let region = seeded(true).await;
     let caps = seated(&[member()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
 
     // 564-566 for a group nobody was ever invited to: `CreateGroupChatSession
     // Tracking` (867-875) runs only from 854, so the key does not exist and
@@ -637,7 +904,7 @@ async fn a_drop_followed_by_a_new_start_invites_the_agent_again() {
 async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
     let region = seeded(true).await;
     let caps = seated(&[member(), owner()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
 
     // 571: `GetActiveClient(new UUID(msg.toAgentID))` is null for a recipient
     // with no registration here, and the pin warns and does nothing else.
@@ -719,7 +986,7 @@ async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
 async fn an_add_and_a_viewer_line_invite_without_queueing() {
     let region = seeded(true).await;
     let caps = seated(&[member(), owner()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
 
     // 560-562.
     assert_eq!(
@@ -797,7 +1064,7 @@ async fn an_add_and_a_viewer_line_invite_without_queueing() {
 async fn the_session_key_bound_refuses_a_new_group_and_leaves_the_viewer_answered() {
     let region = seeded(true).await;
     let caps = seated(&[member()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
 
     // One past the bound, so the 257th key is the one refused.
     for index in 0..=(MAX_SESSIONS as u32) {
@@ -855,7 +1122,7 @@ async fn the_session_key_bound_refuses_a_new_group_and_leaves_the_viewer_answere
 async fn the_member_list_bound_refuses_a_new_agent_and_leaves_the_viewer_answered() {
     let region = seeded(true).await;
     let caps = seated(&[member()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
 
     let mut agents = Vec::new();
     for index in 0..(MAX_SESSION_MEMBERS as u32 + 40) {
@@ -1163,7 +1430,7 @@ fn swapped(text: &str, from: &str, to: &str, times: usize) -> String {
 async fn the_driven_start_stores_the_bytes_the_pin_enqueued() {
     let region = seeded(true).await;
     let caps = seated(&[member()]);
-    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    let chat = quiet(gate(""), &region, &caps);
     assert_eq!(
         chat.on_instant_message(member(), &start(member(), east()))
             .await,
@@ -1239,5 +1506,1125 @@ async fn the_driven_start_stores_the_bytes_the_pin_enqueued() {
         list, expected_list,
         "679 through 232-257 stored something else"
     );
+    region.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Q754's fan-out: `SendMessageToGroup` (289-427) and the delivery at 584.
+//
+// Every expectation below names the line of
+// `Addons/OpenSim.Addons.Groups/GroupsMessagingModule.cs` at Pin10
+// `7dbaf74dd6d4c520d31875b7e37a31fade29323a` that produced it. None of them is
+// a round trip through Ferroan's own encoder: the book records *who* 584 reached
+// and *which* of the thirteen fields, and the bytes those fields become are
+// witnessed once elsewhere, by `ferroan_client`'s
+// `the_captured_csharp_instant_message_is_the_packet_the_door_builds` against a
+// C# standalone's own 191-byte datagram.
+// ---------------------------------------------------------------------------
+
+/// The row's closing clause: "a session message delivered to an online member in
+/// this process."
+///
+/// The recipient has to be in the invited list for this to be 584 and not 582's
+/// `AddAgentToSession`: 579 asks it, and the pin's own comment at 581-582 says
+/// that path "actually sends the message too" — through 616-640's
+/// `ChatterboxInvitation` element, which Ferroan does not build (the module doc).
+/// So both parties open the session first, as viewers do, and the line then goes
+/// to the sender at 344 and to the member at 418.
+#[tokio::test]
+async fn a_session_line_reaches_an_online_member_in_this_process() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started,
+        "the sender did not open the session"
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started,
+        "the member did not open the session"
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line,
+        "685-724 did not run to its end"
+    );
+    // 341-344 first, then 350-421.
+    let delivered = book.delivered();
+    assert_eq!(
+        delivered[0],
+        member(),
+        "344 did not send to self first of all"
+    );
+    assert!(
+        delivered[1..].contains(&owner()),
+        "the online member was not reached: {delivered:?}"
+    );
+    assert_eq!(
+        delivered.len(),
+        2,
+        "somebody else was reached: {delivered:?}"
+    );
+    region.finish().await;
+}
+
+/// The row's own refusal: "A member whose roles lack JoinChat is skipped (372)."
+///
+/// Three things have to be true for 372 to be the only thing that can stop this
+/// delivery, and the test says each of them out loud:
+///
+/// * the member is **invited**, because 582's `AddAgentToSession` — the path an
+///   uninvited member takes — does not deliver at this pin, so an uninvited
+///   member would be skipped twice over and the test would stay green with 372
+///   cut out. The invited state is put there by 560-562's `SessionAdd`, which at
+///   this pin the grid fan-out is the only caller of (TB444): `im.dialog` is
+///   never assigned on a viewer packet, so 13 cannot arrive from one. The state
+///   372 reads is the same state either way.
+/// * the member is **seated**, because 388 and 571 both test `CapsRegistry`'s
+///   presence and would skip an agent this region holds no client for.
+/// * the member is **online**, because 316-319 filters the list before the loop
+///   runs and an offline member never reaches 372.
+///
+/// The member is not the seeded owner: the owner holds every power
+/// (`the_groups_owner_holds_every_power_on_the_seed`), and 372 tests a mask.
+#[tokio::test]
+async fn a_member_whose_roles_lack_join_chat_is_skipped() {
+    let region = seeded_with(&format!("{CHAT_ROLE_ONE}\n{SILENT_MEMBER}")).await;
+    let caps = seated(&[member(), stranger()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), stranger()]);
+    // 560-562 for the member 372 will skip, and 659-682 for the sender.
+    assert_eq!(
+        chat.from_group_session(&packet(DIALOG_SESSION_ADD, stranger(), stranger(), east()))
+            .await,
+        Outcome::Invited
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert!(
+        chat.invited(stranger(), east()),
+        "560-562 did not invite, so 372 is not the only thing that can skip"
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    // 372: `member.AgentPowers & (ulong)GroupPowers.JoinChat) == 0` → continue.
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "372 did not skip the member whose roles lack JoinChat"
+    );
+    region.finish().await;
+}
+
+/// 352-353 and 341-344, which is what the local store can actually measure.
+///
+/// The pin's own witness for the self delivery —
+/// `ASessionSendForAGroupIsStillDeliveredToTheSender`
+/// (`Tests/OpenSim.Region.CoreModules.Tests/Avatar/Groups/Tests/GroupsMessagingSessionSendTests.cs`
+/// 143-157) — answers `GetGroupMembers` with an empty list (72-73) and measures
+/// `Assert.Single(m_received)`, `Assert.Equal("hello", im.message)` and
+/// `Assert.Equal(GroupId.Guid, im.imSessionID)`. That empty list is the fake
+/// connector's and not the store's: `SendMessageToGroup` runs only from 723,
+/// which 713-718 reached, and `MayChat` needs a membership row for the sender in
+/// this very group — and that row *is* a member, because 298's read is
+/// `RetrieveMembers(GroupID)` with no other predicate (`SQLiteGroupsData.cs`
+/// 88-91). So through a real store the sender is always in the list 301 asks
+/// presence about, and the empty-list shape cannot be reached. `docs/found/Q754.md`
+/// records the divergence.
+///
+/// What the store does give is 352-353: the sender is in the list, is asked
+/// about, and is delivered to once — at 344 and not again in the loop.
+#[tokio::test]
+async fn the_sender_is_asked_about_and_delivered_to_once() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    // Only the sender is online, so the one other member cannot stand in for
+    // the loop's own skip of them.
+    book.seat_online(&[member()]);
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    let asked = book.asked();
+    assert_eq!(
+        asked.len(),
+        1,
+        "presence was asked more than once: {asked:?}"
+    );
+    assert!(
+        asked[0].contains(&member()),
+        "352-353 skipped the sender before the presence ask, which reads 301's list and not the loop's"
+    );
+    let delivered = book.delivered();
+    assert_eq!(
+        delivered.iter().filter(|agent| **agent == member()).count(),
+        1,
+        "352-353 did not skip the sender in the member loop, so 344's delivery went twice: {delivered:?}"
+    );
+    assert_eq!(
+        delivered,
+        vec![member()],
+        "somebody else was reached: {delivered:?}"
+    );
+    let message = book.message(member()).expect("the sender was reached");
+    assert_eq!(message.message, "hello", "9133's text did not arrive");
+    assert_eq!(
+        message.im_session_id,
+        east(),
+        "326's `im.imSessionID = groupID.Guid` did not arrive"
+    );
+    region.finish().await;
+}
+
+/// 303-319: "In V2 we always only send to online members. Sending to offline
+/// members is not an option." The ask at 311-312 names every member; 316-319
+/// filters the list to the ones presence answered.
+#[tokio::test]
+async fn a_member_who_is_not_online_is_not_sent() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    // Only the sender is online.
+    book.seat_online(&[member()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    // 311: both members were asked about, the store's own two.
+    let asked = book.asked();
+    assert_eq!(
+        asked.len(),
+        1,
+        "presence was asked more than once: {asked:?}"
+    );
+    assert_eq!(asked[0].len(), 2, "311 did not ask for every member");
+    // 319: only the online one survived the filter.
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "an offline member was sent the line"
+    );
+    region.finish().await;
+}
+
+/// 377-384: `hasAgentDroppedGroupChatSession(member.AgentID.ToString(), groupID)`
+/// → continue, with the debug line at 379-382. The drop is 564-566's, reached
+/// here through `from_group_session` as the grid fan-out reaches it.
+#[tokio::test]
+async fn a_member_who_dropped_the_session_is_skipped() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.from_group_session(&packet(DIALOG_SESSION_DROP, owner(), owner(), east()))
+            .await,
+        Outcome::Dropped
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "377-384 did not skip the member who dropped the session"
+    );
+    region.finish().await;
+}
+
+/// 388's local half: an online member this region holds no client for is skipped.
+///
+/// The pin's else branch at 389-411 grid-forwards that line to the regions the
+/// member is in, which is P5.23h's and is not ported — the row says so — so what
+/// Ferroan does here is stop, and this test holds it to that. It is the only test
+/// in the file with an online member nobody is seated for, which is why it is the
+/// one that makes 388 load-bearing: on its own, cutting 388 out still delivers
+/// nothing, because 571 in `ProcessMessageFromGroupSession` — the arm every
+/// delivery goes through — asks the same question again and answers `Absent`.
+/// `.scratch/mut/battery.py` records the pair as one mutation for that reason.
+///
+/// The member is invited first, through 560-562 as the grid fan-out reaches it,
+/// so that 579's `AddAgentToSession` is not a second reason they are not reached.
+#[tokio::test]
+async fn an_online_member_this_region_holds_no_client_for_is_not_sent() {
+    let region = seeded_with(CHAT_ROLE).await;
+    // The sender is seated and the member is not.
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    // Both online, so 316-319 lets the member through and 388 is the only stop.
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.from_group_session(&packet(DIALOG_SESSION_ADD, owner(), owner(), east()))
+            .await,
+        Outcome::Invited
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    // 311 asked for both, and 344 reached the sender and nobody else.
+    assert_eq!(book.asked()[0].len(), 2, "311 did not ask for every member");
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "388 delivered to a member this region holds no client for"
+    );
+    region.finish().await;
+}
+
+/// 334-339's three branches, and the name they fill from. The viewer's own
+/// bucket wins whenever it carries one; an empty one and a lone zero byte are
+/// both "none", and both are answered with `Util.StringToBytes256` of the group's
+/// name (338), which the create-update text field encodes as the text and one
+/// NUL.
+#[tokio::test]
+async fn the_bucket_is_the_group_name_when_the_viewer_carries_none() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+    // 666's answer, read off the same connector the module read it from and not
+    // typed here: the bucket is 338's `groupInfo.GroupName`.
+    let name = region
+        .client()
+        .group_record(Uuid::nil(), east(), None)
+        .await
+        .expect("the lookup answers")
+        .expect("the seed stores East")
+        .group_name;
+    assert_eq!(name, "East", "the seed's group name moved");
+
+    for (label, bucket) in [("empty", Vec::new()), ("a lone zero byte", vec![0])] {
+        book.delivered.lock().unwrap().clear();
+        assert_eq!(
+            chat.on_instant_message(member(), &sent(member(), member(), east(), bucket))
+                .await,
+            Outcome::Line
+        );
+        let message = book.message(owner()).expect("the member was reached");
+        assert_eq!(
+            message.binary_bucket,
+            b"East\0".to_vec(),
+            "334-339 did not fill a {label} bucket from the group's name"
+        );
+    }
+    // The viewer's own bucket is copied byte for byte and never re-encoded.
+    book.delivered.lock().unwrap().clear();
+    assert_eq!(
+        chat.on_instant_message(
+            member(),
+            &sent(member(), member(), east(), b"Mine\0".to_vec())
+        )
+        .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.message(owner())
+            .expect("the member was reached")
+            .binary_bucket,
+        b"Mine\0".to_vec(),
+        "334 let the viewer's own bucket be replaced"
+    );
+    region.finish().await;
+}
+
+/// 309-314: the cache. A group whose entry has not expired is answered from
+/// `m_usersOnlineCache` and presence is not asked again; 306-308 records what
+/// that costs a member who comes online in the meantime.
+#[tokio::test]
+async fn two_lines_ask_presence_once() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(book.asks(), 1, "the first line did not ask presence");
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.asks(),
+        1,
+        "309-314 asked presence again for a cached group"
+    );
+    // The second line still reaches both, which is what the cache decides and
+    // what it does not.
+    assert_eq!(book.delivered().len(), 4, "the second line reached fewer");
+    region.finish().await;
+}
+
+/// [`Presence`] answering nothing at all: the pin's connector throws and the
+/// module does not catch, so the packet is lost there; Ferroan logs, answers
+/// nobody online — 316-319 filters every member out — and still delivers to the
+/// sender at 341-344. That asymmetry is the whole of 584's reach on a grid whose
+/// presence service is down, and it is the row's closing clause surviving the
+/// failure.
+#[tokio::test]
+async fn a_presence_ask_that_answers_nothing_still_reaches_the_sender() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    book.fail();
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(book.asks(), 1, "311-312 did not ask at all");
+    assert_eq!(
+        book.delivered(),
+        vec![member()],
+        "341-344 did not deliver to the sender when presence answered nothing"
+    );
+    region.finish().await;
+}
+
+/// The thirteen fields 584 hands over, each to the line of
+/// `LLClientView.SendInstantMessage` (1167-1256) or of `SendMessageToGroup`
+/// (289-427) that writes it. The two the scene constructor stamps
+/// (`GridInstantMessage.cs` 95-99) come from the module's `Identity` and the
+/// third from the clock (101-102), because the circuit holds the viewer's packet
+/// and not the region's `RegionInfo`.
+#[tokio::test]
+async fn the_delivered_message_carries_the_thirteen_fields() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+
+    let before = super::unix_seconds();
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    let message = book.message(owner()).expect("the member was reached");
+    // 9132, 9133, 9140, 9143, 9144, 9145: the six the fan-out carries.
+    assert_eq!(message.from_agent_name, "Viewer", "9132");
+    assert_eq!(message.message, "hello", "9133");
+    assert!(message.from_group, "327 and 343 assign fromGroup true");
+    assert_eq!(message.offline, 1, "9143 reads the byte as the pin's 1");
+    assert_eq!(message.position, [96.0, 128.0, 20.0], "9144");
+    assert_eq!(message.binary_bucket, b"East\0".to_vec(), "334-339");
+    // 326, 386 and the circuit's own two.
+    assert_eq!(message.im_session_id, east(), "326");
+    assert_eq!(message.to_agent_id, owner(), "386");
+    assert_eq!(message.from_agent_id, member(), "9136");
+    assert_eq!(message.dialog, DIALOG_SESSION_SEND, "9134");
+    // `GridInstantMessage.cs` 95-102, through the module's identity and clock.
+    assert_eq!(message.region_id, REGION, "98");
+    assert_eq!(message.parent_estate_id, 1, "96");
+    assert!(
+        message.timestamp >= before.saturating_sub(2)
+            && message.timestamp <= before.saturating_add(2),
+        "101-102's timestamp is {} and the clock read {before}",
+        message.timestamp
+    );
+    region.finish().await;
+}
+
+/// `region.group-chat-fanout`, and the only bound in this row the pin does not
+/// have. `GETGROUPMEMBERS` carries no cap of the service's own
+/// (`docs/limits/groups.reply-rows.md`, Q824), so the only bound above the
+/// fan-out is the store's `groups.store-rows` — 100,000 rows in one read — and
+/// the frame's request channel is unbounded (`frame.rs` 11478-11480). One
+/// viewer's `SessionSend` must not become 100,000 packets.
+///
+/// The cut is reported with `drop_bound`, whose action is `drop`, and the count
+/// is read before and after this one test's line: no other test in this file
+/// drives a group past the bound, so the difference is this cut and not another
+/// lane's.
+#[tokio::test]
+async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
+    let mut extra = String::from(CHAT_ROLE);
+    extra.push_str("INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES ");
+    for index in 0..(MAX_FANOUT as u32 + 8) {
+        if index > 0 {
+            extra.push(',');
+        }
+        let principal = Uuid::from_u128(u128::from(index) + 0x5000_0000);
+        extra.push_str(&format!(
+            "('{}','{}','00000000-0000-0000-0000-000000000000')",
+            east(),
+            principal
+        ));
+    }
+    extra.push(';');
+    let region = seeded_with(&extra).await;
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_FANOUT, "drop");
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    let asked = book.asked();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the cut list was asked of presence more than once: {asked:?}"
+    );
+    assert_eq!(
+        asked[0].len(),
+        MAX_FANOUT,
+        "the fan-out walked past its bound, or short of it"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_FANOUT, "drop") - before,
+        1,
+        "the cut did not report itself"
+    );
+    region.finish().await;
+}
+
+/// `region.group-chat-presence-cache`, the second of Q754's two bounds and the
+/// other one the pin does not have: `m_usersOnlineCache` (74-76) is an
+/// `ExpiringCache<UUID, PresenceInfo[]>` unbounded in its keys, so a viewer
+/// sending one line into a different group each time grows it without end.
+/// Ferroan holds [`MAX_PRESENCE_CACHE`] group keys and refuses the next, and the
+/// refusal costs that group nothing a viewer can see: an uncached group is
+/// answered exactly as the pin answers a cache miss, by asking presence again
+/// (309-314). The stop is `Action::Refuse` and soft for that reason, and not
+/// `drop_bound` as the fan-out's is — nothing is dropped here.
+///
+/// 257 groups have to exist in the store, because 705-710 refuses a session that
+/// is no group and 713-718 refuses a sender who may not chat in it. They are
+/// built here and not committed: `fixtures/group-memberships/seed.sql` is the
+/// pin's own seed and other rows read it, and a thousand extra rows of a fact
+/// only this test reads would not belong in it.
+#[tokio::test]
+async fn the_online_cache_holds_its_bound_and_asks_again_past_it() {
+    let zero = "00000000-0000-0000-0000-000000000000";
+    let mut extra = String::new();
+    for index in 0..=(MAX_PRESENCE_CACHE as u32) {
+        let group = Uuid::from_u128(0x1_0000 + u128::from(index));
+        let role = Uuid::from_u128(0x2_0000 + u128::from(index));
+        let name = format!("Chat{index:05}");
+        // The three UUID columns are written because `_GroupDataToRecord`
+        // (`GroupsService.cs` 1164-1186) parses each of them as a UUID and a
+        // column left at its `''` default throws: `FounderID`, `InsigniaID` and
+        // `OwnerRoleID`. The seed writes all three
+        // (`fixtures/group-memberships/seed.sql` 3-4); a group row without them
+        // answers no record, and 705-710 refuses the line before the fan-out
+        // runs. The first version of this test did not write them and every one
+        // of its 257 groups came back `Refused`.
+        extra.push_str(&format!(
+            "INSERT INTO os_groups_groups(GroupID,Name,FounderID,InsigniaID,OwnerRoleID) \
+VALUES ('{group}','{name}','{zero}','{zero}','{zero}');\n\
+             INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) \
+VALUES ('{group}','{role}','{name}','{name}',65536);\n\
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+VALUES ('{group}','{role}','00000000-0000-0000-0000-000000000001');\n\
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
+        ));
+    }
+    let region = seeded_with(&extra).await;
+    let caps = seated(&[member()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse");
+
+    // The first `MAX_PRESENCE_CACHE` groups fill the cache and the last is
+    // refused. Each line reaches the fan-out, and each group is asked of
+    // presence once: the cache is the only thing between a group and its ask.
+    for index in 0..=(MAX_PRESENCE_CACHE as u32) {
+        let group = Uuid::from_u128(0x1_0000 + u128::from(index));
+        assert_eq!(
+            chat.on_instant_message(member(), &sent(member(), member(), group, Vec::new()))
+                .await,
+            Outcome::Line,
+            "group {index} did not reach the fan-out"
+        );
+    }
+    let filled = MAX_PRESENCE_CACHE + 1;
+    assert_eq!(
+        book.asks(),
+        filled,
+        "a group was answered without asking presence, or asked twice"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse") - before,
+        1,
+        "the group past the bound did not report itself once"
+    );
+
+    // 309-314: a cached group's second line is answered from the cache.
+    let cached = Uuid::from_u128(0x1_0000);
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), cached, Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.asks(),
+        filled,
+        "309-314 asked presence again for a group the cache holds"
+    );
+    // The refused group is not cached, so its second line asks again — which is
+    // what the pin does on a miss, and the whole of what the refusal costs.
+    let past = Uuid::from_u128(0x1_0000 + u128::from(MAX_PRESENCE_CACHE as u32));
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), past, Vec::new()))
+            .await,
+        Outcome::Line
+    );
+    assert_eq!(
+        book.asks(),
+        filled + 1,
+        "the group past the bound was cached anyway"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse") - before,
+        2,
+        "the second line for the refused group did not report again"
+    );
+    region.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Q754's fan-out replayed: the five rows `tools/group-chat-oracle` recorded from
+// the pin's own module, driven through this crate's path over a store built from
+// each row's own membership.
+//
+// None of it is a round trip. The recipients, their order, the presence ask and
+// the bucket's bytes are read off `fixtures/group-chat/session.json`, which the
+// oracle wrote from `GroupsMessagingModule` at Pin10, and the store is built
+// *from* the same rows — the ids, the powers and the group name are the pin's and
+// are never transcribed here. What the pin cannot witness is named in each test
+// rather than left implied: the three fields it stamps off its own scene and
+// clock, and the six it copies off the viewer's packet.
+// ---------------------------------------------------------------------------
+
+/// One role per member, so a row's powers reach the store exactly as the row
+/// records them and not as a role its three members happen to share. The ids are
+/// this row's own and no seeded one's: `0754…` names Q754 and keeps clear of the
+/// `0x1_0000`, `0x2_0000` and `0x5000_0000` ranges the two bound tests above use.
+fn fanout_role(index: usize) -> Uuid {
+    Uuid::from_u128(
+        0x0754_0000_0000_0000_0000_0000_0000_0000 + u128::try_from(index).expect("an index fits"),
+    )
+}
+
+/// The SQL that puts one recorded row's group into the store: the group, one role
+/// per member carrying that member's own powers, and the membership and role
+/// membership 298's `RetrieveMembers` and 263's `GetAgentGroupMembership` both
+/// read. Built from the row, so the fixture and the store cannot drift apart.
+///
+/// The three UUID columns are written because `_GroupDataToRecord`
+/// (`GroupsService.cs` 1164-1186) parses each as a UUID and a column left at its
+/// `''` default throws — the note `the_online_cache_holds_its_bound_and_asks_again_past_it`
+/// records, and the reason the first version of that test answered `Refused` for
+/// all 257 of its groups.
+///
+/// `OwnerRoleID` is the nil id on purpose. `powers_of`
+/// (`crates/ferroan-services/src/groups/rules.rs` 159-175) answers `ALL_POWERS`
+/// to whoever holds the owner role, so naming one would give a row that records
+/// powers 0 a member 372 skips and a row that records 65536 one it skips for a
+/// reason the row does not state.
+fn fanout_sql(row: &Value) -> String {
+    let group = row["group"].as_str().expect("the row's group");
+    let name = row["group_name"].as_str().expect("the row's group name");
+    let sender = row["sender"].as_str().expect("the row's sender");
+    let zero = "00000000-0000-0000-0000-000000000000";
+    let mut sql = format!(
+        "INSERT INTO os_groups_groups(GroupID,Name,FounderID,InsigniaID,OwnerRoleID) \
+VALUES ('{group}','{name}','{sender}','{zero}','{zero}');\n"
+    );
+    for (index, member) in row["members"]
+        .as_array()
+        .expect("the row's members")
+        .iter()
+        .enumerate()
+    {
+        let agent = member["agent"].as_str().expect("the member's agent");
+        let powers = member["powers"].as_i64().expect("the member's powers");
+        let role = fanout_role(index);
+        sql.push_str(&format!(
+            "INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) \
+VALUES ('{group}','{role}','Chat{index}','Chat',{powers});\n\
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+VALUES ('{group}','{agent}','{role}');\n\
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+VALUES ('{group}','{role}','{agent}');\n"
+        ));
+    }
+    sql
+}
+
+/// The fixture's `fanout` rows, with the pin and the dialog byte asserted first.
+fn fanout_rows() -> Vec<Value> {
+    let path = fixture("group-chat/session.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}. Run `cargo xtask group-chat generate`.",
+            path.display()
+        )
+    });
+    let fixture: Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(fixture["pin"].as_str(), Some(PIN), "the fixture moved pins");
+    let rows = fixture["fanout"]
+        .as_array()
+        .expect("the fixture's fanout rows are an array")
+        .clone();
+    assert!(!rows.is_empty(), "the oracle recorded no fan-out rows");
+    // The dialog byte the rig's `GridInstantMessage` carries and the one this
+    // crate's decoder produces from a viewer packet have to be the same byte or
+    // every row below drives a dialog the pin never drove.
+    for row in &rows {
+        assert_eq!(
+            row["dialog"].as_u64(),
+            Some(u64::from(DIALOG_SESSION_SEND)),
+            "the row's dialog is not ferroan-client's SessionSend"
+        );
+    }
+    rows
+}
+
+fn row_id(value: &Value, key: &str) -> Uuid {
+    let text = value[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key} carries text, not {value}"));
+    Uuid::parse_str(text).unwrap_or_else(|error| panic!("{key} is not a UUID: {error}"))
+}
+
+fn flag(member: &Value, key: &str) -> bool {
+    member[key]
+        .as_bool()
+        .unwrap_or_else(|| panic!("the member's {key} is a bool, not {member}"))
+}
+
+/// The agents of one recorded member list whose `key` is true, in the row's own
+/// order. The order matters twice over: 311's ask names them in it and 350-421
+/// walks them in it, and `RetrieveMembers` (`crates/ferroan-services/src/groups/store.rs`
+/// 296-308) carries no `ORDER BY`, so SQLite answers the rows in the order
+/// `fanout_sql` wrote them — the row's own.
+fn pick(members: &[Value], agents: &[Uuid], key: &str) -> Vec<Uuid> {
+    members
+        .iter()
+        .zip(agents)
+        .filter(|(member, _)| flag(member, key))
+        .map(|(_, agent)| *agent)
+        .collect()
+}
+
+/// The viewer's `SessionSend` at the six values the rig's `GridInstantMessage`
+/// carries, read off the first recorded delivery rather than typed here. One
+/// message is built per row from the rig's own constants, so the row that records
+/// a delivery witnesses them for all five and the row that records none takes
+/// them from it.
+///
+/// Two of the six are deliberately *not* the pin's. `to_agent` is the group id,
+/// which is what the pin's own test sends and what 344 overwrites with the
+/// sender's id before the first delivery, so the row witnesses 341-344 instead of
+/// assuming it. `bucket` is empty, which is what 334 tests and 338 replaces from
+/// the group's name — the bytes the pin's `Util.StringToBytes256` wrote are the
+/// point of the comparison below.
+fn recorded_send(source: &Value, from: Uuid, group: Uuid) -> GroupChatPacket {
+    let line = &source["delivered"][0];
+    let position = line["position"].as_array().expect("the position");
+    GroupChatPacket {
+        dialog: DIALOG_SESSION_SEND,
+        from_agent: from,
+        to_agent: group,
+        session: group,
+        from_agent_name: line["from_agent_name"]
+            .as_str()
+            .expect("the sender's name")
+            .to_owned(),
+        // 327 and 343 write it, and the viewer's own packet never carries it.
+        from_group: false,
+        message: line["message"].as_str().expect("the message").to_owned(),
+        offline: line["offline"].as_u64().expect("the offline byte") as u8,
+        position: [
+            position[0].as_f64().expect("the x") as f32,
+            position[1].as_f64().expect("the y") as f32,
+            position[2].as_f64().expect("the z") as f32,
+        ],
+        bucket: Vec::new(),
+    }
+}
+
+/// The row's own record of 713-718's answer, which is the outcome 685-724 has to
+/// reach: a sender who may not chat is refused at the gate and 723 never runs, and
+/// a sender who may is invited at 721 and hands the line to `SendMessageToGroup`.
+fn expected_outcome(row: &Value) -> Outcome {
+    if row["sender_may_chat"]
+        .as_bool()
+        .expect("the row says whether the sender may chat")
+    {
+        Outcome::Line
+    } else {
+        Outcome::Refused
+    }
+}
+
+/// Every recorded row, driven over a store built from it: the recipients and
+/// their order, the presence ask, and the outcome.
+///
+/// The five rows are the pin's five answers to the row's closing clause and its
+/// one refusal, and each runs on its own region here for the reason the rig's own
+/// doc gives — the pin's tracking dictionaries and its `m_usersOnlineCache`
+/// outlive one line, and a row that inherited the last row's state would record a
+/// fan-out the pin did not perform.
+#[tokio::test]
+async fn the_recorded_fanout_reaches_the_agents_the_pin_reached() {
+    let rows = fanout_rows();
+    assert_eq!(rows.len(), 5, "the oracle records five fan-out rows");
+    for row in &rows {
+        let label = row["label"].as_str().expect("the row's label");
+        let group = row_id(row, "group");
+        let sender = row_id(row, "sender");
+        let members = row["members"].as_array().expect("the row's members");
+        let agents: Vec<Uuid> = members
+            .iter()
+            .map(|member| row_id(member, "agent"))
+            .collect();
+
+        let region = seeded_with(&fanout_sql(row)).await;
+        let caps = seated(&pick(members, &agents, "seated"));
+        let (chat, book) = seamed(gate(""), &region, &caps);
+        book.seat_online(&pick(members, &agents, "online"));
+
+        // 560-562 and 564-566, set through the two public methods those branches
+        // call, exactly as the rig sets them: at this pin the grid fan-out is the
+        // only caller of `SessionAdd` and `SessionDrop` (TB444), because
+        // `OnInstantMessage` never assigns `im.dialog` on a viewer packet.
+        for (member, agent) in members.iter().zip(&agents) {
+            if flag(member, "invited") {
+                assert_eq!(
+                    chat.from_group_session(&packet(DIALOG_SESSION_ADD, *agent, *agent, group))
+                        .await,
+                    Outcome::Invited,
+                    "{label}: 560-562 did not invite, so 377 and 579 are not the \
+                     only things that can decide this row"
+                );
+            }
+            if flag(member, "dropped") {
+                assert_eq!(
+                    chat.from_group_session(&packet(DIALOG_SESSION_DROP, *agent, *agent, group))
+                        .await,
+                    Outcome::Dropped,
+                    "{label}: 564-566 did not drop, so 377 has nobody to skip"
+                );
+            }
+        }
+
+        let line = recorded_send(&rows[0], sender, group);
+        assert_eq!(
+            chat.on_instant_message(sender, &line).await,
+            expected_outcome(row),
+            "{label}: 685-724 did not reach the outcome the pin reached"
+        );
+
+        // 344 then 350-421, in the store's order and cut by 352, 355, 372, 377
+        // and 388 as the row says they were.
+        let reached: Vec<Uuid> = row["delivered"]
+            .as_array()
+            .expect("the row's deliveries")
+            .iter()
+            .map(|line| row_id(line, "to_agent"))
+            .collect();
+        assert_eq!(
+            book.delivered(),
+            reached,
+            "{label}: 344 and 350-421 did not reach what the pin reached"
+        );
+
+        // 311's ask, which names every member of 298's list and not only the ones
+        // 319 lets through — the row that records an offline member still records
+        // all three ids in the ask, and that is the witness 316-319 filters after
+        // the ask rather than before it.
+        let asked = book.asked();
+        let recorded_asks = row["presence_asks"]
+            .as_array()
+            .expect("the row's presence asks");
+        assert_eq!(
+            asked.len(),
+            recorded_asks.len(),
+            "{label}: 311 asked presence {} time(s) and the pin asked {}",
+            asked.len(),
+            recorded_asks.len()
+        );
+        for (ask, recorded) in asked.iter().zip(recorded_asks) {
+            let named: Vec<Uuid> = recorded
+                .as_array()
+                .expect("an ask is an array of ids")
+                .iter()
+                .map(|id| {
+                    Uuid::parse_str(id.as_str().expect("an id is text"))
+                        .expect("it parses as a UUID")
+                })
+                .collect();
+            assert_eq!(ask, &named, "{label}: 311 did not name what the pin named");
+        }
+        region.finish().await;
+    }
+}
+
+/// Row one's three deliveries field by field against the pin's own record.
+///
+/// Four of these are not copies of what went in, and the test says which:
+///
+/// * `to_agent` — 386 writes the recipient the loop is on. The packet carried the
+///   group id there, as the pin's own test sends it.
+/// * `from_group` — the viewer's packet carries false and 327 and 343 write true.
+/// * `binary_bucket` — the packet carried none and 338 filled it from the group's
+///   name with `Util.StringToBytes256`, whose bytes are OpenMetaverse's
+///   `Utils.StringToBytes(str, 255)` and are decoded off the row below. This is
+///   the one field where a byte-level divergence between the pin and the port
+///   would show, and `ferroan_scene`'s `text_field_with` is what writes it here.
+/// * `im_session_id` — 326 writes the group's id into the session field.
+///
+/// The other six are what the viewer's packet carried and `deliver` copies, and
+/// the three the pin stamps off its own scene and clock (`region_id`,
+/// `parent_estate_id`, `timestamp`) are not comparable at all: the rig had to
+/// invent all three, so a fixture row witnesses the rule and not the value.
+/// `docs/found/Q754.md` records that.
+#[tokio::test]
+async fn the_recorded_fanout_line_carries_the_bytes_the_pin_carried() {
+    let rows = fanout_rows();
+    let row = &rows[0];
+    let label = row["label"].as_str().expect("the row's label");
+    let group = row_id(row, "group");
+    let sender = row_id(row, "sender");
+    let members = row["members"].as_array().expect("the row's members");
+    let agents: Vec<Uuid> = members
+        .iter()
+        .map(|member| row_id(member, "agent"))
+        .collect();
+
+    let region = seeded_with(&fanout_sql(row)).await;
+    let caps = seated(&pick(members, &agents, "seated"));
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&pick(members, &agents, "online"));
+    for (member, agent) in members.iter().zip(&agents) {
+        if flag(member, "invited") {
+            assert_eq!(
+                chat.from_group_session(&packet(DIALOG_SESSION_ADD, *agent, *agent, group))
+                    .await,
+                Outcome::Invited
+            );
+        }
+    }
+
+    let line = recorded_send(row, sender, group);
+    assert_eq!(
+        chat.on_instant_message(sender, &line).await,
+        Outcome::Line,
+        "{label}: 685-724 did not run to its end"
+    );
+
+    // 338's bytes, decoded off the row: the group's name and one NUL, which is
+    // what `Util.StringToBytes256` writes and what `text_field_with` writes. The
+    // name is read off the row and not typed, so a group whose name moved fails
+    // here and not as a bucket mismatch somewhere else.
+    let pin_bucket = base64::engine::general_purpose::STANDARD
+        .decode(
+            row["delivered"][0]["binary_bucket_base64"]
+                .as_str()
+                .expect("the row's bucket"),
+        )
+        .expect("the pin's bucket decodes");
+    let mut expected_bucket = row["group_name"]
+        .as_str()
+        .expect("the row's group name")
+        .as_bytes()
+        .to_vec();
+    expected_bucket.push(0);
+    assert_eq!(
+        pin_bucket, expected_bucket,
+        "the pin's bucket is not the group's name and one NUL, so 338's \
+         `Util.StringToBytes256` moved"
+    );
+
+    let deliveries = row["delivered"].as_array().expect("the row's deliveries");
+    assert_eq!(
+        book.delivered().len(),
+        deliveries.len(),
+        "the fan-out reached {} and the pin reached {}",
+        book.delivered().len(),
+        deliveries.len()
+    );
+    let before = super::unix_seconds();
+    for recorded in deliveries {
+        let to = row_id(recorded, "to_agent");
+        let message = book
+            .message(to)
+            .unwrap_or_else(|| panic!("{label}: {to} was not reached"));
+        // 386, then 327 and 343, then 334-339, then 326.
+        assert_eq!(message.to_agent_id, to, "386 wrote another recipient");
+        assert_eq!(
+            message.from_group,
+            recorded["from_group"].as_bool().expect("from_group"),
+            "327 and 343 did not write fromGroup"
+        );
+        assert_eq!(
+            message.binary_bucket, pin_bucket,
+            "334-339 did not fill the bucket with the bytes the pin wrote"
+        );
+        assert_eq!(
+            message.im_session_id,
+            row_id(recorded, "im_session_id"),
+            "326 did not write the group's id into the session field"
+        );
+        // 9132-9145: the six the viewer's packet carries and `deliver` copies.
+        assert_eq!(
+            message.from_agent_id,
+            row_id(recorded, "from_agent"),
+            "9136"
+        );
+        assert_eq!(
+            message.from_agent_name,
+            recorded["from_agent_name"]
+                .as_str()
+                .expect("the sender's name"),
+            "9132"
+        );
+        assert_eq!(
+            message.message,
+            recorded["message"].as_str().expect("the message"),
+            "9133"
+        );
+        assert_eq!(
+            message.dialog,
+            recorded["dialog"].as_u64().expect("the dialog") as u8,
+            "9134"
+        );
+        assert_eq!(
+            message.offline,
+            recorded["offline"].as_u64().expect("the offline byte") as u8,
+            "9143"
+        );
+        let position = recorded["position"].as_array().expect("the position");
+        assert_eq!(
+            message.position,
+            [
+                position[0].as_f64().expect("the x") as f32,
+                position[1].as_f64().expect("the y") as f32,
+                position[2].as_f64().expect("the z") as f32,
+            ],
+            "9144"
+        );
+        // `GridInstantMessage.cs` 95-102 through the module's identity and clock.
+        // The rig's `region_id` is its scene's `RegionInfo.RegionID` and its
+        // `timestamp` a constant it chose, so neither value is comparable; what
+        // is compared is that 328-332 stamps the region's own id rather than
+        // leaving the viewer's empty one, and that 101-102 reads the clock.
+        assert_eq!(
+            message.region_id, REGION,
+            "328-332 did not stamp the region"
+        );
+        assert_ne!(message.region_id, Uuid::nil(), "328-332 left it empty");
+        assert_eq!(
+            message.parent_estate_id, 1,
+            "96 through the module's identity; the rig's 1 is its scene's and \
+             the agreement is the rig's constant, not a witness"
+        );
+        assert!(
+            message.timestamp >= before.saturating_sub(2)
+                && message.timestamp <= before.saturating_add(2),
+            "101-102's timestamp is {} and the clock read {before}",
+            message.timestamp
+        );
+    }
     region.finish().await;
 }
