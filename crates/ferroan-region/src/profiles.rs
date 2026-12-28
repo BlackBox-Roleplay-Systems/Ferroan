@@ -88,7 +88,8 @@ use ferroan_config::Config;
 use ferroan_diag::{self, Kind};
 use ferroan_services::profiles::UserProfilePick;
 use ferroan_services::profiles::wire::{
-    MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, deserialize_members, serialize_json_string,
+    JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, deserialize_members,
+    serialize_json_string,
 };
 use uuid::Uuid;
 
@@ -600,8 +601,32 @@ fn canonicalize(bytes: &[u8]) -> Result<Osd, ProfileError> {
         outer.insert("success", Osd::Boolean(false));
         return Ok(outer);
     }
-    if let Ok(Osd::Map(map)) = deserialize_json(bytes, MAX_RPC_DEPTH) {
-        outer.insert("_Result", Osd::Map(map));
+    match deserialize_json(bytes, MAX_RPC_DEPTH) {
+        Ok(Osd::Map(map)) => {
+            outer.insert("_Result", Osd::Map(map));
+        }
+        // A reply past the nesting cap is the one failure here that is not a
+        // parse failure to guess past: the decoder returns it distinctly
+        // (`crates/ferroan-services/src/profiles/wire/parse.rs` 312) and a bound
+        // has to leave a readout (`docs/LIMITS.md`). The id is the one the
+        // service's own request side already reports under — the same 128 levels
+        // over the same JSON-RPC document — and the row is
+        // [docs/limits/profiles.rpc-depth.md](../../../docs/limits/profiles.rpc-depth.md).
+        // The refusal leaves `_Result` the empty map, so the caller answers the
+        // same malformed reply a body that does not parse does.
+        Err(JsonError::Depth) => {
+            ferroan_diag::refuse(
+                ferroan_diag::PROFILES_RPC_DEPTH,
+                Kind::Hard,
+                MAX_RPC_DEPTH as u64,
+                (MAX_RPC_DEPTH + 1) as u64,
+                "profiles",
+            );
+        }
+        // A body that parses to something other than a map, and one that does not
+        // parse at all, are the guess `CanonicalizeResults` (738) makes: `_Result`
+        // stays empty and the caller's `is not OSDMap` test fails.
+        Ok(_) | Err(_) => {}
     }
     Ok(outer)
 }
