@@ -51,10 +51,16 @@ sound and the zero volume; the `send` row that follows names
 `be7295c0-a158-11e1-b3dd-0803204c9a66`, the flesh-against-wood cell of
 `m_PartPart`, at `3FC99999A0000000` — 0.2, the capped curve at 10 m/s — and not
 the selected sound. `type-two-half` beside it, the same part at type 2 and volume
-0.5, sends the same cell at `3FB99999A0000000` (0.4, the cap times `volmod`), so
-the pair tells a fall-through from an intended `volmod` of 1.0. The unit test
+0.5 and struck at 4 m/s and not 10, sends the same cell at `3FB99999A0000000` —
+0.1, the curve's own 0.2 at 4 m/s, which the cap does not bite, times `volmod`
+0.5 — so the pair tells a fall-through from an intended `volmod` of 1.0. The
+recording's 0.4 is a third probe and not this one: `cap-before-volmod`, type 2 at
+volume 2.0 struck at 8 m/s, the cap's 0.2 times `volmod` 2.0. The unit test
 `a_selected_sound_plays_at_any_speed_and_a_zero_one_falls_through` asserts the
-same two sends in Rust.
+selected send and the fall-through's 0.2 and not that 0.1; the test that carries
+a `volmod`-multiplied type-2 send is
+`volmod_multipplies_after_the_cap_and_a_zero_type_two_skips`, and its 0.4 is the
+8 m/s probe named above.
 
 ## Ferroan's approach
 
