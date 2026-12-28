@@ -634,7 +634,8 @@ fn oh_scene(ossl: &[String], allow_damage: bool, vulnerable: bool) -> Scene {
 /// the gate the pin ran and the two cannot drift. An empty list is the shipped
 /// stance, which is what a config with no `[OSSL]` key reads.
 fn oh_ini(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }

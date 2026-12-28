@@ -711,12 +711,8 @@ fn region_say_sleep(outcome: &RegionScriptOutcome) -> f32 {
 /// (`PhloxExecutionScheduler.cs` 1458, 1492-1495), so `Completed` never fires.
 #[test]
 fn the_region_say_sleep_is_what_the_source_names() {
-    let (mut run, outcome) = region_say_start(
-        SLEEPS_ITEM_BASE + 40,
-        "region-say",
-        REGION_SAY,
-        true,
-    );
+    let (mut run, outcome) =
+        region_say_start(SLEEPS_ITEM_BASE + 40, "region-say", REGION_SAY, true);
     let sleep = region_say_sleep(&outcome);
     let state = run.pump_until(RunState::Sleeping);
     let (wake, name) = run.read(&state);

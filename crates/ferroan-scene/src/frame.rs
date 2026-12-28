@@ -15198,10 +15198,8 @@ fn consider_child(scene: &mut Scene, agent: Uuid, now_ms: i64) {
 /// about the pause — `frame/tests/sleeps_run.rs` above all — build their own
 /// config and set the key themselves, on and off.
 fn default_jolt_config() -> Result<Config, TerrainError> {
-    Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
-    )
-    .map_err(|_| TerrainError::Thread)
+    Config::parse("[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+        .map_err(|_| TerrainError::Thread)
 }
 
 struct HeldSlot<T> {
@@ -43747,7 +43745,9 @@ mod tests {
     fn the_frame_carries_the_gate_facts_onto_a_later_drive() {
         let owner = Uuid::from_u128(0x4347_00aa);
         let other = Uuid::from_u128(0x4347_00bb);
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+        );
         let source =
             b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(1, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
 
@@ -77616,7 +77616,10 @@ mod tests {
     #[test]
     fn the_terrain_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
         let _limits = crate::parcels::limits_lock();
-        let empty = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
+        let empty = Config::parse(
+            "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+        )
+        .unwrap();
         // The literal, not the constant: expecting
         // `DEFAULT_UPDATE_TERRAIN_FRAMES` here would still pass when the
         // constant drifts from the pin's 1000 (`Scene.cs` 388), and
@@ -77809,7 +77812,10 @@ mod tests {
     /// rest, so the named arm's `x >> 2` walk (1501, 1506) has a border inside
     /// a selection that spans it to stop at.
     fn brush_frame_with(parcels: crate::parcels::ParcelMap) -> TerrainFrame {
-        let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+        )
+        .unwrap();
         TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
             Some(parcels),

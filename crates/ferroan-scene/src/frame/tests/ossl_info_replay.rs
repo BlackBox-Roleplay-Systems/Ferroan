@@ -439,7 +439,8 @@ fn ossl_info_script(name: &str) -> &'static str {
 /// The region ini the section runs under: the startup line every section
 /// carries, and the [OSSL] lines the gate stances need.
 fn ossl_info_ini(name: &str) -> String {
-    let mut ini = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let mut ini =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     match name {
         "engine-allow" => ini.push_str("[OSSL]\nAllow_osGetPhysicsEngineType = true\n"),
         "engine-threat" => ini.push_str("[OSSL]\nOSFunctionThreatLevel = High\n"),
@@ -1094,7 +1095,9 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         }\n";
 
     let grant = |line: Uuid| {
-        format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osGetPhysicsEngineType = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+        format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osGetPhysicsEngineType = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+        )
     };
     let frame = |ini: String| {
         ossl_info_frame(

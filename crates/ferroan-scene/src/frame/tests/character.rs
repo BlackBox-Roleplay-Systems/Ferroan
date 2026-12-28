@@ -178,8 +178,12 @@ fn walk_flags_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32, fla
 /// The owner is the region's ini and nothing else (Q153c, D38).
 #[test]
 fn the_owner_is_the_regions_ini_and_only_the_regions_ini() {
-    let jolt = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("the ini parses");
-    let other = Config::parse("[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("the ini parses");
+    let jolt =
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the ini parses");
+    let other =
+        Config::parse("[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the ini parses");
     let absent = Config::default();
     assert_eq!(
         PoseOwner::resolve(true, &jolt),
@@ -254,7 +258,12 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         .expect("the region frame opens")
     };
     let jolt = capture_pose_owner_lines(|| {
-        let _frame = opened(Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("the region ini"));
+        let _frame = opened(
+            Config::parse(
+                "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            )
+            .expect("the region ini"),
+        );
     });
     assert!(
         jolt.contains("[POSE OWNER] characters"),
@@ -265,7 +274,12 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         "one start names one owner; captured:\n{jolt}"
     );
     let stand_in = capture_pose_owner_lines(|| {
-        let _frame = opened(Config::parse("[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("the region ini"));
+        let _frame = opened(
+            Config::parse(
+                "[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            )
+            .expect("the region ini"),
+        );
     });
     assert!(
         stand_in.contains("[POSE OWNER] stand-in"),

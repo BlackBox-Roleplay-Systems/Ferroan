@@ -85,17 +85,16 @@ const MAKE_NOTECARD_ASSET_PREFIX: &str = "00000000-0000-0000-0000-00000537";
 
 /// The region ini the sections run on. `MAKE_NOTECARD_SHIPPED_INI` carries no
 /// `[OSSL]` key, which is the shipped stance: the gate's own maximum.
-const MAKE_NOTECARD_SHIPPED_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
-const MAKE_NOTECARD_HIGH_INI: &str =
-    "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = High\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
+const MAKE_NOTECARD_SHIPPED_INI: &str =
+    "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
+const MAKE_NOTECARD_HIGH_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = High\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 const MAKE_NOTECARD_ALLOW_TRUE_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
      OSFunctionThreatLevel = VeryLow\nAllow_osMakeNotecard = true\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 const MAKE_NOTECARD_ALLOW_FALSE_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
      OSFunctionThreatLevel = VeryLow\nAllow_osMakeNotecard = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 const MAKE_NOTECARD_SHIPPED_LINE_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
      Allow_osMakeNotecard = ESTATE_MANAGER,ESTATE_OWNER\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
-const MAKE_NOTECARD_SWITCH_OFF_INI: &str =
-    "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = High\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
+const MAKE_NOTECARD_SWITCH_OFF_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = High\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The gate's four refusals, the pin's own text: the threat level's (with the
 /// reason's two spaces after "denied"), the per-function line's, the

@@ -1451,7 +1451,8 @@ fn sip_band_position(band: &SipBand) -> [f32; 3] {
 /// `[InWorldz.Phlox]` in its place and finds no key, and 33-34 default
 /// `AllowOSFunctions` to true).
 fn sip_ini(section: &SipSection) -> ferroan_config::Config {
-    let mut text = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let mut text =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if !section.ossl.is_empty() {
         text.push_str("[OSSL]\n");
         for (key, value) in &section.ossl {

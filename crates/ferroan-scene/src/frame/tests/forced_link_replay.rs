@@ -779,7 +779,10 @@ fn fl_frame(layout: &FlLayout, ossl: &[String]) -> TerrainFrame {
     let ini = if ossl.is_empty() {
         FL_OPEN_INI.to_owned()
     } else {
-        format!("[Startup]\nphysics = Jolt\n[OSSL]\n{}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n", ossl.join("\n"))
+        format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            ossl.join("\n")
+        )
     };
     let mut parts: Vec<ObjectPart> = Vec::with_capacity(layout.prims.len());
     for (index, prim) in layout.prims.iter().enumerate() {

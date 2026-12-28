@@ -421,7 +421,9 @@ fn admitted(inbox: &mut SetHomeInbox) -> SetHomeJob {
 /// this crate reddens if `stage_estate` stops making it.
 #[test]
 fn the_frames_own_posts_install_the_telehub_the_job_reads() {
-    let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .unwrap();
     let frame = TerrainFrame::with_object_settings(
         None,
         Some(crate::parcels::test_parcel_cover(Uuid::from_u128(OWNER), 0)),

@@ -77,7 +77,8 @@ const GRID_ITEM: u128 = 0x5440_0011;
 /// The ini's `[Startup]` base: the frame's physics start reads it, as the
 /// creation replay's does. Every section's own keys are appended from the
 /// recording's lines.
-const GRID_BASE_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
+const GRID_BASE_INI: &str =
+    "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The harness scene's server URI (`SceneHelpers.cs` 151), which the
 /// recording ties every section on its `server-uri` line: the `default_uri`

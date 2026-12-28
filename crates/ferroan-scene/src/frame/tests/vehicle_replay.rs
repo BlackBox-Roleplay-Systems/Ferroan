@@ -1776,10 +1776,8 @@ fn a_type_change_over_a_store_discards_it() {
 #[test]
 fn an_invalid_type_is_shouted_and_stores_nothing() {
     let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
-    let frame = vehicle_groups_with_ini(
-        VEHICLE_INI_THROTTLED,
-        vec![vec![vehicle_part(plain, 0, 0)]],
-    );
+    let frame =
+        vehicle_groups_with_ini(VEHICLE_INI_THROTTLED, vec![vec![vehicle_part(plain, 0, 0)]]);
     let local = frame.objects.local_id_of_uuid(plain).expect("the root");
     let answer = vehicle_call(
         &frame,
@@ -2005,10 +2003,8 @@ fn a_refusal_pauses_under_the_chat_throttle_and_not_otherwise() {
 fn a_gone_part_answers_the_null_host_on_all_seven() {
     let live = Uuid::from_u128(VEHICLE_ROOT_UUID);
     let gone_uuid = Uuid::from_u128(VEHICLE_GONE_OWNER);
-    let frame = vehicle_groups_with_ini(
-        VEHICLE_INI_THROTTLED,
-        vec![vec![vehicle_part(live, 0, 0)]],
-    );
+    let frame =
+        vehicle_groups_with_ini(VEHICLE_INI_THROTTLED, vec![vec![vehicle_part(live, 0, 0)]]);
     let local = frame.objects.local_id_of_uuid(live).expect("the root");
     let gone_owners = [
         ferroan_scripting::SceneOwner::Part(gone_uuid),

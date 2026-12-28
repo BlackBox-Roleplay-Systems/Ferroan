@@ -475,7 +475,8 @@ fn script_for(name: &str) -> &'static str {
 /// the gate the pin ran and the two cannot drift: the recording's own lines are
 /// the input, and `ossl_keys` is read back off the built ini to check it.
 fn ini_for(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     let mut started = false;
     for line in ossl {
         if line == "(shipped)" {

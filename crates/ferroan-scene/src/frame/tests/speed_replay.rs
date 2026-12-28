@@ -707,7 +707,8 @@ fn speed_script(name: &str) -> &'static str {
 /// The region ini the section runs under: the startup line every section
 /// carries, and the [OSSL] lines the stance names.
 fn speed_ini(name: &str) -> String {
-    let mut ini = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let mut ini =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     let stance = speed_stance(name);
     if !stance.is_empty() {
         ini.push_str("[OSSL]\n");
@@ -1469,7 +1470,9 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         )
     };
     let frame = |line: Uuid| {
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+        );
         let frame = speed_frame(
             &ini,
             vec![speed_group(vec![speed_part(
@@ -1562,7 +1565,9 @@ fn the_creators_grant_reads_the_calling_parts_item_row() {
         "allowed to execute this function and prim owner also has no permission",
     );
     let frame = |line: Uuid, row_creator: Uuid, row_owner: Uuid, perms: u32| {
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+        );
         let frame = speed_frame(
             &ini,
             vec![speed_group(vec![speed_gated_part(
@@ -1685,7 +1690,9 @@ fn the_creators_grant_runs_the_kills_script_end_to_end() {
     let owner = Uuid::from_u128(SPEED_OWNER);
     let root = Uuid::from_u128(SPEED_PART);
     let avatar = Uuid::from_u128(SPEED_AVATAR_A);
-    let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {creator}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
+    let ini = format!(
+        "[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {creator}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+    );
     let frame = speed_frame(
         &ini,
         vec![speed_group(vec![speed_gated_part(
