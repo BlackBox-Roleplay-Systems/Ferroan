@@ -8658,6 +8658,131 @@ async fn a_fixed_part_at_the_split_size_reports_the_split_prefix_and_keeps_the_c
     );
 }
 
+/// The split's other entry, and the one the all-or-nothing decision was written
+/// against: `send_message`, which the handshake, the teleport replies and the
+/// viewer's chat take, and which since Q884 answers one `send_payload` per
+/// datagram and checks the reliable window **once for the whole message** rather
+/// than per datagram. The window is `MAX_UNACKED` (256) slots, so a message
+/// whose datagrams do not all fit is refused whole and leaves nothing on the
+/// wire — the property one datagram per message had before the split, and the
+/// reason a viewer that stopped acknowledging is not left holding the first half
+/// of a reply (`docs/found/Q884.md`).
+///
+/// No caller reaches this with a message that splits today: every call site
+/// passes a ping check, an ack, a handshake, a kick, a teleport start or
+/// failure, the viewer's chat, a logout reply carrying one inventory entry, or
+/// the move reply. The message below is the estate reply the row measured — the
+/// split the pin makes — driven through the entry the decision names, so the
+/// two behaviours the split added there are witnessed rather than assumed.
+#[tokio::test(start_paused = true)]
+async fn a_split_message_the_window_cannot_carry_is_refused_whole() {
+    // An `EstateOwnerMessage` of `count` 16-byte ids. 251 of them are the
+    // pin's four datagrams — an 89-byte fixed part and 65 ids to a datagram at
+    // `Packet.MTU` 1200 — and one is a single datagram under `SendPacket`'s
+    // trigger, so the same message answers both halves of the test.
+    let estate = |count: usize| {
+        let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+        message.method_data.method = b"setexperience".to_vec();
+        for index in 0..count {
+            message
+                .param_list
+                .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: Uuid::from_u128(index as u128).as_bytes().to_vec(),
+                });
+        }
+        message
+    };
+    // The sequences of the estate reply's datagrams on the wire, in order.
+    let replies = |io: &FakeIo| -> Vec<u32> {
+        io.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|bytes| {
+                let packet = parse_packet(bytes).ok()?;
+                (packet.id == ferroan_protocol::MsgId::Low(260)).then_some(packet.sequence)
+            })
+            .collect()
+    };
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The room is there, so all four leave and each takes its own slot.
+    state
+        .send_message(&io, peer(), &estate(251), true)
+        .await
+        .expect("an empty window carries the four datagrams");
+    let sequences = replies(&io);
+    assert_eq!(
+        sequences.len(),
+        4,
+        "the message left as the pin's four datagrams"
+    );
+    let mut distinct = sequences.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        4,
+        "each datagram carries its own sequence: {sequences:?}"
+    );
+    assert_eq!(state.unacked.len(), 4, "and the window holds four slots");
+
+    // The rest of the window fills with single-datagram replies, as the
+    // datagrams of a viewer that stopped acknowledging would.
+    while state.unacked.len() + 1 < MAX_UNACKED {
+        state
+            .send_message(&io, peer(), &estate(1), true)
+            .await
+            .expect("a slot left is room for one datagram");
+    }
+    assert_eq!(state.unacked.len(), MAX_UNACKED - 1);
+    let on_the_wire = replies(&io).len();
+
+    // 255 held plus four is past the window, so the message is refused whole:
+    // no datagram of it reaches the socket and the limit is counted once.
+    let before = limit_hits(UDP_UNACKED, "refuse");
+    let error = state
+        .send_message(&io, peer(), &estate(251), true)
+        .await
+        .expect_err("255 held and four datagrams are past MAX_UNACKED");
+    match error {
+        CircuitError::TooManyUnacked(held) => {
+            assert_eq!(
+                held,
+                MAX_UNACKED - 1,
+                "the refusal names the window it found"
+            );
+        }
+        other => panic!("the circuit carries the window's own refusal: {other:?}"),
+    }
+    assert_eq!(
+        limit_hits(UDP_UNACKED, "refuse"),
+        before + 1,
+        "the refusal reported udp.unacked once"
+    );
+    assert_eq!(
+        replies(&io).len(),
+        on_the_wire,
+        "the refused message left no datagram, however many the window had room for"
+    );
+    assert_eq!(
+        state.unacked.len(),
+        MAX_UNACKED - 1,
+        "and the window is untouched"
+    );
+
+    // The circuit still serves: the slot the refusal left is still room.
+    state
+        .send_message(&io, peer(), &estate(1), true)
+        .await
+        .expect("the last slot takes one more datagram");
+    assert_eq!(state.unacked.len(), MAX_UNACKED);
+    assert!(state.peer.is_some(), "the circuit is still seated");
+}
+
 /// The scene's reply budget and the encoder's split boundary, measured in both
 /// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
 /// `MAX_REPLY_ENTRIES` before it copies the rows, and that number used to be
