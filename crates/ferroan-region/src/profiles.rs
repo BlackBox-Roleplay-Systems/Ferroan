@@ -195,7 +195,7 @@ impl std::fmt::Display for ProfileError {
 /// fields — `classifieds`, `props`, `avatarGroups`, `born`, `membershipType`,
 /// `flags` and `ClientsWaitingProps` — belong to `RequestAvatarProperties` and
 /// to the classifieds management path, which are the rest of the row.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProfileCacheEntry {
     pub picks_list: Option<Vec<(Uuid, String)>>,
     pub picks: Option<HashMap<Uuid, UserProfilePick>>,

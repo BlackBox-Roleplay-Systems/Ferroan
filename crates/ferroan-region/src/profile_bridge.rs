@@ -218,18 +218,24 @@ pub(super) fn classifieds_request(
         )
         .await
         {
-            Rows::Read(rows) => rows,
+            Rows::Read(rows) => {
+                // 597-603: the entry an earlier request cached beside this one is
+                // kept and `classifiedsLists` set on it, not replaced. The pin's
+                // write sits past all three empty exits — a blank endpoint (551-555),
+                // a call that answered `false` (563-567) and a `result` that is not
+                // an array (570-574) each send and return above it — so an empty list
+                // from a failed call caches nothing and the next ask calls again.
+                let now = Instant::now();
+                locked(&cache, |cache| {
+                    let mut entry = cache.get(target, now).unwrap_or_default();
+                    entry.classifieds_lists = Some(rows.clone());
+                    cache.insert(target, entry, now);
+                });
+                rows
+            }
             Rows::Empty => Vec::new(),
             Rows::Abort => return Ok(SceneReply::Missing),
         };
-        // 597-604: the entry an earlier request cached beside this one is kept
-        // and `classifiedsLists` set on it, not replaced.
-        let now = Instant::now();
-        locked(&cache, |cache| {
-            let mut entry = cache.get(target, now).unwrap_or_default();
-            entry.classifieds_lists = Some(rows.clone());
-            cache.insert(target, entry, now);
-        });
         Ok(SceneReply::Classifieds {
             target,
             classifieds: rows,
@@ -274,16 +280,21 @@ pub(super) fn picks_request(
     }
     SceneAnswer::wait(async move {
         let rows = match list_rows(&profiles, "avatarpicksrequest", target, "pickuuid").await {
-            Rows::Read(rows) => rows,
+            Rows::Read(rows) => {
+                // 946-952, past the same three exits (913-916, 924-928, 931-935):
+                // a failed call caches nothing, as the classifieds handler above
+                // records for its own.
+                let now = Instant::now();
+                locked(&cache, |cache| {
+                    let mut entry = cache.get(target, now).unwrap_or_default();
+                    entry.picks_list = Some(rows.clone());
+                    cache.insert(target, entry, now);
+                });
+                rows
+            }
             Rows::Empty => Vec::new(),
             Rows::Abort => return Ok(SceneReply::Missing),
         };
-        let now = Instant::now();
-        locked(&cache, |cache| {
-            let mut entry = cache.get(target, now).unwrap_or_default();
-            entry.picks_list = Some(rows.clone());
-            cache.insert(target, entry, now);
-        });
         Ok(SceneReply::Picks {
             target,
             picks: rows,
@@ -821,6 +832,66 @@ mod tests {
             ),
             "the rows the service answered did not reach the (42)"
         );
+    }
+
+    /// The pin's cache write sits past all three empty exits — 597-603 reached from
+    /// 551-555, 563-567 and 570-574, and 946-952 from 913-916, 924-928 and
+    /// 931-935 — so a failed call caches nothing and the next ask calls again
+    /// instead of being answered from a negative for the three hundred seconds
+    /// `PROFILE_CACHE_EXPIRE` holds. Both halves are probed, because a bridge that
+    /// never writes the cache at all would pass the first alone: the exit leaves
+    /// the entry holding no list, and the read that follows the same route fills
+    /// it. Each case's third element says which of the entry's two lists to read.
+    #[tokio::test]
+    async fn a_failed_call_leaves_the_cache_unwritten_and_a_read_fills_it() {
+        let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let args = [target.to_string(), target.to_string()];
+        let cases = [
+            ("avatarclassifiedsrequest", "classifieduuid", true),
+            ("avatarpicksrequest", "pickuuid", false),
+        ];
+        for (method, key, classifieds) in cases {
+            let addr = stub(axum::http::StatusCode::OK, "false".to_owned()).await;
+            let profiles = registered(addr);
+            generic_message(profiles.clone(), Uuid::from_u128(9), method, &args)
+                .reply()
+                .await
+                .expect("the answer");
+            let cached = locked(&profiles.cache(), |cache| cache.get(target, Instant::now()));
+            assert!(
+                cached
+                    .as_ref()
+                    .and_then(|entry| if classifieds {
+                        entry.classifieds_lists.as_ref()
+                    } else {
+                        entry.picks_list.as_ref()
+                    })
+                    .is_none(),
+                "{method}'s failed call cached {cached:?}, but the pin sends and returns \
+                 above its cache write, so the next ask must call again"
+            );
+            let body = format!(
+                r#"{{"result":[{{"{key}":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}}]}}"#
+            );
+            let addr = stub(axum::http::StatusCode::OK, body).await;
+            let profiles = registered(addr);
+            generic_message(profiles.clone(), Uuid::from_u128(9), method, &args)
+                .reply()
+                .await
+                .expect("the answer");
+            let cached = locked(&profiles.cache(), |cache| cache.get(target, Instant::now()));
+            assert!(
+                cached
+                    .as_ref()
+                    .and_then(|entry| if classifieds {
+                        entry.classifieds_lists.as_ref()
+                    } else {
+                        entry.picks_list.as_ref()
+                    })
+                    .is_some_and(|rows| rows.len() == 1),
+                "{method}'s read did not cache the rows it answered"
+            );
+        }
     }
 
     /// The one exit past the argument gate that answers **nothing**, for both list
