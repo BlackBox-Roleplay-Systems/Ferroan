@@ -45,7 +45,7 @@
 //!
 //! The pin's parse is a scan and not a split, and the scan has five length
 //! guards that a split into three parts would not reproduce: the text must be
-//! seven UTF-16 units long, the `<` must leave five units behind it, the first
+//! seven UTF-16 units long, the `<` must leave six units behind it, the first
 //! `,` must leave four behind it, the second must leave two, and a `>` must be
 //! found at all. Each guard is the pin's own arithmetic
 //! (`Vector3d.cs` 386-450) and each one rejects a shape the split would accept,
