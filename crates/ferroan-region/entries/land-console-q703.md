@@ -188,9 +188,11 @@ the pin reads `Unknown User`. The group leg is not behind the two entries: 6977'
 both-nil root and a group-owned parcel read the group leg and never reach them.
 
 One divergence remains recorded and not hidden: the reach holds no *expiring* cache
-and the pin's does. `m_userCacheByID` is an `ExpiringCacheOS` of 120000 ms at 65 and
-answers a resident `GetUser` resolved once at 1006 without reading the account again,
-so a report over many parcels of a few owners spends one call per distinct owner there.
+and the pin's does. `m_userCacheByID` answers a resident `GetUser` resolved once at
+1006 without reading the account again, and it holds a **miss** no less than a name,
+because 1080's `Add(uuid, userdata, 1800000)` sits after both legs and outside
+either's `if` — so a report over many parcels of a few owners spends one call per
+distinct owner there, and so does one over many parcels of a few unknowns.
 A report here spends the same one and not one per row: `land_console::ResolvedNames`
 holds one entry per distinct owner and group id the report meets, and both builders
 resolve the Owner cell through it. The group id's repeat comes from a different place
@@ -203,9 +205,13 @@ the Addons stack (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 778-781) for 60
 per entry through `RemoteConnectorCacheWrapper` (49 applied at 83, keyed at 188-192,
 read at 200 and written at 223, and forgotten at once on a change Robust pushes: 131
 and 137). What still differs is the length of the retention — the pin's resident
-entry outlives the command and can stale for up to its 120 s, its group entry for up
-to its 30 or 60 s or not at all once a change arrives, and Ferroan's die with the
-report they served, so no name here is ever a second old. One entry per distinct id
+entry outlives the command and can stale for up to its 30 minutes, which is the
+1800000 ms 1080 writes and not the 120000 at 65: that is `ExpiringCacheOS`'s purge
+cadence (`ExpiringCacheOS.cs` 55-62, first fired at 67, `Purge` 101-144) and a read
+does not refresh it, 1003 calling the two-argument `TryGetValue` at 286-294 that
+touches `m_values` alone. Its group entry stales for up to its 30 or 60 s or not at
+all once a change arrives, and Ferroan's die with the report they served, so no name
+here is ever a second old. One entry per distinct id
 among a report's rows is at most `region.parcels`' 65,536 and never more than the
 `Vec` of rows beside it already holds one per parcel, so the map adds no bound
 of its own and carries no second [`docs/LIMITS.md`](../../../docs/LIMITS.md) row: the

@@ -351,23 +351,35 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
 /// the two legs get it from two different places. The resident leg is
 /// `m_userCacheByID`, which answers a resident the report has already resolved
 /// (`UserManagementModule.cs` 1003-1007: a cached record with `HasGridUserTried`
-/// set returns at 1006 without reading the account, and the cache is an
-/// `ExpiringCacheOS` of 120000 ms at 65). The group leg caches nothing in the
-/// module, which calls `m_groupManager.GetGroupRecord` once per group-owned row
-/// (2791 and 2822), but the connector behind it caches the record, and the pin
-/// carries two groups stacks that both do it: XmlRpcGroups for 30 s
-/// (`XmlRpcGroupsServicesConnectorModule.cs` 125-126, read at 956, cleared by any
-/// other call at 939-943 and disabled by `GroupsCacheTimeout` 0 at 183-191), and
-/// the Addons stack for 60 s per entry (`RemoteConnectorCacheWrapper.cs` 49 applied
-/// at 83, keyed at 188-192, read at 200 and written at 223), forgotten at once when
-/// Robust pushes a change (131 and 137, wired at
-/// `GroupsServiceRemoteConnectorModule.cs` 135). So a report over many parcels of a
-/// few groups spends one request per distinct group on both legs. [`ResolvedNames`]
-/// spends the same one here and no more, and the difference that remains is
-/// retention: the pin's resident entry outlives the report and can stale for up to
-/// its 120 s, its group entry for up to its 30 or 60 s or not at all once a change
-/// arrives, while Ferroan's die with the report they served. [`OwnerNameReach`] holds
-/// the two ids `UserManagementModule.Init` (1346-1347) seeds permanently, because
+/// set returns at 1006 without reading the account) and which holds a **miss** no
+/// less than a name: 1080's `Add(uuid, userdata, 1800000)` sits after both legs and
+/// outside either's `if`, so an id the account and the grid user both refuse is
+/// cached with `HasGridUserTried` already true from 1076 and answers 1006 on the
+/// next row, which is why [`ResolvedNames`] memoizing a miss is the pin's
+/// arithmetic and not a saving on it. The entry's life is that 1800000 ms, 30
+/// minutes, and the 120000 at 65 is the cache's purge cadence and not its expiry
+/// (`ExpiringCacheOS.cs` 55-62, first fired at 67, `Purge` 101-144 re-arming at
+/// 138 and 141 and taking an entry strictly before now at 117), so one can survive
+/// up to a cadence past its own expiry; and a read does not refresh it, because
+/// 1003 calls the two-argument `TryGetValue`, which touches `m_values` and leaves
+/// `m_expireControl` alone (`ExpiringCacheOS.cs` 286-294, beside the
+/// three-argument overload at 296-323 that does refresh). The group leg caches
+/// nothing in the module, which calls `m_groupManager.GetGroupRecord` once per
+/// group-owned row (2791 and 2822), but the connector behind it caches the
+/// record, and the pin carries two groups stacks that both do it: XmlRpcGroups
+/// for 30 s (`XmlRpcGroupsServicesConnectorModule.cs` 125-126, read at 956,
+/// cleared by any other call at 939-943 and disabled by `GroupsCacheTimeout` 0
+/// at 183-191), and the Addons stack for 60 s per entry
+/// (`RemoteConnectorCacheWrapper.cs` 49 applied at 83, keyed at 188-192, read at
+/// 200 and written at 223), forgotten at once when Robust pushes a change (131
+/// and 137, wired at `GroupsServiceRemoteConnectorModule.cs` 135). So a report
+/// over many parcels of a few groups spends one request per distinct group on
+/// both legs. [`ResolvedNames`] spends the same one here and no more, and the
+/// difference that remains is retention: the pin's resident entry outlives the
+/// report and can stale for up to its 30 minutes, its group entry for up to its
+/// 30 or 60 s or not at all once a change arrives, while Ferroan's die with the
+/// report they served. [`OwnerNameReach`] holds the two ids
+/// `UserManagementModule.Init` (1346-1347) seeds permanently, because
 /// those two answer with no service behind them and never stale, and holds no
 /// *expiring* cache because the path it was built for is one call per send and an
 /// expiring entry would stale a name for that path on a question this one does not
@@ -1998,6 +2010,22 @@ mod tests {
         panic!("the served detail has no {key:?} row: {report}");
     }
 
+    /// 403's miss text, spelled here and not read off [`unknown_owner_name`].
+    ///
+    /// A test whose expectation comes from the formatter under test compares the
+    /// report against itself and stays green when the prefix changes, which is
+    /// the state `docs/found/Q727.md` 35 records for the estate console's own
+    /// fallback, and the reason that console's test compares against a row the
+    /// oracle recorded rather than against a string it formatted. The god-land
+    /// fixture carries no miss byte — the oracle's scene holds no id both
+    /// services refuse, and `docs/found/Q703.md` 358 says so — so the source
+    /// here is the pin's line and not a capture: `UserManagementModule.cs` 403
+    /// returns `"UnknownUMM2 " + uuid.ToString()`, and `Uuid`'s `Display` is the
+    /// canonical dashed lower-case form `UUID.ToString()` answers.
+    fn pin_miss_text(owner: Uuid) -> String {
+        format!("UnknownUMM2 {owner}")
+    }
+
     /// A current-thread runtime, and nothing in it: the seams' lookups are the
     /// stub's own ready answers, and the handle exists because
     /// [`name_seams`]'s closures drive them to completion on the thread the
@@ -2006,6 +2034,35 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a test runtime")
+    }
+
+    /// [`unknown_owner_name`] answers what `UserManagementModule.GetUserName`
+    /// answers for an id the module knows nothing about, and the two halves of
+    /// that claim come from two different sources: 401-402's join is the hit
+    /// leg's, which
+    /// [`the_installed_resident_seam_answers_the_name_the_grid_holds`] measures
+    /// against the fixture's recorded name, while this holds the miss leg against
+    /// 403's own text, spelled out rather than formatted so that the id's shape
+    /// is witnessed beside the prefix.
+    ///
+    /// The witness is the prefix and the dashes: `UnknownUMM3`, a dropped space
+    /// at 403, or an id printed undashed reddens this and every report test that
+    /// reads the miss through [`pin_miss_text`], and the two layers cover each
+    /// other — a formatter that drifts alone reddens the report tests, and one
+    /// that drifts with its test-side copy reddens this.
+    #[test]
+    fn the_miss_text_is_what_403_answers_and_not_what_this_crate_prints() {
+        assert_eq!(
+            unknown_owner_name(ZERO),
+            "UnknownUMM2 00000000-0000-0000-0000-000000000000",
+            "403 is `\"UnknownUMM2 \" + uuid.ToString()`, and this is the id the \
+             review's own case printed"
+        );
+        assert_eq!(
+            unknown_owner_name(UNRESOLVED),
+            "UnknownUMM2 00000000-0000-0000-0000-0000000000c3",
+            "the same answer for an id no service holds"
+        );
     }
 
     /// 2796 and 2827's resident leg through the seams the registration installs:
@@ -2102,7 +2159,7 @@ mod tests {
         );
         assert_eq!(
             served_detail_value(&show(&bare, &["1"]), "Owner"),
-            unknown_owner_name(RESIDENT),
+            pin_miss_text(RESIDENT),
             "the miss text printed for a resident the grid-user leg had answered"
         );
     }
@@ -2189,12 +2246,12 @@ mod tests {
 
         assert_eq!(
             served_detail_value(&show(&console, &["1"]), "Owner"),
-            unknown_owner_name(RESIDENT),
+            pin_miss_text(RESIDENT),
             "403's miss text is the answer for a region holding no user-management \
              module"
         );
         assert!(
-            show(&console, &[]).contains(&unknown_owner_name(RESIDENT)),
+            show(&console, &[]).contains(&pin_miss_text(RESIDENT)),
             "2798-2799's owner cell did not carry the miss text"
         );
     }
@@ -2381,7 +2438,7 @@ mod tests {
              {report}"
         );
         assert_eq!(
-            report.matches(&unknown_owner_name(UNRESOLVED)).count(),
+            report.matches(&pin_miss_text(UNRESOLVED)).count(),
             2,
             "403's miss text prints for both parcels the services hold no record \
              of: {report}"
