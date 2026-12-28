@@ -139,7 +139,7 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
-/// The profile request bridges one circuit may have in flight (Q860, row
+/// The profile requests one circuit may have out at once (Q860, row
 /// P5.107): the four generic-message methods `UserProfileModule` registers
 /// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10) — `avatarclassifiedsrequest`,
 /// `avatarpicksrequest`, `pickinforequest` and `avatarnotesrequest`. C# runs them
@@ -150,11 +150,13 @@ pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
 /// leaves `m_concurrency` at its default of 1 (71, 75-81), so one JSON-RPC call
 /// with its ten-second timeout (`WebUtil.PostToService(uri, request, 10000, true)`,
 /// `JsonRpcRequestManager.cs` 90) holds that single worker while every later
-/// message waits. This counts the same shape of queue as
+/// message waits. This counts a queue of the same shape as
 /// `client.group-requests` and is a third one, because the two answer from
-/// different services and a flood of one must not be able to starve the other.
-/// The configured count is the bound and the observed count is the bridges in
-/// flight plus the one refused.
+/// different services and a flood of one must not be able to starve the other;
+/// unlike that one, which spawns a task per request, this has a worker and so its
+/// eight are one running and seven queued.
+/// The configured count is the bound and the observed count is the requests out
+/// plus the one refused.
 pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
 /// The text one profile reply field carries (`client.profile-text-bytes`, Q860,
 /// row P5.107). Two of the four replies write a string through the one-argument

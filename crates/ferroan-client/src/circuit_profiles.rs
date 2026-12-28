@@ -78,14 +78,24 @@
 //! allows — holds that single worker for its length and every message behind it
 //! waits.
 //!
-//! Ferroan has no job engine for a circuit, so it answers each request off the
-//! circuit loop the way Q758's group bridges do and caps the in-flight bridges at
-//! [`MAX_PROFILE_REQUESTS`]: eight at a time where the pin runs one, and a depth
-//! of eight where the pin's is 5000. The bound, its readout and the reason this
-//! count is never added to the groups' two — which in the pin share that one
-//! engine, the four group requests being registered `true` beside it (8534 and
-//! 8680-8682)
+//! Ferroan has no job engine for a circuit, so it gives one:
+//! [`spawn_profile_worker`] below starts a single task per circuit over a queue
+//! bounded at [`PROFILE_QUEUE`], which runs the requests one at a time in the order
+//! they arrived and holds every one off the frame thread.
+//! [`MAX_PROFILE_REQUESTS`] is how many the circuit may have out at once — the
+//! worker's one and the queue's — where the pin's queue is 5000. The bound, its
+//! readout and the reason this count is never added to the groups' two — which in
+//! the pin share that one engine, the four group requests being registered `true`
+//! beside it (8534 and 8680-8682)
 //! — are in [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+//!
+//! One worker and not a task per request is what keeps two reads of one avatar from
+//! overlapping. The second call is not made until the first has answered, so an
+//! older service response cannot land after a newer one and leave the region's
+//! cache holding the stale list for every viewer after it. That is the pin's own
+//! order and not a Ferroan invention — its engine runs one job at a time — and
+//! [`super::GroupRequests`] still diverges from it, spawning a task per request as
+//! Q758 wrote them.
 //!
 //! What the pin runs in the client stack and not in the module stays here, so the
 //! two halves keep the pin's split: the method name's `ToLower().Trim()` and the
@@ -211,81 +221,49 @@ fn profile_text(text: &str) -> Vec<u8> {
 }
 
 impl State {
-    /// One profile request bridge (Q860), the shape `request_group` in
-    /// `circuit_groups.rs` has for the four (261) methods: a spawned task that
-    /// never touches this circuit's loop, the in-flight count against
-    /// [`MAX_PROFILE_REQUESTS`], and the finished answer back on the bounded
-    /// channel the serve loop reads.
+    /// One profile request (Q860): the method and its arguments onto this
+    /// circuit's queue, for [`spawn_profile_worker`]'s one worker to take to the
+    /// region. Nothing here touches the circuit's loop, nothing here blocks it and
+    /// nothing here starts a task.
     ///
     /// The pin runs one generic message at a time per client, on the
     /// `m_asyncPacketProcess` engine and not on the packet thread
-    /// (`LLClientView.cs` 8536 and 786, `JobEngine.cs` 71), so the spawn is a
-    /// divergence and the cap is its cost; both are recorded in
+    /// (`LLClientView.cs` 8536 and 786, `JobEngine.cs` 71), and so does this: the
+    /// queue is that engine's `BlockingCollection` in all but its bound, the worker
+    /// is its concurrency of one, and a request past the depth is dropped the way
+    /// `QueueJob` (182-215) drops one past 5000, with a warning the caller
+    /// discards there and a readout here. Both are recorded in
     /// [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
     /// The same-agent check every one of the four needs has already run: 261
     /// carries both ids in its `AgentData` block and `valid_packet_ids` is
     /// generated for it (`GenericMessage::ID_CHECK`), so a packet whose ids do not
     /// match this circuit never reaches here, as the pin's `NeedValidateIDs` check
     /// (`LLUDPServer.cs` 1327-1331) never lets it reach `HandleGenericMessage`.
-    ///
-    /// [`answer_profile`] turns the region's reply into the packets the serve loop
-    /// queues; a [`SceneReply::Missing`] — a region with no `[UserProfiles]
-    /// ProfileServiceURL`, an unparseable argument, or a pick whose position does
-    /// not parse — maps to no answer at all and sends nothing, which is what each
-    /// of those paths does at the pin.
     pub(super) fn request_profile(
         &mut self,
-        expect: &CircuitExpect,
         method: String,
         args: Vec<String>,
     ) -> Result<(), CircuitError> {
-        let Some(scene) = self.login_scene.clone() else {
+        let Some(profiles) = self.profile_requests.as_ref() else {
             return Ok(());
         };
-        let Some(profiles) = self.profile_requests.clone() else {
-            return Ok(());
-        };
-        let waiting = profiles.inflight.fetch_add(1, Ordering::AcqRel);
-        if waiting >= MAX_PROFILE_REQUESTS {
-            profiles.inflight.fetch_sub(1, Ordering::AcqRel);
-            ferroan_diag::drop_bound(
-                ferroan_diag::CLIENT_PROFILE_REQUESTS,
-                Kind::Hard,
-                MAX_PROFILE_REQUESTS as u64,
-                waiting as u64 + 1,
-                "profiles",
-            );
-            return Ok(());
-        }
-        let agent = expect.agent_id;
-        tokio::spawn(async move {
-            // A closed circuit is not answered for; its serve loop has gone.
-            if !profiles.tx.is_closed()
-                && let Some(request) = answer_profile(
-                    scene(agent, SceneCall::GenericMessage { method, args })
-                        .reply()
-                        .await,
-                )
-            {
-                match profiles.tx.try_send(request) {
-                    Ok(()) => {}
-                    // The serve loop has stopped draining the channel; the answer
-                    // has nowhere to go and the viewer gets no packet, as a failed
-                    // call does at the pin.
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_PROFILE_REQUESTS,
-                            Kind::Hard,
-                            MAX_PROFILE_REQUESTS as u64,
-                            MAX_PROFILE_REQUESTS as u64 + 1,
-                            "profiles",
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
-                }
+        match profiles.jobs.try_send(ProfileJob { method, args }) {
+            Ok(()) => {}
+            // The queue is full, so the circuit has [`MAX_PROFILE_REQUESTS`] of
+            // them out and this one is dropped with the readout and its packet gets
+            // no reply, as the pin's own failure paths answer.
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                    Kind::Hard,
+                    MAX_PROFILE_REQUESTS as u64,
+                    MAX_PROFILE_REQUESTS as u64 + 1,
+                    "profiles",
+                );
             }
-            profiles.inflight.fetch_sub(1, Ordering::AcqRel);
-        });
+            // The serve loop has gone and with it the circuit.
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
         Ok(())
     }
 
@@ -483,6 +461,75 @@ fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
         Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
         _ => None,
     }
+}
+
+/// One circuit's profile bridge (Q860): the queue [`State::request_profile`] puts
+/// a request on, the single worker that takes them one at a time in the order they
+/// arrived, and the channel the finished answers come back on for the serve loop to
+/// read.
+///
+/// The worker is the pin's `m_asyncPacketProcess` engine in all but its name: one
+/// per client (`LLClientView.cs` 555), a concurrency of one (`JobEngine.cs` 71 and
+/// 75-81), a bounded queue behind it (66) and the handler invoked inside the job
+/// (9006), so a JSON-RPC call holds the worker for its length and every message
+/// behind it waits. Two reads of one avatar therefore cannot overlap on one
+/// circuit, and an older service response cannot land after a newer one to leave
+/// the region's cache holding the stale list. The queue's bound is Ferroan's own
+/// where the pin's is 5000.
+///
+/// The worker leaves with the circuit. The serve loop holds the queue's only other
+/// sender, so when the loop returns the worker's `recv` ends and the task ends with
+/// it; a circuit that has gone is not answered for, and one whose serve loop has
+/// stopped draining the answers is reported and left to the readout.
+///
+/// [`answer_profile`] turns the region's reply into the packets the serve loop
+/// queues; a [`SceneReply::Missing`] — a region with no `[UserProfiles]
+/// ProfileServiceURL`, an unparseable argument, or a pick whose position does not
+/// parse — maps to no answer at all and sends nothing, which is what each of those
+/// paths does at the pin.
+pub(super) fn spawn_profile_worker(
+    scene: LoginScene,
+    agent: Uuid,
+) -> (ProfileRequests, mpsc::Receiver<ProfileRequest>) {
+    let (tx, rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
+    let (jobs, mut queue) = mpsc::channel::<ProfileJob>(PROFILE_QUEUE);
+    let answers = tx.clone();
+    tokio::spawn(async move {
+        while let Some(job) = queue.recv().await {
+            if answers.is_closed() {
+                break;
+            }
+            let result = scene(
+                agent,
+                SceneCall::GenericMessage {
+                    method: job.method,
+                    args: job.args,
+                },
+            )
+            .reply()
+            .await;
+            let Some(request) = answer_profile(result) else {
+                continue;
+            };
+            match answers.try_send(request) {
+                Ok(()) => {}
+                // The serve loop has stopped draining the channel; the answer has
+                // nowhere to go and the viewer gets no packet, as a failed call does
+                // at the pin.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                        Kind::Hard,
+                        MAX_PROFILE_REQUESTS as u64,
+                        MAX_PROFILE_REQUESTS as u64 + 1,
+                        "profiles",
+                    );
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => break,
+            }
+        }
+    });
+    (ProfileRequests { jobs }, rx)
 }
 
 #[cfg(test)]
@@ -931,18 +978,33 @@ mod tests {
         );
     }
 
-    /// A ninth unfinished bridge is refused and reported, and the eight that
-    /// reached the cap keep their counts. The scene's future never resolves, so
-    /// each spawn holds its slot for the whole probe.
+    /// Yields until `condition` holds or `budget` has gone by, and says which. The
+    /// crate's bound probes wait the same way, and the second form — waiting for
+    /// something *not* to happen — is the one a per-request spawn would fail.
+    async fn within(budget: Duration, mut condition: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while !condition() {
+            if start.elapsed() >= budget {
+                return false;
+            }
+            tokio::task::yield_now().await;
+        }
+        true
+    }
+
+    /// A ninth request past the depth is refused and reported, and the eight the
+    /// circuit already has out keep their places. The worker's scene answer never
+    /// resolves, so the place it holds is held for the whole probe and the queue
+    /// behind it fills to its own bound.
     #[tokio::test]
     // The ninth request's refusal moves the process-global
     // `client.profile-requests` counter that every bound test in the crate reads,
     // so it runs under `BOUNDS_SERIAL`, the convention `circuit.rs`'s own bound
     // probes and `crates/ferroan-services/src/groups/tests.rs` follow. The probe
-    // yields to let the eight spawns take their slots and the refusal happens
-    // after that yield, so the guard spans an await: the hazard the lint names —
-    // blocking an executor thread on a mutex — does not apply to a test-only
-    // mutex on this runtime, and nothing the eight spawns run takes the lock.
+    // waits for the worker to take the first request and the refusal happens after
+    // that wait, so the guard spans an await: the hazard the lint names — blocking
+    // an executor thread on a mutex — does not apply to a test-only mutex on this
+    // runtime, and nothing the worker runs takes the lock.
     // `crates/ferroan-scene/src/objects.rs`'s bound tests carry the same allow for
     // the same reason.
     #[allow(clippy::await_holding_lock)]
@@ -950,36 +1012,50 @@ mod tests {
         let _serial = lock_bounds();
         let agent = Uuid::from_u128(0x01);
         let mut state = state(agent);
-        let (tx, _rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
-        state.profile_requests = Some(ProfileRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
-        state.login_scene = Some(Arc::new(|_agent, _call| {
+        let started = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&started);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            counting.fetch_add(1, Ordering::AcqRel);
             SceneAnswer::wait(std::future::pending::<SceneResult>())
-        }));
+        });
+        let (bridges, _answers) = spawn_profile_worker(scene, agent);
+        state.profile_requests = Some(bridges);
+
+        // The two figures the probe drives are written out and not read from the
+        // consts they stand for, so a const that moves without its limits row fails
+        // here rather than passing green: the loop below counts the queue's own
+        // depth and would follow it anywhere.
+        assert_eq!(MAX_PROFILE_REQUESTS, 8, "the limits row's bound");
+        assert_eq!(PROFILE_QUEUE, 7, "the worker holds one of the eight");
+
         let before = limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop");
-        for _ in 0..MAX_PROFILE_REQUESTS {
+        state
+            .request_profile("avatarpicksrequest".to_owned(), Vec::new())
+            .unwrap();
+        // The worker takes the first and holds it, so the seven behind it fill the
+        // queue's own bound and the ninth meets it.
+        let took_one = || started.load(Ordering::Acquire) > 0;
+        assert!(
+            within(Duration::from_secs(5), took_one).await,
+            "the worker never took the first request"
+        );
+        for _ in 0..PROFILE_QUEUE {
             state
-                .request_profile(&expect(agent), "avatarpicksrequest".to_owned(), Vec::new())
+                .request_profile("avatarpicksrequest".to_owned(), Vec::new())
                 .unwrap();
         }
-        let inflight = state.profile_requests.as_ref().unwrap().inflight.clone();
-        let start = Instant::now();
-        while inflight.load(Ordering::Acquire) < MAX_PROFILE_REQUESTS {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "the bridges never took their counts"
-            );
-            tokio::task::yield_now().await;
-        }
         state
-            .request_profile(&expect(agent), "avatarnotesrequest".to_owned(), Vec::new())
+            .request_profile("avatarnotesrequest".to_owned(), Vec::new())
             .unwrap();
-        assert_eq!(
-            inflight.load(Ordering::Acquire),
-            MAX_PROFILE_REQUESTS,
-            "the refusal puts its own count back"
+        // The worker holds one place and runs one job at a time, so the eight
+        // behind it have not started even after the runtime has had its turn. A
+        // task per request starts them all here, and a probe that only counted the
+        // queue would pass a bound it does not hold.
+        let started_a_second = || started.load(Ordering::Acquire) > 1;
+        let second_started = within(Duration::from_millis(200), started_a_second).await;
+        assert!(
+            !second_started,
+            "the worker started a second request while it was still holding the first"
         );
         assert_eq!(
             limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop"),
@@ -988,15 +1064,100 @@ mod tests {
         );
     }
 
-    /// A circuit the region has not armed has no channel and no scene, so the
-    /// request is dropped before any count is taken — the pin's
-    /// `m_genericPacketHandlers.Count == 0` return (8985-8986).
+    /// Two reads of one avatar do not overlap on one circuit, and the older answer
+    /// does not land after the newer one. The scene holds the first call's answer
+    /// until the test fires its gate and answers the two behind it at once, so a
+    /// circuit that spawned a task per request would issue all three together and
+    /// the two quick answers would reach the serve loop before the slow one — the
+    /// stale list overwriting the newer. Here the worker is still holding the first
+    /// call when the other two are queued, the second is not issued at all until
+    /// the gate fires, and the three answers leave in the order the requests
+    /// arrived.
+    #[tokio::test]
+    async fn an_older_read_does_not_overtake_a_newer_one_on_its_circuit() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        let gates: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Arc::default();
+        let held = Arc::clone(&gates);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&calls);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            let ordinal = counting.fetch_add(1, Ordering::AcqRel);
+            let name = match ordinal {
+                0 => "old",
+                1 => "new",
+                _ => "newest",
+            };
+            let answer = SceneReply::Picks {
+                target: agent,
+                picks: vec![(agent, name.to_owned())],
+            };
+            let (gate, held_answer) = oneshot::channel::<()>();
+            held.lock().expect("the gates").push(gate);
+            if ordinal == 0 {
+                SceneAnswer::wait(async move {
+                    let _ = held_answer.await;
+                    Ok(answer)
+                })
+            } else {
+                SceneAnswer::Ready(Ok(answer))
+            }
+        });
+        let (bridges, mut answers) = spawn_profile_worker(scene, agent);
+        state.profile_requests = Some(bridges);
+
+        for method in ["avatarpicksrequest"; 3] {
+            state
+                .request_profile(method.to_owned(), Vec::new())
+                .unwrap();
+        }
+        let took_one = || calls.load(Ordering::Acquire) > 0;
+        assert!(
+            within(Duration::from_secs(5), took_one).await,
+            "the worker never took the first request"
+        );
+        let issued_a_second = || calls.load(Ordering::Acquire) > 1;
+        let second_issued = within(Duration::from_millis(500), issued_a_second).await;
+        assert!(
+            !second_issued,
+            "the worker issued a second request while the first was still out"
+        );
+        assert_eq!(
+            gates.lock().expect("the gates").len(),
+            1,
+            "one call is out and two are queued behind it"
+        );
+
+        let gate = gates.lock().expect("the gates").remove(0);
+        let _ = gate.send(());
+
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let request = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+                .await
+                .expect("the answer arrives")
+                .expect("the worker is still holding the queue");
+            match request {
+                ProfileRequest::Picks { picks, .. } => order.push(picks[0].1.clone()),
+                other => panic!("the worker answered {other:?}"),
+            }
+        }
+        assert_eq!(
+            order,
+            ["old", "new", "newest"],
+            "the answers left in the order the three requests arrived"
+        );
+    }
+
+    /// A circuit the region has not armed has no queue and no worker, so the
+    /// request is dropped where the pin's `m_genericPacketHandlers.Count == 0`
+    /// return (8985-8986) drops it.
     #[test]
     fn an_unarmed_circuit_sends_nothing() {
         let agent = Uuid::from_u128(0x01);
         let mut state = state(agent);
         state
-            .request_profile(&expect(agent), "avatarpicksrequest".to_owned(), Vec::new())
+            .request_profile("avatarpicksrequest".to_owned(), Vec::new())
             .unwrap();
         assert!(state.pending_task.is_empty());
         assert!(state.profile_requests.is_none());

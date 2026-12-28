@@ -254,7 +254,7 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
 /// are Q745's and stay as they are, so this is its own bound under its own id.
 const MAX_GROUP_REQUESTS: usize = 8;
-/// The profile request bridges one circuit may have in flight (Q860): the
+/// The profile requests one circuit may have out at once (Q860): the
 /// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
 /// and `pickinforequest`. C# registers all four as generic-message handlers
 /// (`UserProfileModule.cs` 433, 439, 440 and 445) and registers the *packet*
@@ -273,15 +273,25 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// are registered `true` on that same engine too (8534 and 8680-8682), and so is
 /// the (386) (8568), so a flood of generic messages starves group handling for
 /// that client there.
-/// Ferroan has no job engine for a circuit, so it answers each request off the
-/// circuit loop instead, the way Q758's group bridges do, and caps the in-flight
-/// bridges at 8 per circuit: every one holds one HTTP call with a ten-second
-/// timeout and a one-mebibyte reply bound. Eight at a time where the pin runs
-/// one, and a depth of eight where the pin's is 5000, are both divergences and
-/// neither is added to the groups' two. The bound and its readout are
-/// `client.profile-requests`
+/// Ferroan has no job engine for a circuit, so it gives one instead: a worker
+/// task and a bounded queue, which runs the requests one at a time as the pin's
+/// engine does and holds every one off the frame thread. One at a time is the
+/// point and not a cost: the second request is not issued until the first has
+/// answered, so two reads of one avatar on one circuit cannot overlap and an older
+/// service response cannot land after a newer one to leave the region's cache
+/// holding the stale list. This is how many the
+/// circuit may have out at once — the worker's one and the queue's
+/// [`PROFILE_QUEUE`] — and every one holds an HTTP call with a ten-second timeout
+/// and a one-mebibyte reply bound. The depth is Ferroan's own and not the pin's,
+/// whose queue is 5000, and it is not added to the groups' two. The bound and its
+/// readout are `client.profile-requests`
 /// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md)).
 const MAX_PROFILE_REQUESTS: usize = 8;
+/// The queue beside that worker. [`MAX_PROFILE_REQUESTS`] is how many profile
+/// requests one circuit may have out at once and the worker holds the one it is
+/// running, so the queue is one shorter and the published bound does not move when
+/// a task per request becomes a worker.
+const PROFILE_QUEUE: usize = MAX_PROFILE_REQUESTS - 1;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
 /// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
@@ -1743,20 +1753,31 @@ enum GroupRequest {
     },
 }
 
-/// One circuit's profile request bridges (Q860): the four (261) generic-message
-/// methods `UserProfileModule` registers, on the same slot-and-task shape as
-/// [`GroupRequests`] and counting against [`MAX_PROFILE_REQUESTS`] rather than
-/// [`MAX_GROUP_REQUESTS`]. The two are never added together, because in the pin
-/// they are **one** queue: the four group requests are registered `true` on the
-/// client's `m_asyncPacketProcess` engine (`LLClientView.cs` 8534 and 8680-8682),
-/// and so is `PacketType.GenericMessage` (8536, queued at 786), and that engine
-/// runs one job at a time (`JobEngine.cs` 71, 75-81). Ferroan gives each its own
-/// channel and its own count, so a flood of generic messages cannot starve group
-/// handling for a client here and can starve it there.
+/// One circuit's profile requests (Q860): the four (261) generic-message methods
+/// `UserProfileModule` registers, behind one worker and one bounded queue counting
+/// against [`MAX_PROFILE_REQUESTS`] rather than [`MAX_GROUP_REQUESTS`].
+/// The two are never added together, because in the pin they are **one** queue:
+/// the four group requests are registered `true` on the client's
+/// `m_asyncPacketProcess` engine (`LLClientView.cs` 8534 and 8680-8682), and so is
+/// `PacketType.GenericMessage` (8536, queued at 786), and that engine runs one job
+/// at a time (`JobEngine.cs` 71, 75-81). Ferroan gives each its own count and, for
+/// these four, its own worker, so a flood of generic messages cannot starve group
+/// handling for a client here and can starve it there; [`GroupRequests`] still
+/// spawns a task per request, which is Q758's shape and not this row's to change.
 #[derive(Clone)]
 struct ProfileRequests {
-    tx: mpsc::Sender<ProfileRequest>,
-    inflight: Arc<AtomicUsize>,
+    /// A request waiting for the worker, bounded by [`PROFILE_QUEUE`]. The worker
+    /// holds the answer channel itself and the serve loop holds the receiver, so
+    /// neither rides here.
+    jobs: mpsc::Sender<ProfileJob>,
+}
+
+/// One (261) generic message the worker has to take to the region: the method name
+/// and its arguments, both already through the pin's `ToLower().Trim()` and
+/// `Util.FieldToString` in the decode arm.
+struct ProfileJob {
+    method: String,
+    args: Vec<String>,
 }
 
 /// One finished profile request's answer, on the channel the serve loop reads.
@@ -2148,11 +2169,11 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
-    /// The circuit's profile request bridges (Q860): the channel a finished
-    /// answer returns on and the in-flight count against
-    /// [`MAX_PROFILE_REQUESTS`]. Created with the login scene in the serve loop,
-    /// beside [`Self::group_requests`], and absent in the unit tests that do not
-    /// drive them.
+    /// The circuit's profile requests (Q860): the queue a request goes on and the
+    /// channel a finished answer returns on, with the one worker that drains the
+    /// queue started beside them when the login scene arms the circuit. Created
+    /// with the login scene in the serve loop, beside [`Self::group_requests`], and
+    /// absent in the unit tests that do not drive them.
     profile_requests: Option<ProfileRequests>,
     /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
     /// (11878-11879), the pair behind the 351's ten-second rule. The pin
@@ -5372,7 +5393,7 @@ impl State {
                     .iter()
                     .map(|block| field_to_string(&block.parameter))
                     .collect();
-                self.request_profile(expect, method.to_lowercase().trim().to_owned(), args)?;
+                self.request_profile(method.to_lowercase().trim().to_owned(), args)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -8921,19 +8942,18 @@ async fn serve_socket_reporting(
         group_request_rx = Some(rx);
     }
     // Q860's four profile requests bridge the same way, on a third channel and a
-    // third in-flight count. In the pin the two are one engine and not two
-    // threads: a group handler and `HandleGenericMessage` are both registered
-    // `true` on the client's `m_asyncPacketProcess` job queue (`LLClientView.cs`
-    // 8534 and 8680-8682, 8536, queued at 786) and it runs one job at a time
-    // (`JobEngine.cs` 71), so the two bounds count work the pin runs serially and
-    // are never added together here.
+    // third bound. In the pin the two are one engine and not two threads: a group
+    // handler and `HandleGenericMessage` are both registered `true` on the client's
+    // `m_asyncPacketProcess` job queue (`LLClientView.cs` 8534 and 8680-8682,
+    // 8536, queued at 786) and it runs one job at a time (`JobEngine.cs` 71), so
+    // the two bounds count work the pin runs serially and are never added together
+    // here. The worker `spawn_profile_worker` starts is that one job at a time:
+    // two reads of one avatar cannot overlap on this circuit, and the older answer
+    // cannot land after the newer one.
     let mut profile_request_rx = None;
-    if state.login_scene.is_some() {
-        let (tx, rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
-        state.profile_requests = Some(ProfileRequests {
-            tx,
-            inflight: Arc::new(AtomicUsize::new(0)),
-        });
+    if let Some(scene) = state.login_scene.clone() {
+        let (bridges, rx) = circuit_profiles::spawn_profile_worker(scene, expect.agent_id);
+        state.profile_requests = Some(bridges);
         profile_request_rx = Some(rx);
     }
     let mut name_rx = match extra.names {
