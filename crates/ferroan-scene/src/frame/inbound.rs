@@ -70,6 +70,18 @@ pub(super) enum Inbound {
         agent: Uuid,
         always_run: bool,
     },
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles (Q511c). Neither event is a viewer's
+    /// packet: the pin raises `IsInTransit` inside
+    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
+    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
+    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
+    /// stops moving leaves that window open, so the word cannot ride the
+    /// movement update alone.
+    InTransit {
+        agent: Uuid,
+        transit: bool,
+    },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
     /// row write are queued.
@@ -1060,14 +1072,16 @@ pub(super) struct Avatar {
     /// word on the update.
     ///
     /// The pin holds the flag on the presence and writes it from the transfer
-    /// module; Ferroan's circuit holds it and stamps it on every `AgentUpdate` it
-    /// forwards, so what is stored here is that word read off the arriving packet
-    /// and not a flag this crate raises. It is written on **every** update and not
-    /// only when true, which is what keeps it from outliving the transfer, and the
-    /// divergence that leaves is one update wide: the pin clears it at the settle
-    /// and this clears on the first update after it. An avatar that sends nothing
-    /// while its transfer runs keeps a stale `true` and a script's local teleport
-    /// is refused where the pin would have moved it. Q511c.
+    /// module; Ferroan's circuit holds it and delivers **both** of its
+    /// transitions here — raised when the hop starts, cleared when it settles
+    /// whichever way the hop ends — as [`Inbound::InTransit`] and not as a
+    /// viewer's packet (Q511c). A forwarded `AgentUpdate` carries the same word
+    /// as well, and the circuit posts a transition behind any update it is still
+    /// holding, so the region's own transition is the later of the two and
+    /// neither direction waits on a packet the viewer may never send. The
+    /// update's copy is written on **every** update and not only when true,
+    /// which is what keeps a transfer that ends without a settle from
+    /// outliving itself. Q511c.
     pub(super) in_transit: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
@@ -1247,9 +1261,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 // update, so a dropped update still says where the avatar stands
                 // in its transfer, and `osLocalTeleportAgent`'s leg at 13127
                 // reads the same flag the next time the frame sees this agent.
-                // Written on every update, true or not: that is what clears it
-                // once the transfer settles, and the one-update lag that leaves
-                // is on the field's own comment.
+                // Written on every update, true or not. The region's own
+                // transition arrives beside it as `Inbound::InTransit`, posted
+                // behind any update the circuit is still holding, so that word
+                // is the later of the two and the flag does not wait on an
+                // update the viewer may never send (Q511c).
                 avatar.in_transit = update.in_transit;
                 avatar.body.apply(&update, ignored, &mut avatar.pose)
             });
@@ -1294,6 +1310,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::AlwaysRun { agent, always_run } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_always_run(always_run);
+            }
+        }
+        Inbound::InTransit { agent, transit } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.in_transit = transit;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),

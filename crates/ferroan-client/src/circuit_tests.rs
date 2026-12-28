@@ -1005,6 +1005,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
             | SceneCall::AlwaysRun(_)
+            | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
             | SceneCall::HandshakeReply(_)
@@ -12065,6 +12066,178 @@ async fn an_update_waits_while_the_always_run_before_it_is_refused() {
     assert_eq!(seen.len(), 2);
     assert!(matches!(seen[0], SceneCall::AlwaysRun(true)));
     assert!(matches!(&seen[1], SceneCall::AgentUpdate(update) if update.sequence == 6));
+}
+
+/// The region's own crossing word reaches the frame from the hop and from the
+/// settlement, and no viewer packet carries either (Q511c).
+///
+/// The pin raises `IsInTransit` inside
+/// `EntityTransferModule.TeleportAgentWithinRegion` (`EntityTransferModule.cs`
+/// 1007) and clears it at every exit of that transfer, 1103 being the failure
+/// exit before `SendTeleportFailed`. The frame reads the word through the door a
+/// script reaches, so a viewer that stops moving after a crossing must not leave
+/// it stale in the admitting direction, and a transfer that fails must not leave
+/// it stale in the other one.
+#[tokio::test(start_paused = true)]
+async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    assert!(
+        state.in_transit,
+        "the circuit's own copy is raised with the hop"
+    );
+    let raised = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        raised
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(true))),
+        "and the frame hears the raise at once, before any movement update arrives: {raised:?}"
+    );
+    drop(raised);
+    state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+    assert!(!state.in_transit, "and is cleared on the settle");
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        matches!(seen.last(), Some(SceneCall::InTransit(false))),
+        "the settle posts the clear last, so the frame's copy cannot be left marked by a viewer that sends nothing further: {seen:?}"
+    );
+}
+
+/// A refused `SetAlwaysRun` holds the update behind it and not the crossing word
+/// (Q511c).
+///
+/// The always-run's refusal used to return from `flush_motion` early, which would
+/// now also swallow the crossing transition posted behind it. The hold is a flag
+/// on the update alone, so the region's word — which is not a viewer's and does
+/// not wait on a packet — still goes out, and an update carrying a stale word
+/// still cannot land after the transition that supersedes it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let refuse_run = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (store, refuse) = (Arc::clone(&seen), Arc::clone(&refuse_run));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if matches!(call, SceneCall::AlwaysRun(_)) && refuse.load(Ordering::Relaxed) {
+            return Err(crate::circuit::SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut run = ferroan_protocol::msgs::SetAlwaysRun::default();
+    run.agent_data.agent_id = expect.agent_id;
+    run.agent_data.session_id = expect.session_id;
+    run.agent_data.always_run = true;
+    let bytes = wire(&run, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let mut message = ferroan_protocol::msgs::AgentUpdate::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(state.always_run.is_some() && state.pending_update.is_some());
+    assert!(seen.lock().unwrap().is_empty(), "both are held");
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    let raised = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        matches!(raised.last(), Some(SceneCall::InTransit(true))),
+        "the crossing word went out behind the hop's own departure and while both viewer posts were still held: {raised:?}"
+    );
+    assert!(
+        !raised
+            .iter()
+            .any(|call| matches!(call, SceneCall::AlwaysRun(_) | SceneCall::AgentUpdate(_))),
+        "and neither of them went out ahead of it"
+    );
+    drop(raised);
+    assert!(
+        state.always_run.is_some() && state.pending_update.is_some(),
+        "and the hold is on the two viewer posts, not on the region's own"
+    );
+    refuse_run.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    let drained = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        drained.len(),
+        4,
+        "the hop's departure, the crossing word already posted, and the two waits draining behind it: {drained:?}"
+    );
+    assert!(matches!(drained[1], SceneCall::InTransit(true)));
+    assert!(matches!(drained[2], SceneCall::AlwaysRun(true)));
+    assert!(
+        matches!(&drained[3], SceneCall::AgentUpdate(update) if update.sequence == 5),
+        "and the update lands behind the always-run it was held for"
+    );
 }
 
 #[tokio::test]

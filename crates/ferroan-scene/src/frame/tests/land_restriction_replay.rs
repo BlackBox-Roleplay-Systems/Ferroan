@@ -1513,6 +1513,164 @@ fn a_transfer_marked_presence_refuses_a_script_local_teleport() {
     );
 }
 
+/// A crossing raises the region's own word and its settlement clears it, with no
+/// movement update anywhere (Q511c).
+///
+/// The leg above marks the presence through an [`Inbound::Agent`] post, which is
+/// how a viewer's movement update carries the word. That is also the gap. The pin
+/// raises `IsInTransit` inside `EntityTransferModule.TeleportAgentWithinRegion`
+/// at `EntityTransferModule.cs` 1007, beside the `SendTeleportStart` it sends at
+/// 1015, and clears it at every exit of that transfer, 1103 being the failure
+/// exit before `SendTeleportFailed`. Neither transition is a packet from the
+/// viewer and neither carries a word the update does not, so a viewer that stops
+/// moving leaves the frame's copy stale in the admitting direction between the
+/// hop starting and its next update — the door's guard reads the presence, and a
+/// permitted call walks through — and falsely marked in the other direction for a
+/// transfer that fails, since a stationary viewer then keeps a word that is no
+/// longer true. Both are now [`Inbound::InTransit`], which the circuit posts from
+/// the hop and from the settlement, behind any update it is still holding.
+///
+/// Nothing below posts a movement update. Each world is fresh and carries the
+/// seat, the clean ground and flags 8, so the refusal and the readmission differ
+/// in the region's word and in nothing else.
+#[test]
+fn a_region_crossing_marks_the_door_and_its_settlement_clears_it() {
+    let config = Config {
+        name: "transit-inbound",
+        bands: all_clean(),
+        estate_manager: false,
+        tax_free: false,
+        // 8: bit 3, the recording's own word, which also opens the gate at 1955
+        // so that the halves which admit send.
+        flags: 8,
+        look_at: LOOK,
+    };
+    let row = Row {
+        kind: Kind::Door,
+        name: "transit-inbound".to_owned(),
+        god: false,
+        at: [40.0, 60.0],
+        allowed: None,
+        reason: String::new(),
+        flags: None,
+        look: None,
+        start: Some([128.0, 128.0]),
+        end: [128.0, 128.0],
+        // The recording's own seat, and the height a refusal leaves there.
+        start_z: Some(25.0),
+        end_z: None,
+    };
+    // The recording's call, vectors and all, as above.
+    let call = || {
+        let mut driven = door_call(&row, &config);
+        driven.args.vectors = vec![[row.at[0], row.at[1], 5.0], [1.0, -2.0, 3.0], LOOK];
+        driven
+    };
+    let seat = |scene: &Scene| {
+        scene
+            .presences
+            .get(&the_agent())
+            .expect("the presence")
+            .pose
+            .position
+    };
+    let marked = |scene: &Scene| {
+        scene
+            .presences
+            .get(&the_agent())
+            .expect("the presence")
+            .in_transit
+    };
+
+    // The control: no word at all, so 13127's second disjunct is false and the
+    // call runs on to clean ground and to the gate.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    let stood = seat(&scene);
+    assert!(!marked(&scene), "a fresh presence starts unmarked");
+    let answer = scene.scene_call(&call(), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the pin's body answers void on every leg, admitted or refused"
+    );
+    assert_eq!(
+        [seat(&scene)[0], seat(&scene)[1]],
+        row.at,
+        "the control half: the same call on an unmarked presence goes where the script asked"
+    );
+    assert_ne!(
+        seat(&scene),
+        stood,
+        "the rig is live: the control half wrote a pose"
+    );
+    assert_eq!(
+        seen_of(&seen).len(),
+        1,
+        "and its packet went out, which is the figure the readmission below is measured against"
+    );
+
+    // The second world carries the raise, the refusal and the clear.
+    let seen = recorder();
+    let mut scene = door_world(&row, &config, &seen);
+    let stood = seat(&scene);
+    apply(
+        Inbound::InTransit {
+            agent: the_agent(),
+            transit: true,
+        },
+        &mut scene,
+    );
+    assert!(
+        marked(&scene),
+        "the region's word reached the presence with no viewer traffic behind it, which is the gap an update alone leaves open"
+    );
+    let answer = scene.scene_call(&call(), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "13127 answers nothing: no value, no sleep, no marker"
+    );
+    assert_eq!(
+        seat(&scene),
+        stood,
+        "the marked presence did not move, and no movement update has arrived to have carried the word"
+    );
+    assert!(
+        seen_of(&seen).is_empty(),
+        "and no packet: the circuit was never asked"
+    );
+
+    // The settlement's transition, on the same world and the same call.
+    apply(
+        Inbound::InTransit {
+            agent: the_agent(),
+            transit: false,
+        },
+        &mut scene,
+    );
+    assert!(
+        !marked(&scene),
+        "the settle cleared the word, so a transfer that ends without landing leaves the presence as it was"
+    );
+    let answer = scene.scene_call(&call(), None, None);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the pin's body answers void on every leg, admitted or refused"
+    );
+    assert_eq!(
+        [seat(&scene)[0], seat(&scene)[1]],
+        row.at,
+        "and the same call now admits: the clear is the pin's own at `EntityTransferModule.cs` 1103, not a second refusal path"
+    );
+    assert_eq!(
+        seen_of(&seen).len(),
+        1,
+        "and its packet went out — one on this recorder, so the readmission is the call and not two of them"
+    );
+}
+
 /// 1963's `Flying` is the getter, and the packet carries what the getter
 /// answers after the two legs wrote — which is not what the call asked for on a
 /// presence with no physics actor.
