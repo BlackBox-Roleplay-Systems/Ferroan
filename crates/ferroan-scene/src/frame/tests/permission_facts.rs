@@ -594,6 +594,12 @@ fn age_hits() -> u64 {
 /// The lines the diag ring holds for the age bound's id, in the order they were
 /// written. The ring is the `# recent events` half of `ferroan_diag::render`,
 /// and a line in it is a line the minute's bucket let through.
+///
+/// What the ring holds is not a count of what happened: one line per id gets
+/// through per `RATE_INTERVAL` of sixty seconds and the rest are suppressed, so
+/// this can be one line for seven reports or two for the same number. Read it
+/// for the shape of a readout and not for how many there were --
+/// [`assert_age_readout_shape`] -- and take the count from [`age_hits`].
 fn age_readouts() -> Vec<String> {
     let prefix = format!("limit {} ", ferroan_diag::REGION_GROUP_POWERS_AGE);
     let mut lines = Vec::new();
@@ -618,6 +624,91 @@ fn readout_field(line: &str, key: &str) -> String {
         .to_owned()
 }
 
+/// The `route=` field of a diag event line, read between its two delimiters
+/// rather than matched as a substring and rather than split on whitespace.
+///
+/// [`readout_field`] gives the first reason: `route=group powers age` is
+/// satisfied by `route=group powers ageing`, and the battery's R15 is exactly
+/// that rename. The second reason is why this helper exists at all where
+/// [`readout_field`] does not: the route is the one field whose value carries
+/// spaces, so `split_whitespace` hands back `route=group` and the rest of the
+/// value reads as separate words. `ferroan_diag`'s own line format
+/// (`crates/ferroan-diag/src/lib.rs` 230) writes `route={route} server={server}`,
+/// so ` server=` is the terminator; a line without one is a format change and not
+/// a line to guess at, and it panics rather than answering.
+fn readout_route(line: &str) -> &str {
+    let rest = line
+        .split_once("route=")
+        .unwrap_or_else(|| panic!("{line}: no route field"))
+        .1;
+    rest.split_once(" server=")
+        .unwrap_or_else(|| panic!("{line}: no ` server=` terminator after the route"))
+        .0
+}
+
+/// The shape every line the ring holds for the age bound's id must carry (Q876):
+/// the bound's soft refusal, the bound itself as `configured`, an age at or past
+/// the one that crossed it as `observed`, and the route that raised it, read
+/// whole by [`readout_field`] and [`readout_route`] and not matched as a
+/// substring -- R15 is a rename to a strict extension of the route this one
+/// expects, and a `contains` is satisfied by an extension.
+///
+/// The ring is the only witness of those four. `ferroan_diag`'s counter carries
+/// the id and the action and not the kind, the two figures or the route, so the
+/// battery's R14 -- the two figures swapped -- and R15 -- the route renamed --
+/// reach nothing else, and both are mutations of the one `refuse` call at
+/// `scene_permission_facts.rs` 300–306.
+///
+/// Every line is checked and no line is counted, because the ring is not this
+/// case's to count. Seven cases in this file raise this id -- the age case below
+/// and the six [`stale_rezzing_viewer`] users -- and the minute's bucket lets
+/// one line per id through per `RATE_INTERVAL` while the counter takes every
+/// report, so a line the ring holds may have been written by another of them and
+/// this case's own may well have been suppressed. All seven age the copy by the
+/// same `GROUP_POWERS_MAX_AGE + 1 s` and all seven reach the same call site, so
+/// the shape every line carries is the shape this case's own would, and a second
+/// case's line cannot turn the reading red however it lands.
+///
+/// Non-emptiness is the one assertion here that is not a shape, and it is the
+/// one that says the bound raised a readout at all. It holds rather than merely
+/// usually holds: a line reaches the ring only when the bucket lets it through,
+/// so an empty ring would mean no case had ever crossed this bound, and a line
+/// written inside the last minute cannot have been pushed out of a `RING_CAP` of
+/// 1000 by the same gate's at most one line per id per minute.
+fn assert_age_readout_shape(lines: &[String], max_age: Duration, min_observed: u64) {
+    assert!(
+        !lines.is_empty(),
+        "the ring holds no line for {} at all, so the bound raised no readout",
+        ferroan_diag::REGION_GROUP_POWERS_AGE
+    );
+    for line in lines {
+        assert!(
+            line.starts_with(&format!(
+                "limit {} soft refuse ",
+                ferroan_diag::REGION_GROUP_POWERS_AGE
+            )),
+            "the readout is not the bound's soft refusal: {line}"
+        );
+        assert_eq!(
+            readout_field(line, "configured"),
+            max_age.as_secs().to_string(),
+            "the readout does not carry the bound it measured against: {line}"
+        );
+        let observed: u64 = readout_field(line, "observed")
+            .parse()
+            .expect("the observed figure is a number");
+        assert!(
+            observed >= min_observed,
+            "the readout does not carry the age that crossed the bound: {line}"
+        );
+        assert_eq!(
+            readout_route(line),
+            "group powers age",
+            "the readout does not name the route that raised it: {line}"
+        );
+    }
+}
+
 /// A copy past its bound still answers and reports once, at the bound
 /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md) picks
 /// and `scene_permission_facts.rs` holds.
@@ -634,13 +725,19 @@ fn readout_field(line: &str, key: &str) -> String {
 /// The latch is set by the `swap` that runs *before* the report, so a case that
 /// reads only the latch stays green with the `refuse` call deleted, and a second
 /// read of it cannot show the line went out once rather than never. What is
-/// asserted here is the counter's delta, the one ring line and the two figures
-/// on it: the bound the check measured against and the age that crossed it.
+/// asserted here is the counter's delta -- the once-per-entry, and the one
+/// witness that is this case's alone -- and the shape of the readout the ring
+/// holds for the bound, which is the only witness of its kind: of the two
+/// figures and the route, nothing else carries them. The ring's own line count
+/// is not asserted and cannot be; [`assert_age_readout_shape`] gives the reason.
 #[test]
 fn a_copy_past_its_age_still_answers_and_reports_once() {
     // The lock, for the reason the gone-script-thread case in
     // `targets_replay.rs` gives: the counter is process-global, cargo runs one
-    // binary's tests in parallel, and this is the one test that reaches the id.
+    // binary's tests in parallel, and seven cases in this file reach this id --
+    // this one and the six [`stale_rezzing_viewer`] users. All seven take the
+    // same lock, which is what makes the deltas below this case's and not a mix
+    // of the seven's.
     let _limits = crate::parcels::limits_lock();
     let (mut scene, _ids) = region(
         CREATE_GROUP_OBJECTS,
@@ -680,37 +777,7 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
         "the first stale read did not raise the bound's readout exactly once"
     );
 
-    let readouts = age_readouts();
-    assert_eq!(
-        readouts.len(),
-        1,
-        "the ring holds {} lines for the id and not one",
-        readouts.len()
-    );
-    let line = &readouts[0];
-    assert!(
-        line.starts_with(&format!(
-            "limit {} soft refuse ",
-            ferroan_diag::REGION_GROUP_POWERS_AGE
-        )),
-        "the readout is not the bound's soft refusal: {line}"
-    );
-    assert_eq!(
-        readout_field(line, "configured"),
-        max_age.as_secs().to_string(),
-        "the readout does not carry the bound it measured against: {line}"
-    );
-    let observed: u64 = readout_field(line, "observed")
-        .parse()
-        .expect("the observed figure is a number");
-    assert!(
-        observed >= aged.as_secs(),
-        "the readout does not carry the age that crossed the bound: {line}"
-    );
-    assert!(
-        line.contains("route=group powers age"),
-        "the readout does not name the route that raised it: {line}"
-    );
+    assert_age_readout_shape(&age_readouts(), max_age, aged.as_secs());
 
     assert!(scene.can_rez_at(AGENT, SEAT));
     assert_eq!(
@@ -718,11 +785,12 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
         before + 1,
         "the readout goes out once per entry and not per check"
     );
-    assert_eq!(
-        age_readouts().len(),
-        1,
-        "the ring holds more than one line for an entry that reported once"
-    );
+    // Read again after the extra check and not counted. The rate limiter would
+    // suppress a second line inside its minute whatever the code did, so a count
+    // of one is equally true of a report that happened and of one that did not:
+    // the counter above is the once-per-entry and this second reading only says
+    // no line the extra check left behind differs in shape from the first.
+    assert_age_readout_shape(&age_readouts(), max_age, aged.as_secs());
 }
 
 /// The revalidations the frame's queue holds, drained in the order they were
