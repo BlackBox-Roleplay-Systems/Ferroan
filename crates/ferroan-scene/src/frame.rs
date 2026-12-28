@@ -11652,6 +11652,18 @@ fn answer(
         }
         Request::BuyRemoveItems { root, item_ids } => {
             let removed = scene.objects.remove_task_items(root, &item_ids);
+            // The record's end with the item (Q799's review FIX, the second
+            // round): the contents move reaches the pin's
+            // `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028-2047),
+            // whose `RemoveInventoryItem` (2044) drops the moved item's script
+            // instance, so a script the move took out of a prim that stays ends
+            // its record here as the other two doors do. The whole request is
+            // retired rather than only what left: the ids are the snapshot
+            // prim's own task items (`buy_drive.rs` 348-371 collects them from
+            // `snapshot.items`), so an id the store skips — the pin's null-item
+            // return at 2030-2031 — is one that already left, and no record a
+            // surviving prim still waits on is keyed by one.
+            scene.retire_control_records(&item_ids);
             if removed > 0 {
                 // Each removal's `ScheduleFullUpdate` (1494) lands on the
                 // root; one offer carries them, as the pin's entity updates
@@ -25396,6 +25408,23 @@ impl Scene {
     /// derezzes accumulates one record per departed item for as long as it runs,
     /// and only the restart's [`Request::PruneSavedScripts`] drops them — the
     /// entry outliving the item it named, which is the harm this review names.
+    ///
+    /// The same end comes to an item that leaves a group which **stays**
+    /// (Q799's review FIX, the second round). The pin's
+    /// [`StoredScene::remove_inventory_item`] and
+    /// [`StoredScene::remove_task_items`] both port `RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1501 at Pin10 `7dbaf74dd6`), which
+    /// drops the item's own script instance at 1482 and raises
+    /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
+    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
+    /// the item and not with the group. Ferroan's three doors that take one item out of a
+    /// surviving prim each retire what they removed: `osRemoveLinkInventory`
+    /// (`LSLSystemAPI.cs` 12184), `llRemoveInventory` (5689) and the buy
+    /// worker's contents move (`Scene.Inventory.cs` 2044 under 2271). Leaving
+    /// the entry standing let the map grow one entry per removed script while
+    /// the live item count stayed bounded, and [`Self::leaving_group_items`]
+    /// cannot find it afterwards — it enumerates the scripts the group still
+    /// holds, and this item is no longer one of them.
     fn retire_control_records(&mut self, items: &[Uuid]) {
         for item in items {
             self.control_records.remove(item);

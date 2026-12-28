@@ -1826,3 +1826,374 @@ fn a_taken_group_retires_the_record_of_its_scripts() {
         "a release of a taken item's record sent a packet"
     );
 }
+
+/// Q799's review FIX, the second round: the record ends with the **item** when
+/// one item leaves a prim that stays in the region.
+///
+/// The pin's `RemoveInventoryItem` (`SceneObjectPartInventory.cs` 1472-1501 at
+/// Pin10 `7dbaf74dd6`) drops the item's own script instance at 1482 and raises
+/// `TriggerRemoveScript` for an LSL row at 1497, into `XMREngine.OnRemoveScript`
+/// (1550-1602), which disposes the instance and the runtime state its
+/// `MiscAttributes[Control]` words live on (`LSLSystemAPI.cs` 3439-3440). Two
+/// LSL calls reach that method on a prim that survives — `osRemoveLinkInventory`
+/// (`LSLSystemAPI.cs` 12184, the door this review names) and `llRemoveInventory`
+/// (5689) — and the buy worker's contents move reaches it through
+/// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2044 under 2271).
+/// Ferroan's group doors cannot end what one of those took: `leaving_group_items`
+/// enumerates the scripts the group **still holds**, and this item is no longer
+/// one of them, so the entry stood until the restart's prune — one entry per
+/// removed script while the live item count stayed bounded.
+///
+/// What makes the case a witness of the retirement and not of the group doors:
+/// the record is read after the removal and **before** any delete, with the prim
+/// still in the scene and carrying zero scripts. A change that retired the
+/// record only when the group leaves leaves the assertion red, and so does one
+/// that retires nothing.
+///
+/// The caller is the item itself, which upstream `OSSL_Api.cs` refuses with a
+/// `ScriptDeleteException` and the Phlox port this row follows does not carry
+/// (`docs/found/Q536.md`); the handler reads no caller and answers the removal
+/// either way, which is why this case can drive it over one item.
+#[test]
+fn a_removed_script_item_retires_its_record_while_its_prim_stays() {
+    let frame = ctrl_frame_with_items(PERM_TAKE, &[]);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_remove_link_inventory(&frame, item_uuid(), SCRIPT_ITEM_NAME);
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the pin answers nothing for a removal that took, got {answer:?}"
+    );
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    let view = frame
+        .objects
+        .view(local)
+        .expect("the prim stays in the region, so no group door can be what retired the record");
+    assert_eq!(
+        view.part
+            .items
+            .iter()
+            .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+            .count(),
+        0,
+        "the removal left the prim with zero scripts, the state the review reproduces"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record ended with the item the removal took (`SceneObjectPartInventory.cs` 1482, 1497)"
+    );
+
+    // The review's second step, the prim's own delete afterwards. The group
+    // doors enumerate the scripts the group still holds, so they find nothing
+    // here: the record stays ended rather than coming back, and the case below
+    // is the one that says the two ends are not the same end.
+    frame
+        .set_use_trash_on_delete(false)
+        .expect("the setting takes");
+    wait_frames(&frame, 3);
+    frame
+        .derez_delete(agent, Uuid::nil(), vec![local])
+        .expect("the frame is running");
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.view(local).is_none(),
+        "the delete left the group in the scene"
+    );
+    feed.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the delete found no script to retire and left the ended record ended"
+    );
+}
+
+/// The same door over two script items in one prim: the removal ends the record
+/// of the item it took and leaves its sibling's. This is the case that tells
+/// "retire the removed item" apart from "retire the group", which the case above
+/// cannot — one item in one prim makes the two answers identical — and the
+/// ordinary shape of the call, one script removing another's item.
+#[test]
+fn a_removed_script_item_leaves_its_sibling_s_record() {
+    let frame = ctrl_frame_with_items(PERM_TAKE, &[(SCRIPT_ITEM2_NAME, CTRL_ITEM2)]);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    ctrl_answer(
+        &frame,
+        ctrl_call_on(
+            item2_uuid(),
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_RIGHT as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, item_uuid()),
+        Some((CONTROL_FWD, 1, 0)),
+        "the first item's take wrote its own record"
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, item2_uuid()),
+        Some((CONTROL_RIGHT, 1, 0)),
+        "the second item's take wrote its own record, the word `CONTROL_RIGHT` carries apart from the first"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_remove_link_inventory(&frame, item_uuid(), SCRIPT_ITEM2_NAME);
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the pin answers nothing for a removal that took, got {answer:?}"
+    );
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    assert_eq!(
+        frame
+            .objects
+            .view(local)
+            .expect("the prim stays")
+            .part
+            .items
+            .iter()
+            .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+            .count(),
+        1,
+        "the removal took one of the two scripts and left the other"
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, item2_uuid()),
+        None,
+        "the removed item's record ended"
+    );
+    assert_eq!(
+        ctrl_record_of(&frame, item_uuid()),
+        Some((CONTROL_FWD, 1, 0)),
+        "the sibling that stayed keeps its record, which a group-wide retire would have taken"
+    );
+
+    // The sibling's own record still serves its two readers: a stop's release
+    // finds the holder and sends the pin's two packets (762-773), which is what
+    // separates a record that stayed from one that merely was not touched.
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, CONTROL_FWD, false), (false, CONTROL_FWD, true)],
+        "the sibling's release still found its record and its holder"
+    );
+}
+
+/// The script item's name in the removal cases: `osRemoveLinkInventory` selects
+/// the item by name (`LSLSystemAPI.cs` 12183 over
+/// `TaskInventory.GetInventoryItem(name)`), so the fixture's row has to carry
+/// one. [`ctrl_part`]'s blank name would answer a lookup for the empty text and
+/// nothing else, which makes a case a witness of an empty name rather than of a
+/// script.
+const SCRIPT_ITEM_NAME: &str = "ctrl-script1";
+
+/// The second script item's id and name, for the case that removes one of two.
+const CTRL_ITEM2: u128 = 0x4750_0012;
+const SCRIPT_ITEM2_NAME: &str = "ctrl-script2";
+
+/// The link number the removal cases select: `LINK_ROOT` (1), the engine's own
+/// number, which [`crate::frame::scene_link_inventory`]'s `scene_link_part`
+/// resolves to the group's root.
+const CTRL_LINK_ROOT: i32 = 1;
+
+fn item2_uuid() -> Uuid {
+    Uuid::from_u128(CTRL_ITEM2)
+}
+
+/// The test's stored part with its script item named and, for the two-item
+/// case, a sibling beside it — every field the grant and the script's asset type
+/// need written the way [`ctrl_part`] writes it, the sibling a clone of it with
+/// its own id and name. The owner is the test's agent, as [`ctrl_frame_owned`]
+/// makes it, so the delete is the owner's own.
+fn ctrl_frame_with_items(mask: i32, extra: &[(&str, u128)]) -> TerrainFrame {
+    let mut part = ctrl_part(agent_uuid(), mask);
+    part.items[0].name = SCRIPT_ITEM_NAME.to_string();
+    for (name, id) in extra {
+        let mut sibling = part.items[0].clone();
+        sibling.item_id = Uuid::from_u128(*id);
+        sibling.name = (*name).to_string();
+        part.items.push(sibling);
+    }
+    part.owner_id = agent_uuid();
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// One scene call against the test's part and an item other than the test's
+/// first, which [`ctrl_call`] hardcodes.
+fn ctrl_call_on(item: Uuid, func: i32, args: SceneArgs) -> SceneCall {
+    SceneCall {
+        func,
+        session: SessionId::Item(item),
+        owner: SceneOwner::Part(part_uuid()),
+        item: Some(item),
+        args,
+    }
+}
+
+/// `osRemoveLinkInventory` over the test's part: the root link number and the
+/// item's name, the two arguments the generated arm decodes
+/// (`os_remove_link_inventory.cpp` 44-47), raised by the script `caller`.
+fn ctrl_remove_link_inventory(frame: &TerrainFrame, caller: Uuid, name: &str) -> SceneAnswer {
+    ctrl_answer(
+        frame,
+        ctrl_call_on(
+            caller,
+            SCENE_OS_REMOVE_LINK_INVENTORY,
+            SceneArgs {
+                ints: vec![CTRL_LINK_ROOT],
+                texts: vec![name.as_bytes().to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    )
+}
+
+/// One item's `Control` record read off the frame's map, as [`ctrl_record`]
+/// reads the test's first item and for any other.
+fn ctrl_record_of(frame: &TerrainFrame, item: Uuid) -> Option<(u32, i32, i32)> {
+    let take = frame
+        .control_record(item)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the record was read");
+    take.map(|take| (take.controls, take.accept, take.pass_on))
+}
+
+/// The same end at the second door that reaches `RemoveInventoryItem`:
+/// `llRemoveInventory` (Q448), `LSLSystemAPI.cs` 5689, whose name walk and
+/// null-host answers [`crate::frame::scene_inventory_edits`]'s handler ports.
+/// Q448's own replay covers what that call sends; this is the record's end,
+/// which the review's FIX names for the removal family and which
+/// [docs/found/Q452.md](../../../../../docs/found/Q452.md) lists among the
+/// effects that path had no counterpart for. The prim stays and the sibling
+/// case above is what tells this door's retire apart from a group-wide one.
+#[test]
+fn the_ll_remove_inventory_door_retires_the_record_too() {
+    let frame = ctrl_frame_with_items(PERM_TAKE, &[]);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_REMOVE_INVENTORY,
+            SceneArgs {
+                texts: vec![SCRIPT_ITEM_NAME.as_bytes().to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "the pin answers nothing for a removal that took, got {answer:?}"
+    );
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    let view = frame.objects.view(local).expect("the prim stays");
+    assert_eq!(
+        view.part
+            .items
+            .iter()
+            .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+            .count(),
+        0,
+        "the removal left the prim with zero scripts"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record ended with the item on this door too (`LSLSystemAPI.cs` 5689 over `SceneObjectPartInventory.cs` 1482)"
+    );
+}
+
+/// The third door, and the one no other row reaches: the buy worker's
+/// contents move (`RemoveNonCopyTaskItemFromPrim`, `Scene.Inventory.cs`
+/// 2028-2047 over the per-item loop at 2264-2277), whose `RemoveInventoryItem`
+/// at 2044 drops a non-copy task item's script instance as the other two do.
+/// `buy_drive.rs` posts the move only for items the snapshot's prim holds, so
+/// an id the store skips is one that already left, and retiring the request's
+/// ids leaves no record a surviving prim could still be waiting on.
+#[test]
+fn the_buy_move_door_retires_the_record_too() {
+    let frame = ctrl_frame_with_items(PERM_TAKE, &[]);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the granted take wrote the record beside the registration (3439-3440)"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let root = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .buy_remove_task_items(root, vec![item_uuid()])
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+
+    let view = frame.objects.view(root).expect("the prim stays");
+    assert_eq!(
+        view.part
+            .items
+            .iter()
+            .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+            .count(),
+        0,
+        "the move left the prim with zero scripts"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "the record ended with the item on this door too (`Scene.Inventory.cs` 2044 over `SceneObjectPartInventory.cs` 1482)"
+    );
+}
