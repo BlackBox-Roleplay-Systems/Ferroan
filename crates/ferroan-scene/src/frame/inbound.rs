@@ -979,6 +979,18 @@ pub(super) struct Avatar {
     /// constant, which is what it wrote before this row and what its own comment
     /// said.
     pub(super) collision_plane: [f32; 4],
+    /// `ScenePresence.m_lastColliders` (`ScenePresence.cs` 345 at Pin10): the
+    /// local ids of the colliders from the last frame's collision update.
+    /// `RaiseCollisionScriptEvents` (7220-7368 at Pin10) reads this to decide
+    /// which colliders started, ended, or continued, and sends collision events
+    /// to the avatar's attachments. Cleared when the collision set becomes
+    /// empty. Q842b2 (P4.20d2b).
+    pub(super) last_colliders: Vec<u32>,
+    /// `ScenePresence.m_lastLandCollide` (`ScenePresence.cs` 346 at Pin10):
+    /// whether the avatar was colliding with land (id 0) in the last frame's
+    /// collision update. `RaiseCollisionScriptEvents` reads this to decide
+    /// whether to send land collision start, continue, or end events. Q842b2.
+    pub(super) last_land_collide: bool,
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -1690,6 +1702,11 @@ impl Avatar {
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
+            // `ScenePresence.cs` 345-346: `private List<uint> m_lastColliders =
+            // new();` and `private bool m_lastLandCollide;`. A fresh presence
+            // has no collision state. Q842b2 (P4.20d2b).
+            last_colliders: Vec::new(),
+            last_land_collide: false,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
