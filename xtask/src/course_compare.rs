@@ -996,12 +996,29 @@ pub(crate) fn compare(first: &Path, second: &Path) -> Result<Report, String> {
     report.note(String::new());
 
     if a.samples.is_empty() || b.samples.is_empty() {
+        // The two are listed by their own path and not by the slot each file went
+        // into, so exchanging the arguments produces one refusal and not a second
+        // one. Every other refusal in this file names the single file that broke it
+        // and is symmetric for that reason; this is the only one that describes the
+        // pair, and it is the one that needs the rule written down. Sorting by path
+        // is the convention the alignment print already follows when it canonicalises
+        // each anchor to the lower sample first, so a line below reads the same in
+        // either order and only the two files exchange.
+        //
+        // Both counts are given and in the header's own words, because the two are
+        // not the same number: `rows` is what the file wrote and `samples judged`
+        // is what survived [`distinct`], so a recording whose rows are all the same
+        // carries four rows and one sample, and a refusal stating only the second
+        // would read as though the file were corrupt.
+        let mut pair = [
+            (a.path.as_str(), a.rows, a.samples.len()),
+            (b.path.as_str(), b.rows, b.samples.len()),
+        ];
+        pair.sort_unstable();
         return Err(format!(
-            "{} and {} hold {} and {} samples; a comparison needs one from each",
-            a.path,
-            b.path,
-            a.samples.len(),
-            b.samples.len()
+            "{} carries {} rows and {} samples judged, and {} carries {} rows and {} samples \
+             judged; a comparison needs one from each",
+            pair[0].0, pair[0].1, pair[0].2, pair[1].0, pair[1].1, pair[1].2
         ));
     }
     if a.samples.len() != b.samples.len() {
@@ -3260,6 +3277,125 @@ no later one",
         assert!(
             error.contains("declares 8 samples and carries 7"),
             "the refusal does not name both counts: {error}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **A recording with no samples is refused, and no index is taken on one.**
+    ///
+    /// The reviewer's reading of the empty case was that [`distinct`] can empty a
+    /// list that is not empty, that the `is_empty` refusal sits after the two
+    /// [`header`] calls, and that [`arrival`] then reads `&a.samples[0]`, so a
+    /// file inside [`SAMPLES_LIMIT`] reaches an index panic before any guard can
+    /// refuse it. Four points of that are checkable against the file and none
+    /// holds: [`read_recording`] skips a blank line before it tests for a `#`, so
+    /// an all-blank file never reaches a row parse; it then refuses a file with
+    /// no `#` line for stating no side; it calls [`leading_run`], which takes
+    /// `samples.first()` and returns 0, *before* [`distinct`]; and `distinct`
+    /// retains the first of every key, so a non-empty list cannot be emptied by
+    /// it. The one part that is true is the ordering: the refusal does sit after
+    /// the two [`header`] calls, and it is harmless there, because [`header`]
+    /// reads `samples.len()` and indexes nothing, while the two places that do
+    /// read `samples[0]` are [`arrival`] and [`contacts`], both called below the
+    /// guard. The coverage under that reading is the part that is real, though -
+    /// nothing else in this module ran the comparator on a recording with no
+    /// samples - so this is that test, over the four shapes the reviewer's own
+    /// probe reached.
+    ///
+    /// The demand is the one every other case carries, and it is what changed the
+    /// refusal's wording. The two files are now listed by their own path and not
+    /// by the slot each went into, so exchanging the arguments gives one message
+    /// and not two; before this test the refusal read "a.txt and b.txt hold 0 and
+    /// 6 samples", which is a different string in the reversed order, so the
+    /// refusal describing the pair was the only one in the file that moved with
+    /// the command line. No test asserted the old wording and no document quoted
+    /// it, so the change is not a contract change; this doc comment is the only
+    /// place in the tree it appears. The refusal now carries both of each file's
+    /// counts as well as one of them, in the header's own words, because rows and
+    /// samples judged are different numbers and the file's own header states the
+    /// first while the comparison pairs the second.
+    ///
+    /// Source of the expectation: [`CSHARP_ROWS`]' own captured rows, for both the
+    /// recording the empty one is run against and the repeated row the fourth
+    /// shape carries, and [`read_recording`]'s own refusal of a file with no `#`
+    /// line for the two shapes that never reach a judgement at all.
+    #[test]
+    fn a_recording_with_no_samples_is_refused_and_not_indexed() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-no-samples");
+        let honest = recording("csharp", CSHARP_ROWS);
+        let valid = write(dir.path(), "valid.txt", &honest);
+
+        // Three shapes that carry no samples at all. The first two carry no `#`
+        // line, so the reader refuses each for stating no side; the third
+        // declares the zero it carries, which is the one way to reach `compare`
+        // with an empty list rather than being refused inside the reader.
+        let declares_none = recording("csharp", "");
+        for (name, empty) in [
+            ("zero-bytes", ""),
+            ("blank-lines", "\n\n\n"),
+            ("declares-none", declares_none.as_str()),
+        ] {
+            let path = write(dir.path(), name, empty);
+            let error = both_orders_refusal(&path, &valid);
+            if name == "declares-none" {
+                // The refusal in `compare` describes the pair, so both files and
+                // both counts are in it and neither depends on the slot.
+                assert!(
+                    error.contains(name) && error.contains("valid.txt"),
+                    "the refusal does not name both files: {error}"
+                );
+                assert!(
+                    error.contains("carries 0 rows and 0 samples judged"),
+                    "the refusal does not say the file carries nothing: {error}"
+                );
+                // Seven rows and six samples judged, because the fixture's first
+                // two rows are the same observation and `distinct` drops one. Both
+                // numbers are in the refusal so that a reader holding the file,
+                // whose own header says `# samples: 7`, is not left thinking it is
+                // corrupt: the count the comparison pairs is the one after the drop.
+                assert!(
+                    error.contains("carries 7 rows and 6 samples judged"),
+                    "the refusal does not give the other file's two counts: {error}"
+                );
+            } else {
+                // The two reader refusals name the one file that broke, and they
+                // are symmetric without the rule above because the file that broke
+                // is the same file in either order: exchanging the arguments
+                // exchanges which one is read first, and the other one reads fine.
+                assert!(
+                    error.contains(name) && error.contains("states no side"),
+                    "the refusal does not name the file or its missing side for {name}: {error}"
+                );
+                assert!(
+                    !error.contains("valid.txt"),
+                    "the refusal names a file that read fine, so it is describing the \
+                     command line and not the file: {error}"
+                );
+            }
+        }
+
+        // The fourth shape is the one that would have had to empty a non-empty
+        // list: four rows carrying the same observation. `distinct` keeps the
+        // first and drops three, so what reaches the comparison is one sample and
+        // not none, and the run judges it rather than refusing it - in both
+        // orders, which is the answer to the panic the reading predicted.
+        let first_row = CSHARP_ROWS
+            .lines()
+            .next()
+            .expect("the fixture carries no rows");
+        let all_the_same = vec![first_row; 4].join("\n");
+        let repeats = recording("csharp", &all_the_same);
+        let (report, _) = both_orders(dir.path(), &repeats, &honest);
+        assert_eq!(
+            report.failures,
+            0,
+            "a recording whose four rows are all the same failed:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            transcript(&report).contains("4 rows, 1 samples judged, 3 repeated dropped"),
+            "the report does not say what became of the repeats:\n{}",
+            transcript(&report)
         );
         dir.assert_removed();
     }
