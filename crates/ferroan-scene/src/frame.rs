@@ -2560,8 +2560,11 @@ pub struct ViewerLink {
     /// overlay again at `SendInitialData` (`ScenePresence.cs` 4338).
     pub teleport_flags: u32,
     /// `CanDeleteObject` inputs for this viewer. The region sets `groups` at
-    /// attach. `is_god` and `friend_roots` stay unset in production, as in
-    /// Pin8: god mode is not granted, and the friend path is dead through TB96.
+    /// attach, and `friend_roots` stays unset in production, as in Pin8: the
+    /// friend path is dead through TB96. The viewer's god mark is not one of
+    /// them — it is the rule the region installs on the parcel map
+    /// (`ferroan-region`'s `main.rs` 313–320), read by [`Scene::is_god_mode`],
+    /// and Q876's third review finding removed the pushed field that stood here.
     pub rights: DeleteRights,
     /// `ScenePresence.IsViewerUIGod`, the viewer's parcel-hide exception
     /// (`GodController.cs` 129): the region sets it at attach from the
@@ -2574,14 +2577,21 @@ pub struct ViewerLink {
     pub viewer_god: bool,
 }
 
-/// God, group powers and friend modify grants for `CanDeleteObject`.
+/// Group powers and friend modify grants for `CanDeleteObject`.
 /// A restored group is never an attachment, so that input stays on the scene.
-/// `is_god` and `friend_roots` stay unset in production. The region sets only
-/// `groups` at attach, matching Pin8: god mode is not granted, and the friend
-/// path is dead through TB96.
+/// `friend_roots` stays unset in production and the region sets only `groups`
+/// at attach, matching Pin8: the friend path is dead through TB96.
+///
+/// This struct carried a pushed `is_god` beside them, and the field is gone
+/// (Q876's third review finding). It had no writer in production — login left
+/// it at its default — while every gate it fed read the pin's `sp.IsGod`
+/// (`GodController.cs` 128), so each of those arms answered false in a shipped
+/// region. The mark now comes from the rule the region installs on the parcel
+/// map (`ferroan-region`'s `main.rs` 313–320), which [`Scene::is_god_mode`]
+/// reads; a second source for the same predicate is what made the dead one
+/// invisible.
 #[derive(Clone, Debug, Default)]
 pub struct DeleteRights {
-    pub is_god: bool,
     /// Group id to the powers from the login membership map.
     pub groups: HashMap<Uuid, u64>,
     /// Root ids for which `IsFriendWithPerms(object, owner)` is true.
@@ -35651,11 +35661,23 @@ impl Scene {
             deleted: false,
         };
         let gates = self.permission_facts(agent).actor(Some(&target), |actor| {
-            crate::media_write::MediaGates::new(
+            let gates = crate::media_write::MediaGates::new(
                 actor.can_control_media(&target),
                 target.part.owner_id == agent,
                 actor.is_group_member(target.part.group_id),
-            )
+            );
+            // `Scene.Permissions.cs` 1298 and 1312: the facade answers both
+            // media calls `true` when no handler is installed, and the mode is
+            // the one the region installed through
+            // `TerrainFrame::set_edit_permissions`. So a region with no
+            // permission module admits every media write whatever the part's
+            // owner, group and masks say, and the three answers above are not
+            // read at all (Q876's fourth review finding).
+            if actor.mode == PermissionMode::NoModule {
+                gates.no_module()
+            } else {
+                gates
+            }
         });
         let is_set_entry = matches!(op, crate::media_write::MediaWrite::SetEntry { .. });
         // `ScheduleFullAnimUpdate`'s decision (3426–3428), for the script
@@ -38250,13 +38272,19 @@ impl Scene {
         local_ids: &[u32],
         named_item: Option<Uuid>,
     ) -> bool {
-        let Some(rights) = self
-            .viewers
-            .get(&agent)
-            .map(|viewer| viewer.link.rights.clone())
-        else {
+        // The viewer guard, and nothing else it was: the rights clone this
+        // replaced carried one field, `is_god`, and the trash decision below
+        // reads the installed god rule instead (Q876's third review finding).
+        // A derez from an agent with no open viewer still answers false before
+        // any flag edit runs, as the doc above says.
+        if !self.viewers.contains_key(&agent) {
             return false;
-        };
+        }
+        // `sp.IsGod` (`GodController.cs` 128) is the mark the region installs
+        // on the parcel map (`ferroan-region`'s `main.rs` 313–320), so it is
+        // read once here rather than per root: the frame does no I/O and the
+        // rule is a cached level.
+        let god = self.is_god_mode(agent);
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
         let mut denied: Vec<String> = Vec::new();
@@ -38281,8 +38309,9 @@ impl Scene {
                 // The trash decision (2962): the setting, or a god deleting
                 // another owner's object, sends the group down the copy path;
                 // a plain delete of one's own object removes without a copy.
-                let trashes =
-                    self.use_trash_on_delete || (rights.is_god && facts.owner_id != agent);
+                // Its `sp.IsGod` is the mark above, read the way the door reads
+                // it.
+                let trashes = self.use_trash_on_delete || (god && facts.owner_id != agent);
                 if action == crate::take::DerezAction::Delete && !trashes {
                     plain.push(root);
                 } else {
@@ -38486,9 +38515,13 @@ impl Scene {
         let estate_staff = parcels.is_estate_staff(agent);
         let ctx = crate::parcels::returning::ReturnContext {
             agent,
-            // `sp.IsGod` rides the viewer's rights like every other gate's
-            // god input; the region grants no god mode in production.
-            is_god: rights.is_god,
+            // `sp.IsGod` (`GodController.cs` 128), which 1692 reads as
+            // `sp.IsGod || IsEstateManager(sp.UUID)` beside the estate staff
+            // below, so both come off the one installed map. The region puts
+            // `StaffGate::is_god_mode` there (`ferroan-region`'s `main.rs`
+            // 313–320); a pushed `DeleteRights.is_god` answered false in every
+            // shipped region, which is Q876's third review finding.
+            is_god: parcels.is_god_mode(agent),
             estate_staff,
             permissions: self.permission_mode,
             bypass_value: true,
@@ -78912,7 +78945,25 @@ mod tests {
             grouped(vec![part(0x61, owner)]),
             grouped(vec![deeded]),
         ];
-        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        // The frame carries a parcel map because the god mark is the rule the
+        // region installs on one (`ferroan-region`'s `main.rs` 313–320): the
+        // delete check's god arm (1272) and the trash decision's `sp.IsGod`
+        // (2962) both read it, and a pushed `DeleteRights.is_god` reaches
+        // neither since Q876's third review finding.
+        let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
+        parcels.set_god_mode(Arc::new(move |agent| agent == god));
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
         let agents = [owner, watcher_agent, stranger, god, friend, member];
         let feeds: Vec<_> = agents
             .iter()
@@ -79009,15 +79060,6 @@ mod tests {
         assert!(frame.objects.describe(worn_root).is_none());
 
         let god_root = local(0x51);
-        frame
-            .set_delete_rights(
-                god,
-                DeleteRights {
-                    is_god: true,
-                    ..DeleteRights::default()
-                },
-            )
-            .unwrap();
         frame
             .derez_delete(god, Uuid::nil(), vec![god_root])
             .unwrap();
@@ -79293,22 +79335,30 @@ mod tests {
             rez_parameter: None,
             parts: vec![part],
         }];
-        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        // The god mark is the rule installed on a parcel map, the way the
+        // region installs it (`ferroan-region`'s `main.rs` 313–320), because
+        // 2962 reads `sp.IsGod` and the delete check reads the same mark at
+        // 1272 (Q876's third review finding).
+        let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
+        parcels.set_god_mode(Arc::new(move |agent| agent == god));
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
         let owner_feed = attach(&frame, owner).1;
         let watcher_feed = attach(&frame, watcher).1;
         let god_feed = attach(&frame, god).1;
         for agent in [owner, watcher, god] {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         }
-        frame
-            .set_delete_rights(
-                god,
-                DeleteRights {
-                    is_god: true,
-                    ..DeleteRights::default()
-                },
-            )
-            .unwrap();
         frame.set_use_trash_on_delete(false).unwrap();
         let _ = frames(&frame);
         let mut inbox = frame.take_inbox().unwrap();
@@ -80486,24 +80536,22 @@ mod tests {
         }
     }
 
-    /// The god input: `sp.IsGod` rides the viewer's rights, and a god leaves
-    /// every box the selection picks, on land he owns nowhere (1692, 1706).
+    /// The god input: `sp.IsGod` is the mark the region installs on the parcel
+    /// map, and a god leaves every box the selection picks, on land he owns
+    /// nowhere (1692, 1706).
     #[test]
     fn a_god_return_keeps_every_selected_box() {
         use crate::parcels::returning::RETURN_TYPE_OTHER;
 
         let owner = Uuid::from_u128(R_OWNER);
         let actor = Uuid::from_u128(R_ACTOR);
-        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
-        frame
-            .set_delete_rights(
-                actor,
-                DeleteRights {
-                    is_god: true,
-                    ..DeleteRights::default()
-                },
-            )
-            .unwrap();
+        // 1692 reads `sp.IsGod || IsEstateManager(sp.UUID)`, and the return
+        // context takes both off the one installed map (`ferroan-region`'s
+        // `main.rs` 313–320), so the rule goes on in the scene's own setup
+        // rather than through a pushed right (Q876's third review finding).
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |map| {
+            map.set_god_mode(Arc::new(move |agent| agent == actor));
+        });
         frame
             .parcel_return_objects(actor, 1, RETURN_TYPE_OTHER, Vec::new(), Vec::new())
             .unwrap();
@@ -81939,6 +81987,24 @@ mod tests {
         Uuid,
         crate::take::TakeInbox,
     ) {
+        take_scene_with(None)
+    }
+
+    /// The same scene over a parcel map, for the one case that installs a rule
+    /// on it. The map is the frame's own: `open_scene` puts one `Arc` in the
+    /// handle and the same one in the scene it runs, so a rule installed on
+    /// `frame.parcels` here is the rule the gates read. `None` builds the frame
+    /// the way every other take case does, parcel map and all its defaults.
+    fn take_scene_with(
+        parcels: Option<crate::parcels::ParcelMap>,
+    ) -> (
+        TerrainFrame,
+        [Arc<crate::terse::ViewerFeed>; 3],
+        Uuid,
+        Uuid,
+        Uuid,
+        crate::take::TakeInbox,
+    ) {
         use crate::xml::blank_part;
         use crate::{ObjectGroup, ObjectPart};
         use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
@@ -81981,7 +82047,18 @@ mod tests {
         // Own Box carries folded next-owner bits the copy narrowing clears, so
         // the refusal test can see a stripped mask on the live part.
         groups[0].parts[0].next_owner_mask |= ferroan_types::PERM_FOLDED_MASK;
-        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            parcels,
+            Arc::new(groups),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
         let feeds = [
             attach(&frame, owner).1,
             attach(&frame, stranger).1,
@@ -82247,17 +82324,18 @@ mod tests {
     /// `CanTakeCopyObject` 2005–2027): the copyable box passes a stranger's
     /// TakeCopy on its everyone mask but refuses the stranger's Take, which
     /// needs owner, god, friend or group. A god passes both on the locked box.
+    /// The god mark is the rule the region installs on the parcel map
+    /// (`ferroan-region`'s `main.rs` 313–320), because `CanTakeObject`'s god
+    /// arm reads `sp.IsGod` (`GodController.cs` 128) at 999 and a pushed
+    /// `DeleteRights.is_god` reaches no gate since Q876's third review finding.
     #[test]
     fn take_and_take_copy_follow_their_different_checks() {
-        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
         let god = Uuid::from_u128(4);
+        let parcels = crate::parcels::ParcelMap::test_cover(Uuid::from_u128(1), 0);
+        parcels.set_god_mode(Arc::new(move |agent| agent == god));
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene_with(Some(parcels));
         let god_feed = attach(&frame, god).1;
         login(&frame, god, pose_at([120.0, 128.0, 25.0]));
-        let rights = DeleteRights {
-            is_god: true,
-            ..Default::default()
-        };
-        frame.set_delete_rights(god, rights).unwrap();
         for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
             drain_feed(feed);
         }
@@ -90699,6 +90777,83 @@ mod tests {
             Some(Some("https://start.example/a".to_owned()))
         );
         assert!(facts.media_url.is_empty());
+    }
+
+    /// The facade's answer with no handler installed (Q876's fourth review
+    /// finding), end to end through the frame. `Scene.Permissions.cs`
+    /// 1287–1299 and 1301–1313 loop over an empty invocation list and fall
+    /// through to `return true`, so a region that installed
+    /// [`PermissionMode::NoModule`] admits both media calls whatever the part's
+    /// owner, group and masks say, and the answer is ahead of the entry's own
+    /// bits and not a bit of them. The part and both writes below are the ones
+    /// `a_denied_navigate_changes_nothing` and
+    /// `a_strangers_update_skips_the_faces_and_still_bumps_the_version` refuse
+    /// or skip with a handler installed — the same stored entry with no bit
+    /// granted, the same missing Modify — and the installed mode is the only
+    /// thing that differs, so a frame that still built restrictive gates in
+    /// `NoModule` reddens here.
+    #[test]
+    fn no_module_admits_the_writes_the_gates_refuse() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(101);
+        let (frame, local_id) = media_write_frame(
+            47,
+            owner,
+            Some(vec![Some(update_face("https://start.example/a"))]),
+            "",
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        frame
+            .set_edit_permissions(PermissionMode::NoModule)
+            .expect("the mode installs")
+            .blocking_wait()
+            .expect("the mode lands");
+
+        // The navigate the interact gate refuses: 1312 admits it instead.
+        let outcome = frame
+            .object_media_write(
+                owner,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://admitted.example/x".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok(), "1312 admits with no handler installed");
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // The update the control gate skips: 1298 admits the face instead, so
+        // the stored entry is written rather than kept.
+        let outcome = frame
+            .object_media_write(
+                owner,
+                uuid,
+                crate::media_write::MediaWrite::Update {
+                    faces: Some(vec![Some(update_face("https://updated.example/0"))]),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let stored = frame.objects.view(local_id).expect("the part").part;
+        assert_eq!(
+            stored.shape.media_entries.as_ref().expect("the list")[0]
+                .as_ref()
+                .expect("the stored entry")
+                .current_url
+                .as_deref(),
+            Some("https://updated.example/0"),
+            "1298 admits the face the missing Modify bit would have skipped"
+        );
     }
 
     /// The group half of `GenericPrimMediaPermission` (2627–2649 at Pin10):

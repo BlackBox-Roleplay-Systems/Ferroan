@@ -137,6 +137,24 @@ fn region(
 
 /// One admitted linkset of `parts` parts under `owner` in `group`.
 fn admitted(owner: Uuid, group: Uuid, parts: u32, masks: [u32; 4]) -> Arc<StoredScene> {
+    admitted_with_child_group(owner, group, group, parts, masks)
+}
+
+/// The same linkset with the child under another group. A part's `group_id` is
+/// per-part data in both stores the scene reads — the schema's own
+/// `SceneGroupID` column, read per part row at `objects.rs` 2622, and an archive
+/// item's own group at `iar/items.rs` 415–418 — so a linkset restored from
+/// storage can hold a child under another group even though every in-scene
+/// writer sets the parts alike today (`link.rs` 1313–1320,
+/// `inventory_rez.rs` 965–972), and the pin reads the addressed part's where it
+/// reads the part's rather than the group's (`PermissionsModule.cs` 832).
+fn admitted_with_child_group(
+    owner: Uuid,
+    root_group: Uuid,
+    child_group: Uuid,
+    parts: u32,
+    masks: [u32; 4],
+) -> Arc<StoredScene> {
     let mut built = Vec::new();
     for index in 0..parts {
         let mut part = crate::xml::blank_part();
@@ -149,7 +167,7 @@ fn admitted(owner: Uuid, group: Uuid, parts: u32, masks: [u32; 4]) -> Arc<Stored
         part.name = format!("q876-{index}");
         part.group_position = SEAT;
         part.owner_id = owner;
-        part.group_id = group;
+        part.group_id = if index == 0 { root_group } else { child_group };
         part.flags = PART_FLAGS;
         part.base_mask = masks[0];
         part.owner_mask = masks[1];
@@ -224,7 +242,6 @@ fn member(scene: &mut Scene, agent: Uuid, groups: HashMap<Uuid, u64>, friends: &
     let rights = DeleteRights {
         groups,
         friend_roots: friends.iter().copied().collect(),
-        ..Default::default()
     };
     viewer(scene, agent, rights);
 }
@@ -702,6 +719,51 @@ fn a_worn_object_refuses_a_stranger_before_the_group_rights() {
     );
 }
 
+/// Selection reads the addressed part's group and not the root's (Q876's fifth
+/// review finding).
+///
+/// `CanChangeSelectedState` hands `GenerateClientFlags` the selected part
+/// (`Scene.Permissions.cs` 453–457 at Pin10) and `PermissionsModule.cs` 832 asks
+/// the client's membership cache for `task.GroupID`, which is per-part data. The
+/// door fixed that lookup to `target.root.group_id`, so on a linkset whose child
+/// holds another group a member entitled to select the child was refused: the
+/// child read the everyone masks, which here carry Transfer alone and so no
+/// Move, Modify or OwnerModify bit for `CANSELECTMASK`
+/// (`Scene.Permissions.cs` 448–452) to find.
+///
+/// The masks are the fixture's `group-shared-client-only` words, whose group
+/// column holds Modify, and the second and third assertions are the pin's own
+/// answers rather than mutations: the root's member is refused the child because
+/// 832 asks about the child's group and finds no membership there, and answers
+/// for the root because there the part and the group are the same. Red on the
+/// old code at the first assertion, which had no part-group slot to read.
+#[test]
+fn selection_reads_the_addressed_part_group() {
+    let mut scene = scene_with(&Arc::new(crate::parcels::ParcelMap::test_cover(ESTATE, 0)));
+    scene.permission_mode = PermissionMode::Enforce;
+    scene.objects = admitted_with_child_group(OWNER, GROUP, OTHER_GROUP, 2, GROUP_HOLDS_MODIFY);
+    let (root_id, child_id) = (200, 201);
+    let mut child_groups = HashMap::new();
+    child_groups.insert(OTHER_GROUP, 0);
+    member(&mut scene, AGENT, child_groups, &[]);
+    let mut root_groups = HashMap::new();
+    root_groups.insert(GROUP, 0);
+    member(&mut scene, OTHER_AGENT, root_groups, &[]);
+
+    assert!(
+        scene.may_select(AGENT, child_id),
+        "832 asks the cache for the addressed part's group, and the child holds it"
+    );
+    assert!(
+        !scene.may_select(OTHER_AGENT, child_id),
+        "the root's membership is no answer for the child's group"
+    );
+    assert!(
+        scene.may_select(OTHER_AGENT, root_id),
+        "the root answers for itself, the part and the group being one"
+    );
+}
+
 /// The client's membership cache answers the duplicate gate and the group
 /// service does not, at [`Scene::allows_duplicate`].
 ///
@@ -837,6 +899,26 @@ struct RecordedExpected {
     can_delink: bool,
     can_move: bool,
     can_take: bool,
+    /// `ScenePresence.IsGod` (`GodController.cs` 128), recorded beside the
+    /// decisions so a case that installs the region's god rule can be tied to
+    /// the fact the pin observed rather than to the answer it expects. Only
+    /// `the_presence_god_mark_is_the_rule_the_region_installs` reads it.
+    is_god: bool,
+}
+
+/// The recorded matrix, parsed for every case that replays it. The revision
+/// assertion lives here so no case can replay a fixture recorded at another
+/// pin: the file is the oracle's own output at Pin10 and its `revision` row is
+/// what says so.
+fn recorded() -> Recorded {
+    let fixture: Recorded =
+        serde_json::from_str(include_str!("../../../../../fixtures/permissions/objects.json"))
+            .unwrap();
+    assert_eq!(
+        fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture is recorded at the pin these cases cite"
+    );
+    fixture
 }
 
 /// The cases replayed through the door, and why each is here.
@@ -895,14 +977,7 @@ const RECORDED: &[&str] = &[
 /// carrying the probe from leaving the test comparing nothing.
 #[test]
 fn the_recorded_matrix_reaches_the_handlers_through_the_door() {
-    let fixture: Recorded = serde_json::from_str(include_str!(
-        "../../../../../fixtures/permissions/objects.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-        "the fixture is recorded at the pin these cases cite"
-    );
+    let fixture = recorded();
     let mut compared = 0usize;
     for name in RECORDED {
         let case = fixture
@@ -1033,4 +1108,142 @@ fn the_recorded_matrix_reaches_the_handlers_through_the_door() {
         RECORDED.len(),
         "every recorded case named above was replayed"
     );
+}
+
+/// The eight decisions this file's cases drive, in the order the fixture
+/// records them, for one agent over one root.
+fn decisions(scene: &Scene, root: u32) -> [bool; 8] {
+    [
+        scene.allows_edit(AGENT, root),
+        scene.allows_by_id(AGENT, root, ObjectAction::EditById),
+        scene.can_delete(AGENT, root),
+        scene.allows_by_id(AGENT, root, ObjectAction::DeleteById),
+        scene.allows_by_id(AGENT, root, ObjectAction::Link),
+        scene.allows_by_id(AGENT, root, ObjectAction::Delink),
+        scene.allows_move(AGENT, root),
+        scene.can_take(AGENT, root, false),
+    ]
+}
+
+/// The fixture's eight decision words in the order [`decisions`] answers them.
+fn recorded_decisions(expected: &RecordedExpected) -> [bool; 8] {
+    [
+        expected.can_edit,
+        expected.can_edit_by_id,
+        expected.can_delete,
+        expected.can_delete_by_id,
+        expected.can_link,
+        expected.can_delink,
+        expected.can_move,
+        expected.can_take,
+    ]
+}
+
+/// The same eight names, for an assertion's message.
+const DECISION_NAMES: [&str; 8] = [
+    "canEdit",
+    "canEditById",
+    "canDelete",
+    "canDeleteById",
+    "canLink",
+    "canDelink",
+    "canMove",
+    "canTake",
+];
+
+/// The presence overload's god mark is the rule the region installs, and not a
+/// right pushed with the viewer (Q876's third finding).
+///
+/// `GetObjectPermissions`'s presence overload takes `sp.IsGod` at 999, which
+/// `GodController.cs` 128 fills from the account level under the two mode keys.
+/// Ferroan holds that predicate as `StaffGate::is_god_mode` (`ferroan-region`'s
+/// `staff.rs` 915), installs it on the parcel map beside the administrator rule
+/// at `main.rs` 313–320 and exposes it to the frame as [`Scene::is_god_mode`].
+/// The door read `DeleteRights.is_god` instead, which production login leaves at
+/// its default (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the mark
+/// was false in every shipped region and a qualifying estate owner's edit of
+/// another owner's locked object was refused: 999 gives `sp.IsGod` the Modify
+/// bit, and `object_mask` does not strip a lock from a god who is not the owner.
+///
+/// The case is the fixture's `grid-god-locked-nonowner`, recorded at Pin10:
+/// `automatic_gods` with the account level 200, so the pin's `isGod` is true,
+/// and the object is a stranger's and locked — its `ownerMask` is Copy and
+/// Transfer alone (40960) and its `everyoneMask` folds to Transfer (8192), so
+/// no Modify reaches a non-owner. All eight recorded decisions answer true
+/// there. The same scene with no rule installed answers false for all eight,
+/// which is the stranger's reading of that everyone word and what the door
+/// answered before this row whatever the region's keys said.
+///
+/// Both rules go on the map from one closure, as `install_agent_rules` puts one
+/// `StaffGate` behind `set_administrator` and `set_god_mode`: the by-id actions
+/// read `IsAdministrator` (944), whose handler is the same level test
+/// (`staff.rs` 343–354 over `PermissionsModule.cs` 617–631), and the fixture's
+/// case records `canEditById` true for want of it. The fold itself is the
+/// region's to own and `staff.rs` tests it; what this case witnesses is that the
+/// door reads the installed rule at all, and that the rule it reads is the one
+/// the fixture's `isGod` row says the pin had.
+#[test]
+fn the_presence_god_mark_is_the_rule_the_region_installs() {
+    let fixture = recorded();
+    let case = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.name == "grid-god-locked-nonowner")
+        .expect("the fixture carries grid-god-locked-nonowner");
+    assert!(
+        case.expected.is_god,
+        "the fixture records this case's presence as a god, which is the fact the \
+         rule installed below stands in for"
+    );
+    assert!(
+        !case.input.owns_object && !case.input.member && !case.input.friend_can_modify,
+        "the case is a stranger to the object, so the god mark is the only arm left"
+    );
+    assert!(
+        case.settings.serverside_object_permissions,
+        "the case runs in the mode the region installs for it"
+    );
+
+    let input = &case.input;
+    let masks = [
+        input.base_mask,
+        input.owner_mask,
+        input.group_mask,
+        input.everyone_mask,
+    ];
+    let want = recorded_decisions(&case.expected);
+
+    // The scene with the rule, over a stranger's locked object and a viewer
+    // holding neither a membership nor a grant.
+    let (mut installed, ids) = region(input.flags, false, OWNER, GROUP, 1, masks);
+    member(&mut installed, AGENT, HashMap::new(), &[]);
+    let god: crate::parcels::GodMode = Arc::new(|agent| agent == AGENT);
+    let parcels = installed.parcels.clone().expect("the cover");
+    parcels.set_god_mode(Arc::clone(&god));
+    parcels.set_administrator(god);
+
+    // And the same scene with neither rule installed, which is what a region
+    // whose mode keys are off installs and what the door answered whatever the
+    // keys said before this row.
+    let (mut plain, plain_ids) = region(input.flags, false, OWNER, GROUP, 1, masks);
+    member(&mut plain, AGENT, HashMap::new(), &[]);
+    assert_eq!(
+        plain_ids, ids,
+        "the two scenes are the same object, so the rule is the only difference"
+    );
+
+    let got = decisions(&installed, ids[0]);
+    for ((name, want), got) in DECISION_NAMES.iter().zip(want).zip(got) {
+        assert_eq!(
+            got, want,
+            "{name}: the pin's recorded answer for a god at 999"
+        );
+    }
+    for (name, got) in DECISION_NAMES.iter().zip(decisions(&plain, plain_ids[0])) {
+        assert!(
+            !got,
+            "{name}: a stranger reading the everyone word, which holds Transfer \
+             alone in this case, is refused"
+        );
+    }
 }

@@ -244,13 +244,18 @@ impl PermissionFacts<'_> {
     /// slots are wired from their own source and the action's by-id shape
     /// picks between them, so a handler wires nothing.
     ///
-    /// `is_god` is the viewer's pushed mark, the one [`Scene::can_take`] and
-    /// [`Scene::can_delete`] read today and the other nine hardcoded to
-    /// `false`. The pin's presence overload takes `sp.IsGod` (999) and its
-    /// UUID overload `IsAdministrator` (944), which is the
-    /// `administrator` slot below; god mode is not granted in production, so
-    /// the value is false either way and the GodController row owns widening
-    /// it.
+    /// `is_god` is [`Scene::is_god_mode`], the rule the region installs from
+    /// `StaffGate::is_god_mode` (`ferroan-region`'s `main.rs` 313–320) and the
+    /// pin's `sp.IsGod` (`GodController.cs` 128, read at 999 on the presence
+    /// overload). The UUID overload's `IsAdministrator` (944) is the
+    /// `administrator` slot below, which [`Scene::is_administrator`] answers
+    /// from the parcel map's other installed rule; the two are one `StaffGate`
+    /// in production and two predicates in the pin's. A pushed
+    /// `DeleteRights.is_god` was the source until this row's third review
+    /// finding, and production login leaves that field at its default
+    /// (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the mark read
+    /// false in every shipped region and a god's lock lift at 999 never
+    /// reached a gate.
     ///
     /// The friends' grant answers from the viewer's
     /// `DeleteRights.friend_roots`, which the region's attach leaves empty and
@@ -278,7 +283,7 @@ impl PermissionFacts<'_> {
         // entry is the root's group the way the handlers' `membership` read it.
         let cached = rights.map(|viewer| &viewer.link.rights.groups);
         let friends = rights.map(|viewer| &viewer.link.rights.friend_roots);
-        let is_god = rights.is_some_and(|viewer| viewer.link.rights.is_god);
+        let is_god = self.scene.is_god_mode(self.agent);
         // The service slot: [`Self::group_powers`] over the copy, so the two
         // readers of the pin's 552 answer the same thing here and at
         // `allows_permission_change`.
@@ -292,11 +297,25 @@ impl PermissionFacts<'_> {
                 .and_then(|map| map.get(&group).copied())
                 .map(|powers| (group, powers))
         });
+        // The same cache under the addressed part's own group, which is
+        // per-part data: `GenerateClientFlags` asks for `task.GroupID`
+        // (832) and `CanChangeSelectedState` hands it the selected part
+        // (Scene.Permissions.cs 453–457), so selection reads the child's group
+        // while the object-wide gates keep the root's, `SceneObjectGroup.GroupID`
+        // being `m_rootPart.GroupID` (SceneObjectGroup.cs 688–692) at 1020 and
+        // 1028 (Q876's fifth review finding).
+        let part_membership = target.and_then(|obj| {
+            let group = obj.part.group_id;
+            cached
+                .and_then(|map| map.get(&group).copied())
+                .map(|powers| (group, powers))
+        });
         let actor = ActionPermissions {
             agent: self.agent,
             is_god,
             mode: self.scene.permission_mode,
             membership,
+            part_membership,
             presence: self.scene.presence_state(self.agent),
             administrator: self.scene.is_administrator(self.agent),
             bypass_value: self.bypass_value(),

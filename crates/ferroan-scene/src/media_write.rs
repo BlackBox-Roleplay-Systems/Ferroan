@@ -140,8 +140,11 @@ pub enum MediaError {
     /// (153, 494–495), or `media[i]` past the request's array in the update
     /// loop (415).
     ListIndex,
-    /// `CanControlPrimMedia` or `CanInteractWithPrimMedia` answered false
-    /// (2588–2590, 2620–2622).
+    /// `CanControlPrimMedia` or `CanInteractWithPrimMedia` answered false: the
+    /// control half's Modify bit at 2596–2598, the interact half's
+    /// `GenericPrimMediaPermission` at 2625 and 2648. Q876's fourth review
+    /// finding re-anchored both, which had read 2588–2590 and 2620–2622 — the
+    /// commented-out `m_log.LogDebug` blocks above each refusal at Pin10.
     Denied,
     /// The whitelist refused: a null list (590–591) or no entry matched
     /// (627).
@@ -217,16 +220,35 @@ pub(crate) struct MediaGates {
     /// true for any membership data, so any membership in the part's group
     /// answers.
     group: bool,
+    /// No permission handler is installed, so the pin's facade answers both
+    /// media calls `true` without running either module body
+    /// (`Scene.Permissions.cs` 1287–1299 and 1301–1313: the `foreach` over an
+    /// empty invocation list falls through to `return true`). That answer is
+    /// ahead of the entry's own bits and not a fourth bit of them, so an entry
+    /// granting nothing still admits the write here, and it is the facade's
+    /// alone — [`ActionPermissions::allows`](crate::object_permissions::ActionPermissions::allows)
+    /// carries the same shape for the twelve gates.
+    no_module: bool,
 }
 
 impl MediaGates {
-    /// The three answers, from the frame's part, root and actor.
+    /// The three answers, from the frame's part, root and actor, with a
+    /// handler installed. [`Self::no_module`] is the other shape and the frame
+    /// reaches it through the mode the region installed.
     pub(crate) fn new(control: bool, owner: bool, group: bool) -> Self {
         Self {
             control,
             owner,
             group,
+            no_module: false,
         }
+    }
+
+    /// The facade's answer with no handler installed (Q876's fourth review
+    /// finding): both media calls admit, whatever the three above say.
+    pub(crate) fn no_module(mut self) -> Self {
+        self.no_module = true;
+        self
     }
 }
 
@@ -261,7 +283,9 @@ fn can_control(
         // 153: `media[face]` past the list throws before any answer.
         None => Err(MediaError::ListIndex),
         Some(None) => Ok(true),
-        Some(Some(_)) => Ok(gates.control),
+        // 2596–2598 reads the Modify bit, and 1298 answers `true` before the
+        // module body that reads it ever runs.
+        Some(Some(_)) => Ok(gates.no_module || gates.control),
     }
 }
 
@@ -280,7 +304,13 @@ fn can_interact(
     match entries.get(face as usize) {
         None => Err(MediaError::ListIndex),
         Some(None) => Ok(true),
-        Some(Some(entry)) => Ok(generic_prim_media_permission(gates, entry.perms_interact)),
+        // 2625 hands the entry's bits to `GenericPrimMediaPermission`, which
+        // reads them at 2633–2646, and 1312 answers `true` before either runs,
+        // so the facade's answer is ahead of an entry granting nothing and not
+        // a bit of it.
+        Some(Some(entry)) => {
+            Ok(gates.no_module || generic_prim_media_permission(gates, entry.perms_interact))
+        }
     }
 }
 
@@ -1580,6 +1610,44 @@ mod tests {
         assert_eq!(
             can_interact(&gates(true, true, true), Some(&entries), -1, 6),
             Err(MediaError::FaceInvalid)
+        );
+    }
+
+    /// The facade's answer with no handler installed (Q876's fourth review
+    /// finding). `Scene.Permissions.cs` 1287–1299 and 1301–1313 loop over an
+    /// empty invocation list and fall through to `return true`, so both media
+    /// calls admit before either module body runs: the Modify bit at
+    /// `PermissionsModule.cs` 2596–2598 and the entry's own bits at
+    /// 2633–2646 are never read. The entry above grants nothing, so the same
+    /// three answers admit a stranger the two tests before this one refuse.
+    #[test]
+    fn no_module_admits_both_media_calls_with_no_bit_granted() {
+        let entries = [Some(face())];
+        let facade = MediaGates::new(false, false, false).no_module();
+        assert_eq!(
+            can_control(&facade, Some(&entries), 0, 6),
+            Ok(true),
+            "1298 answers before 2597 reads the Modify bit"
+        );
+        assert_eq!(
+            can_interact(&facade, Some(&entries), 0, 6),
+            Ok(true),
+            "1312 answers before 2633 reads the entry's bits"
+        );
+        // The facade's answer stands beside the entry's bits and is not a bit
+        // of them, so a listless prim and a null entry admit as they always
+        // did.
+        assert_eq!(can_control(&facade, None, 0, 6), Ok(true));
+        assert_eq!(can_interact(&facade, None, 0, 6), Ok(true));
+        // The request's shape still throws: the facade answers the permission
+        // question, not the face bound.
+        assert_eq!(
+            can_control(&facade, Some(&entries), 6, 6),
+            Err(MediaError::FaceInvalid)
+        );
+        assert_eq!(
+            can_interact(&facade, Some(&entries), 1, 6),
+            Err(MediaError::ListIndex)
         );
     }
 
