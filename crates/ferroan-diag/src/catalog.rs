@@ -2853,3 +2853,16 @@ pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
 /// refused and the caller answers the pin's empty reply for a failed call. The
 /// configured count is the bound and the observed count is the body's length.
 pub const REGION_PROFILE_REPLY_BYTES: &str = "region.profile-reply-bytes";
+
+/// The redirects one profile service call may follow
+/// (`region.profile-redirects`, Q860, row P5.107).
+/// `WebUtil`'s shared handler sets `AllowAutoRedirect = true` and
+/// `MaxAutomaticRedirections = 10` (`WebUtil.cs` 213-214 at Pin10), and that is
+/// the handler `PostToService`'s client runs on (601 into 278-285), so a
+/// configured `ProfileServiceURL` that answers a redirect to the profile route is
+/// followed there with the POST and its body. Ferroan runs the same ceiling
+/// (`PROFILE_REDIRECTS` in `crates/ferroan-region/src/profiles.rs`); a chain past
+/// it is refused, reported here and answered with the pin's empty reply for a
+/// failed call. The configured count is the ceiling and the observed count is the
+/// hop the ceiling refused.
+pub const REGION_PROFILE_REDIRECTS: &str = "region.profile-redirects";

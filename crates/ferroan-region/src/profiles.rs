@@ -139,6 +139,18 @@ pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
 /// `GetNewGlobalHttpClient(timeout)` gives the whole call, timeouts included.
 pub const PROFILE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `MaxAutomaticRedirections` on the shared handler `GetNewGlobalHttpClient`
+/// builds (`WebUtil.cs` 213-214), which is the handler `PostToService`'s client
+/// runs on (601 into 278-285) with `AllowAutoRedirect = true`: the pin follows a
+/// service's redirect and stops at the tenth hop. A configured URL that answers a
+/// 307 to the profile route is therefore answered at the route, POST and body and
+/// all, and disabling redirects here — as this did until Q860's review — loses
+/// all four reads for exactly the deployment the redirect exists for. The ceiling
+/// is the pin's and not a bound Ferroan added, and a chain past it is refused and
+/// reported under
+/// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md).
+pub const PROFILE_REDIRECTS: usize = 10;
+
 /// `CanonicalizeResults`' two bare-word bodies (`WebUtil.cs` 717-725): the
 /// service may answer the literal text `true` or `false` instead of a JSON map,
 /// and both are compared case-insensitively.
@@ -448,7 +460,7 @@ impl ProfilesClient {
         };
         let http = reqwest::Client::builder()
             .timeout(PROFILE_RPC_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::limited(PROFILE_REDIRECTS))
             .build()
             .map_err(|_| {
                 value(
@@ -625,7 +637,22 @@ impl ProfilesClient {
             .body(body)
             .send()
             .await
-            .map_err(|_| ProfileError::Transport)?;
+            .map_err(|error| {
+                // A chain past [`PROFILE_REDIRECTS`] is the one transport failure
+                // that is a bound being hit rather than a service being unreachable,
+                // so it leaves a readout; every other failure is the pin's `false`
+                // out of `PostToService` and answers the same empty reply.
+                if error.is_redirect() {
+                    ferroan_diag::refuse(
+                        ferroan_diag::REGION_PROFILE_REDIRECTS,
+                        Kind::Hard,
+                        PROFILE_REDIRECTS as u64,
+                        (PROFILE_REDIRECTS + 1) as u64,
+                        "profiles",
+                    );
+                }
+                ProfileError::Transport
+            })?;
         if !response.status().is_success() {
             return Err(ProfileError::Transport);
         }
@@ -890,6 +917,128 @@ mod tests {
         assert!(
             matches!(body.get("params"), Osd::Map(members) if members.len() == 1),
             "the params are the one member the handler builds"
+        );
+    }
+
+    /// A stub of the one route answering a status and a `Location`, for the two
+    /// redirect probes. As [`stub_with`]'s handler it clones what it needs into the
+    /// future rather than moving it out, so the closure stays `Fn` and axum's
+    /// `Handler` bound holds.
+    async fn redirecting_stub(
+        status: axum::http::StatusCode,
+        location: String,
+    ) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move || {
+                    let location = location.clone();
+                    async move { (status, [(axum::http::header::LOCATION, location)], "") }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        addr
+    }
+
+    /// `WebUtil`'s shared handler follows redirects (`WebUtil.cs` 213-214) and
+    /// `PostToService`'s client runs on it (601 into 278-285), so a configured URL
+    /// that answers a 307 to the profile route is answered at the route. The
+    /// destination is where the POST has to land, and only the body it was sent
+    /// tells a client that followed the redirect with the POST apart from one that
+    /// followed it with a GET: a connector that stopped at the turnstile, or that
+    /// dropped the body, loses all four reads for the deployment the redirect
+    /// exists for.
+    #[tokio::test]
+    async fn a_redirected_profile_call_reaches_the_destination_with_its_post() {
+        let (dest, mut captured) = stub().await;
+        let turnstile = redirecting_stub(
+            axum::http::StatusCode::TEMPORARY_REDIRECT,
+            format!("http://{dest}/"),
+        )
+        .await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{turnstile}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let mut params = Osd::map();
+        params.insert("creatorId", Osd::Uuid(Uuid::from_u128(0x02)));
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &params, "fixed-id")
+            .await
+            .expect("the redirected call");
+        assert!(
+            answer.contains_key("result"),
+            "the destination's envelope came back through the redirect"
+        );
+
+        let sent = captured.recv().await.expect("the destination's request");
+        let body = deserialize_json(sent.body.as_bytes(), MAX_RPC_DEPTH).expect("the body");
+        assert_eq!(
+            body.get("method").as_string(),
+            "avatarclassifiedsrequest",
+            "the destination was sent the POST's body and not a bodyless follow: {}",
+            sent.body
+        );
+        assert_eq!(
+            sent.headers
+                .iter()
+                .find(|(key, _)| key == "content-type")
+                .map(|(_, value)| value.as_str()),
+            Some("application/json-rpc"),
+            "the follow kept the content type `ServiceOSDRequest` sets (649)"
+        );
+    }
+
+    /// The ceiling is the pin's (`WebUtil.cs` 214, `MaxAutomaticRedirections = 10`)
+    /// and reqwest counts the same way — the visited list holds the configured URL
+    /// and every hop, so ten are followed and the eleventh is refused. A stub that
+    /// redirects to itself is an endless chain, and the call has to answer the pin's
+    /// transport failure and leave the readout
+    /// [docs/limits/region.profile-redirects.md](../../../docs/limits/region.profile-redirects.md)
+    /// names, rather than follow forever.
+    #[tokio::test]
+    async fn an_endless_redirect_chain_stops_at_the_ceiling_and_reports_it() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let here = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move || {
+                    let location = format!("http://{here}/");
+                    async move {
+                        (
+                            axum::http::StatusCode::TEMPORARY_REDIRECT,
+                            [(axum::http::header::LOCATION, location)],
+                            "",
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{here}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REDIRECTS);
+        let answer = client
+            .request_osd("avatarpicksrequest", &Osd::map(), "id")
+            .await;
+        assert!(
+            matches!(answer, Err(ProfileError::Transport)),
+            "an endless chain answered {answer:?}, but the ceiling must stop it"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REDIRECTS),
+            before + 1,
+            "the ceiling refused a chain and left no readout"
         );
     }
 
