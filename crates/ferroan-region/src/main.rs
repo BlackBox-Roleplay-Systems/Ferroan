@@ -7073,7 +7073,7 @@ mod tests {
 
     /// Bytes from the hex the recording writes them in.
     fn hex(text: &str) -> Vec<u8> {
-        assert!(text.len() % 2 == 0, "an even number of hex digits");
+        assert!(text.len().is_multiple_of(2), "an even number of hex digits");
         (0..text.len() / 2)
             .map(|index| {
                 let pair = &text[index * 2..index * 2 + 2];
