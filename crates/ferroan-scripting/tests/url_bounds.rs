@@ -935,6 +935,10 @@ fn an_inbound_post_reaches_the_handler_with_its_three_arguments() {
         .expect("the post is under every cap");
 
     let says = says_then_settle(&notes, 4);
+    let delay = thread
+        .region_delay(item)
+        .expect("the readout")
+        .expect("the session is held");
     wait_finished(&mut thread, item);
     thread.stop().expect("the thread stops");
 
@@ -958,6 +962,29 @@ fn an_inbound_post_reaches_the_handler_with_its_three_arguments() {
     assert_eq!(
         &says[3].message, b"body hello from the listener",
         "the third argument is not the request's body"
+    );
+    // The trace, not only the says (Q844a). This is the one run in the file
+    // whose script calls `llRequestURL`, so it is where the ran code the item
+    // gave `http_request` is witnessed rather than inferred: `executor.cpp`
+    // 11535 maps the event the grant arrives as to `FERROAN_RAN_HTTP_REQUEST`
+    // (32), and `RanEvent::from_code` answers `None` for a code the shim never
+    // writes (`executor.rs` 544-577), which the caller skips rather than
+    // guesses. A start that reported 0 would therefore leave the grant out of
+    // the trace altogether, and the two entries below are what the grant and
+    // the inbound post each contribute.
+    let names: Vec<&str> = delay
+        .events
+        .iter()
+        .map(|(name, ran)| {
+            assert!(*ran, "the trace carries a dropped entry");
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["STATE_ENTRY", "HTTP_REQUEST", "HTTP_REQUEST"],
+        "the trace is not the start and the two `http_request` events the \
+         session ran, the grant first"
     );
 }
 
