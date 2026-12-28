@@ -128,9 +128,11 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
+use std::sync::Arc;
+
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
-    RegionStart, ScheduleError, ScriptThread, StartRouting,
+    RegionStart, ScheduleError, ScriptThread, StartRouting, UrlHost,
 };
 use uuid::Uuid;
 
@@ -315,7 +317,7 @@ pub enum RegionScriptOutcome {
     /// posted, and the owner's first start posts the `state_entry` the load
     /// owed (`ApplyEnableDisable` 2051-2056). Ferroan's owed event is not a
     /// post but a pending bit in the session
-    /// (`executor.cpp` 16103), so the start asks for the hold with
+    /// (`executor.cpp` 16337), so the start asks for the hold with
     /// `ScriptThread::region_start_async`'s `hold` argument and the owner's
     /// first enable spends it (Q878, P4.G12.12a1). The item's stored flag
     /// stays off across all of it: nothing here writes it, and the three
@@ -416,10 +418,11 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Twelve arguments: the arrival is the fourth, the parcel's answer the
+/// Thirteen arguments: the arrival is the fourth, the parcel's answer the
 /// fifth, the hold the sixth, the gate facts the tenth, the part local the
-/// eleventh and the completion callback the twelfth, and every one of them
-/// names a different part of the frame's view of one item's start.
+/// eleventh, the URL bridge the twelfth and the completion callback the
+/// thirteenth, and every one of them names a different part of the frame's
+/// view of one item's start.
 ///
 /// `hold` is Q878's (P4.G12.12a1) loaded-and-held start: `true` is the item
 /// whose stored `ScriptRunning` flag is off, which the frame reads off the
@@ -432,9 +435,20 @@ impl RegionScriptOutcome {
 /// (Q372's review FIX), which the session carries for its reset's HTTP
 /// release; `None` when the scene no longer holds the part.
 ///
-/// The URL module is `None` until the region opens one with the
-/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
-/// returns until the listener integration hands a bridge down.
+/// `url` is the session's URL bridge, which the frame boxes from the region's
+/// source over the seat the pin's `RequestURL` reads off the
+/// script's host (Q844a). Only two answers are `None`, and both are the
+/// region's: one that installed no source — `UrlModule::new` refusing the
+/// configured host, shard or user-agent text, or the total, against its bounds
+/// — and one whose source refused the seat. Neither is a session with no root,
+/// which carries the nil group and still gets its bridge, as
+/// `frame::scene_url_source`'s `url_bridge` says why; and neither is a module
+/// the `[Network]` gate left off, which installs and denies every grant with
+/// the pin's own error text (`UrlModule.cs` 227-231) rather than being absent.
+/// Where `url` is `None` the session answers the pin's missing-module returns
+/// — `UUID.Zero` from `llRequestURL` and `llRequestSecureURL` and 0 from
+/// `llGetFreeURLs` (`LSLSystemAPI.cs` 15396, 15405, 15420), and a
+/// `llReleaseURL` that removes nothing, the null-conditional at 15414.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
@@ -448,6 +462,7 @@ pub(crate) fn decide_async(
     layout: EngineLayout,
     facts: Option<GateFacts>,
     local: Option<u32>,
+    url: Option<Arc<dyn UrlHost>>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -468,7 +483,7 @@ pub(crate) fn decide_async(
         routing,
         facts,
         local,
-        None,
+        url,
         Box::new(move |start| {
             let outcome = match start {
                 Ok(start) => RegionScriptOutcome::from_start(start, hold, parcel_allows),
@@ -756,6 +771,7 @@ mod tests {
             layout(),
             Some(facts),
             None,
+            None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -788,6 +804,9 @@ mod tests {
             0,
             layout(),
             None,
+            None,
+            // No URL bridge: these starts are about the gate, and the pin's
+            // no-module returns are what a session with no bridge answers.
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);

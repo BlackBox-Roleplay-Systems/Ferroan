@@ -2390,6 +2390,16 @@ static_assert(offsetof(FerroanSceneArgs, list_slots) == 208, "list_slots sits wh
 static_assert(offsetof(FerroanSceneArgs, list_tops) == 224, "list_tops sits where the Rust mirror does");
 static_assert(offsetof(FerroanSceneArgs, list_count) == 240, "list_count sits where the Rust mirror does");
 
+/// One shout a scene answer runs inside the call, mirroring
+/// `FerroanSceneShout` in executor.rs: the bytes and the capacity
+/// `ferroan_scene_free_result` rebuilds a `Vec` from, the way the list
+/// block's elements and strings ride.
+struct FerroanSceneShout {
+    const uint8_t *text;
+    size_t text_len;
+    size_t text_cap;
+};
+
 /// The result slot `ferroan_scene_call` writes, mirroring
 /// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
 /// call returns says which fields carry the answer.
@@ -2405,12 +2415,19 @@ struct FerroanSceneResult {
     /// The milliseconds a value answer leaves the script asleep (Q375); 0
     /// leaves it alone.
     int32_t sleep_ms;
-    /// The shout a value answer runs inside the call (Q375), cut and prefixed
-    /// as the pin's `ShoutError` cuts and prefixes it; null when the answer
-    /// carries none. `ferroan_scene_free_result` frees it after the shim
-    /// spoke it, the way the text block rides.
-    uint8_t *shout;
-    size_t shout_len;
+    /// The shouts a value answer runs inside the call (Q375), cut and
+    /// prefixed as the pin's `ShoutError` cuts and prefixes it, in the order
+    /// the pin spoke them; `shout_count` of them and no array at all when the
+    /// answer carries none. One call can speak more than one: the pin's
+    /// `ShoutError` speaks each miss inside the rule and the walk runs on
+    /// (`SetPrimParams` 7801-7854 at Pin10), so a `llSetPrimitiveParams`
+    /// list whose two collision-sound names miss speaks twice before the say
+    /// the script runs after the call, and the array is what carries both
+    /// inside the call rather than after its slice (Q504's review FIX).
+    /// `ferroan_scene_free_result` frees the array and every block it holds
+    /// after the shim spoke them all, the way the list block rides.
+    FerroanSceneShout *shouts;
+    size_t shout_count;
     size_t shout_cap;
 };
 
@@ -3367,50 +3384,66 @@ int scene_push_entry(lua_State *L) {
 thread_local std::string t_scene_kill;
 
 // The pause a value answer carries (Q375, P4.F3.11's notecard reads): the
-// shout the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
-// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first, protected the way the
-// result push is, and then the sleep `ScriptSleep` (241-252) leaves, set the
-// way `format_invoke`'s answer sets it: the pin's `ScriptSleep` replaces
-// `NextWakeup`, so this writes the sleep without the add. The pin's order is
-// the shout's, then the sleep's, then the return; the stack is left as this
-// function found it, and an environment without an `ll.Say` (the quanta print
-// record) drops the shout the way `say_on_debug_channel` drops it. A refused
-// shout — the call frame is the VM's allocation, and a memory refusal at the
-// script's limit is a longjmp — frees the answer's blocks, restores the
-// stack, drains the list arena and re-raises the VM's own error, as the
-// result push's refusal does, so the script dies as the engine's memory error
-// kills it and not as a new failure of the shim's.
-void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
-    if (result->shout != nullptr) {
+// shouts the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
+// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first and in the order the pin
+// spoke them, protected the way the result push is, and then the sleep
+// `ScriptSleep` (241-252) leaves, set the way `format_invoke`'s answer sets
+// it: the pin's `ScriptSleep` replaces `NextWakeup`, so this writes the sleep
+// without the add. The pin's order is the shouts', then the sleep's, then the
+// return; the stack is left as this function found it, and an environment
+// without an `ll.Say` (the quanta print record) drops them the way
+// `say_on_debug_channel` drops one. One protected call runs the whole pause,
+// so a refusal anywhere inside it — the global read, the field read, the
+// channel push, the text build and the say — frees the answer's blocks,
+// restores the stack, drains the list arena and re-raises the VM's own error,
+// as the result push's refusal does, so the script dies as the engine's memory
+// error kills it and not as a new failure of the shim's. More than one rides
+// the answer where the pin's own rule speaks more than one inside the call:
+// `SetPrimParams` (7801-7854 at Pin10) lets `ShoutError` speak each miss and
+// the walk run on, so a list whose two collision-sound names miss speaks twice
+// before the line the script runs after the call, and neither may wait for the
+// command loop the frame's own posted repeats ride (Q504's review FIX).
+//
+// The whole pause is one protected call's body, and the entry below is it.
+// `scene_invoke` pushes that entry's closure before the Rust call and so
+// before any block exists, which is the order this file's own rule for a
+// closure push asks for: pushing one takes the VM's heap, and a refusal there
+// is the VM's own longjmp, which no C++ catch sees. An entry pushed once the
+// answer had arrived would have to be protected by the very allocation it
+// protects, and the one refusal it could not catch — its own push — would walk
+// past the free and leak the array and every message buffer with it.
+//
+// The answer's blocks are what the entry reads, and the context carrying them
+// is `scene_answer_pause`'s own stack local: the protected call finishes
+// before that frame goes, so the pointer is valid for every shout it speaks.
+struct ScenePauseCtx {
+    FerroanSceneResult *result;
+};
+
+// Speaks every shout the answer carries on DEBUG_CHANNEL through this
+// environment's own `ll.Say` — the steps `say_on_debug_channel` runs and the
+// pin's `ShoutError` runs (LSLSystemAPI.cs 657-662 at Pin10) — in the order
+// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-252)
+// writes. The say is a plain `lua_call`, as `say_on_debug_channel`'s is: an
+// error it raises reaches the one handler in `scene_answer_pause` rather than
+// being caught here and re-raised a second time, so the pause has a single
+// error path and not two. Every step below allocates or can refuse, and all of
+// them run under that handler's protection. The stack is left as this entry
+// found it: each shout's global and its field are popped, the say's two
+// arguments go with its call frame, and no value is returned.
+int scene_pause_entry(lua_State *L) {
+    const auto *ctx = static_cast<const ScenePauseCtx *>(lua_touserdata(L, 1));
+    FerroanSceneResult *result = ctx->result;
+    for (size_t index = 0; index < result->shout_count; index++) {
+        const FerroanSceneShout *shout = result->shouts + index;
         lua_getglobal(L, "ll");
         if (lua_istable(L, -1)) {
             lua_rawgetfield(L, -1, "Say");
             if (lua_isfunction(L, -1)) {
                 luaSL_pushnativeinteger(L, kDebugChannel);
-                lua_pushlstring(L, reinterpret_cast<const char *>(result->shout),
-                                result->shout_len);
-                int shouted = lua_pcall(L, 2, 0, 0);
-                if (shouted != 0) {
-                    // The refusal left the VM's error object on the stack.
-                    // Read its text, drop it and the closure with the stack
-                    // restore, free the blocks the longjmp would skip, drain
-                    // the arena and re-raise — the push refusal below's shape.
-                    char msg[512];
-                    msg[0] = '\0';
-                    size_t msg_len = 0;
-                    if (lua_type(L, -1) == LUA_TSTRING) {
-                        const char *text = lua_tolstring(L, -1, &msg_len);
-                        if (text != nullptr) {
-                            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
-                            std::memcpy(msg, text, n);
-                            msg[n] = '\0';
-                        }
-                    }
-                    lua_settop(L, top);
-                    ferroan_scene_free_result(result);
-                    scene_arena_drain();
-                    luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene shout failed");
-                }
+                lua_pushlstring(L, reinterpret_cast<const char *>(shout->text),
+                                shout->text_len);
+                lua_call(L, 2, 0);
             } else {
                 lua_pop(L, 1);
             }
@@ -3425,6 +3458,58 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
             mark_host_sleep(script);
         }
     }
+    return 0;
+}
+
+// Starts the pause's protected call. The entry's closure is already on the
+// stack — `scene_invoke` pushed it before the Rust call, above any block — so
+// this pushes only the context, a light user data that allocates nothing, and
+// the protected call takes the closure and the context off together. The stack
+// is therefore where this function found it on the pause's way out, and the
+// result-push closure beneath it stays for `scene_invoke`'s arms.
+void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
+    // An answer that spoke nothing and sleeps nothing carries no pause, and
+    // that is most of them: the protected call costs a call frame on every
+    // scene call, so the empty answer returns here instead and pays nothing.
+    // The test is the two the body makes — the loop's count and the sleep's —
+    // and not a flag of its own, so an answer that carries one of the two
+    // still takes the call.
+    //
+    // The early exit takes the entry's closure off the stack with it, and the
+    // other exit's protected call takes it off as its argument: either way
+    // this leaves the stack as `scene_invoke` did, with the result entry on
+    // top. Leaving it here would not be a leak but a mis-call — the value
+    // arms push their block over whatever is on top and hand that to
+    // `lua_pcall`, so an answer carrying no pause would push its result
+    // through the pause entry and read the block as a context.
+    if (result->shout_count == 0 && result->sleep_ms <= 0) {
+        lua_pop(L, 1);
+        return;
+    }
+    ScenePauseCtx ctx{result};
+    lua_pushlightuserdata(L, &ctx);
+    int paused = lua_pcall(L, 1, 0, 0);
+    if (paused != 0) {
+        // The refusal left the VM's error object on the stack. Read its text,
+        // drop it, the context and both closures with the stack restore, free
+        // the blocks the longjmp would skip, drain the arena and re-raise —
+        // the result push's refusal below's shape.
+        char msg[512];
+        msg[0] = '\0';
+        size_t msg_len = 0;
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            const char *text = lua_tolstring(L, -1, &msg_len);
+            if (text != nullptr) {
+                size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                std::memcpy(msg, text, n);
+                msg[n] = '\0';
+            }
+        }
+        lua_settop(L, top);
+        ferroan_scene_free_result(result);
+        scene_arena_drain();
+        luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene pause failed");
+    }
 }
 
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
@@ -3437,15 +3522,19 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
-    // The closure goes on before the Rust call, as `pure_invoke`'s does. A
-    // refused closure push is a longjmp that crosses a list argument's
+    // Both closures go on before the Rust call, as `pure_invoke`'s closure
+    // does. A refused closure push is a longjmp that crosses a list argument's
     // arena, and the arena cannot be drained here: the Rust call below reads
     // its buffer. The registry is what makes this safe — the arena is
     // heap-owned, so it outlives the dead frame, and the next list call's
-    // `scene_arena_new` frees it. Nothing else Rust-owned exists when the
-    // push fires: the block is not allocated until the answer arrives.
+    // `scene_arena_new` frees it. Nothing else Rust-owned exists when a push
+    // fires: the block is not allocated until the answer arrives. The pause
+    // entry is pushed here for the same reason and not from
+    // `scene_answer_pause`, whose protected call has to be in place before the
+    // blocks it releases exist.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
+    lua_pushcfunction(L, scene_pause_entry, "scene_pause_entry");
     // The live VM memory sample the accounting codes read (Q772), taken at
     // the call the way the pin's `ScriptTotal` reads `MemInfo.MemoryUsed`
     // at the call it answers: the frame's four answers cross the boundary
@@ -3463,25 +3552,47 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     if (status >= FERROAN_SCENE_VOID && status <= FERROAN_SCENE_LIST) {
         scene_answer_pause(L, top, &result);
     }
+    // Every arm below releases the slot before it returns or raises, so the
+    // pause the Rust entry transferred into it — the shout array and every
+    // message buffer it names, both `ManuallyDrop`ed at the write in
+    // `write_scene_pause` — is released exactly once on every path, and a
+    // status that carries no block finds the null slots the free is a no-op
+    // on. The five arms that push a scalar or a fixed array free ahead of the
+    // push: `ferroan_scene_free_result` releases the text block, the shout
+    // field and the list box and never touches `integer`, `number`, `vector`
+    // or `quaternion`, so the value the push reads is the one the call wrote,
+    // and a push the VM refuses cannot leave the pause behind either. The
+    // text, key and list arms cannot free early — their push copies the bytes
+    // out of the slot — and free after it, as they have.
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
-        // found.
+        // found. A void answer still carries the pause where the pin spoke
+        // inside the call and answered nothing — `SetPrimParams`' collision
+        // sound misses are the shape (Q504's review FIX) — and this arm used
+        // to return without releasing what `scene_answer_pause` had spoken,
+        // so every such call left its shout array and its message buffers
+        // behind and a script that repeated the call grew the process.
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         return 0;
     case FERROAN_SCENE_INT:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         return luaSL_pushnativeinteger(L, result.integer);
     case FERROAN_SCENE_FLOAT:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         luaSL_pushfloat(L, result.number);
         return 1;
     case FERROAN_SCENE_VECTOR:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         lua_pushvector(L, result.vector[0], result.vector[1], result.vector[2]);
         return 1;
     case FERROAN_SCENE_ROTATION:
         lua_settop(L, top);
+        ferroan_scene_free_result(&result);
         luaSL_pushquaternion(L, result.quaternion[0], result.quaternion[1],
                              result.quaternion[2], result.quaternion[3]);
         return 1;
@@ -11256,6 +11367,17 @@ constexpr size_t kUrlEvents = 64;
 // the three arguments the pin's PostScriptEvent carries (UrlModule.cs
 // 227-230: urlcode, URL_REQUEST_GRANTED/DENIED, the URL with the legacy
 // ending slash or the denial reason).
+//
+// Since Q844a this queue holds those two alone. An inbound request — the
+// post `UrlModule.HttpRequestHandler` makes when a client reaches a granted
+// URL (807) — rides the session's posted queue as its own head kind, because
+// the pin appends it to the script's one event queue and delivers it in
+// arrival order beside every other event
+// (`RuntimeState.cs` 482, `PhloxExecutionScheduler.cs` 1527 at Pin10), and
+// a queue the engine keeps beside that one cannot keep an order with it. The
+// two a URL call answers are posted from inside the script's own handler, so
+// nothing the script queued can be behind one and this queue's order is the
+// pin's.
 struct PendingUrlEvent {
     std::string code;
     std::string status;
@@ -11515,6 +11637,13 @@ int ran_code(int event) {
     // 1315-1323 at Pin10), through the same posted-event path as every other
     // kind.
     case Luau::LSLEvent::Attach: return FERROAN_RAN_ATTACH;
+    // Q844a: an `http_request` the engine delivers reports its own code
+    // where it used to report 0 — the grant and the denial a URL call
+    // answers and the inbound post a request arriving at one becomes alike,
+    // both being that event, and the pin arms its floor at either handler
+    // start and names either in its trace (PhloxExecutionScheduler.cs 3142,
+    // SupportedEventList.cs 35 at Pin10).
+    case Luau::LSLEvent::HttpRequest: return FERROAN_RAN_HTTP_REQUEST;
     // Q466: the four target events the frame's target check posts, each
     // through the same posted-event path (PhloxEngine.cs 1560-1586 at Pin10).
     case Luau::LSLEvent::AtTarget: return FERROAN_RAN_AT_TARGET;
@@ -12885,6 +13014,23 @@ struct HeadEvent {
     int32_t hr_status = 0;
     const uint8_t *hr_body = nullptr;
     size_t hr_body_len = 0;
+    // The inbound `http_request` event's three texts (Q844a): the request's
+    // own id, its method and its body, as `UrlModule.HttpRequestHandler`
+    // posts them when a client reaches a granted URL
+    // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). These are three texts and
+    // not the http_response head's id, status and body because the middle
+    // argument is the method's text and not an integer; the id crosses as
+    // the engine's uuid value in both, the handler's declared parameter
+    // being `key request_id` (builtins.txt 1646 at SLua a02d459a). The
+    // entry refuses a head of this kind with any of the three null or a
+    // length past FERROAN_URL_POST_KEY_BYTES /
+    // FERROAN_URL_POST_BODY_BYTES, so the pusher reads all three whole.
+    const uint8_t *hreq_id = nullptr;
+    size_t hreq_id_len = 0;
+    const uint8_t *hreq_method = nullptr;
+    size_t hreq_method_len = 0;
+    const uint8_t *hreq_body = nullptr;
+    size_t hreq_body_len = 0;
     // The `object_rez` event's one argument (Q450c): the rezzed object's root
     // key. The pin's `PostObjectRez` posts it as the text of the root's uuid
     // (`LSLSystemAPI.cs` 6420 at Pin10, `new object[] { rootKey }`), the engine
@@ -13066,6 +13212,29 @@ void push_http_response_args(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, head->hr_status);
     lua_createtable(handler, 0, 0);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->hr_body), head->hr_body_len);
+}
+
+// The inbound `http_request` event's three arguments (Q844a): the request's
+// id, its method and its body, pushed from the head the drive was handed.
+// The order, the count and the types are the pin's — `UrlModule.cs` 807 at
+// Pin10 `7dbaf74dd6` posts `new Object[] { requestID.ToString(),
+// request.HttpMethod, requestBody }` and the engine's table declares the
+// handler `http_request(key request_id, string method, string body)`
+// (`builtins.txt` 1646 at SLua a02d459a) — and the id crosses through the
+// same string-to-key cast the http_response head's request id and the two
+// URL calls' returns ride, the handler's declared parameter being a key.
+// The push is `push_url_event`'s over a head instead of a
+// `PendingUrlEvent`: the same three arguments, read from where this event
+// arrived. The bounds are the caps ferroan_executor_region_continue refuses
+// a longer event at.
+void push_http_request_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->hreq_id),
+                          head->hreq_id_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hreq_method),
+                    head->hreq_method_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hreq_body),
+                    head->hreq_body_len);
 }
 
 // The `email` event's packed mail (Q273a): four [u32 little-endian
@@ -13611,6 +13780,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         // not from the lane's answer queue: the dispatch below tells the two
         // apart by this flag alone, reset every slice.
         bool head_dataserver = false;
+        // This slice's `http_request` event comes from the posted head
+        // (Q844a) — the inbound post a request arriving at a granted URL
+        // became — and not from the engine's URL events, which hold the
+        // grant and the denial a URL call answers: the dispatch below tells
+        // the two apart by this flag alone, reset every slice, and reads the
+        // head's three texts or the queue's entry accordingly.
+        bool head_http_request = false;
         if (!script->isHandlerActive()) {
             // The engine only pends state_exit when the departing state
             // handles it. The commit runs the change into the new state's
@@ -13801,6 +13977,23 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::HttpResponse;
                     kind_event = Luau::LSLEvent::HttpResponse;
                     break;
+                case FERROAN_HEAD_HTTP_REQUEST:
+                    // The inbound request (Q844a): the post the URL module
+                    // makes when a client reaches a granted URL
+                    // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), which the
+                    // pin appends to the script's one event queue and
+                    // delivers in arrival order with every other event
+                    // (`RuntimeState.cs` 482,
+                    // `PhloxExecutionScheduler.cs` 1527). The three texts
+                    // ride the head, as the dispatch below reads them, and
+                    // the kind rides `kind_event` for the reason the
+                    // http_response case above records. A state with no
+                    // `http_request` handler takes the drop below, which is
+                    // the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::HttpRequest;
+                    kind_event = Luau::LSLEvent::HttpRequest;
+                    break;
                 case FERROAN_HEAD_OBJECT_REZ:
                     // The rezzed object's key (Q450c): the mask bit is the
                     // engine's own — `LSLEventBit::ObjectRez`, the bit of
@@ -13883,6 +14076,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // answer's: the dispatch below reads the head's payload for
                 // it and the lane queue's for the other.
                 head_dataserver = head.kind == FERROAN_HEAD_DATASERVER;
+                head_http_request = head.kind == FERROAN_HEAD_HTTP_REQUEST;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
                 // A dataserver event the lane call's body posted (P4.21): the
@@ -13891,10 +14085,18 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // script runs, after the queued events, in order.
                 event = Luau::LSLEvent::Dataserver;
             } else if (!session.record.url_events.empty()) {
-                // The URL posts wait behind the start's own events, in post
-                // order, as the pin's queue holds them: the start posted
-                // state_entry and changed first, and a URL call posts while
-                // the handler runs.
+                // The grant and the denial a URL call answered (Q844a: the
+                // inbound request no longer rides here, it rides the posted
+                // queue as its own head kind). These two wait behind the
+                // start's own events, in post order, as the pin's queue
+                // holds them: the start posted state_entry and changed
+                // first, and a URL call posts while the handler runs. A
+                // handler that posted an ordinary event and then requested a
+                // URL therefore delivers the ordinary one first, whichever
+                // of the two the script made first — the pin's one queue
+                // would keep the arrival order, and the divergence is the
+                // one `note_queue_depth`'s comment records for the lane's
+                // events too (`docs/found/Q372.md`).
                 event = Luau::LSLEvent::HttpRequest;
             } else {
                 out.finished = true;
@@ -13995,18 +14197,29 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 script->callEventHandler(event, push_start_change, &session.record.start_parameter);
         } else if (event == Luau::LSLEvent::HttpRequest) {
             // The delivered event's bit is raised as the pin's dispatch
-            // raises it, and the push carries the post's three arguments
-            // (UrlModule.cs 227-230). The handler start consumes them, so
-            // the queue pops whatever the run returns: a resume continues
-            // on the arguments already on the handler's stack. The push
-            // reads the payload and does not write it; the engine's
-            // context parameter is the non-const pointer its contract
-            // states.
-            PendingUrlEvent *payload = &session.record.url_events.front();
+            // raises it, and the push carries the post's three arguments.
+            // The handler start consumes them, so the queue pops whatever
+            // the run returns: a resume continues on the arguments already
+            // on the handler's stack. The push reads the payload and does
+            // not write it; the engine's context parameter is the
+            // non-const pointer its contract states.
+            //
+            // Two producers reach this arm (Q844a). An inbound request rides
+            // the posted head — `head_http_request` — and the drive's own
+            // head bookkeeping moves the session's queue, so nothing is
+            // erased here. A grant or a denial the module answered rides the
+            // engine's URL events and is erased after its handler ran, as it
+            // was. Both carry the same three arguments and take the same
+            // push; the two payloads differ only in where they live.
             script->setCurrentEvents(
                 script->getCurrentEvents() | Luau::LSLEventBit::HttpRequest);
-            result = script->callEventHandler(event, push_url_event, payload);
-            session.record.url_events.erase(session.record.url_events.begin());
+            if (head_http_request) {
+                result = script->callEventHandler(event, push_http_request_args, &head);
+            } else {
+                PendingUrlEvent *payload = &session.record.url_events.front();
+                result = script->callEventHandler(event, push_url_event, payload);
+                session.record.url_events.erase(session.record.url_events.begin());
+            }
             script->setCurrentEvents(
                 script->getCurrentEvents() & ~Luau::LSLEventBit::HttpRequest);
         } else if (event == Luau::LSLEvent::Listen) {
@@ -16594,6 +16807,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 int32_t head_hr_status,
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
+                                                const uint8_t *head_hreq_id,
+                                                size_t head_hreq_id_len,
+                                                const uint8_t *head_hreq_method,
+                                                size_t head_hreq_method_len,
+                                                const uint8_t *head_hreq_body,
+                                                size_t head_hreq_body_len,
                                                 const uint8_t *head_oz_key,
                                                 const uint8_t *head_attach_key,
                                                 int32_t head_rtp_mask,
@@ -16705,6 +16924,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_status = head_hr_status;
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
+    head.hreq_id = head_hreq_id;
+    head.hreq_id_len = head_hreq_id_len;
+    head.hreq_method = head_hreq_method;
+    head.hreq_method_len = head_hreq_method_len;
+    head.hreq_body = head_hreq_body;
+    head.hreq_body_len = head_hreq_body_len;
     head.oz_key = head_oz_key;
     head.attach_key = head_attach_key;
     head.rtp_mask = head_rtp_mask;
@@ -16725,7 +16950,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
-        head_kind != FERROAN_HEAD_OBJECT_REZ &&
+        head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
         head_kind != FERROAN_HEAD_TARGET_EVENT) {
         write_cstr(err, err_cap, "unknown posted event kind");
@@ -16818,6 +17043,25 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
         write_cstr(err, err_cap, "posted http_response event is not valid");
+        return 1;
+    }
+    // The inbound request's three texts (Q844a): the id and the method are
+    // never empty at the pin — `requestID.ToString()` is the poll service's
+    // own UUID and `request.HttpMethod` the word the request line carried
+    // (`PollServiceHttpRequest.cs` 54, `UrlModule.cs` 807 at Pin10
+    // `7dbaf74dd6`) — and the body may be, a GET carrying none, so only the
+    // two texts carry a zero-length refusal. The bounds are the caps the
+    // script thread's own post checked before it queued (`post_http_request`
+    // in thread.rs, reported under script.http-request-post-bytes), restated
+    // here as every other kind's are: the C boundary does not trust the Rust
+    // side's arithmetic.
+    if (head_kind == FERROAN_HEAD_HTTP_REQUEST &&
+        (head_hreq_id == nullptr || head_hreq_method == nullptr || head_hreq_body == nullptr ||
+         head_hreq_id_len == 0 || head_hreq_method_len == 0 ||
+         head_hreq_id_len > FERROAN_URL_POST_KEY_BYTES ||
+         head_hreq_method_len > FERROAN_URL_POST_KEY_BYTES ||
+         head_hreq_body_len > FERROAN_URL_POST_BODY_BYTES)) {
+        write_cstr(err, err_cap, "posted http_request event is not valid");
         return 1;
     }
     // An object_rez head's key is the fixed 16 bytes the pusher reads whole
