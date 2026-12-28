@@ -533,6 +533,37 @@ impl InventoryClient {
         if !response.status().is_success() {
             return Err(InventoryError::Transport);
         }
+        // `MakePostDicRequest` (791) reads a reply only when it names a nonzero
+        // length: `if ((responseMessage.Content.Headers.ContentLength is long
+        // contentLength) && contentLength != 0)` at 838, and the empty
+        // dictionary `respDic ?? new Dictionary<string, object>()` answers at
+        // 862 when the header is absent. A reply that names no length is
+        // therefore never handed to either `ParseXmlResponse` overload, so it
+        // cannot raise: a chunked move reply is `CheckReturn`'s false — a
+        // refusal — and `Scene.MoveInventoryItem` goes on to its read-backs at
+        // 1694 whatever the false said. Ferroan read every body whatever the
+        // framing and put it through the decode the call site picked, so the one
+        // body Q854's independent review posted both ways answered the pin's
+        // exception fixed-length and its refusal chunked, and Ferroan's move
+        // answered the exception both ways.
+        //
+        // The check sits in `MakePostDicRequest` and not in `MoveItems`, so it
+        // belongs to every call the connector makes and this applies it to both
+        // decodes rather than to the move alone. On the read-back the two roads
+        // meet — `GetItem`'s catch at 550-555 folds an exception into the same
+        // null an empty map reads as — which
+        // `fixtures/inventory-move-reply`'s `getitem-truncated-chunked` records
+        // beside `move-truncated-chunked`'s refusal.
+        //
+        // Nothing is read here, so there is nothing to bound: the reply the
+        // connector would discard is the reply that never reaches
+        // [`read_limited`], and a service that streams an unbounded body at a
+        // connection that names no length costs Ferroan one header and no
+        // allocation.
+        match response.content_length() {
+            Some(0) | None => return Ok(FieldMap::new()),
+            Some(_) => {}
+        }
         let bytes = read_limited(response).await?;
         let text = std::str::from_utf8(&bytes).map_err(|_| InventoryError::Reply)?;
         let reply = match decode {
