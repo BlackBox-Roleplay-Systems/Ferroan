@@ -66,12 +66,19 @@
 //! (`LLClientView.cs` 11157, `CanIssueEstateCommand(agentId, false)`), the loop
 //! recheck (1376–1382) and the fan-out facts (1369, 1384–1405). What is left
 //! here reads and writes the model: the three caps (1409, 1462, 1518), the one
-//! `sentAllowedFull` flag the three add branches share (1323), the three list
+//! `sentAllowedFull` flag the whole worker run shares (1323), the three list
 //! methods' own zero and duplicate skips (`EstateSettings.cs` 482–489,
-//! 502–509, 522–530), the three removes' silent miss (491–495, 511–515,
-//! 532–536), and the `changed[thisEstateID]` entry (1433, 1454, 1486, 1507,
-//! 1542, 1563) that makes the flush store at 1339 — Q723's door, admitted by
-//! the frame's arm once every branch has run.
+//! 502–509, 522–530) and the three removes' silent miss (491–495, 511–515,
+//! 532–536).
+//!
+//! Two things are **recorded** here and not run, because the pin records them
+//! and runs them at its 500 ms idle flush (1329, 1334–1356): the
+//! `changed[thisEstateID]` entry (1433, 1454, 1486, 1507, 1542, 1563) that makes
+//! it store the row at 1339 — Q723's door, admitted by
+//! [`Scene::experience_flush_due`] — and the `sendExperienceLists[remote_client]`
+//! entry (1436, 1457, 1489, 1510, 1545, 1566) that makes it answer the three
+//! lists at 1344–1345 with the invoice the client last named. Both live on
+//! [`ExperienceBatch`], and the frame's tick is the timeout.
 //!
 //! There is no owner drop here, unlike the access delta's (816–817): the estate
 //! owner is a manager of its own estate like any other, so a delta naming it
@@ -142,6 +149,80 @@ impl ExperienceList {
             Self::Key => &mut estate.key_experiences,
             Self::Allowed => &mut estate.allowed_experiences,
             Self::Blocked => &mut estate.blocked_experiences,
+        }
+    }
+}
+
+/// What one worker run of the pin's estate Experience delta has owed at its idle
+/// flush and not yet run (Q720), held on the frame between two deltas.
+///
+/// The pin's `execExpDeltaRequests` (`EstateManagementModule.cs` 1312–1571 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is a thread-pool task the
+/// first request of a burst starts (1281–1299) and a 500 ms `TryTake` that comes
+/// back empty ends (1329, 1352–1355). Its six branches run per request and
+/// mutate the live `EstateSettings` there and then, but it **records** two
+/// things and runs them at the timeout: the estates whose settings moved (1318,
+/// stored at 1338–1339) and the clients owed a reply, each with the invoice it
+/// last named (1319, answered at 1344–1345 by `SendEstateExperienceLists`
+/// 1305–1310, which reads the three lists **at send time**). It shares one
+/// `sentAllowedFull` across the whole run (1323) and never resets it inside the
+/// loop, so a burst that finds two lists full alerts once and not twice.
+///
+/// Ferroan holds no worker thread of its own: the frame's loop is the worker and
+/// [`Scene::experience_flush_due`] is the timeout. So the branches still run per
+/// request against the live model and the alerts still go out inline (1380,
+/// 1414, 1467, 1523), but the store and the reply wait here. A burst of two
+/// requests from one client stores once and answers once, with both edits and
+/// with the second request's invoice — which is what the pin does and what
+/// answering each request as it arrives cannot do, because the first reply would
+/// carry an intermediate snapshot under the first invoice.
+#[derive(Default)]
+pub(super) struct ExperienceBatch {
+    /// The pin's `changed` dictionary (1318), which is what makes its flush
+    /// store at 1339. It is keyed by estate id there because the worker's
+    /// `doOtherEstates` walk (1384–1405) mutates the owner's **other** estates
+    /// and puts each in the same dictionary (1424, 1477, 1533); this frame holds
+    /// one estate and its walk is the region's fan-out worker's (Q719), so the
+    /// only key this dictionary can take is this estate's id, and one flag says
+    /// it. The pin stores one settings object per key and Ferroan admits one row
+    /// per flag, which is the same count.
+    store_pending: bool,
+    /// The pin's `sendExperienceLists` dictionary (1319): the invoice each
+    /// client last named, in the order the clients first asked. The pin's entry
+    /// is overwritten and never appended (1436, 1457, 1489, 1510, 1545, 1566),
+    /// so a client in the burst answers once and with its latest invoice; a
+    /// dictionary with no removal enumerates in insertion order, as this `Vec`
+    /// does.
+    replies: Vec<(Uuid, Uuid)>,
+    /// The pin's `sentAllowedFull` (1323): at most one full-list alert for the
+    /// whole run, and gone when the run ends.
+    sent_full: bool,
+    /// The 500 ms `TryTake` (1329), restarted by every request the branches
+    /// ran. `None` is the idle worker — no run in flight — and a flush with no
+    /// deadline does nothing.
+    deadline: Option<Instant>,
+}
+
+impl ExperienceBatch {
+    /// The pin's idle interval: the 500 ms `TryTake` at 1329 waits for the next
+    /// request before it runs the flush at 1334–1356.
+    pub(super) const IDLE: Duration = Duration::from_millis(500);
+
+    /// One request reached the branches: restart the pin's wait, as `TryTake`
+    /// (1328–1329) waits its interval from the moment it is called and so every
+    /// item it takes pushes the flush out by the same interval.
+    fn touch(&mut self, now: Instant) {
+        self.deadline = Some(now + Self::IDLE);
+    }
+
+    /// The pin's `sendExperienceLists[remote_client] = invoice` (1436, 1457,
+    /// 1489, 1510, 1545, 1566): a client already in the burst takes the
+    /// **latest** invoice and keeps the place it first asked in, so the flush
+    /// answers it once (1344–1345) and not once per request.
+    fn queue_reply(&mut self, agent: Uuid, invoice: Uuid) {
+        match self.replies.iter_mut().find(|(seated, _)| *seated == agent) {
+            Some(entry) => entry.1 = invoice,
+            None => self.replies.push((agent, invoice)),
         }
     }
 }
@@ -221,30 +302,34 @@ impl Scene {
     }
 
     /// One `estateexperiencedelta` delta's whole frame half (Q720): the three
-    /// Experience list branches in the pin's worker's own order, the recheck's
-    /// alert, the flush's one `setexperience` reply and the store admission, in
-    /// the pin's order and answering the [`crate::estate::EstateExperienceVerdict`]
-    /// the region's fan-out worker walks with.
+    /// Experience list branches in the pin's worker's own order and the alerts
+    /// they raise, which the pin sends inline (1380, 1414, 1467, 1523) and so
+    /// does this, and the two things the pin **records** for its idle flush — the
+    /// store (1318, stored at 1338–1339) and the reply carrying this request's
+    /// invoice (1319, 1436) — answering the
+    /// [`crate::estate::EstateExperienceVerdict`] the region's fan-out worker
+    /// walks with.
     ///
     /// This is the arm's body and lives here and not in `frame.rs` for the
     /// reason the row binds that file to declarations and call sites: the
     /// recorded-row replay in `frame/tests/estate_experiences.rs` runs **this**
     /// method and not a copy of it, so the replay cannot drift from the arm and
-    /// a mutation in either reddens the other. The pin's worker sends the
-    /// recheck's alert inline (1380) and each add branch's full-list alert
-    /// inline (1414, 1467, 1523) before it reaches its flush, and the flush
-    /// answers the three lists with one `setexperience` each (1344–1345,
-    /// `SendEstateExperienceLists` 1305–1310) — the same order on the viewer's
-    /// feed, the alerts and then the reply.
+    /// a mutation in either reddens the other. What runs here and what waits for
+    /// [`Self::experience_flush_due`] is the pin's own split of its worker: the
+    /// branches and their alerts are per request, the store and the reply are per
+    /// worker run.
     ///
-    /// One reply and not three: the flush's dictionary holds one client and one
-    /// invoice (1319, 1435), and the viewer replaces all three lists from that
-    /// one packet (`LLClientView.cs` 6576–6579), so a delta carrying a key bit
-    /// and an allowed bit answers once with both lists as they now stand. The
-    /// pin's `sentAllowedFull` (1323) is shared by all three add branches and
-    /// never reset inside the loop, so at most one full-list alert rides in
-    /// `alerts` here — the divergence from the pin's per-worker-run scope the
-    /// three id caps already record (docs/found/Q617.md, Q618, Q619).
+    /// One reply per client per run and not one per request: the flush's
+    /// dictionary holds one invoice per client (1319, 1436) and the viewer
+    /// replaces all three lists from that one packet (`LLClientView.cs`
+    /// 6576–6579), so a delta carrying a key bit and an allowed bit answers once
+    /// with both lists as they now stand, and two deltas from one client inside
+    /// one interval answer once with both edits and the later invoice. The
+    /// pin's `sentAllowedFull` (1323) is shared by all three add branches of one
+    /// request **and by every request in the run**, and never reset inside the
+    /// loop, so at most one full-list alert rides in `alerts` across a burst.
+    /// That per-worker-run scope is the one the three id caps record as a
+    /// divergence (docs/found/Q617.md, Q618, Q619); the batch gives it back.
     pub(super) fn estate_experience_delta(
         &mut self,
         agent: Uuid,
@@ -273,7 +358,11 @@ impl Scene {
         // There is no manager gate's own flag here: the experience delta has no
         // owner-only gate (1281–1299 has no counterpart of 1202–1262).
         let mut estate_changed = false;
-        let mut sent_full = false;
+        // The pin's `sentAllowedFull` (1323) is one flag for the whole worker
+        // run and not for one request, so it lives on the batch and is read here
+        // and written back after the three branches: a local borrowed out of
+        // `self` cannot outlive the `&mut self` the branches take.
+        let mut sent_full = self.experience_batch.sent_full;
         if let Some(key) = &send.key {
             let sends = self.estate_experience_list_delta(key, ExperienceList::Key, &mut sent_full);
             alerts.extend(sends.alerts);
@@ -300,32 +389,20 @@ impl Scene {
             blocked_remove = sends.ran_remove;
             estate_changed |= sends.changed;
         }
+        self.experience_batch.sent_full = sent_full;
         for text in &alerts {
             self.send(&agent, AvatarPacket::Alert(text.clone()));
         }
         if let Some(text) = &send.alert {
             self.send(&agent, AvatarPacket::Alert(text.clone()));
         }
-        // The `setexperience` reply the flush owes (1344–1345), built from the
-        // live model after the branches ran: blocked, then key, then allowed,
-        // the viewer's own order (`LLClientView.cs` 6577, 6598–6614), with the
-        // three counts at blocks 2, 3 and 4 and the estate id at block 0
-        // (6589–6594). `queued` cannot be true without an invoice, and every
-        // payload carries the request's one. The pin sends no more than one
-        // packet at any list length (6580–6582: `5 + numberIDs` blocks, no
-        // batching), so this is one packet too.
+        // The `setexperience` reply the flush owes (1344–1345) is **recorded**
+        // and not sent, with this request's invoice taking the place of any the
+        // same client named earlier in the run (1436, 1457, 1489, 1510, 1545,
+        // 1566). `queued` cannot be true without an invoice, and every payload
+        // carries the request's one.
         if let Some(invoice) = queued.then_some(invoice).flatten() {
-            let estate = &self.region_info.estate;
-            for packet in crate::estate::estate_experience_packets(
-                agent,
-                invoice,
-                estate.estate_id,
-                &estate.blocked_experiences,
-                &estate.key_experiences,
-                &estate.allowed_experiences,
-            ) {
-                self.send(&agent, AvatarPacket::EstateExperienceList(Box::new(packet)));
-            }
+            self.experience_batch.queue_reply(agent, invoice);
         }
         // The verdict: the pin reads this estate's id and owner before its loops
         // (1372, 1387) and walks the owner's other estates from the store, so
@@ -345,26 +422,86 @@ impl Scene {
             estate_id: self.region_info.estate.estate_id,
             owner: self.region_info.estate.owner,
         };
-        // Q723: the flush's store (1339), as an admission onto the region's
-        // estate writer, and after the sends for the reason the access arm's is:
-        // the row is built from the live model, every branch of it has to have
-        // run first, and the sends read the model and not the store. The pin
-        // stores before it sends (1336–1345) and the two orderings cannot be
-        // told apart on the wire — the reply carries the lists, not the store —
-        // but the store is off this thread either way and a viewer waiting on
-        // the reply must not wait on the writer.
+        // Q723: the flush's store (1339) is **recorded** and not admitted here.
+        // The pin's dictionary holds the changed settings objects and its flush
+        // stores them (1338–1339) and raises `TriggerEstateInfoChange` once
+        // after the loop (1341); the raiser rides the job the flush admits, so
+        // the region's writer raises it after the store lands and not on this
+        // thread. Without it a second region serving this estate keeps the lists
+        // it loaded and writes them back on its next estate edit
+        // (`EstateModule.cs` 206-214 through `EstateConnector.cs` 109-128).
         if estate_changed {
-            // The raiser rides the job (Q720): the pin calls
-            // `TriggerEstateInfoChange` once its flush has stored the changed
-            // settings (1341, after the store loop at 1338-1339), and the
-            // estate's other regions reload their row from that notification
-            // (`EstateModule.cs` 206-214 through `EstateConnector.cs` 109-128).
-            // Without it a second region serving this estate keeps the lists it
-            // loaded and writes them back on its next estate edit, so the
-            // region's writer raises it after the store lands and not here.
+            self.experience_batch.store_pending = true;
+        }
+        // The pin's wait restarts on every request the branches ran (1328–1329),
+        // whether or not that request left anything owed: a cap refusal sets no
+        // `changed` entry and queues no reply, and still restarts the timer and
+        // takes its run's `sentAllowedFull` with it.
+        self.experience_batch.touch(Instant::now());
+        verdict
+    }
+
+    /// The pin's idle flush (1334–1356): the stores the batch recorded, then the
+    /// replies it recorded, in that order, at the first frame past the batch's
+    /// 500 ms deadline. The frame's loop calls this from its tick, which is the
+    /// stand-in the pin's `TryTake` timeout gets here, as the appearance, freeze,
+    /// nav-poll and parcel-info deadlines above are.
+    ///
+    /// The reply is built from the live model **now** and not when it was
+    /// recorded, because that is what `SendEstateExperienceLists` does (1305–
+    /// 1310 reads `Scene.RegionInfo.EstateSettings` at send time) and it is the
+    /// whole of the fix: a burst of a key add and an allowed add from one client
+    /// answers once, with both edits and with the second request's invoice,
+    /// where answering each request as it arrives would put an intermediate
+    /// snapshot on the wire under the first invoice. The three lists travel in
+    /// the viewer's own order — blocked, then key, then allowed
+    /// (`LLClientView.cs` 6577, 6598–6614), the counts at blocks 2, 3 and 4 and
+    /// the estate id at block 0 (6589–6594) — and the pin sends no more than one
+    /// packet at any list length (6580–6582: `5 + numberIDs` blocks, no
+    /// batching), so this is one packet per client too.
+    ///
+    /// The run ends here whatever the batch holds, and the taken batch is the
+    /// pin's three dictionaries cleared at 1347–1349 with `sentAllowedFull` gone
+    /// from them: the next request starts a fresh run, as 1354–1355 does when the
+    /// queue is empty at the timeout. The pin's other exit at the timeout — the
+    /// `continue` at 1352–1353, which keeps `sentAllowedFull` when the queue is
+    /// **not** empty — has no counterpart here and cannot: the frame drains its
+    /// inbound channel before it ticks, so no request can arrive between the take
+    /// below and the sends, and a request posted during the flush is the next
+    /// iteration's and starts its own interval.
+    pub(super) fn experience_flush_due(&mut self, now: Instant) {
+        if self
+            .experience_batch
+            .deadline
+            .is_none_or(|deadline| now < deadline)
+        {
+            return;
+        }
+        let ExperienceBatch {
+            store_pending,
+            replies,
+            ..
+        } = std::mem::take(&mut self.experience_batch);
+        if store_pending {
+            // 1338–1339: the pin stores every changed settings object. One
+            // estate here is one admission, and the raiser rides the job
+            // (1341, Q720).
             self.admit_estate_write(true);
         }
-        verdict
+        for (agent, invoice) in replies {
+            // 1344–1345, through `SendEstateExperienceLists` 1305–1310.
+            let estate = &self.region_info.estate;
+            for packet in crate::estate::estate_experience_packets(
+                agent,
+                invoice,
+                estate.estate_id,
+                &estate.blocked_experiences,
+                &estate.key_experiences,
+                &estate.allowed_experiences,
+            ) {
+                self.send(&agent, AvatarPacket::EstateExperienceList(Box::new(packet)));
+            }
+        }
     }
 
     /// One Experience list's add and remove branches (Q720), against the live
@@ -378,11 +515,12 @@ impl Scene {
     /// `sent_full` is the pin's `sentAllowedFull` (1323), which one worker run
     /// shares across all three add branches (1411, 1464, 1520): the first list
     /// found full alerts and the other two stay silent for the rest of the run.
-    /// Ferroan answers one delta at a time and the caller holds the flag for the
-    /// one delta, so a delta that finds two lists full alerts once here where
-    /// the pin alerts once per worker run — the divergence the three id caps
-    /// already record (docs/found/Q617.md for the manager cap, Q618 for the ban
-    /// cap, Q619 for the allow cap).
+    /// The caller holds it for the **run** and not for the one delta — it is
+    /// [`ExperienceBatch::sent_full`], read before the three branches and written
+    /// back after — so a burst that finds two lists full across two requests
+    /// alerts once, as the pin does. The three id caps record their own
+    /// divergence from this scope (docs/found/Q617.md for the manager cap, Q618
+    /// for the ban cap, Q619 for the allow cap); this flag no longer has it.
     ///
     /// The branch reads no permission of the target's, as the allow, group and
     /// ban branches do not: only the actor's own standing matters, and the gate

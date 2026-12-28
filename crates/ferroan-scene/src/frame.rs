@@ -3354,6 +3354,16 @@ pub(crate) enum Request {
         door: Option<Arc<dyn EstateExperienceDoor>>,
         reply: oneshot::Sender<()>,
     },
+    /// Tests run the estate Experience batch's idle flush so a drain can read
+    /// what one flush sent. It rides the same channel as the delta it follows, so
+    /// the flush lands after every request posted before it and before any posted
+    /// after. The pin's worker reaches its flush on a timeout and not on demand
+    /// (`EstateManagementModule.cs` 1329 at Pin10), which is why this is
+    /// test-only and [`TerrainFrame::experience_flush`] says so.
+    #[cfg(test)]
+    ExperienceFlush {
+        reply: oneshot::Sender<()>,
+    },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
     /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
@@ -6819,6 +6829,27 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateExperienceDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Run the estate Experience batch's idle flush now (Q720), answering once
+    /// the flush has run and its sends are on the feeds.
+    ///
+    /// Test-only, and the reason is the reference rather than the taste: the
+    /// pin's worker reaches its flush on a 500 ms `TryTake` timeout
+    /// (`EstateManagementModule.cs` 1329, 1334–1356 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and never on demand, so a
+    /// frame offering this as production surface would offer a behaviour the
+    /// reference does not have and a caller could spend it to answer a viewer
+    /// early. Production reaches
+    /// [`Scene::experience_flush_due`] through the frame's tick. `#[cfg(test)]`
+    /// for the same reason `xfer_clock_shift` below is, and the recorded-row
+    /// replay is the caller: 35 rows through one frame, each read after its own
+    /// flush, cannot each wait out an interval.
+    #[cfg(test)]
+    pub fn experience_flush(&self) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceFlush { reply })?;
         Ok(answer)
     }
 
@@ -12068,6 +12099,18 @@ fn answer(
         }
         Request::EstateExperienceDoor { door, reply } => {
             scene.experience_door = door;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ExperienceFlush { reply } => {
+            // Past the batch's own deadline whatever the last posted request set,
+            // so the flush runs here and now and not at the first tick the frame's
+            // clock reaches: the tests read what one flush sends, and the pin's
+            // worker reaches it on its `TryTake` timeout (1329) and not on a
+            // schedule a test can wait for cheaply.
+            scene.experience_flush_due(
+                Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
+            );
             let _ = reply.send(());
         }
         Request::EstateFlagWrite { input, reply } => {
@@ -39341,6 +39384,7 @@ mod tests {
             instant_message: None,
             off_region_send: None,
             experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             chat_sink: None,
@@ -64437,6 +64481,7 @@ mod tests {
             instant_message: None,
             off_region_send: None,
             experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             chat_sink: None,

@@ -901,6 +901,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
     // stand-in, each purge running at the first tick past its deadline.
     scene.parcel_info.purge(Instant::now());
+    // `execExpDeltaRequests`'s 500 ms `TryTake` timeout
+    // (`EstateManagementModule.cs` 1329 at Pin10, 1334-1356 for the flush it
+    // reaches): the pin's worker is a thread-pool task of its own and this frame
+    // is the task, so the same stand-in as the three above, and the estate
+    // Experience batch's stores and replies run at the first tick past the
+    // deadline the last recorded request set (Q720).
+    scene.experience_flush_due(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     // `Scene.MainTask`'s terrain wiring (`Scene.cs` 1769-1777 at Pin10,

@@ -293,18 +293,29 @@ impl Door {
     }
 
     /// One delta through the request door, with the estate model installed
-    /// freshly for it: the answer, the packets the delta put on the actor's
-    /// feed, and the live model afterwards. The feed is drained on both sides
-    /// of the delta - the attach's own leftovers before it, so what comes back
-    /// is the delta's and not the seat's - and the arm's sends are all on the
-    /// feed by the time its answer arrives, because the dispatch runs the whole
-    /// method and only then replies.
+    /// freshly for it: the answer, the packets on the actor's feed after the
+    /// flush, and the live model. The feed is drained on both sides of the delta
+    /// (the attach's own leftovers before it, so what comes back is the delta's
+    /// and not the seat's), and the alerts are on the feed by the time the arm
+    /// answers while the reply is not, because the pin's worker sends the alerts
+    /// inline (1380, 1414, 1467, 1523) and holds the reply for its idle flush
+    /// (1319, 1344-1345). [`Self::flushed`] runs that flush.
     fn run(
         &self,
         actor: Uuid,
         estate: EstateInfo,
         send: &EstateExperienceDeltaSend,
     ) -> (EstateExperienceVerdict, Vec<AvatarPacket>, EstateInfo) {
+        self.install(estate);
+        let _ = self.drain(actor);
+        let verdict = self.post(actor, send);
+        let queued = self.flushed(actor);
+        (verdict, queued, self.model())
+    }
+
+    /// Replace the estate model, for the single-delta cases that want a model of
+    /// their own and not the one the last delta left.
+    fn install(&self, estate: EstateInfo) {
         self.frame
             .set_region_info_model(crate::region_info::RegionInfoModel {
                 estate,
@@ -313,21 +324,48 @@ impl Door {
             .unwrap()
             .blocking_wait()
             .unwrap();
-        let _ = self.drain(actor);
-        let verdict = self
-            .frame
+    }
+
+    /// Post one delta and wait for the arm's answer. The model is **not**
+    /// replaced, so two of these in a row are one burst and not two runs - which
+    /// is what the idle flush is for.
+    fn post(&self, actor: Uuid, send: &EstateExperienceDeltaSend) -> EstateExperienceVerdict {
+        self.frame
             .estate_experience_delta(actor, send.clone())
             .unwrap()
             .blocking_wait()
-            .unwrap();
-        let queued = self.drain(actor);
-        let (model, _) = self
-            .frame
-            .region_info_state()
+            .unwrap()
+    }
+
+    /// Run the frame's idle flush and take the actor's feed: the alerts were
+    /// already there when the arm answered, and the flush's reply and the store
+    /// admission join them here. [`TerrainFrame::experience_flush`] posts onto
+    /// the same channel as the delta, so the flush lands after every request
+    /// posted before it and the frame has run it by the time this answers.
+    fn flushed(&self, actor: Uuid) -> Vec<AvatarPacket> {
+        self.flush();
+        self.drain(actor)
+    }
+
+    /// Run the frame's idle flush without reading a feed, for the rows and the
+    /// cases that read the estate writer's inbox instead.
+    fn flush(&self) {
+        self.frame
+            .experience_flush()
             .unwrap()
             .blocking_wait()
             .unwrap();
-        (verdict, queued, model.estate)
+    }
+
+    /// The live model, as the flush reads it when it builds its reply.
+    fn model(&self) -> EstateInfo {
+        self.frame
+            .region_info_state()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .0
+            .estate
     }
 }
 
@@ -987,7 +1025,183 @@ fn the_reply_carries_the_requester_invoice_and_a_nil_session() {
     assert_eq!(replies[0].param_list.len(), 6, "five blocks and the one id");
 }
 
-/// **The stored lists after a restart of the region.** The frame's arm admits
+/// **The shared full-list flag across a burst** (Q720): the pin's
+/// `sentAllowedFull` (1323) is declared outside the worker's `while` and never
+/// reset inside it, so one worker run alerts at most once however many requests
+/// find a full list. Two requests inside one interval - the trusted list full for
+/// the first, the allowed list full for the second - alert once here, where a
+/// flag held per request would alert twice and the pin would not.
+#[test]
+fn two_full_lists_across_one_burst_alert_once() {
+    let _limits = crate::parcels::limits_lock();
+    let hits = || crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_EXPERIENCES, "refuse");
+    let door = Door::new(&[OWNER]);
+    let mut estate = experience_estate();
+    estate.key_experiences = full_experiences();
+    estate.allowed_experiences = full_experiences();
+    door.install(estate);
+    let _ = door.drain(OWNER);
+
+    let before = hits();
+    let first = door.post(OWNER, &key_send(true, false, ADDED));
+    let second = door.post(OWNER, &send(None, Some(delta(true, false, STRANGER)), None));
+    assert!(
+        !first.key_add,
+        "the full trusted list refuses at 1409, so its loop at 1419 never ran"
+    );
+    assert!(
+        !second.allowed_add,
+        "the full allowed list refuses at 1462, so its loop at 1472 never ran"
+    );
+    assert_eq!(
+        hits(),
+        before + 2,
+        "both requests reached an add branch and both were refused (1409, 1462)"
+    );
+
+    let queued = door.flushed(OWNER);
+    let (alerts, replies) = feed_parts(&queued);
+    assert_eq!(
+        alerts,
+        vec![EXPERIENCE_ALLOWED_FULL_ALERT],
+        "one sentence for the run (1323), not one per request"
+    );
+    assert!(
+        replies.is_empty(),
+        "a refused add sits in the `else` (1435-1436, 1488-1489) and queues no reply"
+    );
+}
+
+/// **The two-request case**, the closing condition this row's first fix names: a
+/// key add and an allowed add from one client with distinct invoices, inside one
+/// idle interval. The pin stores once and answers once with both edits and the
+/// **later** invoice, because its worker records `changed[thisEstateID]` (1433,
+/// 1486) and `sendExperienceLists[remote_client] = invoice` (1436, 1489) per
+/// request and runs both at its 500 ms timeout (1338–1345), reading the three
+/// lists at send time (`SendEstateExperienceLists` 1305–1310). Answering each
+/// request as it arrives instead puts an intermediate snapshot on the wire under
+/// the first invoice and admits a row per request.
+#[test]
+fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice() {
+    let frame = TerrainFrame::start_without_map().expect("the frame starts");
+    let mut inbox = frame
+        .estate_write_inbox()
+        .expect("the frame owns one estate queue");
+    let row = crate::estate_store::default_stored(120);
+    frame
+        .set_estate_base(Some(row.clone()))
+        .expect("the base posts")
+        .blocking_wait()
+        .expect("the base installs");
+    frame
+        .set_region_info_model(crate::region_info::RegionInfoModel {
+            estate: EstateInfo::from_stored(&row),
+            ..Default::default()
+        })
+        .expect("the model posts")
+        .blocking_wait()
+        .expect("the model installs");
+    let (_, feed, _) = attach(&frame, OWNER);
+
+    let first = Uuid::from_u128(0x77);
+    let second = Uuid::from_u128(0x78);
+    let added = seeded_experience(3);
+    frame
+        .estate_experience_delta(
+            OWNER,
+            send(
+                Some(EstateExperienceListDelta {
+                    invoice: first,
+                    ..delta(true, false, ADDED)
+                }),
+                None,
+                None,
+            ),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the key add ran");
+    frame
+        .estate_experience_delta(
+            OWNER,
+            send(
+                None,
+                Some(EstateExperienceListDelta {
+                    invoice: second,
+                    ..delta(true, false, added)
+                }),
+                None,
+            ),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the allowed add ran");
+
+    // Neither request ran the flush: the pin's worker holds both the store and
+    // the reply until its `TryTake` comes back empty (1329, 1334-1356).
+    assert!(
+        inbox.try_recv().is_err(),
+        "the store is the flush's (1338-1339) and not either request's"
+    );
+    assert!(
+        feed.take_avatar_packets(usize::MAX)
+            .iter()
+            .all(|packet| !matches!(packet, AvatarPacket::EstateExperienceList(_))),
+        "the reply is the flush's (1344-1345) and not either request's"
+    );
+
+    frame
+        .experience_flush()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the flush ran");
+
+    let job = inbox.try_recv().expect("one row for the one estate");
+    assert_eq!(job.row.estate_id, 120);
+    assert_eq!(
+        job.row.key_experiences,
+        vec![ADDED],
+        "the first request's edit"
+    );
+    assert_eq!(
+        job.row.allowed_experiences,
+        vec![added],
+        "the second request's edit"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "one estate stores once (1338-1339), and not once per request"
+    );
+
+    let queued = feed.take_avatar_packets(usize::MAX);
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(alerts.is_empty(), "neither request alerted");
+    assert_eq!(replies.len(), 1, "one reply for the burst, and not two");
+    assert_eq!(
+        replies[0].key,
+        run_bytes(&[ADDED]),
+        "the first request's edit, read at send time (1305-1310)"
+    );
+    assert_eq!(
+        replies[0].allowed,
+        run_bytes(&[added]),
+        "the second request's edit, read at send time"
+    );
+    let packets: Vec<_> = queued
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::EstateExperienceList(packet) => Some(&**packet),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        packets[0].method_data.invoice, second,
+        "the later invoice: 1436 and 1489 overwrite the entry (6573)"
+    );
+    assert_eq!(packets[0].agent_data.agent_id, OWNER, "6569");
+}
+
+/// **The stored lists after a restart of the region.** The frame's flush admits
 /// one write onto the region's estate writer when any branch moved a list - the
 /// pin's flush stores `changed.Values` at 1339 - and the row it admits carries
 /// the model's three Experience lists over the base's, so a restart reads back
@@ -1035,6 +1249,14 @@ fn an_experience_delta_admits_one_row_and_a_restart_reads_the_lists_back() {
         .blocking_wait()
         .unwrap();
 
+    // The admission is the flush's and not the arm's (1338-1339): the delta
+    // records `changed[thisEstateID]` and the frame's tick admits the row at the
+    // first tick past the 500 ms the request set.
+    frame
+        .experience_flush()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the flush ran");
     let job = inbox.try_recv().expect("one row admitted, and only one");
     assert_eq!(job.row.estate_id, 120);
     assert_eq!(
@@ -1097,6 +1319,14 @@ fn a_refused_delta_admits_no_row() {
         .unwrap()
         .blocking_wait()
         .unwrap();
+    // Past a flush, which the refusal did not prevent: the request still
+    // restarts the pin's 500 ms (1328-1329), so the flush runs and finds a batch
+    // with no store pending and no reply owed.
+    frame
+        .experience_flush()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the flush ran");
     assert!(
         inbox.try_recv().is_err(),
         "the cap's refusal sets no `changed` entry (1433 sits in the `else`)"
