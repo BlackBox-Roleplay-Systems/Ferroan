@@ -5291,11 +5291,12 @@ mod tests {
         }
     }
 
-    /// Four proxies on closed upstreams, in `run_linux` order: Robust private,
-    /// Robust public, home, neighbour. Literal indexes, so a swapped constant
-    /// shows. Listeners are bound first. Each closed port is a bind of port 0
-    /// that is dropped, and it is none of those listen ports. Nothing after
-    /// that binds port 0.
+    /// Four proxies, in `run_linux` order: Robust private, Robust public, home,
+    /// neighbour. Literal indexes, so a swapped constant shows. The listeners
+    /// are bound here and handed to `start_bound`; each proxy is served on an
+    /// upstream `start_bound` binds and holds for the life of the proxies, a
+    /// service that is there and gives no answer. Nothing after that asks a
+    /// host for a port to refuse.
     #[cfg(target_os = "linux")]
     fn grid_proxies(name: &str) -> (crate::live_proxy::Proxies, Vec<PathBuf>) {
         let names = ["private", "public", "home", "neighbour"];
@@ -5308,16 +5309,13 @@ mod tests {
                 ))
             })
             .collect();
-        let (listeners, closed) = crate::live_proxy::listeners_and_closed(names.len());
-        let upstreams: Vec<SocketAddr> = closed.iter().map(|upstream| upstream.address()).collect();
+        let listeners: Vec<std::net::TcpListener> = names
+            .iter()
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
         let (addresses, proxies) =
-            crate::live_proxy::Proxies::start_bound(listeners, &upstreams, &paths).unwrap();
-        for address in &addresses {
-            assert!(
-                closed.iter().all(|upstream| upstream.address() != *address),
-                "a proxy listened on a closed upstream port"
-            );
-        }
+            crate::live_proxy::Proxies::start_bound(listeners, &paths).unwrap();
+        assert_eq!(addresses.len(), names.len());
         (proxies, paths)
     }
 

@@ -122,13 +122,14 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
+    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
+    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
+    uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -745,6 +746,18 @@ pub enum SceneCall {
     /// frame sees it, because the account service and the groups connector are
     /// not the frame's to call.
     ParcelGodMark { local_id: i32 },
+    /// `RequestGodlikePowers` (Q858), the (257) a viewer sends to toggle its
+    /// own god mode. `godlike` is the packet's `RequestBlock.Godlike`, the one
+    /// field `LLClientView.HandleRequestGodlikePowers` (11368-11378) reads
+    /// past the two ids. The circuit's own agent travels beside it and not in
+    /// the call, because the packet's `AgentData` already carried the agent and
+    /// the session and the template's id check covers both
+    /// (`message_template.msg` 5709-5720): that gate is the pin's own
+    /// `NeedValidateIDs` check at 11372, and `GodsModule.cs` 164-165's second
+    /// session comparison has no counterpart on this side
+    /// (`docs/found/Q858.md`). One post, no answer: the pin's method returns
+    /// `void` and the viewer hears the (258) on its own feed.
+    RequestGodlikePowers { godlike: bool },
     /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
     /// answer on the circuit — the reply is the requester's own avatar packet,
     /// and a refused caller gets nothing. The pin registers this handler
@@ -2863,6 +2876,25 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload.reliable = false;
                     payload
+                }
+                // `SendAdminResponse` (Q858) answers this viewer's own
+                // `RequestGodlikePowers` with the (258), written through
+                // `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 3523) and marked `Trusted Unencoded`
+                // (`message_template.msg` 5727), so `encode_payload`'s two
+                // rules give the wire's bytes. The level is the region's
+                // `(uint)m_viewergodlevel` (`GodController.cs` 219) and 3520's
+                // `(byte)AdminLevel` narrows it to the packet's one `GodLevel`
+                // field; the two ids are the client view's own (3517-3518) and
+                // the token is the `UUID.Zero` both callers of
+                // `SendAdminResponse` pass (`GodController.cs` 210, 219).
+                AvatarPacket::GrantGodlikePowers(level) => {
+                    let mut message = ferroan_protocol::msgs::GrantGodlikePowers::default();
+                    message.agent_data.agent_id = self.viewer_agent;
+                    message.agent_data.session_id = self.viewer_session;
+                    message.grant_data.god_level = *level as u8;
+                    message.grant_data.token = uuid::Uuid::nil();
+                    encode_payload(&message)?
                 }
                 // `SendLoadURL` (Q368) ends with `OutPacket(loadURL,
                 // ThrottleOutPacketType.Task)` (`LLClientView.cs` 3256) and the
@@ -5549,6 +5581,27 @@ impl State {
             // permission of its own (8527 registers it for every UDP client).
             if packet.decode::<RequestRegionInfo>().is_ok() {
                 self.post_scene(expect.agent_id, SceneCall::RequestRegionInfo);
+            }
+        } else if packet.id == RequestGodlikePowers::ID {
+            // `HandleRequestGodlikePowers` (`LLClientView.cs`
+            // 11368-11378) casts the packet, checks both of its ids and invokes
+            // `OnRequestGodlikePowers` with the agent, the session, the token
+            // and the `Godlike` flag. The ids were already checked: the
+            // template gives this message both of them at the two offsets it
+            // marks, so `valid_packet_ids` above dropped a mismatched packet
+            // before this arm, and that gate is the pin's own `NeedValidateIDs`
+            // check. `GodsModule.RequestGodlikePowers` (157-171) reads the flag
+            // and drops the token, and 164-165's second session comparison has
+            // no counterpart here (`docs/found/Q858.md`). The decode is the
+            // cast: a body that does not decode posts nothing, as a packet the
+            // pin could not deserialize never reaches its handler.
+            if let Ok(request) = packet.decode::<RequestGodlikePowers>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestGodlikePowers {
+                        godlike: request.request_block.godlike,
+                    },
+                );
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -9935,6 +9988,10 @@ mod tests {
                 | SceneCall::ChangeEstateCovenant(_)
                 | SceneCall::EstateCovenantRequest
                 | SceneCall::RequestRegionInfo
+                // Q858's god toggle is a post with no answer too: the pin's
+                // delegate returns void and the viewer's reply is the (258)
+                // the frame puts on this client's feed.
+                | SceneCall::RequestGodlikePowers { .. }
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
