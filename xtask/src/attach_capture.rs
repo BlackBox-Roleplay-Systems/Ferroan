@@ -2392,6 +2392,36 @@ mod tests {
         assert_ne!(plain, read(&twice), "and the comparison saw it");
     }
 
+    /// The received types whose entries publish the object their block belongs
+    /// to. A `12` and a `13` both do, because both carry object blocks and
+    /// `CreateCompressedUpdateBlockZC` writes the part uuid and the local id into
+    /// the compressed block's own data (`LLClientView.cs` 8167–8168, 8329–8330);
+    /// every other received type publishes none.
+    fn named_object_types() -> [String; 2] {
+        [
+            number(ObjectUpdate::ID).to_string(),
+            number(ObjectUpdateCompressed::ID).to_string(),
+        ]
+    }
+
+    /// The shape rule for one received entry: an entry of a type in `named`
+    /// carries its object as a number, and an entry of any other type carries no
+    /// such key. Both halves bite. The first is a block the split lost, and the
+    /// comparison reads objects rather than messages, so a block with no name is
+    /// one it cannot place; the second is a key the comparator does not write, so
+    /// an entry carrying one was hand-edited or published by something else.
+    fn names_its_object(name: &str, entry: &Value, named: &[String]) -> Result<(), String> {
+        match (named.iter().any(|id| id == name), entry.get("object")) {
+            (true, Some(object)) => object
+                .as_u64()
+                .map(|_| ())
+                .ok_or_else(|| format!("{entry} names an object that is not a number")),
+            (true, None) => Err(format!("{entry} is an object block and names no object")),
+            (false, Some(object)) => Err(format!("{entry} of type {name} names {object}")),
+            (false, None) => Ok(()),
+        }
+    }
+
     /// The committed fixture is the C# recording at the pin and every Ferroan run
     /// compares against it. This holds the shape the comparator writes into it,
     /// so a hand edit that breaks one is caught without a live run.
@@ -2441,21 +2471,16 @@ mod tests {
             }
         }
 
-        // Only an object update block names its object, and every one of them
-        // does: the comparison reads objects rather than messages, so an entry
-        // with no `object` is a block the split lost.
+        // An object update block and a compressed one each name the object their
+        // block belongs to, and every one of them does: the comparison reads
+        // objects rather than messages, so an entry of either type carrying no
+        // `object` is a block the split lost, and an entry of any other type
+        // carrying the key is one the comparator does not write.
+        let named = named_object_types();
         for (name, list) in received {
             for entry in list.as_array().expect("a type holds a list") {
-                match (name == &updates, entry.get("object")) {
-                    (true, Some(object)) => {
-                        assert!(
-                            object.as_u64().is_some(),
-                            "{entry} names an object that is not a number"
-                        );
-                    }
-                    (true, None) => panic!("{entry} is an object block and names no object"),
-                    (false, Some(object)) => panic!("{entry} of type {name} names {object}"),
-                    (false, None) => {}
+                if let Err(error) = names_its_object(name, entry, &named) {
+                    panic!("{error}");
                 }
             }
         }
@@ -2492,6 +2517,51 @@ mod tests {
                 number(*id)
             );
         }
+        // Stated rather than left to be discovered: the loop above never reaches
+        // the compressed type, because this recording holds no `13`. The test
+        // beside it witnesses that half.
+        assert!(
+            received
+                .get(&number(ObjectUpdateCompressed::ID).to_string())
+                .and_then(Value::as_array)
+                .is_none_or(|list| list.is_empty()),
+            "this recording carries a compressed block, so the fixture witnesses \
+             that half of the shape rule itself"
+        );
+    }
+
+    /// The half of the shape rule the committed fixture cannot reach. No measured
+    /// run of this scenario produced a `13`, so the fixture's `received` map holds
+    /// no compressed entry and a comparator that stopped publishing the object on
+    /// one would stay green there. Both directions are witnessed here on synthetic
+    /// entries instead: a compressed block naming its object passes, one naming
+    /// none fails, and a type that publishes none fails when it carries the key.
+    #[test]
+    fn the_shape_rule_reaches_the_compressed_type_the_fixture_holds_none_of() {
+        let named = named_object_types();
+        let compressed = named[1].clone();
+        let clear = number(ClearFollowCamProperties::ID).to_string();
+
+        let mut block = serde_json::Map::new();
+        block.insert("type".into(), json!(number(ObjectUpdateCompressed::ID)));
+        block.insert("object".into(), json!(7));
+        assert!(
+            names_its_object(&compressed, &Value::Object(block), &named).is_ok(),
+            "a compressed block names its object as a `12` does"
+        );
+
+        let mut anonymous = serde_json::Map::new();
+        anonymous.insert("type".into(), json!(number(ObjectUpdateCompressed::ID)));
+        let error = names_its_object(&compressed, &Value::Object(anonymous), &named)
+            .expect_err("a compressed block that names no object");
+        assert!(error.contains("names no object"), "and it says so: {error}");
+
+        let mut stranger = serde_json::Map::new();
+        stranger.insert("type".into(), json!(number(ClearFollowCamProperties::ID)));
+        stranger.insert("object".into(), json!(7));
+        let error = names_its_object(&clear, &Value::Object(stranger), &named)
+            .expect_err("a type that publishes no object carrying the key");
+        assert!(error.contains("names 7"), "and it says so: {error}");
     }
 
     /// The rule bites on the recording and not only on a synthetic tape. The pin
