@@ -2335,6 +2335,13 @@ const CANT_SIT_CHILD_AGENT: &str =
 /// `ScenePresence.HandleAgentRequestSit` 3581: PRIM_SCRIPTED_SIT_ONLY refuses a
 /// manual sit with this non-modal alert (`SendAgentAlertMessage`).
 const NO_SUITABLE_SURFACE: &str = "There is no suitable surface to sit on, try another spot.";
+/// `PrimLimitsModule.DoCommonChecks` 200: the parcel's sim-wide capacity is
+/// spent, and `CanRezObject` 112 hands the text to
+/// `DialogModule.SendAlertToUser`, which is `SendAgentAlertMessage(message,
+/// false)` (`DialogModule.cs` 94-98) — the non-modal `AgentAlert` channel, not
+/// the `Alert` one `InventoryAccessModule.cs` 1197 uses for its own "Can't rez
+/// object" text (Q851).
+const PARCEL_FULL_ALERT: &str = "Unable to rez object because the parcel is full";
 /// `Quaternion.Identity` (X, Y, Z, W), the orientation `HandleAgentRequestSit`
 /// passes to `SendSitResponse` (3604). The explicit branch replaces it with the
 /// part's sit target; the engine branch keeps it.
@@ -15150,9 +15157,24 @@ impl inventory_rez::RezScene for FrameRez<'_> {
         // `CanRezObject`, and `InventoryAccessModule.cs` 1020 asks that before
         // the group is placed. `room_for_parts` is the region-wide bound the
         // pin reaches through `Scene.AddNewSceneObject`, later.
-        self.scene.can_rez_at(self.agent, position)
-            && self.scene.parcel_capacity_allows(count, position)
-            && self.scene.objects.room_for_parts(count)
+        if !self.scene.can_rez_at(self.agent, position) {
+            return false;
+        }
+        if !self.scene.parcel_capacity_allows(count, position) {
+            // The module answers its own refusal rather than leaving one to the
+            // caller, as `CanRezObject` 104-116 does: `DoCommonChecks` sets the
+            // response at 200 and 112 hands it to `SendAlertToUser`. So a
+            // refusal at `InventoryAccessModule.cs` 1020 carries this alert and
+            // nothing else, while a refusal at the per-group check 1183-1185
+            // carries this alert *and* the `SendAlertMessage` text the plan
+            // adds at 1197 — the module fires inside `CanRezObject` there too.
+            self.scene.send(
+                &self.agent,
+                AvatarPacket::AgentAlert(PARCEL_FULL_ALERT.to_owned()),
+            );
+            return false;
+        }
+        self.scene.objects.room_for_parts(count)
     }
 
     /// The region's object bound on its own, which [`inventory_rez::plan_rez`]
@@ -19813,6 +19835,18 @@ impl Scene {
             .collect()
     }
 
+    /// The prim tally, whose `simulator` figure is the parcel's
+    /// `SimWideTotalPrims` and which [`Self::parcel_capacity_allows`] reads as
+    /// the occupied capacity (Q851).
+    ///
+    /// The deleted test is the store's own mark, keyed on the root's local id,
+    /// and [`crate::parcels::prim_counts`] skips a root it answers for: the
+    /// pin's recount walks the scene's groups and meets no deleted group, while
+    /// the admitted snapshot here keeps one after
+    /// [`StoredScene::remove_group`] marked it and dropped its runtime parts.
+    /// [`Self::owner_tally`] passes the same predicate for the same reason
+    /// (Q655); without it a deleted group holds its parcel's capacity for ever
+    /// and the bound refuses every later rez.
     fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
@@ -19829,6 +19863,7 @@ impl Scene {
             &shadowed,
             &sitting,
             &attached,
+            &|local_id| self.objects.is_removed(local_id),
         )
     }
 
@@ -20993,10 +21028,12 @@ impl Scene {
             return;
         }
         // The roots over the parcel, with the rebuild's membership filters —
-        // a temporary root stays, an attached root is out
+        // a temporary root stays, an attached root and a deleted one are out
         // (`select_over`) — and sorted by local id so a replay is
         // deterministic (the pin's `primsOverMe` is an insertion-ordered list
-        // a rebuild reshuffles).
+        // a rebuild reshuffles). The deleted test reads the store's own mark
+        // for the reason [`Self::owner_tally`] gives: the rebuild walks the
+        // scene's entities and the admitted snapshot keeps a group it dropped.
         let (_, live, shadowed, _) = self.tally_inputs();
         let posed = self.posed_positions();
         let mut roots = crate::parcels::select_over(
@@ -21006,6 +21043,7 @@ impl Scene {
             &posed,
             &shadowed,
             &|local_id| self.objects.is_attachment(local_id),
+            &|local_id| self.objects.is_removed(local_id),
             local_id,
         );
         roots.sort_by_key(|root| root.local_id);
@@ -23091,14 +23129,29 @@ impl Scene {
     /// `DoCommonChecks` (193-229) then compares the part count plus
     /// `lo.PrimCounts.Simulator` against `lo.GetSimulatorMaxPrimCount()`
     /// (197-198) and answers "Unable to rez object because the parcel is full",
-    /// which `CanRezObject` (113) sends as an alert. Both sides of the
-    /// comparison are already reproduced for the wire here: the tally is the
-    /// number `prim_counts` writes into `PrimCounts::simulator` and the element
-    /// sends as `SimWideTotalPrims` (`LLClientView.cs` 6833), and the capacity
-    /// is `ParcelMap::simulator_capacity`, the number 6830 sends as
-    /// `SimWideMaxPrims`. The alert itself is not ported — a Ferroan rez
-    /// refusal answers the caller and reports through `region.simwide-prims`,
-    /// as `room_for_parts` does for the region's own bound.
+    /// which `CanRezObject` (112) sends to the owner through
+    /// `DialogModule.SendAlertToUser` (`DialogModule.cs` 94-98). Both sides of
+    /// the comparison are reproduced here: the tally is the number
+    /// `prim_counts` writes into `PrimCounts::simulator` and the element sends
+    /// as `SimWideTotalPrims` (`LLClientView.cs` 6833), and the capacity is
+    /// `ParcelMap::simulator_capacity`, the number 6830 sends as
+    /// `SimWideMaxPrims`.
+    ///
+    /// The held count is the parcel's occupied capacity, so it excludes a group
+    /// the region has deleted: `remove_group` marks the root and drops its
+    /// runtime parts, and [`Self::prim_tally`] passes that mark to
+    /// `prim_counts`, which skips the admitted group it names — the pin's
+    /// recount walks the scene's groups and so meets no deleted one
+    /// (`PrimCountModule.cs` 395, 467; `Scene.cs` 2971-2974). Without it a
+    /// deleted group holds its parcel's capacity for ever (Q851).
+    ///
+    /// This function answers the caller and reports through
+    /// `region.simwide-prims`; it does not send the alert, because it does not
+    /// know who asked. [`FrameRez::can_rez`] is the door the pin's
+    /// `CanRezObject` sits behind and knows the requester, so it sends
+    /// [`PARCEL_FULL_ALERT`] on the `AgentAlert` channel when this answers
+    /// false (Q851). A refusal therefore still leaves the operator readout
+    /// here, as `room_for_parts` does for the region's own bound.
     ///
     /// The module's second branch, `MaxPrimsPerUser` (204-226), reads
     /// `RegionInfo.MaxPrimsPerUser`, `EstateSettings.EstateOwner` and
@@ -69775,6 +69828,74 @@ mod tests {
             "the local ids ascend across both packets"
         );
         assert_eq!((all.first(), all.last()), (Some(&100), Some(&359)));
+    }
+
+    /// A deleted root leaves the forced selection, as the rebuild that refills
+    /// `primsOverMe` drops it: 1205's `!sog.IsDeleted` is the third clause of
+    /// the one `if`, and the rebuild walks the scene's entities while a delete
+    /// takes the group out of them (`Scene.cs` 2971-2974, marking it at 3009).
+    /// Ferroan's admitted snapshot keeps the group after
+    /// [`StoredScene::remove_group`] marked it, so the walk reads that mark and
+    /// a viewer asking for the objects it owns is not sent a local id the region
+    /// no longer holds (Q851). The same mark is what
+    /// [`Scene::parcel_capacity_allows`] and [`Scene::owner_tally`] read, and
+    /// this is the third walk over the snapshot that needs it.
+    #[tokio::test]
+    async fn a_deleted_root_leaves_the_forced_selection() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        scene.objects = seed_objects(&[([128.0, 128.0, 25.0], owner, Uuid::nil())]);
+        scene.groups = Arc::clone(&scene.objects.groups);
+        let root = scene.groups[0].parts[0].local_id;
+        let (feed, _open) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+
+        // An OWNER selection over the parcel the root sits on (LandChannel 2).
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            force_selects(&feed),
+            vec![root],
+            "the admitted root is over the parcel and the requester's own"
+        );
+
+        assert!(
+            scene.objects.remove_group(root),
+            "the delete took the admitted root out of the scene"
+        );
+        assert!(
+            scene.objects.is_removed(root),
+            "and left its mark behind, which is what the walk reads"
+        );
+        assert_eq!(
+            scene.groups.len(),
+            1,
+            "the snapshot still holds the group, so the mark is the only test \
+             that can drop it"
+        );
+
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(
+            force_selects(&feed).is_empty(),
+            "the deleted root is out of `primsOverMe`, so nothing is forced and \
+             `SendForceClientSelectObjects` sends nothing at all (6930-6962)"
+        );
     }
 
     /// An unknown local id stores and sends nothing, as

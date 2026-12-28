@@ -26,6 +26,13 @@
 //! is witnessed by a test that sets the packet's own attachment bit. Neither
 //! replays a recording; both say so. What stays pending is a coalesced asset
 //! whose member is a linkset, which no case and no test here reaches.
+//!
+//! Three tests at the foot of the file are Q851's review fixes and reach past
+//! the recording: a first wear read through the inventory request rather than
+//! through the argument the clamp takes, the parcel-full alert on the channel
+//! the pin sends it on, and a delete freeing the parcel capacity the object
+//! held. The first and the third build their asset with the writer above and say
+//! so; the second reads one refusal off the owner's feed.
 
 use super::*;
 use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
@@ -1047,44 +1054,80 @@ fn flagged_two_part_asset(root_flags: u32, child_flags: u32) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The request one rez of `asset` sends, from an item the owner holds, with the
+/// packet's `RezSelected` bit as `selected` and the seat's `attachment` as
+/// given. The item is copyable, so `DoPostRezWhenFromItem` keeps it and the
+/// answer consumes nothing, and every part these tests build comes from
+/// `blank_part`, whose task inventory is empty, so the answer carries no `on_rez`
+/// seed either.
+fn rez_request(
+    owner: Uuid,
+    asset: Vec<u8>,
+    selected: bool,
+    attachment: Option<crate::inventory_rez::AttachmentRez>,
+) -> RezFromInventory {
+    RezFromInventory {
+        attachment,
+        item: RezItem {
+            id: Uuid::from_u128(0x5170),
+            asset_id: Uuid::from_u128(0x5171),
+            folder: Uuid::nil(),
+            owner,
+            name: "Linked Group".into(),
+            description: String::new(),
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        },
+        asset: RezAsset::Data(asset),
+        ray_start: [128.0, 130.0, 40.0],
+        ray_end: [128.0, 130.0, 22.0],
+        ray_target: Uuid::nil(),
+        ray_end_is_intersection: false,
+        rez_selected: selected,
+        group: Uuid::nil(),
+        propagate: true,
+        bypass: false,
+        region_name: "Fixture".to_owned(),
+    }
+}
+
 /// One rez of `asset` into a region whose owner is already logged in, with the
-/// packet's `RezSelected` bit as `selected`. The item is copyable, so
-/// `DoPostRezWhenFromItem` keeps it and the answer consumes nothing, and every
-/// part these tests build comes from `blank_part`, whose task inventory is
-/// empty, so the answer carries no `on_rez` seed either.
+/// packet's `RezSelected` bit as `selected`.
 fn rez_asset(frame: &TerrainFrame, owner: Uuid, asset: Vec<u8>, selected: bool) {
+    let answer = frame
+        .rez_from_inventory(owner, rez_request(owner, asset, selected, None))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        answer.seeds.is_empty(),
+        "a `blank_part` carries no task inventory, so the rez starts no script"
+    );
+}
+
+/// The same rez **into a hand**: `AttachmentPt` 1 (Chest) with the append bit
+/// clear, the point the chain at `AttachmentsModule.cs` 632–675 leaves, and not
+/// the default 0 that falls back to the stored point (`InventoryAccessModule.cs`
+/// 1094's `else` arm).
+fn rez_asset_worn(frame: &TerrainFrame, owner: Uuid, asset: Vec<u8>) {
     let answer = frame
         .rez_from_inventory(
             owner,
-            RezFromInventory {
-                attachment: None,
-                item: RezItem {
-                    id: Uuid::from_u128(0x5170),
-                    asset_id: Uuid::from_u128(0x5171),
-                    folder: Uuid::nil(),
-                    owner,
-                    name: "Linked Group".into(),
-                    description: String::new(),
-                    current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-                    base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-                    next_permissions: 0,
-                    everyone_permissions: 0,
-                    group_permissions: 0,
-                    flags: 0,
-                    sale_type: 0,
-                    sale_price: 0,
-                },
-                asset: RezAsset::Data(asset),
-                ray_start: [128.0, 130.0, 40.0],
-                ray_end: [128.0, 130.0, 22.0],
-                ray_target: Uuid::nil(),
-                ray_end_is_intersection: false,
-                rez_selected: selected,
-                group: Uuid::nil(),
-                propagate: true,
-                bypass: false,
-                region_name: "Fixture".to_owned(),
-            },
+            rez_request(
+                owner,
+                asset,
+                false,
+                Some(crate::inventory_rez::AttachmentRez {
+                    point: 1,
+                    append: false,
+                }),
+            ),
         )
         .unwrap()
         .blocking_wait()
@@ -1166,6 +1209,318 @@ fn a_linked_group_clamps_every_part_from_the_root_s_flags() {
         [1.0, 1.0, 20.0],
         "a physical child of a non-physical root takes the non-physical maximum, \
          which 20 m is inside"
+    );
+}
+
+/// A **first wear** of that same physical-root asset keeps every part's depth.
+///
+/// This is the arm the clamp test above cannot reach, and the one Q851's review
+/// found its own regression test missing: `a_worn_group_clamps_no_member_and_a_rez_group_clamps_the_physical_ones`
+/// in `frame.rs` hands `clamp_new_group` the attachment argument itself, so it
+/// reads the rule and not the wear. Reverting the argument
+/// [`crate::stored_scene::StoredScene::clamp_new_group`] receives at
+/// `frame/scene_rez_group.rs` to `None` left that test green while a worn child
+/// measured 10 m. This drives the inventory request instead, so the argument is
+/// the one the seat computes.
+///
+/// The pin's order is what makes the wear the deciding fact.
+/// `InventoryAccessModule.cs` 1094 sets `group.IsAttachment = true` in the
+/// `isAttachment` arm **before** `AddNewSceneObject` at 1120, and the physics
+/// guard reads the group's own state: `SceneObjectPart.cs` 2356-2360 denies
+/// `AddToPhysics` — and with it `ClampScale` at 5042 — whenever
+/// `!ParentGroup.IsAttachmentCheckFull()`, and `IsAttachmentCheckFull`
+/// (`SceneObjectGroup.cs` 816-819) is `IsAttachment || (the root is a prim &&
+/// its shape state is not 0)`. The shape half is the second clause and this
+/// asset answers false to it: the root is a prim (`PCode 9`,
+/// `PrimitiveBaseShape.cs` 58-66) and its stored attachment point is 0, which is
+/// what the clamp reads, because the seat writes the point byte afterwards. So
+/// the flag the wear sets is the only thing left that can hold the child at
+/// 20 m, and if the seat stops passing it the physical bound takes over — that
+/// mutation is what this test is for, and the ground arm of the clamp test above
+/// is what shows this same asset taking the clamp.
+///
+/// Not a recording, and said so: no case is an attachment
+/// (`tools/rez-oracle/README.md`), and `linked-single`'s parts are 0.5–2 m with
+/// no physics flag, so both bounds leave them alone. The asset is the very one
+/// the clamp test above builds with `to_original_xml` — the writer
+/// `ferroan_writes_the_assets_the_csharp_rez_read` proves reproduces the
+/// recording byte for byte — and the ground arm of that test is what witnesses
+/// the clamp itself running on it, so this cannot pass by the clamp never
+/// firing.
+#[test]
+fn a_first_wear_of_a_physical_root_keeps_its_child_s_depth() {
+    let _limits = crate::parcels::limits_lock();
+    let owner = Uuid::from_u128(0x512);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (wearer_view, _feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+
+    // The physical root and the 20 m child of `a_linked_group_clamps_every_part_from_the_root_s_flags`,
+    // worn instead of rezzed on the ground.
+    rez_asset_worn(
+        &frame,
+        owner,
+        flagged_two_part_asset(crate::prim_flags::PHYSICS, 0),
+    );
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+
+    let (root_id, root, child_id, child) = shape(&frame, &frame.objects.runtime_ids());
+    // The wear ran: the seat took the group, and a worn group answers no prims.
+    // Without this the depth below could be a ground rez that failed to seat.
+    assert_eq!(root.parent_id, wearer_view, "the seat re-parented the root");
+    assert!(
+        frame.objects.is_attachment(child_id),
+        "the child reads the group's attachment mark through its root"
+    );
+    assert!(
+        frame.objects.physics_prims(root_id).is_empty(),
+        "a worn group answers no prims, so the physics guard is what skipped \
+         the clamp and not a missing actor"
+    );
+
+    // The shape half of `IsAttachmentCheckFull` answered false at the clamp, and
+    // these three bytes say so after the fact. `AttachmentPoint` *is*
+    // `Shape.State` (`SceneObjectGroup.cs` 450–457), so the seat's write of the
+    // requested point is the 1; the plan copies a non-zero state into
+    // `LastAttachPoint` before the clamp ever runs and no writer on the attach
+    // path touches it again (`stored_scene.rs`'s `ground_root_writes` doc names
+    // the three that exist), so the 0 there is the asset's own state and the
+    // state the clamp read. A prim root whose shape half is false: only the flag
+    // the wear set can hold the child's depth.
+    assert_eq!(
+        (
+            root.shape.pcode,
+            root.shape.state,
+            root.shape.last_attach_point
+        ),
+        (9, 1, 0),
+        "a prim root, the seat's attachment point in the state byte and the \
+         asset's 0 in the last-attach-point byte the clamp read"
+    );
+    assert_eq!(
+        root.shape.scale,
+        [1.0, 1.0, 1.0],
+        "the physical root sits inside both bounds and keeps its scale"
+    );
+    assert_eq!(
+        child.shape.scale,
+        [1.0, 1.0, 20.0],
+        "the seated child keeps the depth its asset carries: a worn group is \
+         denied `AddToPhysics` at `SceneObjectPart.cs` 2356-2360 and so never \
+         reaches `ClampScale`, which the ground rez of this same asset takes to \
+         the 10 m physical maximum"
+    );
+}
+
+/// The owner the parcel-bound tests below rez and delete as.
+fn bound_owner() -> Uuid {
+    Uuid::from_u128(0x851_0002)
+}
+
+/// One part standing on the parcel out of the save, the group
+/// `a_parcel_bound_refuses_a_rez_that_does_not_fit_and_only_when_the_module_is_listed`
+/// builds for a bare `Scene`, admitted through `link_test_frame` so the frame
+/// thread holds it and the region's own delete door can reach it.
+fn standing_part() -> crate::ObjectGroup {
+    let owner = bound_owner();
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(0x851_0101);
+    root.owner_id = owner;
+    root.group_position = [128.0, 130.0, 23.0];
+    crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root],
+    }
+}
+
+/// A four-part group out of the inventory: the request the parcel bound refuses
+/// while one part stands on it, and admits once that part is gone. Every part is
+/// 1 m across, so neither clamp touches it and what lands is the count alone.
+fn four_part_asset() -> Vec<u8> {
+    let mut parts = Vec::new();
+    for index in 0..4_u32 {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(0x851_0200 + u128::from(index));
+        part.name = format!("Bound Part {index}");
+        part.link_num = index as i32 + 1;
+        part.owner_id = bound_owner();
+        part.shape.scale = [1.0, 1.0, 1.0];
+        parts.push(part);
+    }
+    crate::xml::to_original_xml(&crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts,
+    })
+    .into_bytes()
+}
+
+/// A region whose estate is the one parcel `estate` covers, with the parcel
+/// bound at `capacity`, the `PrimLimitsModule` listed, `standing` admitted from
+/// storage on it, and the owner attached, logged in and holding delete rights
+/// over their own objects. Trash is off, so a delete removes the group at once
+/// and not through the copy worker (`Scene.m_useTrashOnDelete`, `Scene.cs`
+/// 1069). The feed is drained, so a test reads only its own traffic.
+fn parcel_bound_frame(
+    capacity: i32,
+    standing: Vec<crate::ObjectGroup>,
+) -> (TerrainFrame, Uuid, Arc<ViewerFeed>) {
+    let owner = bound_owner();
+    let frame = link_test_frame(estate(owner), standing);
+    let mut region = crate::parcels::ParcelRegion::default();
+    region.object_capacity = capacity;
+    frame
+        .set_parcel_region(region)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .set_prim_limits_module(true)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let (_id, feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    frame
+        .set_delete_rights(owner, DeleteRights::default())
+        .unwrap();
+    frame.set_use_trash_on_delete(false).unwrap();
+    wait_frames(&frame, 6);
+    let _ = feed.take_avatar_packets(usize::MAX);
+    (frame, owner, feed)
+}
+
+/// The four-part rez `parcel_bound_frame` sets up, as one request.
+fn rez_four_parts(frame: &TerrainFrame, owner: Uuid) {
+    let answer = frame
+        .rez_from_inventory(owner, rez_request(owner, four_part_asset(), false, None))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        answer.seeds.is_empty(),
+        "a `blank_part` carries no task inventory, so the rez starts no script"
+    );
+}
+
+/// A full parcel tells the requesting viewer why the rez was refused.
+///
+/// `PrimLimitsModule.CanRezObject` (104–116 at Pin10 `7dbaf74dd6`) answers its
+/// own refusal: `DoCommonChecks` sets "Unable to rez object because the parcel
+/// is full" at 200 and 112 hands it to `DialogModule.SendAlertToUser`, which is
+/// `SendAgentAlertMessage(message, false)` (`DialogModule.cs` 94–98). Ferroan's
+/// bound answered the caller, recorded an operator diagnostic through
+/// `region.simwide-prims` and sent the viewer nothing, so an owner who asked to
+/// rez watched the object simply not appear (Q851).
+///
+/// The channel is a witness here and not only the text. `SendAlertMessage` is
+/// the other alert and the pin gives it to `InventoryAccessModule.cs` 1197 for
+/// its own "Can't rez object" text at the **per-group** check 1183–1185; this
+/// refusal is the whole-rez check at 1020, which the pin answers with the
+/// module's alert alone. So the text below must arrive on `AgentAlert` and must
+/// not arrive on `Alert`. The string is spelled out and not read from
+/// `PARCEL_FULL_ALERT`, so the wire text is what is compared and not a constant
+/// against itself.
+#[test]
+fn a_full_parcel_tells_the_viewer_why_the_rez_was_refused() {
+    let _limits = crate::parcels::limits_lock();
+    let (frame, owner, feed) = parcel_bound_frame(4, vec![standing_part()]);
+
+    // One part holds of four, and four are wanted: 5 against a capacity of 4.
+    rez_four_parts(&frame, owner);
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.runtime_ids().is_empty(),
+        "the parcel bound refused the rez, so nothing landed"
+    );
+
+    let mut agent_alerts = Vec::new();
+    let mut alerts = Vec::new();
+    for packet in feed.take_avatar_packets(usize::MAX) {
+        match packet {
+            AvatarPacket::AgentAlert(text) => agent_alerts.push(text),
+            AvatarPacket::Alert(text) => alerts.push(text),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        agent_alerts
+            .iter()
+            .filter(|text| text.as_str() == "Unable to rez object because the parcel is full")
+            .count(),
+        1,
+        "the refusal reached the viewer on `SendAgentAlertMessage`, once, as \
+         `PrimLimitsModule.cs` 112 sends it"
+    );
+    assert!(
+        !alerts.iter().any(|text| text.contains("parcel is full")),
+        "the whole-rez refusal at 1020 carries the module's alert and not the \
+         per-group `SendAlertMessage` text 1197 writes"
+    );
+}
+
+/// A delete frees the parcel capacity the object held, and the rez that the
+/// bound refused while it stood lands once it is gone.
+///
+/// The pin's recount walks the scene's groups
+/// (`PrimCountModule.Recount`, `PrimCountModule.cs` 467, forced by the taint a
+/// delete raises at 395), and a deleted group is not in that walk:
+/// `TriggerObjectBeingRemovedFromScene` then `DeleteGroupFromScene`
+/// (`Scene.cs` 2971–2974), with `UnlinkSceneObject` marking it `IsDeleted`
+/// (3009). Ferroan's admitted snapshot keeps the group after
+/// [`crate::stored_scene::StoredScene::remove_group`] marked it and dropped its
+/// runtime parts, so the mark is what the tally has to read — the same predicate
+/// [`crate::parcels::object_owners`] takes for the recount Q655 ported.
+///
+/// Before the fix the stored group stayed in the count for ever: the tally
+/// excluded an admitted root only while a runtime part shadowed it
+/// (`StoredScene::count_inputs`), which a group loaded from the save and never
+/// rezzed is not. So one part standing on a parcel of capacity four held the
+/// count at one, the four-part request was refused — correctly — and after the
+/// delete and the verified removal it was **still** refused, and the parcel's
+/// capacity was gone for the rest of the region's life (Q851).
+///
+/// The sequence is the review's own, driven through the region's doors: the
+/// delete is `TerrainFrame::derez_delete`, the arm the region's `DeRezObject`
+/// reaches, and the rez is `TerrainFrame::rez_from_inventory`.
+#[test]
+fn a_deleted_object_frees_the_parcel_capacity_it_held() {
+    let _limits = crate::parcels::limits_lock();
+    let (frame, owner, _feed) = parcel_bound_frame(4, vec![standing_part()]);
+
+    // Refused first, with the part standing: 1 held plus 4 wanted against 4.
+    rez_four_parts(&frame, owner);
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.runtime_ids().is_empty(),
+        "the standing part holds the parcel's capacity, so the request is refused"
+    );
+
+    let local = frame
+        .stored_groups()
+        .first()
+        .and_then(|group| group.parts.first())
+        .map(|root| root.local_id)
+        .expect("the region admitted the standing part");
+    frame.derez_delete(owner, Uuid::nil(), vec![local]).unwrap();
+    wait_frames(&frame, 3);
+    assert!(
+        frame.objects.view(local).is_none(),
+        "the delete left the group in the scene"
+    );
+    assert!(
+        frame.objects.is_removed(local),
+        "the deleted group carries no IsDeleted mark"
+    );
+
+    // The same request now: nothing holds the capacity, so 4 of 4 fits and the
+    // group lands whole, under ids of its own.
+    rez_four_parts(&frame, owner);
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 4);
+    assert!(
+        !frame.objects.runtime_ids().contains(&local),
+        "the four parts that landed are not the deleted group"
     );
 }
 
