@@ -962,19 +962,30 @@ mod tests {
     /// does not take one: `estate.fanout-jobs` is fired by the queued path alone
     /// and neither of these two goes through it.
     ///
-    /// `std`'s mutex and not `tokio`'s, as the region binary's is: the cap's
-    /// test is a synchronous `#[test]` body and cannot await a `tokio` guard.
-    /// The walk is async and holds this guard across its awaits, which is the
-    /// hazard a `std` guard across an await point records and not one that
-    /// reaches here — the walk waits on a database pool whose tasks run on the
-    /// test's own runtime, none of them asks for this lock, so the only thread a
-    /// holder can block is one still waiting to become a holder.
-    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// `tokio`'s mutex and not `std`'s, as this crate's other two serial locks
+    /// are (`estate_write.rs`'s `STOP_BOUND_SERIAL` and `smtp.rs`'s `COUNTERS`,
+    /// the last of which keeps the two helpers below): the cap's test is a
+    /// synchronous `#[test]` body and takes the guard through
+    /// [`lock_diag_serial`] and `blocking_lock`, which is the same mutex and the
+    /// same wait and is legal off a runtime worker, and the walk is async and
+    /// takes it through [`lock_diag_serial_async`], because a `std` guard held
+    /// across an await point parks the runtime thread holding it and clippy's
+    /// `await_holding_lock` denies that. One lock and not two either way: the
+    /// hazard a `std` guard records does not reach here — the walk waits on a
+    /// database pool whose tasks run on the test's own runtime, none of them
+    /// asks for this lock, so the only thread a holder can park is one still
+    /// waiting to become a holder.
+    static DIAG_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
-        DIAG_SERIAL
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+    /// The guard for a body that is not `async`: [`lock_diag_serial_async`] would
+    /// park a runtime thread while it waited for this one.
+    fn lock_diag_serial() -> tokio::sync::MutexGuard<'static, ()> {
+        DIAG_SERIAL.blocking_lock()
+    }
+
+    /// The same lock for a body that is `async`, as the walk below is.
+    async fn lock_diag_serial_async() -> tokio::sync::MutexGuard<'static, ()> {
+        DIAG_SERIAL.lock().await
     }
 
     // 1425-1426, 1478-1479 and 1534-1535: each list's own cap skips silently
@@ -1220,11 +1231,11 @@ mod tests {
     /// the walk's scope: 1387-1388 reads `EstateSettings.EstateOwner` with no
     /// regard to who acts.
     ///
-    /// Under [`lock_diag_serial`] from its first statement, because the counter
-    /// the delta below reads is the one the cap's test reports under too.
+    /// Under [`lock_diag_serial_async`] from its first statement, because the
+    /// counter the delta below reads is the one the cap's test reports under too.
     #[tokio::test]
     async fn the_experience_walk_changes_the_owner_s_touched_estates_and_nothing_else() {
-        let _serial = lock_diag_serial();
+        let _serial = lock_diag_serial_async().await;
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-experience-walk");
         let path = dir.path().join("EstateStore.db");
         std::fs::copy(
@@ -1337,8 +1348,9 @@ mod tests {
     /// for the same reason: within this crate only the queue bound's own test
     /// fires `estate.fanout-jobs`, so its count is that test's alone. Two tests
     /// fire `estate.max-experiences`, the cap's silent skips and the experience
-    /// walk's, so that count is exact only under [`lock_diag_serial`], which
-    /// both of them hold for the length of their bodies.
+    /// walk's, so that count is exact only under the lock both of them hold —
+    /// [`lock_diag_serial`] for the cap's body and [`lock_diag_serial_async`]
+    /// for the walk's — for the length of their bodies.
     fn limit_hits(id: &str) -> u64 {
         ferroan_diag::metrics()
             .lines()
