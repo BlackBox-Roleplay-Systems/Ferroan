@@ -459,6 +459,18 @@ pub enum RanEvent {
     /// A posted `not_at_rot_target` event ran to completion (Q466): a script
     /// that missed at least one rotation target, posted once per script.
     NotAtRotTarget,
+    /// A posted `sensor` event ran to completion (Q845, P4.8a): the script
+    /// whose repeater came due took the sweep's detected count and its detect
+    /// records, which the `llDetected*` reads answer from
+    /// (`SensorRepeat.cs` 243-246 at Pin10 `7dbaf74dd6`). A dropped post — the
+    /// state has no `sensor()` handler — leaves no ran entry, as the pin's
+    /// trace never runs a dropped event.
+    Sensor,
+    /// A posted `no_sensor` event ran to completion (Q845): the script whose
+    /// repeater came due took the sweep that found nothing. It carries no
+    /// arguments and no detect records but the bot's
+    /// (`SensorRepeat.cs` 207-208 and 238-239, `NoSensorDetect` 253-256).
+    NoSensor,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -506,7 +518,9 @@ impl RanEvent {
             | Self::AtTarget
             | Self::NotAtTarget
             | Self::AtRotTarget
-            | Self::NotAtRotTarget => return None,
+            | Self::NotAtRotTarget
+            | Self::Sensor
+            | Self::NoSensor => return None,
         })
     }
 
@@ -524,11 +538,12 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty-one: the
+    /// (the drive's own completion list only carries these thirty-three: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
-    /// `run_time_permissions`, the four target events Q466 adds and Q478's
-    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
+    /// `run_time_permissions`, the four target events Q466 adds, Q478's
+    /// `attach` and the two sensor events Q845 adds). The codes are
+    /// `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -562,6 +577,8 @@ impl RanEvent {
             29 => Some(Self::AtRotTarget),
             30 => Some(Self::NotAtRotTarget),
             31 => Some(Self::Attach),
+            32 => Some(Self::Sensor),
+            33 => Some(Self::NoSensor),
             _ => None,
         }
     }
@@ -614,6 +631,8 @@ impl fmt::Display for RanEvent {
             Self::NotAtTarget => "NOT_AT_TARGET",
             Self::AtRotTarget => "AT_ROT_TARGET",
             Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+            Self::Sensor => "SENSOR",
+            Self::NoSensor => "NO_SENSOR",
         })
     }
 }
@@ -3449,6 +3468,59 @@ fn region_continue_inner(
             // this arm, which origin/main wrote; a target head carries no
             // permission mask, so it takes the default the `None` arm gives
             // it, like the http_response fields above.
+            head_rtp_mask = 0;
+        }
+        // A sensor head (Q845, P4.8a) carries the engine's event index
+        // (`sensor` 15, `no_sensor` 16) and the detected count, the one
+        // integer argument `sensor` posts with (`SensorRepeat.cs` 243-246 at
+        // Pin10 `7dbaf74dd6`, `new object[] { detected.Count }`). The detect
+        // records stay on the Rust side, published per post through
+        // `SharedRuntime::publish_detect` the way an object post's are, so the
+        // head carries no array and the `llDetected*` reads answer from the
+        // published one; `no_sensor` carries the count of the array it holds,
+        // which is empty but for a bot's own record, and the drive pushes no
+        // argument for it at all. Kind 17 — `FERROAN_HEAD_SENSOR`, one past
+        // Q478's attach kind's 16, the rows behind it having published 1
+        // through 16 first.
+        Some(crate::events::PostRef::Sensor(sensor)) => {
+            head_kind = 17;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = sensor.event.index();
+            head_count = sensor.count();
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
             head_rtp_mask = 0;
         }
         None => {

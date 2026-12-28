@@ -11521,6 +11521,11 @@ int ran_code(int event) {
     case Luau::LSLEvent::NotAtTarget: return FERROAN_RAN_NOT_AT_TARGET;
     case Luau::LSLEvent::AtRotTarget: return FERROAN_RAN_AT_ROT_TARGET;
     case Luau::LSLEvent::NotAtRotTarget: return FERROAN_RAN_NOT_AT_ROT_TARGET;
+    // Q845: the two sweep events a posted sensor repeat raises, each through
+    // the same posted-event path (SensorRepeat.cs 208, 239 and 243-246 at Pin10),
+    // `sensor` first because its ran code is the lower of the two.
+    case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
+    case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
     default: return 0;
     }
 }
@@ -13860,6 +13865,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.target.event);
                     kind_event = head.target.event;
                     break;
+                case FERROAN_HEAD_SENSOR:
+                    // The two sweep events a posted repeat raises (Q845): the
+                    // entry validated the index (`sensor` 15, `no_sensor` 16) at
+                    // the boundary, as the damage case's on_damage-to-
+                    // final_damage range is, and the mask bit is the engine's
+                    // own — `lslEventBit` over the head's index, the shape the
+                    // damage case and the target case above both take. A state
+                    // with no handler for the kind the sweep raised drops the
+                    // post below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813): the pin posts
+                    // both events whatever the script declares, and a script
+                    // that declares only `sensor` still has its `no_sensor`
+                    // posts dropped rather than run.
+                    bit = Luau::lslEventBit(head.event);
+                    kind_event = head.event;
+                    break;
                 default:
                     break;
                 }
@@ -14105,6 +14126,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             } else {
                 result = script->callEventHandler(event, nullptr);
             }
+        } else if (event == Luau::LSLEvent::Sensor) {
+            // The sweep's result (Q845): the handler reads the one count
+            // argument the pin posts with it — the detected entities' count
+            // (`SensorRepeat.cs` 243-246 at Pin10, `new object[] {
+            // detected.Count }`) — the same push the touch, collision and
+            // damage kinds take. The head carries the count; the detect
+            // records stay on the Rust side, where the frame publishes them per
+            // post for the `llDetected*` reads, so the engine never sees the
+            // array the pin builds. `no_sensor` takes the empty-argument arm
+            // below with no pusher: the pin posts it with `new object[0]`
+            // (`SensorRepeat.cs` 208 and 239) and its handler declares nothing, the
+            // array it holds being for `NoSensorDetect`'s bot record and not an
+            // argument.
+            result = script->callEventHandler(event, push_object_count_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -16705,7 +16740,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
-        head_kind != FERROAN_HEAD_TARGET_EVENT) {
+        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -16729,6 +16764,23 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_DAMAGE && head_count < 0) {
         write_cstr(err, err_cap, "posted damage event count is negative");
+        return 1;
+    }
+    // The sensor head's event index names one of the two the row delivers
+    // (Q845), and its count the detected entities' number, which the region
+    // bounded where it built the sweep at the pin's `SensorMaxResults`
+    // (`SensorRepeat.cs` 53 and 232-233 at Pin10, the break out of the
+    // detection loop at the cap): a negative count is a caller fault refused
+    // here, as an unknown kind is, before anything runs. A `no_sensor` head
+    // carries zero whatever its detect array holds, so the count check is the
+    // event's own and not a bound the array has to satisfy.
+    if (head_kind == FERROAN_HEAD_SENSOR &&
+        (head_event != Luau::LSLEvent::Sensor && head_event != Luau::LSLEvent::NoSensor)) {
+        write_cstr(err, err_cap, "posted sensor event index is not one the row delivers");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_SENSOR && head_count < 0) {
+        write_cstr(err, err_cap, "posted sensor event count is negative");
         return 1;
     }
     // The target head must arrive with its values and its index must name one
