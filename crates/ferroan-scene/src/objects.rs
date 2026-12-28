@@ -351,9 +351,14 @@ pub struct InventoryItem {
     pub experience_id: Uuid,
     /// `TaskInventoryItem.ScriptRunning`: the Running checkbox and
     /// `llSetScriptState`. True on every loaded item: it is this bool's
-    /// default, the stores never keep it, and the engine's stop and start
-    /// that write it are a later row. A fresh region start does not start an
-    /// item whose flag is off.
+    /// default and the stores never keep it, which is why the pin's restore
+    /// arm writes the flag off again to agree with the saved engine choice
+    /// (`PhloxExecutionScheduler.cs` 483-491 at Pin10). Q878 (P4.G12.12a1) is
+    /// the row that writes it: the engine's three acts — the kill, the
+    /// crashed reset and the stopped restore — reach it through
+    /// [`crate::StoredScene::set_item_running`], and the frame's fresh start
+    /// and restart hold an item whose flag is off instead of refusing it, as
+    /// the pin's loaded-and-held branch does (395-405).
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`

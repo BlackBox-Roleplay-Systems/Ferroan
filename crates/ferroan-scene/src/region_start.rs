@@ -306,9 +306,23 @@ pub enum RegionScriptOutcome {
         queued_changed: bool,
         queued_on_rez: bool,
     },
-    /// The item's `ScriptRunning` flag is off, or the item is no longer
-    /// stored. The item is not started and no event is queued, as the pin
-    /// holds a stopped item fresh without posting its events.
+    /// The item's script did not start: its stored `ScriptRunning` flag is
+    /// off, or the item is no longer stored.
+    ///
+    /// The flag's case is the pin's loaded-and-held branch
+    /// (`PhloxExecutionScheduler.cs` 395-405 at Pin10): the session is
+    /// loaded with `GeneralEnable` false and marked held fresh, no event is
+    /// posted, and the owner's first start posts the `state_entry` the load
+    /// owed (`ApplyEnableDisable` 2051-2056). Ferroan's owed event is not a
+    /// post but a pending bit in the session
+    /// (`executor.cpp` 16103), so the start asks for the hold with
+    /// `ScriptThread::region_start_async`'s `hold` argument and the owner's
+    /// first enable spends it (Q878, P4.G12.12a1). The item's stored flag
+    /// stays off across all of it: nothing here writes it, and the three
+    /// acts that do are the script thread's.
+    ///
+    /// The absent-item case holds nothing and answers the same, as the
+    /// start of an item the scene no longer stores has no session to hold.
     Stopped,
     /// The item's asset could not be fetched or was empty. The pin skips
     /// the item with `StoreScriptError("asset ID ... could not be found")`
@@ -346,10 +360,17 @@ impl RegionScriptOutcome {
         }
     }
 
-    /// Map one region-start record. A record run with the parcel's answer
-    /// false is the paused form: the events were queued, nothing ran.
-    fn from_start(start: RegionStart, parcel_allows: bool) -> Self {
-        if parcel_allows {
+    /// Map one region-start record. A record the item's stored Running flag
+    /// held is [`Self::Stopped`], whatever the parcel answered: the pin reads
+    /// the flag at 397, evaluates the parcel rule at 404 so a later start on
+    /// disallowed land leaves it paused, and returns at 405 without posting —
+    /// so a held script ran nothing and posted nothing on either parcel. A
+    /// record run with the parcel's answer false is the paused form: the
+    /// events were queued, nothing ran.
+    fn from_start(start: RegionStart, hold: bool, parcel_allows: bool) -> Self {
+        if hold {
+            RegionScriptOutcome::Stopped
+        } else if parcel_allows {
             RegionScriptOutcome::Started {
                 ran_state_entry: start.ran_state_entry,
                 ran_changed: start.ran_changed,
@@ -395,10 +416,17 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
-/// the part local the tenth and the completion callback the eleventh, and
-/// every one of them names a different part of the frame's view of one
-/// item's start.
+/// Twelve arguments: the arrival is the fourth, the parcel's answer the
+/// fifth, the hold the sixth, the gate facts the tenth, the part local the
+/// eleventh and the completion callback the twelfth, and every one of them
+/// names a different part of the frame's view of one item's start.
+///
+/// `hold` is Q878's (P4.G12.12a1) loaded-and-held start: `true` is the item
+/// whose stored `ScriptRunning` flag is off, which the frame reads off the
+/// stored row it re-reads at the admission. It is a second figure and not
+/// `parcel_allows`'s, because the pin reads the two separately — the flag at
+/// `PhloxExecutionScheduler.cs` 397 and the parcel rule at 404 — and answers
+/// a held record [`RegionScriptOutcome::Stopped`] whatever the parcel said.
 ///
 /// `local` is the part's local id the frame resolved at the admission
 /// (Q372's review FIX), which the session carries for its reset's HTTP
@@ -414,6 +442,7 @@ pub(crate) fn decide_async(
     source: &[u8],
     arrival: StartArrival,
     parcel_allows: bool,
+    hold: bool,
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
@@ -434,6 +463,7 @@ pub(crate) fn decide_async(
         arrival.post_on_rez,
         arrival.start_parameter,
         parcel_allows,
+        hold,
         sink,
         routing,
         facts,
@@ -441,7 +471,7 @@ pub(crate) fn decide_async(
         None,
         Box::new(move |start| {
             let outcome = match start {
-                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Ok(start) => RegionScriptOutcome::from_start(start, hold, parcel_allows),
                 Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
                 Err(error) => RegionScriptOutcome::Refused(error.to_string()),
             };
@@ -545,13 +575,50 @@ mod tests {
             timer_request: None,
         };
         assert_eq!(
-            RegionScriptOutcome::from_start(start, false),
+            RegionScriptOutcome::from_start(start, false, false),
             RegionScriptOutcome::Paused {
                 queued_state_entry: true,
                 queued_changed: true,
                 queued_on_rez: true,
             }
         );
+    }
+
+    /// A record the item's stored Running flag held answers [`Stopped`] on
+    /// both parcels, and says nothing about the events: the pin returns at
+    /// 405 without posting, so nothing ran and nothing was queued however the
+    /// parcel ruled (Q878, P4.G12.12a1).
+    #[test]
+    fn a_held_record_answers_stopped_on_either_parcel() {
+        // A held start's own record: the drive was refused, so nothing ran,
+        // and the engine still owes the load's three events.
+        let record = || RegionStart {
+            queued_state_entry: true,
+            queued_changed: true,
+            queued_on_rez: true,
+            ran_state_entry: false,
+            ran_changed: false,
+            ran_on_rez: false,
+            says: Vec::new(),
+            says_truncated: false,
+            sleep: 0.0,
+            finished: false,
+            paused: false,
+            lane_parked: false,
+            ran: Vec::new(),
+            reset: false,
+            timer_carried: false,
+            listens: 0,
+            head_outcome: ferroan_scripting::HeadOutcome::Stays,
+            timer_request: None,
+        };
+        for parcel_allows in [true, false] {
+            assert_eq!(
+                RegionScriptOutcome::from_start(record(), true, parcel_allows),
+                RegionScriptOutcome::Stopped,
+                "the held record answers Stopped with the parcel {parcel_allows}"
+            );
+        }
     }
 
     /// The gate's facts are read off the part and its group's root together
@@ -683,6 +750,7 @@ mod tests {
             source,
             REGION_START_ARRIVAL,
             true,
+            false,
             sink(),
             0,
             layout(),
@@ -715,6 +783,7 @@ mod tests {
             source,
             REGION_START_ARRIVAL,
             true,
+            false,
             sink(),
             0,
             layout(),

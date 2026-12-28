@@ -208,9 +208,13 @@ impl TerrainFrame {
 /// saved beside it (Q799's review FIX), the parcel's answer (the
 /// fresh-start fallthrough's), the sink, the engine layout and the reply.
 ///
-/// The re-read runs as the fresh start's does (Q450b's live layers): a stopped
-/// or gone item is not restored, and an empty source is the pin's missing
-/// asset. The engine decision then runs as the restart's own: an item only
+/// The re-read runs as the fresh start's does (Q450b's live layers): a gone
+/// item is not restored, and an empty source is the pin's missing asset. The
+/// item's stored Running flag is not read here at all, as the pin's restore
+/// arm does not read it (`PhloxExecutionScheduler.cs` 414-491 at Pin10): the
+/// payload's own lifecycle figure decides what runs, and a row that comes back
+/// stopped has its flag written off to agree (`thread.rs`'s restore, Q878).
+/// The engine decision then runs as the restart's own: an item only
 /// YEngine can compile is not restored — its payload can only have come from a
 /// start whose engine choice has since moved — and the fresh start machinery
 /// starts it as a fresh start would, so the item answers as a fresh start
@@ -247,11 +251,6 @@ pub(super) fn restore_at_restart(
                         let _ = reply.send(RegionScriptOutcome::Stopped);
                     }
                 }
-                Some((_, _, stored)) if !stored.running => {
-                    if let Some(reply) = take_reply(&held) {
-                        let _ = reply.send(RegionScriptOutcome::Stopped);
-                    }
-                }
                 Some((_, _, _)) if source.is_empty() => {
                     if let Some(reply) = take_reply(&held) {
                         let _ = reply.send(RegionScriptOutcome::MissingAsset);
@@ -280,6 +279,12 @@ pub(super) fn restore_at_restart(
                             source,
                             REGION_START_ARRIVAL,
                             parcel_allows,
+                            // Q878: the fresh start the fallthrough turns
+                            // into holds an item whose flag is off, as the
+                            // frame's own fresh start does. The restore
+                            // above it reads no flag; this one starts a
+                            // script from scratch and reads it.
+                            !stored.running,
                             sink,
                             stored.flags,
                             layout,
@@ -437,6 +442,7 @@ mod tests {
                 false,
                 0,
                 true,
+                false,
                 sink,
                 StartRouting {
                     object: Uuid::nil(),
