@@ -65,9 +65,9 @@ hold. Both belong to Q512's door as much as to this row's, and
 
 A third divergence on the same door was recorded and **left open**, and the
 review of 28 December closed it. At the bound the hold's refusal
-(`src/frame/scene_attachments.rs` 1239, inside `update_user_inventory_with_attachment`
-1195) published no id, and the caller at 1050 still ran the seat at 728, so a worn
-object carried a nil `FromItemID`. That was left as Q512's shape and not an
+(`src/frame/scene_attachments.rs` 1248, inside `update_user_inventory_with_attachment`
+1204) published no id, and the caller at 1059 ran the seat at 728 regardless, so a
+worn object carried a nil `FromItemID`. That was left as Q512's shape and not an
 oversight, on the strength of
 [region.attach-copy-waits](../../../docs/limits/region.attach-copy-waits.md)
 saying the group "seats as a temporary attachment" and of its witness
@@ -76,7 +76,7 @@ defense was the pin's 845 `if (inventoryID.IsZero()) return;`, which sits in
 `DetachSingleAttachmentToGround` (826) and so covers the drop door only. The pin's
 other nil-id path is the one that witness leaves open: 932–950 inside
 `DetachSingleAttachmentToInv` (916) deletes the scene object and disposes the group,
-and `src/frame/scene_attachment_save.rs` 419–439 ports it, so a `113` on such a group
+and `src/frame/scene_attachment_save.rs` 432–464 ports it, so a `113` on such a group
 destroys it with no row behind it — and with it the resident's only copy, the copy
 the wear needed being the one that was refused. The review asked for the wear to be
 refused before it changes the scene; that shape was committed on 27 December, the
@@ -85,7 +85,7 @@ not both stand.
 
 **The refusal of the seat is what landed.** `update_user_inventory_with_attachment`
 now answers whether the copy this wear needs was admitted, both of its refusals
-carry — the hold full and the take queue closed — and the caller at 1050 returns
+carry — the hold full and the take queue closed — and the caller at 1059 returns
 false on that answer before 728 runs, so the group stays on the ground unworn. That
 follows the pin's own copy-then-seat order rather than diverging from it: the item
 is admitted at `InventoryAccessModule.cs` 631 and its id written at
