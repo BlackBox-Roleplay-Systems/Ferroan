@@ -98,6 +98,18 @@
 //! was kept (3457's insert comes after them), so there is no path that drops
 //! a held session and leaves its mark.
 //!
+//! The list is complete, and Q841's review FIX is what made it so. Every path
+//! that admits a script publishes the item's mark: the region start, the
+//! document start and the restore alike, and the restore with no routing
+//! included, which seats no host but still holds a session. A load the poster
+//! has posted and the thread has not taken yet is recorded by the poster before
+//! the command queue takes it, and a refused or failed load takes the record
+//! back, so the mark is visible before the frame can let the item go rather
+//! than only once the thread has run the load. [`Self::let_go`] reads this
+//! record and keeps an id only when the item is admitted, which is what bounds
+//! the retained set by the sessions the thread holds instead of by the
+//! departures the frame has seen.
+//!
 //! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
 //! publishes it: it goes in before the `state_entry` drive (3815) and comes
 //! out when that drive returns, whatever it returned (3824), so a rezzed
@@ -300,6 +312,14 @@ pub struct SharedRuntime {
     /// store records an end when its row leaves the prim or its group leaves
     /// the scene, the drain takes the whole list and posts it once, and a
     /// refused post puts the batch back rather than posting it twice.
+    ///
+    /// The set carries no bound of its own and adds no limit id, because
+    /// [`Self::let_go`] keeps an id only where [`Self::marks`] holds the item's
+    /// admission: it can never hold more ids than the thread holds sessions,
+    /// and those are what `script.region-held` and `script.rezzed` bound
+    /// (docs/LIMITS.md). A departure whose item was never admitted costs one
+    /// read here and no entry, so a queue that refuses every post cannot grow
+    /// it — which is the growth Q841's review FIX names.
     retired: Mutex<HashSet<Uuid>>,
 }
 
@@ -364,6 +384,39 @@ impl SharedRuntime {
         );
     }
 
+    /// Record an admission the script thread has not taken yet (Q841's review
+    /// FIX A): the poster of a load calls this before it puts the command on
+    /// the queue, and the thread's own publication replaces the record when it
+    /// takes the load up.
+    ///
+    /// It is a record and not [`Self::mark`], and the difference is the whole
+    /// point. [`Self::mark`] replaces whatever is under the id, which is right
+    /// at an admission — the admission that made it stale has ended the old
+    /// session — and wrong for a poster that may find the item already held:
+    /// the replacement would reset a live session's run time, and taking the
+    /// record back on a refusal the hold itself caused would retire that
+    /// session's mark. So this inserts only where no mark stands and answers
+    /// whether it did, and the poster takes back only what it put.
+    ///
+    /// `false` therefore means the item was already admitted, and the caller
+    /// leaves the record alone.
+    pub(crate) fn admit_posted(&self, id: SessionId, start_ms: u64) -> bool {
+        let mut marks = self.lock_marks();
+        if marks.contains_key(&id) {
+            return false;
+        }
+        marks.insert(
+            id,
+            RuntimeMark {
+                start_ms,
+                other_s: 0.0,
+                exec_ms: 0.0,
+                memory_used: 0,
+            },
+        );
+        true
+    }
+
     /// Retire a session's mark, where the thread retires the session
     /// itself. An id with no mark is not an error: the retire runs beside
     /// the session's own removal, and a refusal that never admitted the
@@ -394,7 +447,33 @@ impl SharedRuntime {
     /// cannot queue a second removal of one item before the first unload runs
     /// (the field's own note), so the set's membership is the whole answer and
     /// [`Self::let_go_unloaded`] clears it once.
+    ///
+    /// An item with no admission is not kept (Q841's review FIX A). The pin
+    /// marks every row it raises `RemoveScript` for, whether or not the engine
+    /// held an interpreter, and this set is the pin's own record; but the
+    /// record is also what the frame's retirement sweep reads, and an id kept
+    /// for a row that never had a session is an id nothing can ever retire
+    /// except by a sweep that finds no session to end. Keeping those made the
+    /// set grow with every departure a refusing queue could not post, which is
+    /// the growth the review names. A row the thread never held has no session
+    /// to guard and no end to owe, so the frame's two releases — the part's own
+    /// state and its listens — still run for it above, and only the record is
+    /// skipped.
     pub fn let_go(&self, item: Uuid) {
+        // The admission record is read first and released before `retired` is
+        // taken, which is the order `clear` takes the two in, so no path here
+        // inverts it and neither guard is held across the other's work.
+        //
+        // The decision is the one this read answers, and not one a later read
+        // would give: an item admitted between the two reads belongs to a later
+        // load and not to the object that left, so a second look — taken after
+        // the `retired` guard, where it would also have to be taken under it to
+        // mean anything — would carry that later load's admission into this
+        // departure's record and shut a door on a session that was never ended.
+        let admitted = self.lock_marks().contains_key(&SessionId::Item(item));
+        if !admitted {
+            return;
+        }
         self.lock_retired().insert(item);
     }
 
@@ -440,9 +519,12 @@ impl SharedRuntime {
     /// the frame carry an outstanding end in the mark alone instead of in a second
     /// list of its own: a mark is the pin's witness that the item left and the
     /// unload has not run, so the thread can retire from the record rather than
-    /// from a copy of it. The snapshot is of the marks and not of the sessions;
-    /// `end_session` answers nothing for an item the thread does not hold, so a
-    /// mark whose inventory row never had a session costs the sweep one lookup.
+    /// from a copy of it. The snapshot is of the marks and not of the sessions,
+    /// and every id in it was admitted at the moment the frame let it go
+    /// ([`Self::let_go`]), so the sweep reads a record of sessions rather than a
+    /// list of departures. `end_session` still answers nothing for an item the
+    /// thread does not hold — the arm a load refused between the post and the
+    /// sweep lands in — and that lookup costs the sweep nothing.
     pub fn let_go_marks(&self) -> Vec<Uuid> {
         self.lock_retired().iter().copied().collect()
     }

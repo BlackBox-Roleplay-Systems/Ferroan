@@ -42,12 +42,17 @@ use ferroan_scripting::StatsError;
 /// as one [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
 /// sweep, owed on the store and retried on the next iteration, which is one the
 /// frame loop runs every frame. Nothing is lost by dropping the batch, and that
-/// is what makes the sweep a bound where a put-back was not. The drain marks
-/// every end let go above, before any post, and the mark is the pin's own record
-/// of an outstanding end (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at
-/// Pin10 `7dbaf74dd6`) — so the thread recovers the ends from the record rather
-/// than from a second list, and a departure recorded while the queue refuses
-/// costs the store one flag and not one row per item. The pin's own list is
+/// is what makes the sweep a bound where a put-back was not. The drain lets
+/// every end go above, before any post, and the record it keeps is the pin's own
+/// (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — so
+/// the thread recovers the ends from the record rather than from a second list,
+/// and a departure recorded while the queue refuses costs the store one flag and
+/// not one row per item. That record is the admitted items and not the
+/// departures (Q841's review FIX A): `SharedRuntime::let_go` reads the admission
+/// record and keeps an id only where a session stands, so a row whose script
+/// never ran costs this drain its two releases and nothing else, and the set
+/// never exceeds the sessions the script thread holds, which already carry their
+/// own bound. The pin's own list is
 /// unbounded, `m_PendingUnloads` taking every `PostUnloadRequest` and never
 /// dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`), so the
 /// bound is Ferroan's and it bounds the work the frame retains and copies, not
@@ -78,6 +83,11 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     // inside the call it is answering, which is what stops a script that
     // removed its own item from registering a listen on the surviving prim
     // between the release below and the post further down.
+    //
+    // Only an admitted item is kept (Q841's review FIX A). A row whose script
+    // never ran has no session to guard and no end to owe, so the two releases
+    // below still run for it and the record skips it: keeping every departure
+    // grew the set with each refusal this drain could not post.
     if let Some(runtime) = scene.script_runtime.as_ref() {
         for (_, item) in &ends {
             runtime.let_go(*item);

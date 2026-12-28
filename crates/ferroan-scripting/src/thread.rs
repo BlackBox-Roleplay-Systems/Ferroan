@@ -3645,6 +3645,59 @@ fn close_faulted(
     lane.forget(item);
 }
 
+/// The admission a poster records for a load it has posted and the script
+/// thread has not taken yet (Q841's review FIX A).
+///
+/// The frame lets an item go between the post and the thread taking the load
+/// up, and [`SharedRuntime::let_go`] keeps an id only where the item is
+/// admitted, so a load whose admission the thread has not published yet would
+/// be let go with no record and then admitted with nothing owed to end it. The
+/// poster records the admission before the command queue takes the load, and a
+/// refused or failed load takes the record back — which is what dropping this
+/// without [`Self::admitted`] does, a command the queue drops carrying its
+/// guard with it.
+///
+/// An item the thread already holds is not recorded, so dropping this does
+/// nothing for it: the record would stand over a live session's run-time mark,
+/// and the refusal a hold causes must not retire that session's mark.
+struct PostedAdmission {
+    runtime: Arc<SharedRuntime>,
+    id: SessionId,
+    recorded: bool,
+}
+
+impl PostedAdmission {
+    /// The load was admitted, so the thread published the record itself and it
+    /// stays: this is the session's own mark now and not a placeholder for one.
+    fn admitted(&mut self) {
+        self.recorded = false;
+    }
+}
+
+impl Drop for PostedAdmission {
+    fn drop(&mut self) {
+        if self.recorded {
+            self.runtime.forget(self.id);
+        }
+    }
+}
+
+/// Hand a posted load's completion to the worker with the admission attached to
+/// it (Q841's review FIX A): the load admitted, the record stays and is the
+/// session's own; refused or failed, it goes. A completion the worker never
+/// runs takes the record back with it, the dropped command carrying the guard.
+fn guard_admission<T: 'static>(
+    mut admission: PostedAdmission,
+    done: Box<dyn FnOnce(Result<T, ScheduleError>) + Send>,
+) -> Box<dyn FnOnce(Result<T, ScheduleError>) + Send> {
+    Box::new(move |result| {
+        if result.is_ok() {
+            admission.admitted();
+        }
+        done(result)
+    })
+}
+
 /// End one held session because the object holding it has left the scene, or
 /// because its script item has left or been replaced in a prim's contents
 /// (Q841). The pin's route is `PhloxEngine.OnRemoveScript`
@@ -5369,6 +5422,31 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Record the admission of a load this poster is about to put on the command
+    /// queue, and attach it to the load's completion (Q841's review FIX A).
+    ///
+    /// The record has to stand before the queue takes the load and not after:
+    /// the frame's drain runs on another thread and lets an item go the moment
+    /// its store records an end, and [`SharedRuntime::let_go`] keeps an id only
+    /// where the item is admitted. A load posted with no record yet would be
+    /// let go with nothing kept and then admitted with nothing owed to end it.
+    ///
+    /// [`PostedAdmission`] takes the record back on every outcome but an
+    /// admitted one, the queue's own drop of the command carrying it.
+    fn post_admission<T: 'static>(
+        &self,
+        item: Uuid,
+        done: Box<dyn FnOnce(Result<T, ScheduleError>) + Send>,
+    ) -> Box<dyn FnOnce(Result<T, ScheduleError>) + Send> {
+        let id = SessionId::Item(item);
+        let admission = PostedAdmission {
+            runtime: Arc::clone(&self.runtime),
+            id,
+            recorded: self.runtime.admit_posted(id, self.runtime.now_ms()),
+        };
+        guard_admission(admission, done)
+    }
+
     /// One fresh region start of a loaded prim's LSL item on this thread.
     ///
     /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a
@@ -5566,7 +5644,10 @@ impl ScriptThread {
             facts,
             local,
             url,
-            done,
+            // The admission is recorded here, ahead of the queue taking the
+            // load, and the completion carries the record back on a refusal
+            // (Q841's review FIX A).
+            done: self.post_admission(item, done),
         })?;
         // The send fails only once the receiver — which rides inside the
         // queued command — has been dropped, so the command and its `done`
@@ -5702,7 +5783,10 @@ impl ScriptThread {
             facts,
             local,
             url,
-            done,
+            // The admission is recorded here, ahead of the queue taking the
+            // load, and the completion carries the record back on a refusal
+            // (Q841's review FIX A).
+            done: self.post_admission(item, done),
         })?;
         // The send fails only once the receiver — which rides inside the
         // queued command — has been dropped, so the command and its `done`
@@ -6649,7 +6733,10 @@ impl ScriptThread {
             body: body_rx,
             sink,
             routing,
-            done,
+            // The admission is recorded here, ahead of the queue taking the
+            // load, and the completion carries the record back on a refusal
+            // (Q841's review FIX A).
+            done: self.post_admission(item, done),
         })?;
         // The send fails only once the receiver — which rides inside the
         // queued command — has been dropped, so the command and its `done`
@@ -8477,8 +8564,9 @@ fn script_main(
                                     // life, so both belong to it from the
                                     // moment it comes back. A restore outside
                                     // a region restart carries no routing and
-                                    // seats neither, its scene calls refused
-                                    // as they always were (Q432c).
+                                    // seats neither the service bodies nor an
+                                    // owner, its scene calls refused as they
+                                    // always were (Q432c).
                                     if let Some(routing) = routing.as_ref() {
                                         seat_service_bodies(
                                             &mut lane,
@@ -8489,8 +8577,19 @@ fn script_main(
                                             &damage_lane_factory,
                                             &part_facts_ask,
                                         );
-                                        runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     }
+                                    // The run-time mark goes in for every
+                                    // restore, the routing-less one included
+                                    // (Q841's review FIX A). The session is
+                                    // held either way and the `llGetTime`
+                                    // family answers from the mark either way,
+                                    // so the record the frame's `let_go` reads
+                                    // to decide whether an item is admitted has
+                                    // to say so either way: a restore with no
+                                    // routing that published nothing would be
+                                    // let go with no record and then held with
+                                    // nothing owed to end it.
+                                    runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     // The scheduler drives the restored
                                     // session from where its payload left
                                     // it: a sleep parks on the heap, work

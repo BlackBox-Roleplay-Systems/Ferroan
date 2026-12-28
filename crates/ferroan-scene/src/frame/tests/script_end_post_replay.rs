@@ -75,16 +75,43 @@
 //! the pin's -1 beside its shout, and a valid one answers 0 and registers
 //! nothing.
 //!
-//! The fourth run,
-//! `a_sweep_clears_the_mark_of_an_item_the_thread_never_held`, is the sweep's own
-//! case and the one an itemised post never reaches: two rows leave the same part
-//! in one departure, the thread holds a session for one and was never started for
-//! the other. The pin marks every row it raises `RemoveScript` for and clears the
+//! The fourth run, `a_row_the_thread_never_held_is_let_go_with_no_record`, is the
+//! sweep's own case and the one an itemised post never reaches: two rows leave
+//! the same part in one departure, the thread holds a session for one and was
+//! never started for the other. Q841's review FIX A changed what the second row
+//! costs. The pin marks every row it raises `RemoveScript` for and clears the
 //! mark in the `finally` of every unload it performs
 //! (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`), whether or not the
-//! engine held an interpreter, so a sweep that cleared only the marks of the
-//! sessions it held would leave the second row's mark standing and the frame's
-//! late-listen door shut on an id the region may rez again.
+//! engine held an interpreter, and the set used to carry every departure it saw
+//! — which is how a queue that refuses every post grew it with each one. The set
+//! is now the record of admitted items and not of departures, so a row that
+//! never had a session is kept nowhere, the frame's late-listen door stays open
+//! on an id with no session to guard, and the held row's mark still comes off
+//! with its unload.
+//!
+//! The fifth run, `the_retained_set_holds_admitted_items_only_across_refusals`,
+//! is the review's own growth measured rather than argued: the queue parked and
+//! full, fresh ids that were never admitted going over repeated refusals, and the
+//! set read after every one. It stays at nothing however many refusals arrive.
+//! Then the admitted items go, the set equals their number and no more, and once
+//! capacity returns every one of them is retired and every mark is cleared — the
+//! bound costs nothing, which is the other half of the review's point.
+//!
+//! The sixth run, `a_queued_load_that_was_let_go_is_ended_and_not_run`, is the
+//! race the record has to close: the poster of a load records
+//! the admission before the queue takes it, so an item let go while its load
+//! still waits is kept, and the end that survived the refusal ends it. Without
+//! the record the id would be let go with nothing kept, the load would then be
+//! admitted and the session would run with its timers, its listens and its taken
+//! controls — this row's own fault, and the one a bound on the set could not
+//! fix without dropping an end.
+//!
+//! The seventh run, `a_routing_less_restore_is_admitted_and_can_be_let_go`, is
+//! the other half of the same record: a restore outside a region restart seats
+//! no host and refuses its scene calls (Q432c), but it holds a session all the
+//! same, and the run-time mark it publishes is what `let_go` reads. The pin's
+//! restored script keeps its host for its life, so the mark belongs to it from
+//! the moment it comes back whatever routing it came back with.
 //!
 //! What a refusal leaves on the store is witnessed separately, in the store's own
 //! `the_readout_reports_the_batch_and_a_refusal_owes_one_sweep`, which needs no
@@ -241,6 +268,69 @@ fn park_and_fill(thread: &ScriptThread) -> mpsc::Sender<()> {
     assert!(
         matches!(
             thread.end_scripts(&[Uuid::from_u128(ITEM)]),
+            Err(StatsError::Backlog)
+        ),
+        "the queue is full at {COMMAND_QUEUE}, so the post is refused"
+    );
+    release_tx
+}
+
+/// Park the worker, put one **posted load** on the command queue while the
+/// queue still has room, and then fill the rest of the queue with real posts, so
+/// the load waits its turn behind fillers the worker has not taken and the next
+/// post comes back refused. This is the shape the review's fourth witness needs:
+/// an item whose load is queued and whose end arrives before the thread takes
+/// the load up. The channel is a FIFO the worker drains in order, so the load is
+/// the first command taken after the release. The returned sender is the
+/// release, as `park_and_fill`'s is.
+fn park_with_queued_load(
+    thread: &ScriptThread,
+    part_id: u128,
+    item: u128,
+    asset: u128,
+) -> mpsc::Sender<()> {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    thread
+        .hold_worker(entered_tx, release_rx)
+        .expect("the hold is admitted on the mailbox, not the command queue");
+    entered_rx
+        .recv_timeout(BOUND)
+        .expect("the worker reaches the park");
+    let sink: RegionSink = Box::new(|_note| {});
+    let routing = StartRouting {
+        object: Uuid::from_u128(part_id),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    };
+    // The poster records the admission inside this call, ahead of the queue
+    // taking the command, which is what the run below reads.
+    thread
+        .region_start_async(
+            Uuid::from_u128(item),
+            Uuid::from_u128(asset),
+            SOURCE,
+            0,
+            true,
+            0,
+            true,
+            sink,
+            routing,
+            None,
+            None,
+            None,
+            Box::new(|_result| {}),
+        )
+        .expect("the load is posted while the queue has room");
+    // One slot went to the load, so one fewer filler fills the queue.
+    for _ in 1..COMMAND_QUEUE {
+        thread
+            .end_scripts(&[Uuid::from_u128(FILLER)])
+            .expect("the fillers are admitted while the queue has room");
+    }
+    assert!(
+        matches!(
+            thread.end_scripts(&[Uuid::from_u128(FILLER)]),
             Err(StatsError::Backlog)
         ),
         "the queue is full at {COMMAND_QUEUE}, so the post is refused"
@@ -443,14 +533,25 @@ fn repeated_departures_against_a_refusing_queue_end_once_capacity_returns() {
 /// The sweep's own case, and the one an itemised post never reaches: an item the
 /// region let go whose inventory row never had a session, because its script
 /// never ran. Both rows leave the same part in the one departure below, so one
-/// sweep carries both and the second mark has no session to be taken with it.
+/// sweep carries both.
 const SWEPT_PART: u128 = 0x841_0014;
 const SWEPT_HELD: u128 = 0x841_0215;
 const SWEPT_NEVER: u128 = 0x841_0216;
 const SWEPT_ASSET: u128 = 0x841_0311;
 
+/// Q841's review FIX A turned this run's verdict on its second row around. The
+/// pin marks every row it raises `RemoveScript` for and clears it in the
+/// `finally` of every unload it performs (`PhloxScriptLoader.cs` 425-441 at
+/// Pin10 `7dbaf74dd6`), whether or not the engine held an interpreter, and the
+/// set Ferroan keeps with it used to carry every departure it saw — which is how
+/// a queue that refuses every post grew the set with each one, an id nothing can
+/// ever retire except by a sweep that finds no session to end. The set is now
+/// the record of admitted items and not of departures (`SharedRuntime::let_go`),
+/// so the row that never had a session is kept nowhere: the frame's two releases
+/// still run for it and the door on its id stays open, and there is no mark for
+/// the sweep to clear.
 #[test]
-fn a_sweep_clears_the_mark_of_an_item_the_thread_never_held() {
+fn a_row_the_thread_never_held_is_let_go_with_no_record() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
     // One of the two rows gets a session; the other is a row the store holds and
     // the thread was never started for.
@@ -463,8 +564,8 @@ fn a_sweep_clears_the_mark_of_an_item_the_thread_never_held() {
     let never = Uuid::from_u128(SWEPT_NEVER);
 
     // The queue refuses, so both ends go as the sweep and neither is put back:
-    // the drain writes both marks before it posts anything, and the sweep reads
-    // them from the runtime and not from the list.
+    // the drain lets both items go before it posts anything, and the sweep reads
+    // what it kept from the runtime and not from the list.
     let release = park_and_fill(&thread);
     assert_eq!(
         scene.objects.remove_task_items(root, &[held, never]),
@@ -482,15 +583,23 @@ fn a_sweep_clears_the_mark_of_an_item_the_thread_never_held() {
     );
     assert!(
         thread.shared_runtime().has_let_go(held),
-        "the row the thread holds is marked"
+        "the row the thread holds is admitted, so its end is kept"
     );
     assert!(
-        thread.shared_runtime().has_let_go(never),
-        "the row the thread never held is marked too: the pin marks every row it raises a removal for"
+        !thread.shared_runtime().has_let_go(never),
+        "the row the thread never held is not admitted, so nothing is kept for it"
+    );
+    assert!(
+        thread
+            .shared_runtime()
+            .runtime_s(SessionId::Item(never))
+            .is_none(),
+        "and the departure left no admission record behind either"
     );
 
-    // Capacity returns and the sweep is admitted. The held session ends and both
-    // marks come off, the second having had no session to be taken with it.
+    // Capacity returns and the sweep is admitted. The held session ends and its
+    // mark comes off with it; the row that was never kept has nothing to end and
+    // nothing to clear, which the run reads as what it always was: no record.
     release.send(()).expect("the worker is released");
     drain_until_sweep_settled(&mut scene);
     assert!(
@@ -502,8 +611,8 @@ fn a_sweep_clears_the_mark_of_an_item_the_thread_never_held() {
         "the held row's mark came off with its unload"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(never),
-        "the sweep cleared the mark of the row it never held a session for"
+        thread.shared_runtime().let_go_marks().is_empty(),
+        "the sweep left the set empty, both rows included"
     );
 }
 
@@ -871,5 +980,346 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     assert!(
         !thread.shared_runtime().has_let_go(item),
         "the unload took the mark off the item"
+    );
+}
+
+/// The review's own growth, measured rather than argued (Q841's FIX A): the
+/// queue parked and full, departures arriving for ids the thread never admitted,
+/// and the retained set read after every one. Before the fix the set carried
+/// every departure the frame saw, so a queue that refuses every post grew it
+/// with each one and the figure reported the length without bounding it. The set
+/// is now bounded by the sessions the thread holds, which already carry their
+/// own limit (`REGION_HELD`), and adds no bound and no limit id of its own.
+///
+/// The run is the review's two halves in one. Fresh ids go over repeated
+/// refusals and the set does not grow — it stays empty, which is the sharper
+/// reading of "does not grow" and the one a set that keeps an unadmitted id
+/// fails. Then the admitted items go, the set equals their number and no more,
+/// and once capacity returns every one of them is retired, every admission
+/// record is cleared and the set is empty: the bound costs nothing, which is the
+/// other half of the review's point.
+const SET_PART: u128 = 0x841_0015;
+/// The three rows the thread holds a session for, held before anything is
+/// parked, as `hold_one` holds them.
+const SET_HELD: [u128; 3] = [0x841_0220, 0x841_0221, 0x841_0222];
+/// The eight rows the part's contents hold and the thread was never started
+/// for. Each departs once against the refusing queue, and eight is past the
+/// batch's own figure so the run cannot pass by way of a batch that fits.
+const SET_FRESH: [u128; 8] = [
+    0x841_0230, 0x841_0231, 0x841_0232, 0x841_0233, 0x841_0234, 0x841_0235, 0x841_0236,
+    0x841_0237,
+];
+const SET_ASSET: u128 = 0x841_0312;
+
+#[test]
+fn the_retained_set_holds_admitted_items_only_across_refusals() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
+    for item in SET_HELD {
+        hold_one(&thread, SET_PART, item, SET_ASSET);
+    }
+    let mut rows: Vec<u128> = SET_HELD.to_vec();
+    rows.extend_from_slice(&SET_FRESH);
+    let (mut scene, root) = script_rows_scene(SET_PART, &rows);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(Arc::clone(&runtime));
+
+    // The queue is full before the first departure and stays full: the worker is
+    // parked inside one command and the fillers have not been taken up.
+    let release = park_and_fill(&thread);
+
+    // The first half: ids that were never admitted, over repeated refusals.
+    for (round, item_id) in SET_FRESH.iter().enumerate() {
+        let item = Uuid::from_u128(*item_id);
+        assert_eq!(
+            scene.objects.remove_task_items(root, &[item]),
+            1,
+            "round {round}: the contents door removed the row and recorded its end"
+        );
+        drain_script_ends(&mut scene);
+        assert!(
+            scene.objects.pending_script_ends().is_empty(),
+            "round {round}: the refused batch left no rows on the store's list"
+        );
+        assert!(
+            scene.objects.retire_sweep_owed(),
+            "round {round}: the refusal left one sweep owed"
+        );
+        assert!(
+            !runtime.has_let_go(item),
+            "round {round}: a row the thread never held is kept by its departure"
+        );
+        let kept = runtime.let_go_marks();
+        assert!(
+            kept.is_empty(),
+            "round {round}: the set grew to {kept:?} over a departure the thread never admitted"
+        );
+        assert!(
+            runtime.runtime_s(SessionId::Item(item)).is_none(),
+            "round {round}: the departure published an admission record of its own"
+        );
+    }
+
+    // The second half: the admitted items go, and the set is exactly theirs and
+    // no more.
+    for (round, item_id) in SET_HELD.iter().enumerate() {
+        let item = Uuid::from_u128(*item_id);
+        assert_eq!(
+            scene.objects.remove_task_items(root, &[item]),
+            1,
+            "admitted round {round}: the contents door removed the row and recorded its end"
+        );
+        drain_script_ends(&mut scene);
+        assert!(
+            runtime.has_let_go(item),
+            "admitted round {round}: an admitted item's end is kept"
+        );
+    }
+    let mut want: Vec<Uuid> = SET_HELD.iter().map(|id| Uuid::from_u128(*id)).collect();
+    want.sort_unstable();
+    let mut kept = runtime.let_go_marks();
+    kept.sort_unstable();
+    assert_eq!(kept, want, "the set holds the admitted items and nothing else");
+
+    // Capacity returns. The refusals ended nothing, so every session is still
+    // held at the moment the queue takes a read again, and the one sweep the
+    // refusals left owed applies every end: each session is retired, each
+    // admission record is cleared, and the set is empty.
+    release.send(()).expect("the worker is released");
+    for item_id in SET_HELD {
+        assert!(
+            session_held(&thread, Uuid::from_u128(item_id)),
+            "a refused departure ended the session of {item_id:#x} without retiring it"
+        );
+    }
+    drain_until_sweep_settled(&mut scene);
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "the sweep was admitted, so nothing is owed"
+    );
+    for item_id in SET_HELD {
+        let item = Uuid::from_u128(item_id);
+        assert!(
+            !session_held(&thread, item),
+            "the sweep did not end the session of {item_id:#x}"
+        );
+        assert!(
+            !runtime.has_let_go(item),
+            "the sweep's unload left the mark of {item_id:#x} standing"
+        );
+        assert!(
+            runtime.runtime_s(SessionId::Item(item)).is_none(),
+            "the sweep left the admission record of {item_id:#x} standing"
+        );
+    }
+    assert!(
+        runtime.let_go_marks().is_empty(),
+        "the set is empty once every admitted end has run"
+    );
+}
+
+/// The race the admission record has to close, and the review's fourth witness:
+/// an item whose load the poster has posted and the thread has not taken yet,
+/// and whose object leaves in between.
+///
+/// The poster records the admission before the command queue takes the load, so
+/// the frame's `let_go` reads a record and keeps the end. Without that record
+/// the id would be let go with nothing kept, the load would then be taken up and
+/// admitted, and the session would run with its timers, its listens and its
+/// taken controls while the frame believed the end had been applied — the drain
+/// having dropped the batch as a bound requires. A bound on the set could not
+/// fix this without dropping an end, which is why the record is the fix and the
+/// bound follows from it.
+///
+/// What the run reads is the whole of it: the record stands while the load
+/// waits, the end survives the refusal, and once capacity returns the session
+/// the load admitted is retired and nothing is left held. The load itself does
+/// run — the queue took it — and the point is that it runs into an end that is
+/// already owed, not that it is refused. Refusing it would be the pin's own
+/// hazard: a re-rezzed item whose unload has not run would never start.
+const QUEUED_PART: u128 = 0x841_0016;
+const QUEUED_ITEM: u128 = 0x841_0240;
+const QUEUED_ASSET: u128 = 0x841_0313;
+
+#[test]
+fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
+    let (mut scene, root) = script_rows_scene(QUEUED_PART, &[QUEUED_ITEM]);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let item = Uuid::from_u128(QUEUED_ITEM);
+
+    // The load is posted while the queue has room and waits behind fillers the
+    // worker has not taken; the queue is full by the time the poster returns.
+    let release = park_with_queued_load(&thread, QUEUED_PART, QUEUED_ITEM, QUEUED_ASSET);
+
+    // The poster's record, read before any departure: this is the admission the
+    // thread has not taken yet, and it is what makes the end below keepable.
+    // Whether the thread holds the session cannot be read here — the read is a
+    // command, and the queue this run fills is what refuses it — and it does not
+    // have to be: the worker is parked inside one command, so it has taken
+    // nothing off the queue, and the first read of the session is taken after
+    // the release below, behind the sweep.
+    assert!(
+        runtime.runtime_s(SessionId::Item(item)).is_some(),
+        "the poster recorded no admission for the load it posted"
+    );
+    assert!(
+        !runtime.has_let_go(item),
+        "nothing is kept for the item before its object leaves"
+    );
+
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[item]),
+        1,
+        "the contents door removed the row and recorded its end"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the refused batch left no rows on the store's list"
+    );
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "the refusal left one sweep owed"
+    );
+    assert!(
+        runtime.has_let_go(item),
+        "the item is let go while its load is still in the queue, and the end is kept"
+    );
+    assert_eq!(
+        runtime.let_go_marks(),
+        [item],
+        "the set holds the one admitted item and nothing else"
+    );
+
+    // Capacity returns. The worker takes the load up and admits the session,
+    // then works through the fillers, and the sweep the refusal left owed
+    // retires it. Each read below is behind the sweep on the same channel, so
+    // none can answer before the worker has handled it.
+    release.send(()).expect("the worker is released");
+    drain_until_sweep_settled(&mut scene);
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "the sweep was admitted, so nothing is owed"
+    );
+    assert!(
+        !session_held(&thread, item),
+        "the session the queued load admitted outlived the end that was owed for it"
+    );
+    assert!(
+        !runtime.has_let_go(item),
+        "the sweep's unload left the mark standing"
+    );
+    assert!(
+        runtime.runtime_s(SessionId::Item(item)).is_none(),
+        "the sweep left the admission record standing"
+    );
+    assert!(
+        runtime.let_go_marks().is_empty(),
+        "the set is empty once the queued load's end has run"
+    );
+}
+
+/// The other half of the admission record: a restore outside a region restart.
+/// The Q802 path posts with the part's routing and seats the service bodies; a
+/// restore with no routing seats neither and refuses its scene calls (Q432c),
+/// and before FIX A it also published no mark, because the publication sat
+/// inside the routing arm. The session is held either way — the pin's restored
+/// script keeps its interpreter for its life — so the frame can let the item go
+/// and the sweep can retire it, and both need the record the restore publishes.
+///
+/// The run reads the record where the fix put it, before any departure, and then
+/// drives the whole path: the departure against a refusing queue, the end kept,
+/// and the restored session retired once capacity returns.
+const RESTORE_PART: u128 = 0x841_0017;
+const RESTORE_SEED: u128 = 0x841_0250;
+const RESTORE_ITEM: u128 = 0x841_0251;
+const RESTORE_ASSET: u128 = 0x841_0314;
+
+#[test]
+fn a_routing_less_restore_is_admitted_and_can_be_let_go() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
+    // One held session to save, so the restore carries a real payload and not an
+    // empty one.
+    hold_one(&thread, RESTORE_PART, RESTORE_SEED, RESTORE_ASSET);
+    let saved = thread.save_scripts().expect("the held session saves");
+    let seed = saved
+        .iter()
+        .find(|row| row.item == Uuid::from_u128(RESTORE_SEED))
+        .expect("the save carries the held session");
+    assert!(
+        !seed.state.is_empty(),
+        "the saved payload is empty, so the restore carries no state"
+    );
+
+    let item = Uuid::from_u128(RESTORE_ITEM);
+    let sink: RegionSink = Box::new(|_note| {});
+    let (reply, rx) = mpsc::channel();
+    thread
+        .restore_script_async(
+            item,
+            Uuid::from_u128(RESTORE_ASSET),
+            SOURCE,
+            &seed.state,
+            sink,
+            None,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )
+        .expect("the routing-less restore is posted");
+    rx.recv_timeout(BOUND)
+        .expect("the restore runs")
+        .expect("the routing-less restore is admitted");
+    // The direct witness of the fix on this door, read before any departure.
+    assert!(
+        runtime.runtime_s(SessionId::Item(item)).is_some(),
+        "a restore with no routing publishes no admission record"
+    );
+    assert!(
+        session_held(&thread, item),
+        "the routing-less restore holds a session"
+    );
+
+    // The departure, against a queue that refuses the post, and the sweep that
+    // ends the restored session once capacity returns.
+    let (mut scene, root) = script_rows_scene(RESTORE_PART, &[RESTORE_ITEM]);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let release = park_and_fill(&thread);
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[item]),
+        1,
+        "the contents door removed the row and recorded its end"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "the refusal left one sweep owed"
+    );
+    assert!(
+        runtime.has_let_go(item),
+        "the routing-less restore's item is admitted, so its end is kept"
+    );
+    release.send(()).expect("the worker is released");
+    drain_until_sweep_settled(&mut scene);
+    assert!(
+        !session_held(&thread, item),
+        "the sweep did not end the restored session"
+    );
+    assert!(
+        !runtime.has_let_go(item),
+        "the sweep's unload left the mark standing"
+    );
+    assert!(
+        runtime.runtime_s(SessionId::Item(item)).is_none(),
+        "the sweep left the restored session's admission record standing"
+    );
+    assert!(
+        runtime.let_go_marks().is_empty(),
+        "the set is empty once the restored session's end has run"
     );
 }
