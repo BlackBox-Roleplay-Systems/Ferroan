@@ -454,7 +454,7 @@ pub struct NpcRecord {
     /// `LLClientView.cs` 9060–9064 with the requested avatar's id,
     /// `UserProfileModule.RequestAvatarProperties` (1629) finds the NPC
     /// (1647–1648) and hands its about text and image to the **requesting**
-    /// client (1649–1651) with the interests reply after it (1652–1653), and
+    /// client (1650–1652) with the interests reply after it (1653–1654), and
     /// `LLClientView.SendAvatarProperties` (3380–3397) writes those two fields at
     /// 3387 and 3393 into a reply addressed to `m_agentId` (3385) and carrying
     /// the bot's id as its subject (3386). Ferroan answers no such request for a

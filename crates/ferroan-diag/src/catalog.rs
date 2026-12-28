@@ -522,7 +522,7 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 /// (1573-1576), and Ferroan answers no avatar-properties request. At the pin the
 /// bot's own client sends nothing either — `NPCAvatar.SendAvatarProperties`
 /// (1001-1005) is empty — but the recipient of a viewer's request is not the bot:
-/// `UserProfileModule` (1647-1651) writes the about text and the image into a
+/// `UserProfileModule` (1650-1652) writes the about text and the image into a
 /// reply addressed to the client that asked, and the builder cuts the text on
 /// the way (`Util.StringToBytes1024` at `LLClientView.cs` 3387), so no packet
 /// field is sized from the stored copy. 1024 is therefore a bound on a stored
