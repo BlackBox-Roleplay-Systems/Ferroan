@@ -2494,9 +2494,11 @@ fn the_recorded_reads_are_what_the_frame_answers() {
 /// region's is the 6 the pin answered. This replay builds that frame with the
 /// covering parcel carrying the recording's own `parcel-day-length` and
 /// `parcel-day-offset`, requires the hour to be the recorded 6 with it present,
-/// and requires the two frozen targets to be an hour apart, so a getter that
+/// requires the two frozen targets to be an hour apart, so a getter that
 /// preferred a parcel clock reddens here and a section whose two clocks happened
-/// to agree reddens rather than passing on nothing.
+/// to agree reddens rather than passing on nothing, and requires exactly one of
+/// the four frames to carry a parcel at all, so a recording that lost the line
+/// reddens instead of quietly comparing four hours on an empty map.
 ///
 /// **The midnight arm is the one worth the four.** `now + DayOffset` is about
 /// −300 s there, the pin's `%` answers a negative remainder, `Utils.Clamp` maps
@@ -2510,6 +2512,7 @@ fn the_recorded_reads_are_what_the_frame_answers() {
 fn the_frozen_hours_are_the_targets_scaled_by_24() {
     let recording = sun_recording();
     let mut frozen = 0;
+    let mut with_parcel = 0;
     for name in SUN_SETTINGS_SECTIONS {
         let section = recording.section(name);
         let Some(clock) = section.clock() else {
@@ -2562,6 +2565,9 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
                 offset
             ))
         });
+        if frozen_parcel.is_some() {
+            with_parcel += 1;
+        }
 
         let frame = sun_frame(frozen_parcel, SUN_SETTINGS_SHIPPED_INI);
         install(
@@ -2608,6 +2614,17 @@ fn the_frozen_hours_are_the_targets_scaled_by_24() {
     assert_eq!(
         frozen, 4,
         "the recording froze the clock in {frozen} sections and the set runs four"
+    );
+    // The rig is what makes the comparison a comparison, and it is built out of
+    // the recording like everything else here: if the quarter's `parcel-day-offset`
+    // line went missing, all four frames would be built on an empty parcel map and
+    // every assertion above would still pass, because no getter of either kind can
+    // be told apart by a rig with no parcel in it. One section freezes a parcel
+    // clock and one frame carries it, and this says so.
+    assert_eq!(
+        with_parcel, 1,
+        "{with_parcel} of the {frozen} frozen sections carried a frozen parcel clock into the rig \
+         and the set freezes one, so the hours above were compared on an empty parcel map"
     );
 }
 
