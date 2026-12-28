@@ -130,6 +130,7 @@
 //! per-session scene, so every session is this region's and the guard is
 //! always true. docs/found/Q703.md records it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferroan_log::{Answer, ConsoleHandle};
@@ -337,23 +338,29 @@ pub fn register_land_commands(log_guard: &ferroan_log::Guard, console: LandConso
 ///
 /// # What one report spends
 ///
-/// One lookup per parcel row and a second where the account answers no record:
-/// the summary walks every parcel the region holds (2783) and the detail walks
-/// one. Each lookup is bounded by the account and grid-user clients' own 30 s
-/// transport deadline, and the number of rows is the region's parcel count, which
-/// the pin walks the same way and bounds by nothing either.
+/// One lookup per distinct owner and group id the report meets, and a second where
+/// the account answers no record: the summary walks every parcel the region holds
+/// (2783) and resolves its Owner cell through [`ResolvedNames`], so a region of many
+/// parcels belonging to a few owners costs the few owners and not the parcels, and
+/// the detail walks one parcel and costs one. Each lookup is bounded by the account
+/// and grid-user clients' own 30 s transport deadline, and the number of distinct
+/// ids is the region's parcel count, which the pin walks the same way and bounds by
+/// nothing either.
 ///
-/// The pin answers a second lookup for a resident it has already resolved out of
-/// `m_userCacheByID` (`UserManagementModule.cs` 1003-1007: a cached record with
-/// `HasGridUserTried` set returns at 1006 without reading the account, and the
-/// cache is an `ExpiringCacheOS` of 120000 ms at 65), so a report over many
-/// parcels of a few owners spends one call per distinct owner there and one per
-/// row here. [`OwnerNameReach`] holds the two ids `UserManagementModule.Init`
-/// (1346-1347) seeds permanently, because those two answer with no service behind
-/// them and never stale, and holds no *expiring* cache because the path it was
-/// built for is one call per send and an expiring entry would stale a name for that
-/// path on a question this one does not ask. docs/found/Q703.md records the
-/// difference and its arithmetic.
+/// That is the pin's own arithmetic and not a departure from it. `m_userCacheByID`
+/// answers a resident the report has already resolved
+/// (`UserManagementModule.cs` 1003-1007: a cached record with `HasGridUserTried`
+/// set returns at 1006 without reading the account, and the cache is an
+/// `ExpiringCacheOS` of 120000 ms at 65), so a report over many parcels of a few
+/// owners spends one call per distinct owner there. [`ResolvedNames`] spends the
+/// same one here and no more, and the difference that remains is its length: the
+/// pin's entry outlives the report and can stale for up to its 120 s, and
+/// Ferroan's dies with the report it served. [`OwnerNameReach`] holds the two ids
+/// `UserManagementModule.Init` (1346-1347) seeds permanently, because those two
+/// answer with no service behind them and never stale, and holds no *expiring*
+/// cache because the path it was built for is one call per send and an expiring
+/// entry would stale a name for that path on a question this one does not ask.
+/// docs/found/Q703.md records the difference and its arithmetic.
 pub fn name_seams(
     reach: OwnerNameReach,
     scope: Uuid,
@@ -783,9 +790,14 @@ fn append_parcels_summary_report(
         ferroan_scene::land_console::ParcelEndpoints,
     )> = snapshot.rows().collect();
 
-    // Build each data row. 2791-2796 resolves the owner beside it.
+    // Build each data row. 2791-2796 resolves the owner beside it, once per distinct
+    // id the region's parcels carry and not once per row. `resolved` is this report's
+    // own and dies with the report it served, which is the difference from the pin's
+    // `m_userCacheByID`: the same one lookup per owner, and no entry that outlives
+    // the command to stale.
+    let mut resolved = ResolvedNames::default();
     for (parcel, endpoints) in &rows {
-        let owner_name = owner_name_for_parcel(console, parcel);
+        let owner_name = owner_name_for_parcel(console, parcel, &mut resolved);
         let fake_id = fake_id_for_parcel(snapshot, parcel);
 
         let _ = writeln!(
@@ -823,7 +835,11 @@ fn append_parcel_report(
 ) -> Result<(), String> {
     use std::fmt::Write;
 
-    let owner_name = owner_name_for_parcel(console, parcel);
+    // One parcel, so one id, so an empty [`ResolvedNames`]: the report hands the
+    // same function the same arguments the summary does and there is nothing here
+    // for a second row to repeat.
+    let mut resolved = ResolvedNames::default();
+    let owner_name = owner_name_for_parcel(console, parcel, &mut resolved);
     let fake_id = fake_id_for_parcel(snapshot, parcel);
     // 2842-2850, in the pin's order and with the pin's spellings: the two
     // capacities first, then the six counts. `lo.PrimCounts` is
@@ -970,6 +986,40 @@ fn unknown_owner_name(owner: Uuid) -> String {
     format!("UnknownUMM2 {owner}")
 }
 
+/// The Owner cell's value for every id one report has resolved.
+///
+/// 2783-2803 walks every parcel the region holds and resolves the Owner cell for
+/// each row, and the pin answers its repeats out of `m_userCacheByID`
+/// (`UserManagementModule.cs` 1003-1006: a cached record returns before 1024 reads
+/// the account). Resolving per row would spend one blocking account and grid-user
+/// lookup per parcel where the pin spends one per distinct owner, so this holds one
+/// entry per distinct id a report has met and [`owner_name_for_parcel`] reads both
+/// builders' rows through it.
+///
+/// Two maps and not one: a group id and an owner id are different namespaces, the
+/// pin reads them through two different modules (2791-2792 and 2796), and one map
+/// would answer a group-owned parcel's row with a resident's name for as long as
+/// the two ids were equal.
+///
+/// The value is the cell's printed text and not the seam's answer, so an id both
+/// services refuse is resolved once here too and the pin's miss text stays a pure
+/// function of the id rather than a second lookup per row.
+///
+/// # What one report retains
+///
+/// One entry per distinct owner and group id among the report's rows, so at most
+/// `region.parcels`' 65,536 and never more than the `Vec` of rows beside it already
+/// holds one per parcel: the argument `ParcelMap::parcel_endpoints` makes for the
+/// endpoint pass this summary calls in the same function
+/// (`crates/ferroan-scene/src/parcels.rs` 587-592), which adds no bound of its own
+/// over the same two rows. Nothing carries an entry into the next command, so no
+/// name stales across one and the map needs no capacity row of its own.
+#[derive(Default)]
+struct ResolvedNames {
+    residents: HashMap<Uuid, String>,
+    groups: HashMap<Uuid, String>,
+}
+
 /// Look up the owner name for a parcel, the two legs 2791-2796 and 2822-2829 hold:
 /// a group-owned parcel prints its group's record name, every other parcel prints
 /// its owner's resident name, and neither prints a UUID.
@@ -983,19 +1033,38 @@ fn unknown_owner_name(owner: Uuid) -> String {
 /// 2827 with no null check — unlike 750 and 2420, which do — so the pin has no
 /// defined answer for a region with neither module and there is nothing to
 /// reproduce. A seam answers `None` and the pin's own miss text prints.
-fn owner_name_for_parcel(console: &LandConsole, parcel: &ferroan_scene::parcels::Parcel) -> String {
+///
+/// `resolved` is the one report's [`ResolvedNames`], and it is what keeps a region
+/// of many parcels belonging to a few owners from costing one lookup per parcel: the
+/// pin's `m_userCacheByID` answers the repeat and so does this. The detail report
+/// hands over an empty one, because it walks one parcel and has nothing to repeat.
+fn owner_name_for_parcel(
+    console: &LandConsole,
+    parcel: &ferroan_scene::parcels::Parcel,
+    resolved: &mut ResolvedNames,
+) -> String {
     if parcel.group_owned {
-        return console
+        if let Some(name) = resolved.groups.get(&parcel.group) {
+            return name.clone();
+        }
+        let name = console
             .group_names
             .as_ref()
             .and_then(|names| names(parcel.group))
             .unwrap_or_else(|| UNKNOWN_GROUP.to_owned());
+        resolved.groups.insert(parcel.group, name.clone());
+        return name;
     }
-    console
+    if let Some(name) = resolved.residents.get(&parcel.owner) {
+        return name.clone();
+    }
+    let name = console
         .owner_names
         .as_ref()
         .and_then(|names| names(parcel.owner))
-        .unwrap_or_else(|| unknown_owner_name(parcel.owner))
+        .unwrap_or_else(|| unknown_owner_name(parcel.owner));
+    resolved.residents.insert(parcel.owner, name.clone());
+    name
 }
 
 /// A `[f32; 2]` as OpenMetaverse's `Vector2.ToString()` prints it: the two
@@ -1724,6 +1793,12 @@ mod tests {
     /// The pin's `UUID.Zero`: 1497 reads a parcel it owns as public land, and 1346
     /// seeds it as `Unknown User`. [`MR_OPEN_SIM`] is the second id 1347 seeds.
     const ZERO: Uuid = Uuid::nil();
+    /// An id none of the three legs answers: 1024's account holds no record of it,
+    /// the grid-user leg holds none, 1346-1347 seed neither it nor [`MR_OPEN_SIM`],
+    /// and 1497 does not read it as public land. A parcel it owns therefore prints
+    /// 403's miss text, which is the second value [`ResolvedNames`] has to hold a
+    /// place for: the pin's cache holds a miss no less than a name.
+    const UNRESOLVED: Uuid = Uuid::from_u128(0xc3);
 
     /// [`OwnerNameReach`]'s three legs over one stub, seeded the way that module's
     /// own tests seed one and with the three counters that say which leg a served
@@ -1800,7 +1875,7 @@ mod tests {
 
     /// One frame holding the fixture's parcel, and the region handle 323 records.
     /// `group_owned` is the parcel's own flag and not a second test of the owner
-    /// and the group: 2790 and 2821 read `ld.IsGroupOwned`, a `LandData` field,
+    /// and the group: 2789 and 2820 read `ld.IsGroupOwned`, a `LandData` field,
     /// and the two legs are the pin's.
     fn named_parcel_frame(group_owned: bool) -> Arc<TerrainFrame> {
         parcel_frame(RESIDENT, GROUP, group_owned)
@@ -1818,12 +1893,45 @@ mod tests {
         parcel.local_id = 1;
         parcel.area = 256 * 256;
         parcel.simwide_area = parcel.area;
+        frame_over(ferroan_scene::parcels::test_parcel_cover_with(parcel))
+    }
+
+    /// One band of [`bands_frame`]: `[min_x, max_x)` in integer metres across every
+    /// Y of the region, owned by `owner` and grouped by `group`.
+    fn band(
+        min_x: i32,
+        max_x: i32,
+        owner: Uuid,
+        group: Uuid,
+        name: &str,
+    ) -> ferroan_scene::parcels::ParcelBand {
+        ferroan_scene::parcels::ParcelBand {
+            min_x,
+            max_x,
+            owner,
+            group,
+            flags: 0,
+            name: name.to_owned(),
+        }
+    }
+
+    /// A frame holding one parcel per band and not the fixture's one, so a report
+    /// has rows to repeat across. [`ferroan_scene::parcels::test_parcel_bands`]
+    /// covers `[min_x, max_x)` in integer metres across every Y of a 256 × 256 m
+    /// region and hands back local ids 1..n; the region handle is the one 323
+    /// records, as [`parcel_frame`] sets it.
+    fn bands_frame(bands: &[ferroan_scene::parcels::ParcelBand]) -> Arc<TerrainFrame> {
+        frame_over(ferroan_scene::parcels::test_parcel_bands(bands))
+    }
+
+    /// [`bands_frame`] over a map the caller has already put parcels back into,
+    /// through `ferroan_scene::parcels::ParcelMap::replaced` — the door that one is
+    /// for, and the only one a band-built parcel has for a field
+    /// `ferroan_scene::parcels::ParcelBand` does not carry.
+    fn frame_over(map: ferroan_scene::parcels::ParcelMap) -> Arc<TerrainFrame> {
         let frame = Arc::new(
-            TerrainFrame::start_region(
-                None,
-                Some(ferroan_scene::parcels::test_parcel_cover_with(parcel)),
-            )
-            .expect("a region with no heightmap still starts a frame"),
+            TerrainFrame::start_region(None, Some(map))
+                .expect("a region with no heightmap still starts a frame"),
         );
         frame
             .set_region_handle(4398046513152)
@@ -1932,7 +2040,7 @@ mod tests {
             legs.calls(),
             (0, 2, 0),
             "the account is read once per report leg and the group leg is not read \
-             for a parcel 2790 says is not group owned"
+             for a parcel 2789 says is not group owned"
         );
     }
 
@@ -1991,7 +2099,7 @@ mod tests {
     /// 2791-2792 and 2822-2823's group leg: the record's name, and no account read
     /// behind it. The account is seeded and installed beside the groups leg so that
     /// a dispatch which fell through would be visible rather than merely absent,
-    /// which is the counter's whole claim — 2790's `else` is the only door to
+    /// which is the counter's whole claim — 2789's `else` is the only door to
     /// 2796 and a group-owned parcel does not go through it.
     #[test]
     fn a_group_owned_parcel_answers_the_groups_leg_and_reads_no_account() {
@@ -2186,7 +2294,7 @@ mod tests {
         );
     }
 
-    /// 2790's and 2821's `if (ld.IsGroupOwned)` is the only door to 2791-2792 and
+    /// 2789's and 2820's `if (ld.IsGroupOwned)` is the only door to 2791-2792 and
     /// 2822-2823, and it is in front of the resident leg: a group-owned parcel whose
     /// group is an id the user cache holds permanently still reads the groups leg and
     /// prints 2792's text, not 1346's. The guard against putting the two identities
@@ -2209,13 +2317,130 @@ mod tests {
         assert_eq!(
             served_detail_value(&show(&console, &["1"]), "Owner"),
             UNKNOWN_GROUP,
-            "2790's else is the only door to 2796, so a group-owned parcel does not \
+            "2789's else is the only door to 2796, so a group-owned parcel does not \
              reach the resident leg at all"
         );
         assert_eq!(
             legs.calls(),
             (0, 0, 0),
             "neither user service was read for a group-owned parcel"
+        );
+    }
+
+    /// One `land show` spends one lookup per distinct owner and not one per row,
+    /// which is the pin's own arithmetic and not a saving Ferroan invented: 2783
+    /// walks every parcel the region holds and resolves 2796's cell for each, and
+    /// `m_userCacheByID` answers the repeat (`UserManagementModule.cs` 1003-1006: a
+    /// cached record returns before 1024 reads the account). Five parcels of two
+    /// owners therefore cost two reads of the account and one of the grid-user
+    /// service, and the five rows still print.
+    ///
+    /// The expectation is a count and not a string. What the report prints is the
+    /// capture's business and `mod capture` compares it against the pin's text; what
+    /// this witnesses is the number of service calls that text cost, which no
+    /// captured cell can carry. [`UNRESOLVED`] owns two of the five parcels so the
+    /// second value [`ResolvedNames`] holds — 403's miss text, which the pin's cache
+    /// holds no less than a name — is a repeat too and not a fresh lookup per row.
+    #[test]
+    fn one_land_show_spends_one_lookup_per_distinct_owner() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            account: Some((RESIDENT_FIRST.to_owned(), RESIDENT_LAST.to_owned())),
+            ..NameLegs::default()
+        });
+        let console = installed_console(
+            bands_frame(&[
+                band(0, 64, RESIDENT, GROUP, "Home"),
+                band(64, 128, RESIDENT, GROUP, "Two"),
+                band(128, 192, RESIDENT, GROUP, "Three"),
+                band(192, 224, UNRESOLVED, GROUP, "Four"),
+                band(224, 256, UNRESOLVED, GROUP, "Five"),
+            ]),
+            runtime.handle(),
+            Arc::clone(&legs),
+            false,
+            true,
+            true,
+        );
+        let report = show(&console, &[]);
+        assert_eq!(
+            report.matches(RESIDENT_NAME).count(),
+            3,
+            "2783 still walks all five parcels and prints one Owner cell per row: \
+             {report}"
+        );
+        assert_eq!(
+            report.matches(&unknown_owner_name(UNRESOLVED)).count(),
+            2,
+            "403's miss text prints for both parcels the services hold no record \
+             of: {report}"
+        );
+        assert_eq!(
+            legs.calls(),
+            (0, 2, 1),
+            "1003-1006 answers the repeats, so 1024 is read once for \
+             [`RESIDENT`] and once for [`UNRESOLVED`], and 1043-1050's grid-user leg \
+             once for the id 1024 held no record of and [`RESIDENT`] never reached"
+        );
+    }
+
+    /// The group leg memoizes through its own of the two maps: 2789's `IsGroupOwned`
+    /// is the only door to 2791-2792, so three group-owned parcels sharing one group
+    /// id read the groups service once and not three times, and the three rows still
+    /// print the record's name.
+    ///
+    /// [`ferroan_scene::parcels::ParcelBand`] carries no `group_owned` field — the
+    /// bands the reset writes are individually owned — so the map is built with
+    /// bands and each parcel is then put back through
+    /// `ferroan_scene::parcels::ParcelMap::replaced` with the flag set, which is the
+    /// door that method's own doc names for "a field they do not hold". All three
+    /// legs are installed and only the groups one is seeded, so a builder that read
+    /// the resident leg for a group-owned parcel would answer 403's miss text and
+    /// both counts below would move.
+    #[test]
+    fn one_land_show_spends_one_group_lookup_for_one_group() {
+        let runtime = test_runtime();
+        let legs = Arc::new(NameLegs {
+            group: Some(GROUP_NAME.to_owned()),
+            ..NameLegs::default()
+        });
+        let mut map = ferroan_scene::parcels::test_parcel_bands(&[
+            band(0, 64, RESIDENT, GROUP, "Home"),
+            band(64, 128, RESIDENT, GROUP, "Two"),
+            band(128, 192, UNRESOLVED, GROUP, "Three"),
+        ]);
+        for local_id in 1..=3 {
+            let mut parcel = map
+                .parcels()
+                .iter()
+                .find(|stored| stored.local_id == local_id)
+                .expect("the builder gave every band a parcel")
+                .clone();
+            parcel.group_owned = true;
+            map = map
+                .replaced(local_id, parcel)
+                .expect("the map holds the local id the builder gave the band");
+        }
+        let console = installed_console(
+            frame_over(map),
+            runtime.handle(),
+            Arc::clone(&legs),
+            true,
+            true,
+            true,
+        );
+        let report = show(&console, &[]);
+        assert_eq!(
+            report.matches(GROUP_NAME).count(),
+            3,
+            "2791-2792 prints the record's name on every group-owned row: {report}"
+        );
+        assert_eq!(
+            legs.calls(),
+            (1, 0, 0),
+            "the groups service is read once for the one group the three parcels \
+             share, and neither user service is read at all because 2789's test is \
+             in front of 2796"
         );
     }
 }

@@ -1087,8 +1087,8 @@ mod tests {
     /// in front of it: `SceneObjectGroup.GetOwnerName` reaches `GetUserName` only
     /// from the `else`, so a root owned by nobody and in no group answers false
     /// on the pin even though `GetUserName(UUID.Zero)` would return `Unknown
-    /// User`. This is the same precedence the two land reports hold at 2790 and
-    /// 2826, and the one test that would read as a pass if the entries were
+    /// User`. This is the same precedence the two land reports hold at 2789 and
+    /// 2820, and the one test that would read as a pass if the entries were
     /// consulted before the group leg.
     #[tokio::test]
     async fn a_both_nil_root_takes_the_group_leg_not_the_permanent_entries() {

@@ -184,19 +184,28 @@ the common case and not an edge: `CreateDefaultParcel` (`LandManagementModule.cs
 land — so a fresh region's one parcel is the parcel the review exercised, and before
 this fix its Owner row read `UnknownUMM2 00000000-0000-0000-0000-000000000000` where
 the pin reads `Unknown User`. The group leg is not behind the two entries: 6977's
-`owner == group`, and 2790's and 2821's `ld.IsGroupOwned`, are both in front, so a
+`owner == group`, and 2789's and 2820's `ld.IsGroupOwned`, are both in front, so a
 both-nil root and a group-owned parcel read the group leg and never reach them.
 
 One divergence remains recorded and not hidden: the reach holds no *expiring* cache
 and the pin's does. `m_userCacheByID` is an `ExpiringCacheOS` of 120000 ms at 65 and
 answers a resident `GetUser` resolved once at 1006 without reading the account again,
-so a report over many parcels of a few owners spends one call per distinct owner there
-and one per row here. The two permanent entries are not that cache — they are a fixed
-pair of two ids with no expiry and no growth, which is why they carry no bound and no
-[`docs/LIMITS.md`](../../../docs/LIMITS.md) row and nothing stales — and the reach
-still holds no per-resident entry. Nor does it hold the pin's shape for a region with
-no account service: 1003-1006 answers these two ids there and faults at 1024's
-unguarded read for every other
+so a report over many parcels of a few owners spends one call per distinct owner there.
+A report here spends the same one and not one per row: `land_console::ResolvedNames`
+holds one entry per distinct owner and group id the report meets, and both builders
+resolve the Owner cell through it. What still differs is the length of the retention —
+the pin's entry outlives the command and can stale for up to its 120 s, and Ferroan's
+dies with the report it served, so no name here is ever a second old. One entry per
+distinct id among a report's rows is at most `region.parcels`' 65,536 and never more
+than the `Vec` of rows beside it already holds one per parcel, so the map adds no bound
+of its own and carries no second [`docs/LIMITS.md`](../../../docs/LIMITS.md) row: the
+argument `ParcelMap::parcel_endpoints` makes at `crates/ferroan-scene/src/parcels.rs`
+587-592 for the endpoint pass the same function calls in the same report. The two
+permanent entries are not that cache either way — they are a fixed pair of two ids with
+no expiry and no growth, which is why they carry no bound and no row and nothing
+stales — and the reach still holds no per-resident entry. Nor does it hold the pin's
+shape for a region with no account service: 1003-1006 answers these two ids there and
+faults at 1024's unguarded read for every other
 ([TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)),
 while `name_seams` installs neither seam and both cells read the miss text. That gate
 is the one recorded above and the FIX does not reopen it; the gap is
@@ -204,7 +213,7 @@ is the one recorded above and the FIX does not reopen it; the gap is
 capture: the oracle's stand-in answers a name for every uuid and the fixture's parcel
 is individually owned, so the tests reproduce that stand-in exactly in the seam and
 compare the cell byte for byte, and drive the two misses and the group record's name
-against the pin's own lines in the tests named for them. Six further tests in
+against the pin's own lines in the tests named for them. Eight further tests in
 `src/land_console.rs` drive the installed seams over a reach built from stub legs —
 the fixture's own recorded name for the resident cell (326 over 325's id, joined by
 402's one space), the grid-user leg behind the account's miss (1040-1077), the group
@@ -212,8 +221,13 @@ leg's zero account reads for a group-owned parcel, `(None, None)` for a reach ho
 neither service, the two permanent identities through the served Owner row of both
 reports with the account seeded to answer a *different* pair for the zero id so the
 cell witnesses 1006's ordering and not merely its spelling and both service counters
-reading zero, and a group-owned parcel whose group is the zero id reading `Unknown
-Group` with all three counters at zero. Four more in `src/owner_name_drive.rs` anchor
+reading zero, a group-owned parcel whose group is the zero id reading `Unknown
+Group` with all three counters at zero, and the two that count instead of printing:
+five parcels of two owners over a band-built frame spending `(0, 2, 1)` — two reads of
+1024 and one of 1043-1050, the miss text twice among them — and three group-owned
+parcels of one group spending `(1, 0, 0)`. Both fail at `(0, 5, 2)` and `(3, 0, 0)`
+with the two memo reads of `owner_name_for_parcel` removed, which is the per-row cost
+the pin's `m_userCacheByID` does not have. Four more in `src/owner_name_drive.rs` anchor
 `SYSTEM_USERS` against `Constants.cs` 84's literal and 1346-1347's pairs and 402's
 join, drive both entries through a reach holding no leg at all, hold an unseeded id on
 the account leg, and hold a both-nil root on the group leg. The registration site is a
