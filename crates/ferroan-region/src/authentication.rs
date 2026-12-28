@@ -424,9 +424,8 @@ mod tests {
     /// listens answers a connect with a refusal, and no bind is given the number
     /// while it is held.
     ///
-    /// The holder is therefore never given up on any path that hands a number
-    /// out. [`probe_refusal`] asks this host what a connect to the held number
-    /// is answered with, and the draw acts on the answer rather than on the
+    /// [`probe_refusal`] asks this host what a connect to the held number is
+    /// answered with, and the draw acts on the answer rather than on the
     /// silence: **stops** where the host answers with something other than a
     /// refusal, because an answer means something else holds the number and
     /// listens on it, and **draws again** where the host has not answered inside
@@ -434,30 +433,41 @@ mod tests {
     /// the same connect to the same endpoint, and a number this host has just
     /// refused to answer is a number whose refusal has not been seen.
     ///
-    /// The silent number is not handed out and its holder goes with it, which is
-    /// not #297's race: no connect of this test draws on a number nothing of this
-    /// test's uses, so a stranger taking it cannot answer for the refusal the
-    /// test asks for. Handing one out anyway left the fallback dependent on the
-    /// host refusing after all, and the two tests then read whatever the silent
+    /// A number the host has not refused is not handed out **held**: its holder
+    /// goes with it and a fresh number is drawn, which is not #297's race,
+    /// because no connect of this test draws on a number nothing of this test's
+    /// uses, so a stranger taking it cannot answer for the refusal the test asks
+    /// for. Handing one out held anyway left the exchange dependent on the host
+    /// refusing after all, and the two tests then read whatever the silent
     /// endpoint gave them at their own deadlines rather than the transport text
-    /// of a connect nothing accepted. A host that will not refuse a held port
-    /// therefore stops the draw and says that, instead of reddening a later
-    /// assertion with an error from another cause.
+    /// of a connect nothing accepted.
     ///
-    /// The caller keeps the holder to the end of its test, past every connect
-    /// that draws on the URL.
-    fn closed_upstream() -> (String, tokio::net::TcpSocket) {
+    /// A host that refuses **nothing** it is asked about is not one the draw
+    /// stops on, because holding is what makes such a number unrefusable: a
+    /// socket bound and never listened on is not a closed port on every host,
+    /// and TASKS.md's R41 row records macOS as one, where that row's own connect
+    /// timed out while a port with nothing bound was refused on Linux, macOS and
+    /// Windows alike. So once the draws are exhausted the number comes back with
+    /// **nothing holding it** — the shape this family used before the port was
+    /// held, and the one that row records as refused on all three. The window
+    /// that leaves is a stranger taking the number between the drop and the
+    /// test's connect: #297's race, and the one no held socket can close on a
+    /// host that will not refuse it.
+    ///
+    /// The caller keeps the holder, which is `None` on that path, to the end of
+    /// its test, past every connect that draws on the URL.
+    fn closed_upstream() -> (String, Option<tokio::net::TcpSocket>) {
         closed_upstream_where(probe_refusal)
     }
 
-    /// The draw with what the host answers supplied, so that both paths out of
-    /// it are proved and not only the first: the number handed out, and the draw
-    /// stopped. [`closed_upstream`] is this with [`probe_refusal`], which on
-    /// every host CI runs per pull request refuses at once and so never reaches
-    /// the second path.
+    /// The draw with what the host answers supplied, so that both paths that
+    /// hand a number out are proved and not only the first: the number handed
+    /// out held, and the number handed out with nothing holding it.
+    /// [`closed_upstream`] is this with [`probe_refusal`], which on every host
+    /// CI runs per pull request refuses at once and so never reaches the second.
     fn closed_upstream_where(
         refused: impl Fn(std::net::SocketAddr) -> bool,
-    ) -> (String, tokio::net::TcpSocket) {
+    ) -> (String, Option<tokio::net::TcpSocket>) {
         for _ in 0..32 {
             let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
             socket
@@ -465,25 +475,31 @@ mod tests {
                 .expect("a bound port");
             let address = socket.local_addr().expect("the bound address");
             if refused(address) {
-                return (format!("http://{address}"), socket);
+                return (format!("http://{address}"), Some(socket));
             }
-            // Not handed out, and the holder goes with it: nothing of this
+            // Not handed out held, and the holder goes with it: nothing of this
             // test's draws on a number this host did not refuse.
             drop(socket);
         }
-        panic!(
-            "no draw of a closed upstream produced a number this host refused, and the draw \
-             hands out neither a number it cannot reserve nor one whose refusal it has not seen"
-        );
+        // The host refused none of them, so holding is what keeps a number from
+        // being refused on it, and the draw gives the holder up rather than hand
+        // out an endpoint its own connect would run out of time on.
+        let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("a loopback address"))
+            .expect("a bound port");
+        let address = socket.local_addr().expect("the bound address");
+        drop(socket);
+        (format!("http://{address}"), None)
     }
 
     /// How many times a connect that has not answered inside its wait is asked
     /// again before the draw stops asking. The first connect to a number this
     /// process has just bound can be spent on the bind still being seen by the
     /// host, so one unanswered probe is not yet an answer, and a host that has
-    /// still not answered by the last one is one this helper will not hand out:
-    /// the draw takes a fresh number, and a host that will not refuse any of
-    /// them stops the draw.
+    /// still not answered by the last one is one this helper will not hand out
+    /// held: the draw takes a fresh number, and a host that will not refuse any
+    /// of them is given a number nothing holds.
     const PROBE_ATTEMPTS: usize = 3;
 
     /// Ask this host what a connect to `address` is answered with: `true` where
@@ -500,7 +516,9 @@ mod tests {
     /// `false`, and its caller draws a fresh number rather than handing out an
     /// endpoint it has watched fail to answer: the connect the test's client
     /// makes is the same connect, and a number that has not refused once is not
-    /// a number whose refusal is on offer.
+    /// a number whose refusal is on offer. A host that answers that way to every
+    /// draw is one whose holder is given up, because on it holding is what keeps
+    /// the number from being refused.
     fn probe_refusal(address: std::net::SocketAddr) -> bool {
         let wait = Duration::from_secs(1);
         for attempt in 1..=PROBE_ATTEMPTS {
@@ -518,25 +536,38 @@ mod tests {
         false
     }
 
-    /// A number this host has not refused is not handed out: the draw stops and
-    /// names that, rather than the two tests reading a silent endpoint at their
-    /// own deadlines and calling it the transport text of a connect nothing
-    /// accepted.
+    /// A host that refuses none of the numbers it is asked about is not stopped:
+    /// it is given a number with nothing holding it, because holding is what
+    /// makes such a number unrefusable, and the unheld number is the shape
+    /// TASKS.md's R41 row records as refused on every platform.
     #[test]
-    fn a_number_the_host_did_not_refuse_is_not_handed_out() {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = closed_upstream_where(|_| false);
-        }));
-        let error = result.expect_err("a silent number was handed out");
-        let text = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied())
-            .expect("the draw stopped with a message");
-        assert!(
-            text.contains("this host refused"),
-            "the draw stopped for another reason: {text}"
+    fn a_host_that_refuses_nothing_is_given_a_number_nothing_holds() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let (url, hold) = closed_upstream_where(|candidate| {
+            asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(candidate);
+            false
+        });
+        assert_eq!(
+            asked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .len(),
+            32,
+            "the draw gave the holder up before it ran out of numbers"
         );
+        assert!(hold.is_none(), "a number this host refused came back held");
+        // Free, which is what the fallback promises and what makes the number a
+        // refused one where a held socket draws silence. Given up at once, so
+        // this proof is not the number's next holder.
+        let port = url
+            .strip_prefix("http://127.0.0.1:")
+            .expect("the URL is a loopback address and a port");
+        let free = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+            .expect("the number the fallback handed out is not free");
+        drop(free);
     }
 
     /// The URL handed out names the number this host refused, and a number it did
