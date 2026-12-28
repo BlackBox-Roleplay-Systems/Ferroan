@@ -8,10 +8,8 @@
 //! What is pinned here is the wiring, the gate's three stances and the one
 //! write, and not the arithmetic: the day fraction is
 //! [`EnvironmentModule::get_day_fraction_time`] and its own unit tests fix it
-//! at the C# types, and the pin's answers are
-//! `crates/ferroan-scene/tests/sun_settings_recording.rs` against
-//! `fixtures/script-oracle/sun-settings.txt`. [docs/found/Q520.md] records the
-//! reading behind both.
+//! at the C# types, and no recording of the pin's answers stands here yet.
+//! [docs/found/Q520.md] records the readings and what no recording can reach.
 //!
 //! * **Three of the seven carry their gate in the handler and four do not**,
 //!   and the split is the markers' `gate=` key. The five that carry
@@ -20,8 +18,8 @@
 //!   `osGetCurrentSunHour` and `osGetSunParam`, whose bodies open with the
 //!   bare `OsslCheck()` — are gated by the generated shim arm in front of the
 //!   handler, which the replay does not run because it posts the call straight
-//!   to the frame's dispatch. They answer under the switch-off stance here and
-//!   the recording is what witnesses them dying there.
+//!   to the frame's dispatch. They answer under the switch-off stance here
+//!   and nothing yet witnesses them dying there.
 //! * **The shipped stance refuses the two `TlHigh` writes and admits the
 //!   other five**, which is the threat test and not an estate line. Ferroan
 //!   ships no `[OSSL]` key (`ossl_gate.rs` 61-65), so every one of the seven
@@ -994,8 +992,8 @@ fn the_disabled_line_refuses_the_write_with_the_gates_own_words() {
 /// switch's own text and before any per-function test (`OsslGate.cs` 121-123),
 /// and leaves the two the generated shim arm gates answering. The replay posts
 /// the call straight to the frame's dispatch, so those two never meet the
-/// switch here; `fixtures/script-oracle/sun-settings.txt` is what witnesses them
-/// dying under it at the pin, where the shim runs.
+/// switch here, and nothing yet witnesses them dying under it at the pin,
+/// where the shim runs.
 #[test]
 fn the_switch_off_kills_the_five_and_leaves_the_two_the_shim_gates() {
     let frame = sun_frame(None, SUN_SETTINGS_SWITCH_OFF_INI);

@@ -257,8 +257,7 @@ impl Scene {
     /// against 2), so the name answers where the two [`ThreatLevel::High`] writes
     /// do not. The pin's `osslDefaultEnable.ini` carries no `Allow_` line for it
     /// either, so the twins agree on a region that ships that ini. The two getter
-    /// names therefore part company on nothing but the gate's shape, and the
-    /// recording carries both.
+    /// names therefore part company on nothing but the gate's shape.
     pub(super) fn scene_sun_get_param(&self, call: &SceneCall) -> SceneAnswer {
         self.scene_gated(ThreatLevel::None, "osSunGetParam", || {
             self.sun_settings_param(call, "osSunGetParam")
@@ -270,8 +269,7 @@ impl Scene {
     /// refusal stops the script with the gate's text, as Q519's four terrain
     /// writes run theirs. `High` is 5 against the `VeryLow` ceiling of 2 a
     /// Ferroan region defaults to (`ferroan_scripting`'s `ossl_gate.rs` 59-65,
-    /// `OsslGate.cs` 208-212), so the call is refused on a stock region and the
-    /// recording carries that refusal beside one an `Allow_… = true` line admits.
+    /// `OsslGate.cs` 208-212), so the call is refused on a stock region.
     /// The pin's own shipped line for this name is an estate form
     /// (`osslDefaultEnable.ini` 94), which the scene's [`NoWorld`] caller cannot
     /// reach in either direction because `NoWorld` grants no role token
@@ -401,8 +399,9 @@ fn gone_environment(function: &str) -> SceneAnswer {
 /// The pin's null land channel (Q520): `m_landChannel` is assigned only inside
 /// `RegionLoaded` (`EnvironmentModule.cs` 144) and dereferenced with no null
 /// check at 999, so a position-form read before the region loads throws. The
-/// window closes before logins in production and the recording's rig is what
-/// holds it open.
+/// window closes before logins in production; this row's replay holds it open,
+/// posting the call straight to the frame's dispatch where `RegionLoaded` never
+/// runs.
 fn gone_land_channel(function: &str) -> SceneAnswer {
     SceneAnswer::Failed(
         format!(
