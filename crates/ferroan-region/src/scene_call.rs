@@ -1329,7 +1329,13 @@ mod tests {
 
         async fn send<M: Msg>(&self, message: &M, sequence: u32) {
             let mut bytes = Vec::new();
-            build_packet(message, sequence, true, false, &[], &mut bytes);
+            // A test caller, and the sibling test callers in `main.rs`,
+            // `source_hop.rs` and `simulation.rs` unwrap the same refusal:
+            // `build_packet` answers `SplitError::ListTooLong` for a variable
+            // list past the count byte (`udp.count-byte`), no message this
+            // viewer sends carries one, and dropping the answer here would
+            // send an empty datagram instead of showing the refusal.
+            build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
             self.socket.send(&bytes).await.unwrap();
         }
 
