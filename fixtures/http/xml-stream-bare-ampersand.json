@@ -1,0 +1,6 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "Missing IDLIST & DESTLIST",
+  "string_parsed": {},
+  "stream_error": "XmlException"
+}
