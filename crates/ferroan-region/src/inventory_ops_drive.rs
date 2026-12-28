@@ -1124,10 +1124,10 @@ mod tests {
     /// these bytes to the body that suite injected into the pin's own connector
     /// and recorded throwing.
     ///
-    /// `XInventoryServicesConnector.MakeRequest` reads its reply through
-    /// `ServerUtils.ParseXmlResponse(Stream)` (`ServerUtils.cs` 537-545), which
-    /// has no `catch`, so [`MALFORMED_MOVE_REPLY`] throws at 477 inside
-    /// `ScanXmlResponse` and the connector rethrows at 847. `Scene.
+    /// `XInventoryServicesConnector.MakePostDicRequest` (791) reads its reply
+    /// through `ServerUtils.ParseXmlResponse(Stream)` (`ServerUtils.cs`
+    /// 537-545), which has no `catch`, so [`MALFORMED_MOVE_REPLY`] throws at
+    /// 477 inside `ScanXmlResponse` and the connector rethrows at 847. `Scene.
     /// MoveInventoryItem` has nothing around 1691, so the read-backs at 1694
     /// never run and nothing is sent.
     ///

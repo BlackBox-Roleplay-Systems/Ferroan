@@ -546,17 +546,20 @@ impl InventoryClient {
 /// Which of `ServerUtils`'s two `ParseXmlResponse` overloads a connector
 /// reply goes through (`ServerUtils.cs` 509-526 and 537-545).
 ///
-/// `XInventoryServicesConnector.MakeRequest` reads **every** reply through the
-/// stream overload (841), which has no `catch`, so a body the reader cannot
-/// parse throws and 847 rethrows it. What that throw costs is a fact about the
-/// calling method and not about the bytes: `MoveItems` (487-514) catches
-/// nothing, so it reaches `Scene.MoveInventoryItem` and 1691 exits before the
-/// read-backs at 1694; `GetItem` (536-561) catches and answers null, which is
-/// the same nothing its caller sends for a missing block. Ferroan reproduces
-/// each site's observable, so only the move asks for [`Decode::Throwing`].
-/// The other methods keep the empty map the string overload answers, and a
-/// call site whose pin lets a throw escape has to ask for it here rather than
-/// inherit it.
+/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads **every** reply
+/// through the stream overload at 841, which has no `catch`, so a body the
+/// reader cannot parse throws and 847 rethrows it. What that throw costs is a
+/// fact about the calling method and not about the bytes: `MoveItems`
+/// (487-514) catches nothing, so it reaches `Scene.MoveInventoryItem` and 1691
+/// exits before the read-backs at 1694; `GetItem` (536-561) catches at
+/// 550-555 and answers null, which is the same nothing its caller sends for a
+/// missing block.
+///
+/// Only those two sites are measured — by `fixtures/inventory-move-reply` —
+/// and only the first asks for [`Decode::Throwing`]. The other methods keep
+/// the empty map the string overload answers, unchanged by this item. Whether
+/// any of their pin sites lets a throw escape is not answered here, and one
+/// that does has to ask for it rather than inherit it.
 #[derive(Clone, Copy)]
 enum Decode {
     /// `ParseXmlResponse(string)` (509-526): an undecodable document is an
