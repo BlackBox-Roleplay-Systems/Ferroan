@@ -67,9 +67,12 @@
 //! carries no copy of a number that has a home of its own:
 //!
 //! - `say` — 15 ms under `ChatThrottle`, none with it off: [`CHAT_SLEEP_MS`].
-//!   Carried on the five calls the scene answers. `llSay`, the sixth the switch
-//!   names, is the one not carried, so the section's `say` pair has no run and
-//!   the row's own pass is not met: `docs/found/Q275.md` records both.
+//!   Carried on the five calls the scene answers and on `llSay`, the sixth the
+//!   switch names, which the native binding serves rather than the scene:
+//!   `executor.cpp`'s `ll_start_say` writes the pause at the call, after it has
+//!   packed the line into the drive's outbox, under the shim's own
+//!   `t_chat_throttle`. The section's `say` pair has a run on both sides of the
+//!   switch. `docs/found/Q275.md` records the shape and the one divergence.
 //! - `moves` — 200 ms after each of the three pose writes: [`MOVE_SLEEP_MS`].
 //! - `link` — 50 ms when a receiver's event queue has 20% or less free, the
 //!   first depth at 52 of the 64: [`LINK_BACK_PRESSURE_SLEEP_MS`].
@@ -101,10 +104,15 @@
 //! `NextWakeup` and sets `RunState.Sleeping` rather than adding: the last
 //! assignment on the path taken is the wake the recording reads, and a delay
 //! of zero or less leaves the script alone (243). Every number here is that
-//! assignment, and `0` is the pin's no-sleep.
+//! assignment, and `0` is the pin's no-sleep. One place adds instead: the
+//! native `llSay` adds its 15 ms to the sleep the script already carries, so a
+//! say landing during a longer pause keeps the longer, where the pin's
+//! assignment would move the deadline backwards. `docs/found/Q275.md` records
+//! that divergence and why it is kept.
 //!
 //! All three are witnessed. `frame/tests/sleeps_run.rs` drives the recording's
-//! `moves` section whole and the `owner-say` pair of its `say` section on the
+//! `moves` section whole, the `say` section's own script on both sides of the
+//! switch, and the `owner-say` pair of that section on the
 //! frame's injected clock, and reads the back-pressure through the handler's own
 //! depth read on the `link` section's two figures — filling the receiver with the
 //! section's sixty-three real event posts and reading the published figure back,

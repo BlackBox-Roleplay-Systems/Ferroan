@@ -340,7 +340,7 @@ fn the_frames_post_carries_the_call_to_the_scene_and_the_feed() {
     seeded.pass_hours = 1.0;
     seeded.pass_price = 500;
     map = map.replaced(local_id, seeded).unwrap();
-    let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
     let frame = TerrainFrame::with_object_settings(
         Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
         Some(map),

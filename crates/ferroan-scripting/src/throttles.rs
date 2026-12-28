@@ -27,9 +27,10 @@
 //! is read here because the format row's over-limit path takes its 15 ms
 //! under it, and P4.23 (Q275) gives the chat calls theirs from the same
 //! reading: the frame's chat handlers carry the switch on the `Scene` they
-//! read it from, and the native bodies the script thread runs carry it in the
-//! thread's own cell, `ScriptThread::set_engine_throttles` putting both there
-//! from this struct.
+//! read it from, the native body of `llSay` — the one chat call the binding
+//! serves rather than the scene, and the one whose 15 ms the pin's `say`
+//! section records — carries it in the shim's own `t_chat_throttle`, and
+//! `ScriptThread::set_engine_throttles` puts both there from this struct.
 
 use std::fmt;
 
@@ -159,6 +160,53 @@ mod tests {
             EngineThrottles::from_config(&config).expect("reads"),
             EngineThrottles::defaults()
         );
+    }
+
+    /// The four literals, not the reader against itself.
+    ///
+    /// `the_defaults_hold_without_the_section` above compares
+    /// [`EngineThrottles::from_config`] with [`EngineThrottles::defaults`] and
+    /// stays green when both move together, which is the one change Q275's
+    /// review required a test to refuse: the pin's four properties are
+    /// initialised `true` (`PhloxEngine.cs` 185, 191, 204 and 210) and
+    /// `Initialise` reads all four (304, 307, 310 and 311), so a region whose
+    /// ini carries no `[InWorldz.Phlox]` section runs with every throttle on.
+    /// `chat_throttle` carries the 15 ms a throttled `llSay` leaves under
+    /// (`LSLSystemAPI.cs` 257-261) and the four scene-answered chat calls'
+    /// pauses, and a region that silently stopped throttling chat is a
+    /// difference from the pin no recording replay would see: the replays run
+    /// with the switch off, in the test config's one shared place.
+    #[test]
+    fn every_throttle_defaults_to_on() {
+        let defaults = EngineThrottles::defaults();
+        assert!(
+            defaults.format_string_throttle,
+            "FormatStringThrottle defaults to on (`PhloxEngine.cs` 204, 310)"
+        );
+        assert!(
+            defaults.chat_throttle,
+            "ChatThrottle defaults to on (`PhloxEngine.cs` 185, 304)"
+        );
+        assert!(
+            defaults.http_in_flight_throttle,
+            "HttpInFlightThrottle defaults to on (`PhloxEngine.cs` 210, 311)"
+        );
+        assert!(
+            defaults.link_message_throttle,
+            "LinkMessageThrottle defaults to on (`PhloxEngine.cs` 191, 307)"
+        );
+
+        // The same four read out of a config: the section absent, and the
+        // section present with none of the four keys. Nini's `GetBoolean` on a
+        // missing key is the property's own initializer.
+        for ini in [
+            "[Startup]\nphysics = Jolt\n",
+            "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nEnabled = true\n",
+        ] {
+            let config = Config::parse(ini).expect("parses");
+            let read = EngineThrottles::from_config(&config).expect("reads");
+            assert_eq!(read, defaults, "read from {ini:?}");
+        }
     }
 
     #[test]

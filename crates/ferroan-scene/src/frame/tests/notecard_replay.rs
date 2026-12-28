@@ -241,9 +241,29 @@ default {
 /// The region ini every replay opens on: Jolt as the shipped default, the
 /// viewer cache off as the other frame replays carry it, and whatever the
 /// section adds. `pub(super)` because Q376's frame-level replays open on it.
+///
+/// The base carries `[InWorldz.Phlox] ChatThrottle = false`, the workspace's
+/// shared test reading (`crate::frame::default_jolt_config`), and the reason is
+/// Q275's pause: a `llSay` under the switch parks the script that said it, and
+/// these replays drive a `state_entry` that speaks and then waits on a notecard
+/// fetch, so a park costs them the answer they are about. The recordings' own
+/// harness ran the switch off too — `notecard.txt` and `notecard-sync.txt`
+/// carry `config ChatThrottle false` on every section, which [`fixture_config`]
+/// writes back into the ini — so off is what the recording was taken under, and
+/// a section that carries the key reads it off the recording: a repeated
+/// `[Section]` removes the earlier one
+/// (`crates/ferroan-config/src/parse.rs` 83-95), so `extra` replaces this
+/// section whole rather than merging into it.
+///
+/// One run measures the pause and one must not have it:
+/// `a_missing_card_shouts_the_fifteen_and_answers_null_key` passes
+/// `ChatThrottle = true` through `extra` for the miss's `ChatSleep`, and
+/// `a_cached_card_answers_with_the_cached_line_pause` restates `false` beside
+/// the `NotecardPause` it is about, so its extra replaces this section without
+/// turning the switch back on. No recorded expectation changed for either.
 pub(super) fn notecard_config(extra: &str) -> Config {
     let mut text = String::from(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     );
     if !extra.is_empty() {
         text.push_str(extra);
@@ -622,7 +642,13 @@ fn a_fetch_miss_answers_the_key_and_the_event_carries_the_line() {
 #[test]
 fn a_cached_card_answers_with_the_cached_line_pause() {
     let frame = notecard_frame(
-        notecard_config("\n[InWorldz.Phlox]\nNotecardPause = halcyon\n"),
+        // One section carrying both keys, and the restatement of
+        // `ChatThrottle` is load-bearing: a repeated `[Section]` removes the
+        // earlier one (`crates/ferroan-config/src/parse.rs` 83-95), so an extra
+        // naming only `NotecardPause` would drop `notecard_config`'s
+        // `ChatThrottle = false` with it and leave the script's `llSay` parked
+        // for `ChatSleep`'s 15 ms on top of the fetch's twenty-five.
+        notecard_config("\n[InWorldz.Phlox]\nNotecardPause = halcyon\nChatThrottle = false\n"),
         vec![notecard_part()],
     );
     let (thread, notes, tx) = Run::open(&frame);
@@ -704,9 +730,20 @@ fn a_cached_card_answers_with_the_cached_line_pause() {
 /// is not a key. The line read's miss shouts with the 15 ms `ChatSleep`
 /// (`llGetNotecardLine` 5821-5822: `ScriptShoutError` and nothing else),
 /// answers NULL_KEY, and queues no fetch — there is nothing to fetch.
+///
+/// This is the one run in this family that witnesses the chat pause, so it
+/// names `ChatThrottle` at `true` in its own section and not at the base's
+/// `false`: the shared set-up runs the switch off, and a section appended here
+/// replaces that one whole (`crates/ferroan-config/src/parse.rs` 83-95). With
+/// the switch off the miss shouts the same line and answers the same key and
+/// leaves no sleep at all — `sleeps::chat_sleep`'s control, and not what this
+/// run measures.
 #[test]
 fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
-    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let frame = notecard_frame(
+        notecard_config("\n[InWorldz.Phlox]\nChatThrottle = true\n"),
+        vec![notecard_part()],
+    );
     let (thread, notes, tx) = Run::open(&frame);
     let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
     let outcome = run.start(
@@ -741,12 +778,20 @@ fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
     );
     run.step_to(T0 + 15);
     run.wait_say("asked-false");
+    // The completion note is read after the rest rather than before it, and the
+    // order is the run's and not this test's: the miss's shout is the handler's
+    // last statement before its pause and the completion is posted when the
+    // resumed handler returns, so the two notes leave the session in that order
+    // and `wait_say` returns on the first of them. `assert_quiet` drains for
+    // 300 ms and panics on any note that arrives inside it, so a `Ran` note here
+    // is still witnessed — and an empty `ran` after it is a session that never
+    // posted one, which is the defect this assert is for.
+    run.assert_quiet();
     assert_eq!(
         run.ran,
         vec!["STATE_ENTRY".to_string()],
         "the miss's handler completion is not recorded"
     );
-    run.assert_quiet();
 }
 
 /// The count miss's hundred: `llGetNumberOfNotecardLines` 5799-5800 — the

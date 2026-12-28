@@ -694,7 +694,7 @@ fn the_frame_loop_reports_a_pending_save_when_it_stops() {
         },
     );
     // The physics config this crate's worker tests start Jolt from.
-    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
         .expect("the config parses");
     let (request_tx, request_rx) = std::sync::mpsc::channel();
     let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();

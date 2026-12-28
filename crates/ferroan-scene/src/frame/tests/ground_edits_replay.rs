@@ -507,7 +507,7 @@ fn ground_edits_frame(
     map: Option<Heightmap>,
     baked: bool,
 ) -> TerrainFrame {
-    let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
     let frame = TerrainFrame::with_object_settings(
         map,
         Some(ground_edits_parcels(allow_terraform)),
@@ -1316,7 +1316,7 @@ fn a_script_brush_reaches_the_open_viewer_as_its_layer_patches() {
     let estate = Uuid::from_u128(0x458_00A1);
     let part_uuid = Uuid::from_u128(0x458_00A2);
     let item = 0x458_00A3u128;
-    let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
     let mut part = crate::xml::blank_part();
     part.uuid = part_uuid;
     part.owner_id = estate;

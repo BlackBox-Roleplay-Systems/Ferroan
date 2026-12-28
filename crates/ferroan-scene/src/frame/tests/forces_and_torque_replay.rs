@@ -501,7 +501,7 @@ fn ft_sha256(bytes: &[u8]) -> String {
 /// the call for one it holds none for, so the physical and linkset roots must be
 /// placed — which the region start does when it rezzes them — for the recording's
 /// write log to appear. The root's flag word is no longer the whole guard.
-const FT_INI: &str = "[Startup]\nphysics = Jolt\n";
+const FT_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// One stored part at the section's start pose, carrying the running LSL item the
 /// region start rezzes when `with_item` is set. The linkset's child is the part

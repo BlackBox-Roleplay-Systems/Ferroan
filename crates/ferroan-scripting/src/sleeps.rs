@@ -31,11 +31,19 @@
 //! 50 ms under `[InWorldz.Phlox] LinkMessageThrottle`; the other six sections'
 //! numbers landed with their own rows, each beside the const its module doc
 //! names in `crates/ferroan-scene/src/sleeps.rs`. `llSay` is the one call the
-//! native binding serves rather than the scene, and the one 15 ms not carried:
-//! `executor.cpp`'s `ll_start_say` packs the say into the drive's outbox and
-//! the host drains it there, so the call has no answer to hang a pause on and
-//! the shim has no copy of `ChatThrottle` to read. `docs/found/Q275.md`
-//! records the gap and what the compare covers instead.
+//! native binding serves rather than the scene, and its 15 ms is carried at the
+//! call rather than where the host drains the outbox: `executor.cpp`'s
+//! `ll_start_say` packs the say as before and then adds the sleep and marks the
+//! host asleep, under a `t_chat_throttle` the shim holds and
+//! `ferroan_executor_set_chat_throttle` sets from `ScriptThread::set_engine_throttles`
+//! — the same install `frame/run.rs` 510 runs before any script, so a region
+//! reads the operator's ini and a bare thread, which is the pin's CLI harness,
+//! reads the harness's own off. The pin parks the handler there too
+//! (`LSLSystemAPI.cs` 248-249 with `PhloxExecutionScheduler.cs` 1458 and
+//! 1492-1495), so the compare in `ferroan-scene`'s `frame/tests/sleeps_run.rs`
+//! reads the `say` section's wake of 15 and state of `Sleeping` and not a
+//! completed run. `docs/found/Q275.md` records the shape and the one divergence
+//! from it.
 //!
 //! The test below is the recording side: the digest covers the file, the
 //! script hashes tie it to `sleeps.lsl`, the recorded revision is the

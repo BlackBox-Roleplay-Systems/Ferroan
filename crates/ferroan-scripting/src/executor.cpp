@@ -11969,6 +11969,34 @@ void register_lane_bindings(lua_State *L) {
     FERROAN_LANE_ENTRIES(L)
 }
 
+// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 184-185 at Pin10, read at
+// 304), on the thread that runs the scripts. The Rust side holds the same
+// switch as a thread-local cell for the two shout paths that read it
+// (`executor.rs`'s `CHAT_THROTTLE`), and the start environment's `llSay` needs
+// its own copy: the pause is written at the call, after the line is packed into
+// the drive's outbox and with the host marked asleep, so the handler is parked
+// where the pin's scheduler parks it (`LSLSystemAPI.cs` 257-261 through
+// `ScriptSleep` 248-249, `PhloxExecutionScheduler.cs` 1458 and 1492-1495) and
+// the switch it tests has to be on the thread that writes it. There is no scene
+// answer between the two, which is why this cell is not the Rust one.
+// `ferroan_executor_set_chat_throttle` carries it from the region's ini.
+//
+// The initial value is the harness's, not the pin's default. The pin's default
+// is true (`PhloxEngine.cs` 185, 304) and `every_throttle_defaults_to_on` in
+// `executor.rs`'s `throttles` module is the witness that it has not moved;
+// this is a thread's copy of the setting, and the only production
+// `ScriptThread::start` in the workspace (`frame/run.rs` 507) installs it at
+// 510 before any script runs. A thread that never got an install is the pin's
+// CLI harness, which drives a script to completion without
+// `PhloxEngine.Initialise` behind it, and a throttled `llSay` parks the
+// script that said it — so a harness drive with no scheduler behind the park
+// reports a run that never finished, where the recordings it is compared
+// against were taken by a harness that serves the sleep. `CHAT_THROTTLE`'s own
+// doc in `executor.rs` names the same reason for the same cell on the Rust
+// side; the two initial values move together or the two shout paths and the
+// recorded `say` section disagree about a thread that got no install.
+thread_local bool t_chat_throttle = false;
+
 int ll_start_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -12029,6 +12057,31 @@ int ll_start_say(lua_State *L) {
     memcpy(record->packed.data() + at + 8, message.data(), text_len);
     record->count += 1;
     record->bytes += text_len;
+    // ChatSleep (LSLSystemAPI.cs 257-261 at Pin10): the 15 ms the recorded
+    // `say` section leaves the calling script under the switch, and none with
+    // it off (`say wake 15`, `say state Sleeping`, against `say-off wake
+    // none`, `say-off state Waiting`). The pin's ScriptSleep assigns
+    // NextWakeup and sets RunState.Sleeping (248-249) and its scheduler takes
+    // the script off the run queue and tracks the deadline
+    // (PhloxExecutionScheduler.cs 1458, 1492-1495). This drive's slice top
+    // holds a marked sleep the same way, so the handler does not run on past
+    // the pause and the drive ends for the scheduler to resume it.
+    //
+    // The write adds rather than assigns, as ll_start_sleep beside it does, so
+    // a say never shortens a longer sleep the script or a scene answer left
+    // standing; docs/found/Q275.md records the divergence from the pin's
+    // assignment. The mark is what makes the drive hold the handler here: an
+    // unmarked sleep is the one drive_region_start's end zeroes as the
+    // engine's slowness punishment, and the say would be answered with no
+    // pause and the script resumed at once.
+    //
+    // The refusals and the two over-cap paths above leave the script alone,
+    // having packed nothing for the host to send. The pin's ChatSleep follows
+    // its chat send, and a line this bound refuses is not one sent.
+    if (t_chat_throttle) {
+        script->setSleep(script->getSleep() + 0.015f);
+        mark_host_sleep(script);
+    }
     return 0;
 }
 
@@ -17064,6 +17117,11 @@ extern "C" int ferroan_executor_region_handles(FerroanRegion *handle, int32_t ki
     }
     const uint64_t bit = Luau::lslEventBit(event);
     return (session->script->getEventHandlers() & bit) != 0 ? 1 : 0;
+}
+
+extern "C" int ferroan_executor_set_chat_throttle(int on) {
+    t_chat_throttle = on != 0;
+    return 0;
 }
 
 extern "C" int ferroan_executor_set_ossl_denial(const char *text, size_t len) {

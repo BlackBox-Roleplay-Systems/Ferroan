@@ -14906,8 +14906,33 @@ fn consider_child(scene: &mut Scene, agent: Uuid, now_ms: i64) {
 
 /// `[Startup] physics = Jolt` and no `[Jolt]` keys. Callers that have the
 /// region's ini pass that to [`TerrainFrame::with_object_settings`] instead.
+///
+/// This is the config every door that takes none hands the scene, and those
+/// doors are the test doors: the region's `main` builds its frame through
+/// [`TerrainFrame::with_region_ini`] and the ini it reads there (`main.rs`
+/// 917), so the pin's anti-abuse defaults reach a running region from the
+/// operator's file and not from here.
+///
+/// `[InWorldz.Phlox] ChatThrottle = false` is the one key this config carries
+/// beyond the physics line, and it is the shared test set-up the Q275 review
+/// asked for. A throttled `llSay` now parks the script that said it, as the
+/// pin's `ChatSleep` parks it (`LSLSystemAPI.cs` 257-261 at Pin10) and as its
+/// scheduler parks a `Sleeping` script off the run queue
+/// (`PhloxExecutionScheduler.cs` 1458, 1492-1495). The recordings the replay
+/// tests compare against were taken by the pin's own CLI harness, which
+/// clears a sleep between its windows and so records a completed run; the
+/// replays drive the frame's region-start entry, which parks. Turning the
+/// switch off here keeps every replay a test of the answer and not of the
+/// pause, in one place rather than in 287. The pin's default stays `true`
+/// (`PhloxEngine.cs` 185, 304) and a test in
+/// `ferroan_scripting::throttles` fails if it changes; the runs that are
+/// about the pause — `frame/tests/sleeps_run.rs` above all — build their own
+/// config and set the key themselves, on and off.
 fn default_jolt_config() -> Result<Config, TerrainError> {
-    Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| TerrainError::Thread)
+    Config::parse(
+        "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+    )
+    .map_err(|_| TerrainError::Thread)
 }
 
 struct HeldSlot<T> {
@@ -40976,7 +41001,15 @@ mod tests {
         item.inv_type = INV_TYPE_LSL;
         item.running = true;
         part.items.push(item);
-        let frame = TerrainFrame::with_objects(
+        // `with_object_settings` and not `with_objects`, which takes no config:
+        // this test witnesses the whisper's `ChatSleep` parking the handler
+        // (the assert below), and `with_objects` hands the scene
+        // `default_jolt_config` (`crates/ferroan-scene/src/frame.rs`
+        // 14931-14936), the workspace's one shared test config, which carries
+        // `[InWorldz.Phlox] ChatThrottle = false` for the replays whose
+        // recordings were taken by a harness that serves the sleep.
+        let frame = TerrainFrame::with_object_settings(
+            None,
             None,
             Arc::new(vec![crate::ObjectGroup {
                 from_item_id: Uuid::nil(),
@@ -40984,6 +41017,14 @@ mod tests {
                 parts: vec![part],
             }]),
             None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            ferroan_config::Config::parse(
+                "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = true\n",
+            )
+            .unwrap(),
         )
         .unwrap();
 
@@ -42759,7 +42800,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
             source,
         );
         assert_eq!(outcome, RegionScriptOutcome::Refused(stop.to_owned()));
@@ -42772,7 +42813,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
             source,
         );
         assert!(
@@ -42793,7 +42834,7 @@ mod tests {
     #[test]
     fn an_unreadable_ossl_switch_fails_the_frame_start() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let started = TerrainFrame::with_object_settings(
@@ -42963,7 +43004,7 @@ mod tests {
     fn the_frame_carries_the_gate_facts_onto_a_later_drive() {
         let owner = Uuid::from_u128(0x4347_00aa);
         let other = Uuid::from_u128(0x4347_00bb);
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n");
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
         let source =
             b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(1, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
 
@@ -44092,7 +44133,7 @@ mod tests {
     #[test]
     fn a_zero_step_rate_takes_one_step_on_each_frame_tick() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let frame = TerrainFrame::with_object_settings(
@@ -44332,7 +44373,7 @@ mod tests {
     fn a_description_edit_leaves_a_falling_body_where_it_fell() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44415,7 +44456,7 @@ mod tests {
     #[test]
     fn the_frame_runs_the_part_door_over_what_the_worker_delivered() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -44469,7 +44510,7 @@ mod tests {
     fn a_buoyancy_edit_does_not_put_the_falling_body_back() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44586,7 +44627,7 @@ mod tests {
     #[test]
     fn a_replaced_body_receives_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44669,7 +44710,7 @@ mod tests {
     #[test]
     fn a_replaced_vehicle_body_is_not_given_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44765,7 +44806,7 @@ mod tests {
     #[test]
     fn a_root_replaced_after_its_body_was_removed_is_not_given_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44881,7 +44922,7 @@ mod tests {
     #[test]
     fn a_dropped_attachment_body_receives_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -44979,7 +45020,7 @@ mod tests {
     fn a_buoyancy_forwarded_by_the_sync_leaves_the_box_afloat() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -45265,7 +45306,7 @@ mod tests {
     fn a_scale_edit_recooks_the_body_the_fall_left() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -45505,7 +45546,7 @@ mod tests {
     fn the_physical_branch_answers_the_actors_base_data_and_an_override_changes_nothing() {
         let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -45963,7 +46004,7 @@ mod tests {
     #[test]
     fn a_successful_crossing_releases_the_crossed_bodies() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46036,7 +46077,7 @@ mod tests {
     #[test]
     fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -46248,7 +46289,7 @@ mod tests {
     #[test]
     fn a_compound_over_the_limit_is_alerted_made_static_and_never_comes_back() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46328,7 +46369,7 @@ mod tests {
     #[test]
     fn a_refused_linkset_clears_the_physics_flag_on_every_part() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 5\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 5\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46437,7 +46478,7 @@ mod tests {
     #[test]
     fn a_startup_sync_past_the_old_ring_cap_carries_out_every_owner() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46530,7 +46571,7 @@ mod tests {
     #[test]
     fn a_shape_edit_routed_to_the_recook_alerts_the_owner_and_clears_physics() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 10\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 10\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46663,7 +46704,7 @@ mod tests {
     #[test]
     fn an_explicit_toggle_on_a_refused_group_alerts_again_and_leaves_it_static() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -76643,7 +76684,7 @@ mod tests {
     #[test]
     fn the_terrain_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
         let _limits = crate::parcels::limits_lock();
-        let empty = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        let empty = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
         // The literal, not the constant: expecting
         // `DEFAULT_UPDATE_TERRAIN_FRAMES` here would still pass when the
         // constant drifts from the pin's 1000 (`Scene.cs` 388), and
@@ -76716,7 +76757,7 @@ mod tests {
             ))
             .unwrap();
         let config =
-            Config::parse("[Startup]\nphysics = Jolt\nUpdateTerrainEveryNFrames = 4\n").unwrap();
+            Config::parse("[Startup]\nphysics = Jolt\nUpdateTerrainEveryNFrames = 4\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
         let frame = TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
             None,
@@ -76836,7 +76877,7 @@ mod tests {
     /// rest, so the named arm's `x >> 2` walk (1501, 1506) has a border inside
     /// a selection that spans it to stop at.
     fn brush_frame_with(parcels: crate::parcels::ParcelMap) -> TerrainFrame {
-        let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        let config = Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
         TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
             Some(parcels),

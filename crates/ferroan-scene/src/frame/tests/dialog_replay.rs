@@ -118,7 +118,7 @@ const DLG_LINK_OWNER: u128 = 0x367_0103;
 
 /// The ini every section runs on: the shipped stance, as the other scene
 /// replays use it. No section of this row reads a configuration line.
-const DLG_INI: &str = "[Startup]\nphysics = Jolt\n";
+const DLG_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The recording's sections, in the order the oracle runs them.
 const DLG_SECTIONS: [&str; 17] = [

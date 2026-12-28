@@ -685,7 +685,7 @@ type OaKilled = Arc<Mutex<Option<String>>>;
 /// the ten lines `osslDefaultEnable.ini` gives, so both sides read the shipped
 /// file's stance and not the gate's fallback for it.
 fn oa_ini(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }

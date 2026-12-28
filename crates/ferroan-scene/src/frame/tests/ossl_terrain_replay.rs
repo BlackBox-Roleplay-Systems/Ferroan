@@ -662,7 +662,7 @@ fn ossl_terrain_sha256(bytes: &[u8]) -> String {
 /// the frames run on, spelled the way the config reader takes it.
 fn terrain_ini(config: &str) -> String {
     format!(
-        "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n",
+        "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         config.replacen('=', " = ", 1)
     )
 }

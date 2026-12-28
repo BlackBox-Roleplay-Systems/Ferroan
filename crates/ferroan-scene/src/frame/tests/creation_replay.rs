@@ -85,10 +85,10 @@ const CREATION_STAMP_ID: &str = "00000000-0000-0000-0000-000005460546";
 
 /// The region ini the sections run on. `CREATION_SHIPPED_INI` carries no
 /// `[OSSL]` key, which is the shipped stance: the gate's own maximum.
-const CREATION_SHIPPED_INI: &str = "[Startup]\nphysics = Jolt\n";
-const CREATION_LOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Low\n";
+const CREATION_SHIPPED_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
+const CREATION_LOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Low\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 const CREATION_ALLOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
-     Allow_osLoadedCreationID = true\nAllow_osLoadedCreationDate = false\n";
+     Allow_osLoadedCreationID = true\nAllow_osLoadedCreationDate = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The review round's stance: the master switch off, the `[OSSL]` key the
 /// pin's gate reads (`AllowOSFunctions`, `OsslGate.cs` 94) set to false.
@@ -96,7 +96,7 @@ const CREATION_ALLOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
 /// answers, which the `switch-off-stamps` and `switch-off-wallclock`
 /// sections record and the two tests below replay.
 const CREATION_SWITCH_OFF_INI: &str =
-    "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n";
+    "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The master switch's own stop text: the pin's bare `Check()` throws it
 /// (`OsslGate.cs` 115-119), the upstream "funtions" typo and all, and the

@@ -959,13 +959,18 @@ fn assert_sessions_read_back(
 /// as written. The os sections' tests round-trip it through [`ossl_keys`].
 fn lom_ini(section: &LomSection) -> String {
     if section.ossl.len() == 1 && section.ossl[0] == "(shipped)" {
-        return "[Startup]\nphysics = Jolt\n".to_owned();
+        return "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n".to_owned();
     }
     let mut ini = String::from("[Startup]\nphysics = Jolt\n[OSSL]\n");
     for line in &section.ossl {
         ini.push_str(line);
         ini.push('\n');
     }
+    // Written last, and after the loop rather than inside the literal: the
+    // section's own keys are appended below the literal's `[OSSL]` header, so a
+    // `[InWorldz.Phlox]` written in the literal would take them as its own and
+    // [`ossl_keys`] would read an empty `[OSSL]` back off the ini.
+    ini.push_str("\n[InWorldz.Phlox]\nChatThrottle = false\n");
     ini
 }
 

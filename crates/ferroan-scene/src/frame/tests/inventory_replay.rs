@@ -492,8 +492,20 @@ fn inv_part(uuid: Uuid, owner: Uuid) -> crate::objects::ObjectPart {
 }
 
 /// A frame holding the recording's one group.
+///
+/// Built through [`TerrainFrame::with_object_settings`] rather than
+/// `with_objects`, which takes no config, because this section witnesses the
+/// park: `start_inv_script` below asserts the creator miss's `ChatSleep` left
+/// the start parked. [`TerrainFrame::with_objects`] hands the scene
+/// `default_jolt_config` (`crates/ferroan-scene/src/frame.rs` 14931-14936),
+/// which is the workspace's one shared test config and carries
+/// `[InWorldz.Phlox] ChatThrottle = false` — right for the replays, whose
+/// recordings were taken by the pin's own harness, wrong for the handful of
+/// tests that are about the pause. This carries the pin's default `true`
+/// (`PhloxEngine.cs` 185, 304) instead.
 fn inv_frame(part: crate::objects::ObjectPart) -> TerrainFrame {
-    TerrainFrame::with_objects(
+    TerrainFrame::with_object_settings(
+        None,
         None,
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -501,6 +513,14 @@ fn inv_frame(part: crate::objects::ObjectPart) -> TerrainFrame {
             parts: vec![part],
         }]),
         None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = true\n",
+        )
+        .expect("the region ini parses"),
     )
     .expect("the frame builds")
 }

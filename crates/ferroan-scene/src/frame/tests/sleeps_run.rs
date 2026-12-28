@@ -13,8 +13,8 @@
 //!
 //! Three sections run, the third at the wiring rather than whole. `moves` is
 //! the three pose writes and their 200 ms, all six of its lines. The `say`
-//! section's `owner-say` pair is the 15 ms `ChatSleep` leaves, the one readout
-//! of that section a Ferroan run can match. `link` is the 50 ms back-pressure,
+//! section runs whole: its `say` pair and its `say-off` control, and its
+//! `owner-say` pair beside them. `link` is the 50 ms back-pressure,
 //! and what runs of it is the handler's own side of its seam: the recording's
 //! two drives, with the receiver's queue filled by sixty-three real
 //! `touch_start` posts the thread publishes as each lands and the published
@@ -25,23 +25,27 @@
 //! `http_pressure.rs` and `http_queue_pressure.rs`, the eight refusal pauses by
 //! `http_refusal_pauses.rs` — and `crates/ferroan-scripting/src/sleeps.rs`
 //! holds every section's lines. The four left, `email`, `im`, `notecard` and
-//! `storm`, are the rest of that split: their numbers landed with their own
-//! rows and have no run. `src/sleeps.rs`'s test reads the link section's two
+//! `storm`, are P4.23a (Q890), which the manager's ruling of 28 December 2026
+//! split out of this row: their numbers landed with their own rows and have no
+//! run of their own here. `src/sleeps.rs`'s test reads the link section's two
 //! drives off the file and walks the arithmetic beside the wiring run below.
 //!
-//! The `say` section's own `llSay` pair does not run, and the gap is the
-//! reason. `llSay` is the one chat call the native binding serves rather than
-//! the scene: `executor.cpp`'s `ll_start_say` packs the say into the drive's
-//! outbox and the host drains it there, so the call has no answer to hang a
-//! pause on and the shim holds no copy of `ChatThrottle` to read. Its 15 ms is
-//! therefore not carried, and `say wake 15`, `say state Sleeping` and the
-//! throttle-off `say-off` pair have no Ferroan run to match. The off control
-//! this file does drive is the same switch on the call the row carries: the
-//! pin's `ChatSleep` runs its sleep only under `[InWorldz.Phlox]
-//! ChatThrottle` (`LSLSystemAPI.cs` 257-261 at Pin10), so off leaves the
-//! script where its handler left it. That reading is the pin's stated
-//! arithmetic rather than a recorded line, the shape `http_pressure.rs` uses
-//! for the three figures its section carries none of.
+//! The `say` section's own `llSay` pair runs now, and the mechanism is the
+//! pin's and not a kind on the drained say. `llSay` is the one chat call the
+//! native binding serves rather than the scene, so its pause is the shim's:
+//! `executor.cpp`'s `ll_start_say` adds what `ChatSleep` adds
+//! (`LSLSystemAPI.cs` 257-261 at Pin10) and marks the sleep, and the handler
+//! is parked where the pin's scheduler parks it — `CheckRunstateChange` runs
+//! after every interpreter tick (`PhloxExecutionScheduler.cs` 1458) and its
+//! `Sleeping` arm takes the script off the run queue and tracks the wake
+//! (1492-1495). The line still leaves on the drive that packed it, so a run
+//! witnesses the say and the sleep together, which is what the section's
+//! `said say` beside `say state Sleeping` records.
+//!
+//! Four runs beside them match no recorded line and read no figure: `llRegionSay`
+//! and `llRegionSayTo` and their two `ScriptShoutError` refusals. Their
+//! expectation is the pin's source and not the fixture's, `sleeps.txt` carrying
+//! no region-say section, and each says so where it is written.
 //!
 //! What each run measures is the pause and not the write or the send: the
 //! stored pose after `llSetPos` is `position_replay.rs`'s and the owner's chat
@@ -319,7 +323,18 @@ impl Sleeps {
     /// The frame and the frozen clock, the engine's chat switch as the
     /// section sets it and the recording's script under its own key.
     fn open(tag: &str, chat_throttle: bool) -> Sleeps {
-        let item = sleeps_script_item(tag);
+        Sleeps::open_with(sleeps_script_item(tag), tag, chat_throttle)
+    }
+
+    /// The same run of a script this file writes rather than one `sleeps.lsl`
+    /// carries. The frame, the frozen clock, the sink and the readout are
+    /// identical and only the item key and the prim's row name differ, so a
+    /// run whose expectation is the pin's source line and not a recorded one
+    /// still reads through the harness every recorded run reads through. The
+    /// four region-say runs below are of this shape: `sleeps.txt` carries no
+    /// region-say section.
+    fn open_with(key: Uuid, tag: &str, chat_throttle: bool) -> Sleeps {
+        let item = key;
         let part = Uuid::from_u128(SLEEPS_PART);
         let mut row = crate::xml::blank_item(1);
         row.item_id = item;
@@ -493,8 +508,8 @@ fn the_move_sleeps_match_the_recording() {
 /// The `say` section's `owner-say` pair: `llOwnerSay`'s 15 ms, the `ChatSleep`
 /// the pin's body runs after the send whether or not an owner hears it
 /// (`LSLSystemAPI.cs` 1594-1604 at Pin10, whose own comment names the
-/// behaviour). The section's other four sleep lines are `llSay`'s, and the gap
-/// this file's header names leaves them without a run.
+/// behaviour). The section's other sleep lines are `llSay`'s, and the pair that
+/// reads them is below.
 #[test]
 fn the_owner_say_sleep_matches_the_recording() {
     let (recorded_wake, recorded_state) = sleeps_readout("say", "owner-say");
@@ -523,10 +538,101 @@ fn the_owner_say_sleep_matches_the_recording() {
     run.drain();
 }
 
-/// The chat throttle's off switch on the call this row carries. The
-/// recording's own off control rez's the `llSay` script, whose pause the gap
-/// leaves; this is the same switch on `llOwnerSay`, and the pin's `ChatSleep`
-/// runs its sleep only under it (`LSLSystemAPI.cs` 257-261 at Pin10), so off
+/// The `say` section's own pair, and the two lines the gap this file's header
+/// used to name left without a run: `llSay`'s fifteen milliseconds under
+/// `[InWorldz.Phlox] ChatThrottle`, and the same recording's `say-off` control
+/// with the switch off.
+///
+/// `llSay` is the one chat call the native binding serves rather than the
+/// scene, so the pause is the shim's and not a scene answer's:
+/// `executor.cpp`'s `ll_start_say` adds what `ChatSleep` adds (`LSLSystemAPI.cs`
+/// 257-261 at Pin10, which calls `ScriptSleep(15)`), marks the sleep so the
+/// drive's slice top and its end cannot drop an unmarked one, and leaves the
+/// handler parked where the pin's scheduler parks it — `CheckRunstateChange`
+/// runs after every interpreter tick (`PhloxExecutionScheduler.cs` 1458) and
+/// its `Sleeping` arm takes the script off the run queue and tracks the wake
+/// (1492-1495). The line itself still leaves on the drive that packed it, so
+/// the script is heard once and asleep behind it, which is what the recording
+/// spells as `said say` beside `say state Sleeping`.
+#[test]
+fn the_say_sleep_matches_the_recording() {
+    let (recorded_wake, recorded_state) = sleeps_readout("say", "say");
+    let want_wake = recorded_wake.expect("the recording names no wake for say");
+    let said = sleeps_figure("say", "said");
+    let mut run = Sleeps::open("say", true);
+    let outcome = run.start(&sleeps_script("say"));
+    let RegionScriptOutcome::Started { says, sleep, .. } = &outcome else {
+        panic!("the say script did not start: {outcome:?}");
+    };
+    assert_eq!(
+        says.len(),
+        1,
+        "the recording says the script said one line and the drive handed {says:?}"
+    );
+    assert_eq!(says[0].channel, 0);
+    assert_eq!(
+        std::str::from_utf8(&says[0].message).expect("the recording's line is UTF-8"),
+        said,
+        "the line the drive handed is not the recording's `said` line"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(want_wake),
+        "the say left the session at {wake:?} ms of sleep, not the recording's {want_wake}"
+    );
+    assert_eq!(
+        name, recorded_state,
+        "the say left the script {name}, not the recording's {recorded_state}"
+    );
+    assert!(
+        (*sleep - want_wake as f32 / 1000.0).abs() < 1e-6,
+        "the say's answer left {sleep} s of sleep, not the recording's {want_wake} ms"
+    );
+    run.drain();
+}
+
+/// The recording's own off control, `say-off`: the same source with
+/// `ChatThrottle = false`. The pin's `ChatSleep` tests the switch before it
+/// calls `ScriptSleep(15)` (`LSLSystemAPI.cs` 258-261 at Pin10), so off leaves
+/// the script where its handler left it — no wake on the heap and `Waiting`,
+/// the pair the section spells. The line still leaves: the outbox is drained
+/// whether or not a sleep stands behind it.
+#[test]
+fn the_say_throttle_off_matches_the_recording() {
+    let (recorded_wake, recorded_state) = sleeps_readout("say", "say-off");
+    let mut run = Sleeps::open("say", false);
+    let outcome = run.start(&sleeps_script("say"));
+    let RegionScriptOutcome::Started { says, sleep, .. } = &outcome else {
+        panic!("the say script did not start: {outcome:?}");
+    };
+    assert!(
+        *sleep <= 0.0,
+        "the chat throttle off still left {sleep} s of sleep on the say"
+    );
+    assert_eq!(
+        says.len(),
+        1,
+        "the switch off dropped the line the recording says was said: {says:?}"
+    );
+    let state = run.pump_until(RunState::Waiting);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake, recorded_wake,
+        "the chat throttle off left the session at {wake:?} ms, not the recording's {recorded_wake:?}"
+    );
+    assert_eq!(
+        name, recorded_state,
+        "the chat throttle off left the script {name}, not the recording's {recorded_state}"
+    );
+    run.drain();
+}
+
+/// The chat throttle's off switch on the call this row carries, where the
+/// recording's own off control is the `llSay` script and this is the same
+/// switch on `llOwnerSay` — the scene-answered half. The pin's `ChatSleep`
+/// runs its sleep only under the switch (`LSLSystemAPI.cs` 257-261 at Pin10), so off
 /// leaves the script where its handler left it — no wake on the heap and
 /// `Waiting`, the pair the recording spells for `say-off`. The figures are the
 /// pin's stated arithmetic here and not a recorded line, for the reason
@@ -552,6 +658,172 @@ fn the_chat_throttle_off_leaves_the_owner_say_where_it_was() {
     assert_eq!(
         name, "Waiting",
         "the chat throttle off left the script {name}, not the recording's Waiting"
+    );
+    run.drain();
+}
+
+/// The four region-say scripts, written here and not taken from `sleeps.lsl`:
+/// the recording carries no region-say section. `DEBUG_CHANNEL` is the pin's
+/// `i32::MAX`, the figure `chat.rs` carries and `http_throttle.rs` spells.
+const REGION_SAY: &str =
+    "default {\n    state_entry() {\n        llRegionSay(1, \"region\");\n    }\n}\n";
+const REGION_SAY_ZERO: &str =
+    "default {\n    state_entry() {\n        llRegionSay(0, \"region\");\n    }\n}\n";
+const REGION_SAY_TO: &str = "default {\n    state_entry() {\n        llRegionSayTo(\
+     \"00000000-0000-0000-0000-000000000001\", 1, \"to\");\n    }\n}\n";
+const REGION_SAY_TO_DEBUG: &str = "default {\n    state_entry() {\n        llRegionSayTo(\
+     \"00000000-0000-0000-0000-000000000001\", 2147483647, \"to\");\n    }\n}\n";
+
+/// The region-say rig's start: the recording's prim, a script of the four
+/// above under a key of its own, the frozen clock and the engine's chat switch
+/// as the case sets it.
+fn region_say_start(
+    key: u128,
+    tag: &str,
+    source: &str,
+    chat_throttle: bool,
+) -> (Sleeps, RegionScriptOutcome) {
+    let mut run = Sleeps::open_with(Uuid::from_u128(key), tag, chat_throttle);
+    let outcome = run.start(source);
+    (run, outcome)
+}
+
+/// The start's own answer, or a panic that says which run failed.
+fn region_say_sleep(outcome: &RegionScriptOutcome) -> f32 {
+    let RegionScriptOutcome::Started { sleep, .. } = outcome else {
+        panic!("the region script did not start: {outcome:?}");
+    };
+    *sleep
+}
+
+/// `llRegionSay`'s pause, **from the pin's source and not from a recording**:
+/// `sleeps.txt` carries no region-say section, so the figure below is the one
+/// `ChatSleep` runs after the send — `ScriptSleep(15)` under
+/// `[InWorldz.Phlox] ChatThrottle` (`LSLSystemAPI.cs` 1617, with the switch at
+/// 257-261 at Pin10) — and not a line read off the fixture. This is the shape
+/// `http_pressure.rs` states for the three readings its section carries none
+/// of, and the reason a literal stands here where every recorded run reads its
+/// figure off the file: there is no line to read.
+///
+/// The state is `Sleeping` and not `Completed` for the reason the move runs
+/// give: `ScriptSleep` sets `RunState.Sleeping` (241-250) and the scheduler
+/// parks the handler on it after every interpreter tick
+/// (`PhloxExecutionScheduler.cs` 1458, 1492-1495), so `Completed` never fires.
+#[test]
+fn the_region_say_sleep_is_what_the_source_names() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 40,
+        "region-say",
+        REGION_SAY,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        "`llRegionSay` left the session at {wake:?} ms of sleep, and the source \
+         names {} (`LSLSystemAPI.cs` 1617)",
+        crate::sleeps::CHAT_SLEEP_MS
+    );
+    assert_eq!(name, "Sleeping", "`llRegionSay` left the script {name}");
+    assert!(
+        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        "the answer left {sleep} s of sleep, and the source names {} ms",
+        crate::sleeps::CHAT_SLEEP_MS
+    );
+    run.drain();
+}
+
+/// `llRegionSay` on channel 0: the pin's `ScriptShoutError`
+/// (`LSLSystemAPI.cs` 1611 at Pin10), which is `ShoutError` and then
+/// `ChatSleep` (269-272) — so the refusal carries the same fifteen milliseconds
+/// as the speak, from the source and not from a recording. `scene_region_say`'s
+/// own refusal test asserts the text and the absence of a line; this asserts
+/// the pause, which is the half the recording carries no line for.
+#[test]
+fn the_region_say_zero_refusal_sleep_is_what_the_source_names() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 41,
+        "region-say-zero",
+        REGION_SAY_ZERO,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        "the channel-0 refusal left the session at {wake:?} ms of sleep, and \
+         `ScriptShoutError` names {} (269-272, 1611)",
+        crate::sleeps::CHAT_SLEEP_MS
+    );
+    assert_eq!(
+        name, "Sleeping",
+        "the channel-0 refusal left the script {name}"
+    );
+    assert!(
+        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        "the refusal's answer left {sleep} s of sleep"
+    );
+    run.drain();
+}
+
+/// `llRegionSayTo`'s pause: `ChatSleep` after the send, `LSLSystemAPI.cs` 1675
+/// at Pin10, under the engine's switch. From the source and not from a
+/// recording, for the reason the first of these four states.
+#[test]
+fn the_region_say_to_sleep_is_what_the_source_names() {
+    let (mut run, outcome) =
+        region_say_start(SLEEPS_ITEM_BASE + 42, "region-say-to", REGION_SAY_TO, true);
+    let sleep = region_say_sleep(&outcome);
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        "`llRegionSayTo` left the session at {wake:?} ms of sleep, and the \
+         source names {} (`LSLSystemAPI.cs` 1675)",
+        crate::sleeps::CHAT_SLEEP_MS
+    );
+    assert_eq!(name, "Sleeping", "`llRegionSayTo` left the script {name}");
+    assert!(
+        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        "the answer left {sleep} s of sleep"
+    );
+    run.drain();
+}
+
+/// `llRegionSayTo` on `DEBUG_CHANNEL`: the pin's `ScriptShoutError` at
+/// 1644-1647, whose own `ChatSleep` (269-272) carries the pause. From the
+/// source and not from a recording.
+#[test]
+fn the_region_say_to_debug_refusal_sleep_is_what_the_source_names() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 43,
+        "region-say-to-debug",
+        REGION_SAY_TO_DEBUG,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(crate::sleeps::CHAT_SLEEP_MS as u64),
+        "the DEBUG_CHANNEL refusal left the session at {wake:?} ms of sleep, \
+         and `ScriptShoutError` names {} (269-272, 1644-1647)",
+        crate::sleeps::CHAT_SLEEP_MS
+    );
+    assert_eq!(
+        name, "Sleeping",
+        "the DEBUG_CHANNEL refusal left the script {name}"
+    );
+    assert!(
+        (sleep - crate::sleeps::CHAT_SLEEP_MS as f32 / 1000.0).abs() < 1e-6,
+        "the refusal's answer left {sleep} s of sleep"
     );
     run.drain();
 }
@@ -897,6 +1169,23 @@ fn the_link_back_pressure_reads_the_receiver_s_live_queue_depth() {
 /// the one a script the recording carries writes. This is the door's own shape
 /// and not the pin's, whose scheduler parks a sleeping script on its sleep heap
 /// and resumes it; `docs/found/Q275.md` records where the two part.
+///
+/// **One pause and not eleven, and that is the open part of the row rather than
+/// an oversight.** The review's regression case for this door is ten whispers
+/// and then `llSay(0, "done")` with the switch on, all eleven lines heard in
+/// order. Written here it does not pass: the door answers
+/// `Exec(Engine("state_entry did not finish"))`, the refusal at `executor.cpp`
+/// 11199, because each pause costs one of the eight windows the loop at
+/// `executor.cpp` 11127 opens and eleven statements that each write a sleep
+/// need twelve. Serving the sleep the way this run does is what lets the handler
+/// past the statement after it, and it does not make a pause free: the window
+/// that resumes a parked handler is a window. Serving it needs no scheduler
+/// behind the door — `run_asset` keeps none, `executor.rs` 5084 stating the call
+/// keeps no environment — so the two ways open are a bound that counts work
+/// rather than windows, which is a new limit and takes a `docs/LIMITS.md` row
+/// and a `ferroan-diag` catalogue entry beside it, or a session the door keeps
+/// alive across the call and a resume command to drive it. `docs/found/Q275.md`
+/// carries both and the run that witnessed the refusal.
 #[test]
 fn the_rez_door_serves_a_sleep_and_runs_its_state_entry_to_the_end() {
     // The frame's own part under the recording's `pos` key: the rez takes a

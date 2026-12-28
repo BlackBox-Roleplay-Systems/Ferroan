@@ -707,7 +707,7 @@ fn speed_script(name: &str) -> &'static str {
 /// The region ini the section runs under: the startup line every section
 /// carries, and the [OSSL] lines the stance names.
 fn speed_ini(name: &str) -> String {
-    let mut ini = String::from("[Startup]\nphysics = Jolt\n");
+    let mut ini = String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     let stance = speed_stance(name);
     if !stance.is_empty() {
         ini.push_str("[OSSL]\n");
@@ -1230,7 +1230,7 @@ fn the_water_disabled_section_matches_the_phlox_recording() {
 /// so the gate lets the calls through to the guards they test.
 #[test]
 fn a_gone_part_guards_the_host_targets_only() {
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let live = Uuid::from_u128(SPEED_PART);
     let gone = Uuid::from_u128(SPEED_CHILD);
     let frame = speed_frame(
@@ -1341,7 +1341,7 @@ fn a_gone_part_guards_the_host_targets_only() {
 /// of the four wrote anything.
 #[test]
 fn a_call_without_its_argument_is_refused() {
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let live = Uuid::from_u128(SPEED_PART);
     let frame = speed_frame(
         ini,
@@ -1469,7 +1469,7 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         )
     };
     let frame = |line: Uuid| {
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n");
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
         let frame = speed_frame(
             &ini,
             vec![speed_group(vec![speed_part(
@@ -1562,7 +1562,7 @@ fn the_creators_grant_reads_the_calling_parts_item_row() {
         "allowed to execute this function and prim owner also has no permission",
     );
     let frame = |line: Uuid, row_creator: Uuid, row_owner: Uuid, perms: u32| {
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {line}\n");
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {line}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
         let frame = speed_frame(
             &ini,
             vec![speed_group(vec![speed_gated_part(
@@ -1685,7 +1685,7 @@ fn the_creators_grant_runs_the_kills_script_end_to_end() {
     let owner = Uuid::from_u128(SPEED_OWNER);
     let root = Uuid::from_u128(SPEED_PART);
     let avatar = Uuid::from_u128(SPEED_AVATAR_A);
-    let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {creator}\n");
+    let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {creator}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     let frame = speed_frame(
         &ini,
         vec![speed_group(vec![speed_gated_part(
@@ -1852,7 +1852,7 @@ fn a_child_scripts_call_routes_to_the_root() {
 /// frame's own channel.
 #[test]
 fn the_owner_cap_is_strict_and_a_nan_passes() {
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Moderate\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let root = Uuid::from_u128(SPEED_PART);
     let owner = Uuid::from_u128(SPEED_OWNER);
     let frame = speed_frame(
