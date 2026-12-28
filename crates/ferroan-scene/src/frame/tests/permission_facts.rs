@@ -228,7 +228,7 @@ fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights,
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (reply, _answer) = oneshot::channel();
     assert!(answer(
