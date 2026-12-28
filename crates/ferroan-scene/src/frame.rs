@@ -79,7 +79,7 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
     REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_OP_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
@@ -3738,14 +3738,22 @@ pub(crate) enum Request {
     MoveForwarded {
         reply: oneshot::Sender<Vec<(u32, MoveWrite)>>,
     },
-    /// One viewer inventory move's answer, posted by the region's inventory
-    /// worker with the job it took (Q854). The frame seats one
-    /// `BulkUpdateInventory` event per read-back row on the mover's own viewer,
-    /// as [`Self::ResponseDone`] seats a decline's packets; the worker does not
-    /// wait.
-    MoveItemsDone {
-        job: crate::inventory_ops::MoveJob,
-        updates: crate::inventory_ops::MoveUpdates,
+    /// One row a viewer inventory move's read-back found, posted by the region's
+    /// inventory worker as it arrives (Q854). The frame seats one
+    /// `BulkUpdateInventory` event for it on the mover's own viewer, as
+    /// [`Self::ResponseDone`] seats a decline's packets; the worker does not
+    /// wait, and one post carries one row and not the job's rows gathered.
+    MoveItemDone {
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
+    },
+    /// One viewer inventory move's last delivery, posted by the region's
+    /// inventory worker once it has posted the job's rows (Q854). The frame
+    /// applies it and frees the job's place in [`INVENTORY_OP_JOBS`], so the
+    /// bound counts moves the region has admitted and not yet answered. It
+    /// carries no row and seats nothing.
+    MoveJobDone {
+        slot: crate::inventory_ops::MoveSlot,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
@@ -5470,7 +5478,7 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 /// that move.
 pub const RESPONSE_JOBS: usize = 16;
 
-/// Viewer inventory operations waiting for the region's inventory worker
+/// Viewer inventory operations the region has admitted and not yet answered
 /// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
 /// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
 /// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
@@ -5478,13 +5486,20 @@ pub const RESPONSE_JOBS: usize = 16;
 /// (D39) and the move needs a worker. One job is one packet, not one item: a
 /// packet carries up to 255 blocks (`Reader::block_count` reads the list count
 /// as one byte) and the worker makes the one `MoveItems` call and the
-/// read-backs for all of them, so the queue holds packets and the bound is on
-/// how much inventory work a region has taken on at once, not on how many
-/// items one viewer may move. A full queue refuses the packet before any
-/// service call: nothing moves and the mover hears nothing. The pin has no
-/// queue-full condition to answer that with, and a move the inventory service
-/// refuses is a different case: 1691-1692 logs the answer and the read-backs
-/// run regardless, which is the order the worker keeps.
+/// read-backs for all of them, so the bound is on how much inventory work a
+/// region has taken on at once, not on how many items one viewer may move.
+///
+/// The count is jobs admitted *and not yet answered*, and not only the ones
+/// still in the queue: a place is reserved before the job is built and freed
+/// when the frame applies the job's last delivery, so a job the worker has
+/// taken and a frame that has not seated its rows still hold one. A channel of
+/// the same capacity on its own gives its place back when the worker receives
+/// the job, and a slow frame would then accumulate completions without bound
+/// (Q854's independent review). A full bound refuses the packet before any
+/// service call: nothing moves, no element is sent and the mover hears nothing.
+/// The pin has no queue-full condition to answer that with, and a move the
+/// inventory service refuses is a different case: 1691-1692 logs the answer and
+/// the read-backs run regardless, which is the order the worker keeps.
 pub const INVENTORY_OP_JOBS: usize = 16;
 
 /// Notecard fetch jobs the frame has accepted and the region's notecard
@@ -5686,6 +5701,14 @@ pub struct TerrainFrame {
     /// as `response_rx` above is.
     inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
     inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
+    /// Moves the frame has admitted and the region has not answered yet — the
+    /// `region.inventory-op-jobs` count (Q854). A [`MoveSlot`]
+    /// (`crate::inventory_ops::MoveSlot`) is reserved here before the job is
+    /// built and freed when the frame applies the job's last delivery, so the
+    /// count holds the jobs the worker has taken as well as the ones still in
+    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
+    /// completions piling up behind it.
+    inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -7910,8 +7933,9 @@ impl TerrainFrame {
     /// one `MoveItems` call for the list and one `GetItem` read-back per block,
     /// sending the mover a `BulkUpdateInventory` event for each row that came
     /// back. All of it runs on the packet's own handler thread at the pin, so
-    /// the frame admits the job onto the region's inventory worker and answers
-    /// [`Self::move_items_done`] when the rows are in hand.
+    /// the frame admits the job onto the region's inventory worker and the
+    /// worker answers [`Self::move_item_done`] for each row as it reads it
+    /// back.
     ///
     /// There is no gate here and the pin has none either: the move carries no
     /// permission test, and who may move what is the inventory service's to
@@ -7923,29 +7947,43 @@ impl TerrainFrame {
         agent: Uuid,
         packet: crate::inventory_ops::MoveItems,
     ) -> Result<(), TerrainError> {
+        // The place in the bound is reserved before the job is built, as the
+        // buy, take and set-home doors reserve theirs, so a refused packet
+        // allocates nothing. The place is freed when the frame applies the
+        // job's last delivery and not when the worker takes the job, so a slow
+        // frame holds capacity instead of the completions piling up behind it.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
         self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
             actor: agent,
             items: packet.items,
+            slot,
         });
         Ok(())
     }
 
     /// Hand one admitted inventory operation to the region's inventory worker.
-    /// A full queue refuses it and reports
-    /// [`ferroan_diag::REGION_INVENTORY_OP_JOBS`]; a closed one, with no worker,
-    /// drops it with a log line. Either way nothing moves and nobody is told;
-    /// the pin has no queue to fill or close, and a move the inventory service
-    /// refuses still answers with its read-backs (1691-1692).
+    /// A closed queue, with no worker, drops it with a log line; either way
+    /// nothing moves and nobody is told, and the job's place in the bound goes
+    /// with it. The pin has no queue to fill or close, and a move the inventory
+    /// service refuses still answers with its read-backs (1691-1692).
+    ///
+    /// The full arm is the transport's and not the bound's:
+    /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot) has already counted
+    /// this job against [`INVENTORY_OP_JOBS`], and a job counted is a job in
+    /// the channel, so a channel of the same capacity cannot be full here. The
+    /// arm stays as the shape the other workers' sends carry, and reports
+    /// nothing, because the bound's one readout is the slot's.
     fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
+        // Read off before the send moves the job, and the send's own error hands
+        // it back for the closed arm's line.
+        let (actor, blocks) = (job.actor, job.items.len());
         match self.inventory_op_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                refuse(
-                    REGION_INVENTORY_OP_JOBS,
-                    Kind::Hard,
-                    INVENTORY_OP_JOBS as u64,
-                    INVENTORY_OP_JOBS as u64 + 1,
-                    "inventory operations",
+                tracing::warn!(
+                    "ferroan-scene: the inventory queue is full past its bound; the {blocks} inventory moves of {actor} were not made"
                 );
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
@@ -7968,17 +8006,32 @@ impl TerrainFrame {
             .take()
     }
 
-    /// One admitted move's answer, posted by the region's inventory worker with
-    /// the job it took: the rows the read-backs found, in packet order. The
-    /// frame seats one `BulkUpdateInventory` event per row on the mover's own
-    /// viewer; the worker does not wait, as [`Self::response_done`] does not. A
-    /// stopped frame refuses the post.
-    pub fn move_items_done(
+    /// One row a move's read-back found, posted by the region's inventory worker
+    /// as it arrives. `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+    /// 1694-1699) sends `SendBulkUpdateInventory(n)` where it reads each block,
+    /// so the frame seats one `BulkUpdateInventory` element on the mover's own
+    /// viewer per post and in the order the posts arrive; the worker does not
+    /// wait, as [`Self::response_done`] does not. A stopped frame refuses the
+    /// post.
+    pub fn move_item_done(
         &self,
-        job: crate::inventory_ops::MoveJob,
-        updates: crate::inventory_ops::MoveUpdates,
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
     ) -> Result<(), TerrainError> {
-        self.request(Request::MoveItemsDone { job, updates })
+        self.request(Request::MoveItemDone { actor, update })
+    }
+
+    /// One admitted move's last delivery, posted by the region's inventory worker
+    /// once it has posted the job's rows. The frame applies it and frees the
+    /// job's place in [`INVENTORY_OP_JOBS`], which is what lets the worker take
+    /// the next packet: the bound counts moves the region has admitted *and not
+    /// yet answered*, so a frame that falls behind holds capacity instead of
+    /// accumulating completions (Q854's independent review). A job whose
+    /// read-backs found no row posts nothing here and its worker frees the place
+    /// itself, as there is nothing on the frame's channel to wait for. A stopped
+    /// frame refuses the post and the slot frees with it.
+    pub fn move_job_done(&self, slot: crate::inventory_ops::MoveSlot) -> Result<(), TerrainError> {
+        self.request(Request::MoveJobDone { slot })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -12501,9 +12554,14 @@ fn answer(
         Request::MoveForwarded { reply } => {
             let _ = reply.send(scene.move_forwarded.clone());
         }
-        Request::MoveItemsDone { job, updates } => {
-            scene.deliver_move_items(job, updates);
+        Request::MoveItemDone { actor, update } => {
+            scene.deliver_move_item(actor, &update);
         }
+        // The job's place in the bound, freed here and not when the worker took
+        // the job: applying the job's last delivery is what releases the
+        // capacity, so a frame that falls behind holds it (Q854's review). The
+        // slot carries no row and seats nothing.
+        Request::MoveJobDone { slot: _slot } => {}
         Request::MoveToTarget {
             agent,
             pos,
@@ -19786,12 +19844,12 @@ impl Scene {
         }
     }
 
-    /// One viewer inventory move's answer (Q854). `Scene.MoveInventoryItem`
-    /// 1694-1699 sends `SendBulkUpdateInventory(n)` for every block whose
-    /// read-back was not null, in packet order, to the mover's own client and
-    /// with no presence gate — the rule Q665's create-update reply follows
-    /// (`InventoryTransferModule.cs` 371, 325) and not the IAR walk's, which
-    /// [`Self::iar_present_gate`] gates.
+    /// One row a viewer inventory move's read-back found (Q854).
+    /// `Scene.MoveInventoryItem` 1694-1699 sends `SendBulkUpdateInventory(n)`
+    /// for every block whose read-back was not null, in packet order, to the
+    /// mover's own client and with no presence gate — the rule Q665's
+    /// create-update reply follows (`InventoryTransferModule.cs` 371, 325) and
+    /// not the IAR walk's, which [`Self::iar_present_gate`] gates.
     ///
     /// `SendBulkUpdateInventory` (2843-2853) routes an `InventoryItemBase` to
     /// `SendBulkUpdateInventoryItem` (2855-2859), which hands the event queue
@@ -19801,20 +19859,18 @@ impl Scene {
     /// [`inventory_transfer::bulk_update_element`], the writer
     /// `SendBulkUpdateInventoryItem` 466-516 was recorded from, over the row
     /// the service holds after the move.
-    fn deliver_move_items(
-        &self,
-        job: crate::inventory_ops::MoveJob,
-        updates: crate::inventory_ops::MoveUpdates,
-    ) {
-        for update in &updates {
-            let element =
-                inventory_transfer::bulk_update_element(job.actor, Uuid::new_v4(), update);
-            self.emit_event(
-                job.actor,
-                element.as_bytes(),
-                "the mover is not told the move landed",
-            );
-        }
+    ///
+    /// One row per call and not the job's rows in a loop: 1696 sends each where
+    /// it reads it, so the mover is told the first row while the second block is
+    /// still being read, and a worker that gathered them would hold the first
+    /// behind the last.
+    fn deliver_move_item(&self, actor: Uuid, update: &inventory_transfer::GiveCopy) {
+        let element = inventory_transfer::bulk_update_element(actor, Uuid::new_v4(), update);
+        self.emit_event(
+            actor,
+            element.as_bytes(),
+            "the mover is not told the move landed",
+        );
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
@@ -84576,8 +84632,9 @@ mod tests {
 
     /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
     /// admitted onto the region's inventory worker as one job carrying the
-    /// circuit's agent, and the worker's read-backs seated on the mover's own
-    /// queue one `BulkUpdateInventory` element per row.
+    /// circuit's agent, the worker's read-backs seated on the mover's own queue
+    /// one `BulkUpdateInventory` element per row as each arrives, and the bound
+    /// that holds a place until the frame has applied them.
     ///
     /// The decode from the wire packet is
     /// `crates/ferroan-client/src/circuit_tests.rs`'s, the worker's calls,
@@ -84585,9 +84642,9 @@ mod tests {
     /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s and the recording
     /// is `every_recorded_move_replays`. None of the three reaches this wiring
     /// — `SceneCall::InventoryMove`'s arm in `scene_call.rs`,
-    /// `inventory_move_items`, the bound, `Request::MoveItemsDone`'s arm and
-    /// `deliver_move_items` — so this is the test that reddens when any of
-    /// them is deleted.
+    /// `inventory_move_items`, `MoveSlot::take`, `Request::MoveItemDone`'s and
+    /// `Request::MoveJobDone`'s arms and `deliver_move_item` — so this is the
+    /// test that reddens when any of them is deleted.
     ///
     /// The mover is attached to nothing and logs in nowhere: the move carries
     /// no gate, as the pin's carries none, so an element's destination is the
@@ -84620,12 +84677,18 @@ mod tests {
         .unwrap();
         let queued = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Vec<u8>)>::new()));
         let sink = Arc::clone(&queued);
+        // Kept as a handle so the sink can be re-installed below: a second
+        // `set_give_sender` is another request on the frame's own channel, and
+        // the frame answers it only after everything posted before it. That is
+        // how the test waits for the frame to have applied a delivery without
+        // watching a log line.
+        let sender: GiveSender = Arc::new(move |agent, bytes| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, bytes.to_vec()));
+        });
         frame
-            .set_give_sender(Arc::new(move |agent, bytes| {
-                sink.lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push((agent, bytes.to_vec()));
-            }))
+            .set_give_sender(Arc::clone(&sender))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -84674,8 +84737,44 @@ mod tests {
             "the region's worker takes the inbox once"
         );
 
-        // The worker's answer: the two rows the read-backs found, in packet
-        // order, as the service holds them after the move.
+        // The bound: sixteen jobs admitted and not yet answered, and the
+        // seventeenth refused and reported. Nothing answers a job while this
+        // runs — no worker is spawned here and the two rows below are not yet
+        // posted — so the place the job above holds is still held, fifteen more
+        // admissions fill the bound, and the count is jobs admitted and not jobs
+        // refused.
+        //
+        // Admitted *and not yet answered*, and not only queued, is the whole of
+        // Q854's independent review's fourth finding: the queue is a channel of
+        // the same capacity, and a tokio channel gives its slot back when the
+        // worker receives the job, so a worker that had received all sixteen and
+        // posted their rows to the frame's request channel was free to take the
+        // next packet while a frame behind on that channel accumulated
+        // completions without bound. The places come back when the frame applies
+        // the deliveries, and the second bound check below is what witnesses it.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        for _ in 0..INVENTORY_OP_JOBS - 1 {
+            frame.inventory_move_items(stranger, blocks()).unwrap();
+        }
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once"
+        );
+        assert!(
+            queued.lock().unwrap().is_empty(),
+            "a refused move sends nothing"
+        );
+
+        // The worker's answer: the two rows the read-backs found, each posted as
+        // it arrived and the job's end posted after them — the order
+        // `Scene.MoveInventoryItem` 1694-1699 reads and sends them in, and the
+        // one that keeps the job's place held until the mover has been told.
         let row = |id: Uuid, folder: Uuid, name: &str| crate::inventory_transfer::GiveCopy {
             id,
             owner: mover,
@@ -84703,7 +84802,10 @@ mod tests {
             row(first_item, first_folder, "First"),
             row(second_item, second_folder, "Second"),
         ];
-        frame.move_items_done(job, updates.clone()).unwrap();
+        for update in &updates {
+            frame.move_item_done(mover, update.clone()).unwrap();
+        }
+        frame.move_job_done(job.slot).unwrap();
 
         // 1696-1698: one element per row, on the mover's own queue, in packet
         // order, and each one exactly what `SendBulkUpdateInventoryItem`
@@ -84758,28 +84860,26 @@ mod tests {
             "a move sends one element per row and nothing else"
         );
 
-        // The bound: sixteen jobs in flight and the seventeenth refused and
-        // reported. Nothing drains the queue while the loop runs, so all
-        // sixteen stay in it and the count is jobs in flight and not jobs
-        // refused.
+        // The place came back through delivery. Re-installing the sink is another
+        // request on the frame's channel and the frame answers it only after it
+        // has applied the job's end above, so the fifteen stranger jobs are the
+        // only places left held: one more admission fills the bound and the next
+        // is refused and reported. An end-of-job request that did not free its
+        // slot — forgotten in the arm, or never posted by the worker — leaves
+        // sixteen held here and refuses the first admission instead, which reads
+        // as two reports and not one.
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
         let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
-        assert_eq!(
-            INVENTORY_OP_JOBS, 16,
-            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
-        );
-        for _ in 0..INVENTORY_OP_JOBS {
-            frame.inventory_move_items(stranger, blocks()).unwrap();
-        }
+        frame.inventory_move_items(stranger, blocks()).unwrap();
         frame.inventory_move_items(stranger, blocks()).unwrap();
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before + 1,
-            "the bound reports `region.inventory-op-jobs` once"
-        );
-        assert_eq!(
-            queued.lock().unwrap().len(),
-            2,
-            "a refused move sends nothing"
+            "the answered job's place is free, and the bound reports once more"
         );
 
         // A closed queue is not this bound: with the receiver gone the packet

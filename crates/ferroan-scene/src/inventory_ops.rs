@@ -27,6 +27,12 @@
 //! circuit's agent as the owner, and `Scene.MoveInventoryItem` (1687) passes
 //! that same agent as the principal of both the move and the read-backs.
 //!
+//! The rows go back one at a time and not as a list the worker collects:
+//! `Scene.MoveInventoryItem` 1694-1699 sends `SendBulkUpdateInventory(n)`
+//! where it reads each block, so a mover is told the first row while the second
+//! block is still being read, and a worker that gathered them all would hold
+//! the first behind the last.
+//!
 //! The bounds are the wire format's. `InventoryData` is a variable block list,
 //! and `Reader::block_count` (`crates/ferroan-protocol/src/lib.rs` 324-332)
 //! reads its count as one byte, so one packet holds at most 255 blocks and each
@@ -35,9 +41,13 @@
 //! packet cannot carry more. What Ferroan bounds is how much work the region
 //! holds at once, under `region.inventory-op-jobs`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ferroan_diag::{Kind, REGION_INVENTORY_OP_JOBS, refuse};
 use uuid::Uuid;
 
-use crate::inventory_transfer::GiveCopy;
+use crate::frame::INVENTORY_OP_JOBS;
 
 /// One `MoveInventoryItem` block, as `LLClientView.HandleMoveInventoryItem`
 /// (10525-10545 at Pin10 `7dbaf74dd6`) built it:
@@ -67,7 +77,7 @@ pub struct MoveItems {
 }
 
 /// One admitted move, queued by the frame for the region's inventory worker.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct MoveJob {
     /// The mover: the circuit's authenticated agent, which is the principal
     /// `Scene.MoveInventoryItem` (1687) gives to `MoveItems` and to each
@@ -75,26 +85,76 @@ pub struct MoveJob {
     pub actor: Uuid,
     /// The blocks to move, in packet order.
     pub items: Vec<MoveItem>,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission and freed when the frame applies the job's last delivery
+    /// ([`MoveSlot`]). Not `Clone`: a second holder would free the same place
+    /// twice.
+    pub slot: MoveSlot,
 }
 
-/// The read-backs one move produced, in packet order.
+/// One admitted move's place in the bound `region.inventory-op-jobs` (Q854's
+/// independent review, the finding "completed moves bypass the queue bound").
 ///
-/// `Scene.MoveInventoryItem` 1694-1699 walks the list it was given and, for
-/// each block, calls `InventoryService.GetItem(agentId, it.ID)` and sends
-/// `SendBulkUpdateInventory(n)` when the answer is not null — a null is skipped
-/// and sends nothing. The rows are the items as the service holds them *after*
-/// the move, and `SendBulkUpdateInventory` (2843-2853) routes an
-/// `InventoryItemBase` to `SendBulkUpdateInventoryItem` (2855-2859), which
-/// hands it, the viewer's own agent id and no transaction id to the event
-/// queue's `SendBulkUpdateInventoryItem` (`EventQueueGetHandlers.cs`
-/// 466-516). That is the LLSD `BulkUpdateInventory` event
-/// [`crate::inventory_transfer::bulk_update_element`] writes, so the rows are
-/// carried as the `GiveCopy` that writer takes; its name says where the writer
-/// was first recorded, not what it may carry.
+/// The frame's inbox is a channel of [`INVENTORY_OP_JOBS`] slots, and a tokio
+/// channel gives a slot back when the receiver takes its job — so the worker
+/// was free to take the next packet while the frame had not yet seated the
+/// rows it owed, and a frame that fell behind accumulated an unbounded number
+/// of viewer-originated completions. This slot is the bound's own counter and
+/// is freed when the frame *applies* the job's last delivery
+/// ([`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done)), so
+/// capacity comes back through delivery and a slow frame holds it. A job that
+/// delivered no row posts nothing to wait for and its worker frees the slot
+/// itself, which is the same bound and costs no request.
 ///
-/// The move's own answer is not here. `MoveItems` returns a bool the pin uses
-/// for one `LogWarning` (1691-1692) and nothing else: the read-backs run
-/// whatever it said, so a refused move still answers with the rows the service
-/// now holds. The worker logs the refusal under its own name and returns the
-/// rows.
-pub type MoveUpdates = Vec<GiveCopy>;
+/// The shape the buy, take and set-home slots follow: reserved before the work
+/// is built, so a refused packet allocates nothing, and dropped — by the frame,
+/// by the worker, or by an abort — to free the place.
+pub struct MoveSlot(Option<Arc<AtomicUsize>>);
+
+impl MoveSlot {
+    /// A place with no counter behind it: a job built outside the frame's
+    /// admission, which is what the worker's own tests do, holds nothing and
+    /// frees nothing.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Reserve one of the [`INVENTORY_OP_JOBS`] places, or refuse and report
+    /// when they are all held. The report is the bound's one readout, as the
+    /// buy, take and set-home slots make theirs.
+    pub(crate) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < INVENTORY_OP_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_INVENTORY_OP_JOBS,
+            Kind::Hard,
+            INVENTORY_OP_JOBS as u64,
+            held as u64 + 1,
+            "inventory operations",
+        );
+        None
+    }
+}
+
+impl Drop for MoveSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl std::fmt::Debug for MoveSlot {
+    /// Whether this is a place the bound is counting or one built outside the
+    /// frame's admission. The counter itself is shared and says nothing about
+    /// this slot, so it is not printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("MoveSlot")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}

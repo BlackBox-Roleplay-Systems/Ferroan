@@ -1951,7 +1951,7 @@ mod replay {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use crate::iar::{FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets};
-    use crate::inventory_ops::{MoveItem, MoveJob};
+    use crate::inventory_ops::{MoveItem, MoveJob, MoveSlot};
 
     const ID: &str = "«id»";
     const ID_HEX: &str = "«id-hex»";
@@ -3863,6 +3863,10 @@ mod replay {
                         name: block.name.clone(),
                     })
                     .collect(),
+                // No place in the bound: this test reads the recording's blocks
+                // and not the frame's admission, and the frame is what reserves
+                // one.
+                slot: MoveSlot::none(),
             };
             assert_eq!(job.actor, sender(), "{name}: the mover");
             // Nothing asserts `job.items` against `case.input.items` here:

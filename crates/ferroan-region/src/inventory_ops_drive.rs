@@ -61,7 +61,7 @@
 //! element is the frame's (`ferroan_scene::inventory_transfer::
 //! bulk_update_element`, recorded from
 //! `Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs`
-//! 466-516) and its queueing is the frame's (`TerrainFrame::move_items_done`),
+//! 466-516) and its queueing is the frame's (`TerrainFrame::move_item_done`),
 //! as the give and the IAR walk already do; this worker holds the two service
 //! calls and the order the pin makes them in.
 //!
@@ -85,27 +85,30 @@
 //!   observable. Ferroan skips the call, so the store and the mover see the
 //!   same nothing and one request and one warning line fewer are spent.
 //!
-//! A refusal the service answers with an error is the pin's warning, not the
-//! pin's throw: the connector's `MoveItems` does not catch, so a transport
-//! failure reaches the packet handler as an exception and the read-backs never
-//! run, while Ferroan's client answers `Err` and this worker logs and goes on
-//! to the read-backs, which report what the service holds. That divergence is
-//! `docs/found/Q665.md`'s, on the same call, and this worker does not repeat
-//! it silently: the log line names the item and the error.
+//! A refusal and a failure are two different things and the pin tells them
+//! apart, as this worker does: `MoveItems` answering `False` is the warning at
+//! 1692 with the read-backs running whatever it said, so the mover is still
+//! told the rows the service holds; a request that never reached the service is
+//! the connector's uncaught exception (`XInventoryServicesConnector.cs`
+//! 487-514 catches nothing there), which leaves `Scene.MoveInventoryItem` at
+//! 1691 with no read-back and nothing sent, and Ferroan's client answers `Err`
+//! for that same transport failure, so the worker ends the job there. Both log
+//! lines name the item and the error.
 
 use std::sync::Arc;
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::inventory_ops::{MoveJob, MoveUpdates};
+use ferroan_scene::inventory_ops::MoveJob;
 use ferroan_scene::inventory_transfer::GiveCopy;
 use uuid::Uuid;
 
 use crate::inventory::{InvItem, InventoryClient};
 
 /// Spawn the one inventory-operations worker. The inbox comes from
-/// [`TerrainFrame::inventory_op_inbox`]. Shutdown aborts the task, as it aborts
-/// the response worker: a move in flight is abandoned the way the pin's packet
-/// handler thread dies with the process.
+/// [`TerrainFrame::inventory_op_inbox`]. Shutdown cancels the task and joins it
+/// (`ferroan_region::startup`'s `stage_shutdown`): the task owns the frame while
+/// it waits for the next job, and the frame owns the sender, so a start that
+/// left it running kept both alive for the life of the runtime.
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: tokio::sync::mpsc::Receiver<MoveJob>,
@@ -129,22 +132,48 @@ async fn run(
 /// One admitted move: the service half, then the answer posted back. The worker
 /// does not wait, as [`response_drive`] does not.
 async fn move_job(job: MoveJob, frame: &TerrainFrame, inventory: &InventoryClient) {
-    let updates = perform_move(&job, inventory).await;
     let actor = job.actor;
-    if let Err(error) = frame.move_items_done(job, updates) {
+    let mut delivered = false;
+    perform_move(&job, inventory, &mut |update| {
+        delivered = true;
+        let id = update.id;
+        if let Err(error) = frame.move_item_done(actor, update) {
+            tracing::error!(
+                "ferroan-region: the row the service holds for {id} was not posted to {actor}: {error}; the mover is not told the move landed"
+            );
+        }
+    })
+    .await;
+    // The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    // admission and taken here because the service half borrows the job. The
+    // frame frees it when it applies the end-of-job request below, which follows
+    // the rows on one channel and so cannot be applied before them: a frame
+    // behind on its request channel holds capacity and the viewer's packets stop
+    // being admitted, instead of completions accumulating without bound behind
+    // it.
+    let slot = job.slot;
+    if !delivered {
+        // A job that delivered no row has nothing for the frame to apply, and
+        // this drop frees its place: posting an empty completion would buy a
+        // second request for the same accounting.
+        return;
+    }
+    if let Err(error) = frame.move_job_done(slot) {
         tracing::error!(
-            "ferroan-region: the move answer for {} was not posted: {error}; the rows the service holds are not on the mover's viewer",
-            actor
+            "ferroan-region: the end of the move of {actor} was not posted to the frame: {error}"
         );
     }
 }
 
 /// The service half of one move: the `MoveItems` call, then the read-backs, in
 /// the order and with the calls `Scene.MoveInventoryItem`
-/// (`Scene.Inventory.cs` 1685-1700) makes them. Split from [`move_job`] the way
+/// (`Scene.Inventory.cs` 1685-1700) makes them. Every row the read-backs bring
+/// back goes to `send` where the pin sends it, at 1696, and not into a list
+/// [`move_job`] posts afterwards — the pin tells the mover about the first row
+/// while the second block is still being read. Split from [`move_job`] the way
 /// [`response_drive`]'s `response_job` splits from `decline`, so a test drives
 /// the calls and the rows without a frame.
-async fn perform_move(job: &MoveJob, inventory: &InventoryClient) -> MoveUpdates {
+async fn perform_move(job: &MoveJob, inventory: &InventoryClient, send: &mut impl FnMut(GiveCopy)) {
     // 1691: `InventoryService.MoveItems(agentId, items)`, one call for the
     // whole list, with the circuit's agent as the principal and not any id the
     // packet carries. The pin discards the answer except for the warning at
@@ -164,11 +193,19 @@ async fn perform_move(job: &MoveJob, inventory: &InventoryClient) -> MoveUpdates
                 pairs.len(),
                 job.actor
             ),
-            Err(error) => tracing::warn!(
-                "ferroan-region: the move of {} inventory items for {} failed: {error}; the pin's connector rethrows here and skips the read-backs, so Ferroan's read-backs below report what the service holds instead (docs/found/Q665.md)",
-                pairs.len(),
-                job.actor
-            ),
+            // The request never reached the service: the connector's `MoveItems`
+            // (487-514) catches nothing, so the pin's HTTP error leaves
+            // `Scene.MoveInventoryItem` at 1691 and the read-backs at 1694 never
+            // run and nothing is sent. Ferroan's client answers `Err` for the
+            // same transport failure, so the job ends here.
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the move of {} inventory items for {} failed: {error}; the pin's connector rethrows here and 1691 exits before any read-back, so this job ends and sends nothing",
+                    pairs.len(),
+                    job.actor
+                );
+                return;
+            }
         }
     }
     // 1694-1699: one `GetItem(agentId, it.ID)` per block, in packet order, and
@@ -176,7 +213,6 @@ async fn perform_move(job: &MoveJob, inventory: &InventoryClient) -> MoveUpdates
     // catches its own request exceptions in `GetItem` (536-561) and answers
     // null, so an outage reads as a missing item and the pin skips that block
     // and sends nothing for it; the `Err` arm below is that null.
-    let mut updates: MoveUpdates = Vec::with_capacity(job.items.len());
     for item in &job.items {
         let read = match inventory.get_item(job.actor, item.id).await {
             Ok(read) => read,
@@ -193,10 +229,9 @@ async fn perform_move(job: &MoveJob, inventory: &InventoryClient) -> MoveUpdates
         // A block the service has nothing for sends nothing, and the pin logs
         // nothing either, so neither does this.
         if let Some(row) = read {
-            updates.push(give_copy(&row));
+            send(give_copy(&row));
         }
     }
-    updates
 }
 
 /// `SendBulkUpdateInventory`'s element over a row read back after the move
@@ -238,7 +273,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use ferroan_scene::inventory_ops::{MoveItem, MoveJob};
+    use ferroan_scene::inventory_ops::{MoveItem, MoveJob, MoveSlot};
     use ferroan_scene::inventory_transfer::GiveCopy;
     use uuid::Uuid;
 
@@ -255,10 +290,16 @@ mod tests {
         cell.lock().expect("the mock's cell is not poisoned")
     }
 
+    /// A read-back the test holds: the item id it is held for and the answer
+    /// that lets it through.
+    type Hold = (Uuid, tokio::sync::oneshot::Receiver<()>);
+
     /// One mock inventory service, over the two calls a move makes: `MOVEITEMS`,
     /// whose answer the pin discards apart from one warning (1691-1692), and
     /// `GETITEM`, whose row becomes one read-back. Every request body is
-    /// recorded in order, so the assertion is on the order and on the fields.
+    /// recorded in order, and every served request and every delivered row is
+    /// pushed onto one timeline, so the assertion is on the order and on the
+    /// fields and not on a sequence a test rebuilds after the fact.
     #[derive(Clone)]
     struct MockMove {
         /// The `GETITEM` answers by item id; an id the map lacks answers
@@ -269,9 +310,21 @@ mod tests {
         /// roads, and `500` in the test that drives the transport failure the
         /// connector catches and answers null with.
         item_status: Arc<Mutex<u16>>,
+        /// The status `MOVEITEMS` carries: `200` on every road the recording
+        /// holds, and `503` in the test that drives the failure
+        /// `XInventoryServicesConnector.MoveItems` (487-514) does not catch.
+        move_status: Arc<Mutex<u16>>,
         /// What `MOVEITEMS` answers: the pin's fake returns the case's
         /// `moveRefused` inverted, so a refused move answers `False`.
         move_answer: Arc<Mutex<bool>>,
+        /// The one read-back the test holds, if it set one. The mock awaits the
+        /// answer before serving that id's row, so a test can watch the mover
+        /// while a later read-back is outstanding.
+        hold: Arc<Mutex<Option<Hold>>>,
+        /// Everything that happened, in order: `METHOD=MOVEITEMS` and
+        /// `METHOD=GETITEM:<id>` as the mock serves them, and
+        /// `bulkUpdate:<id>` as the worker delivers a row to the mover.
+        timeline: Arc<Mutex<Vec<String>>>,
         recorded: Arc<Mutex<Vec<String>>>,
     }
 
@@ -280,13 +333,20 @@ mod tests {
             Self {
                 items: Arc::new(Mutex::new(HashMap::new())),
                 item_status: Arc::new(Mutex::new(200)),
+                move_status: Arc::new(Mutex::new(200)),
                 move_answer: Arc::new(Mutex::new(true)),
+                hold: Arc::new(Mutex::new(None)),
+                timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
         }
         /// The request bodies, in order.
         fn bodies(&self) -> Vec<String> {
             lock(&self.recorded).clone()
+        }
+        /// The served requests and the delivered rows, in order.
+        fn timeline(&self) -> Vec<String> {
+            lock(&self.timeline).clone()
         }
     }
 
@@ -311,19 +371,34 @@ mod tests {
                             .find(|(name, _)| name == "ID")
                             .map(|(_, value)| Uuid::parse_str(value).unwrap())
                             .unwrap_or_else(Uuid::nil);
-                        (
-                            status,
-                            lock(&mock.items)
-                                .get(&id)
-                                .cloned()
-                                .unwrap_or_else(|| result_reply(false)),
-                        )
+                        lock(&mock.timeline).push(format!("METHOD=GETITEM:{id}"));
+                        // The read-back this test holds, if it is this one: the
+                        // guard ends before the await, so nothing else is kept
+                        // waiting on the mock's cell.
+                        let held = {
+                            let mut held = lock(&mock.hold);
+                            match held.as_ref() {
+                                Some((asked, _)) if *asked == id => held.take(),
+                                _ => None,
+                            }
+                        };
+                        if let Some((_id, release)) = held {
+                            let _ = release.await;
+                        }
+                        let reply = lock(&mock.items)
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| result_reply(false));
+                        (status, reply)
                     } else {
                         // MOVEITEMS and anything else: the answer the pin
                         // discards, which the `move_answer` knob turns into the
-                        // refusal the warning at 1692 reads.
-                        let status = axum::http::StatusCode::from_u16(200)
-                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                        // refusal the warning at 1692 reads and the
+                        // `move_status` knob turns into the failure the
+                        // connector rethrows.
+                        lock(&mock.timeline).push("METHOD=MOVEITEMS".to_owned());
+                        let status = axum::http::StatusCode::from_u16(*lock(&mock.move_status))
+                            .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         (status, result_reply(*lock(&mock.move_answer)))
                     };
                     (status, reply)
@@ -448,6 +523,12 @@ mod tests {
                     name: block["name"].as_str().expect("a block name").to_owned(),
                 })
                 .collect(),
+            // No place in the bound: these tests drive the service half and not
+            // the frame's admission, and the frame is what reserves one. The
+            // bound's own witness is
+            // `crates/ferroan-scene/src/frame.rs`'s
+            // `an_inventory_move_travels_from_the_queue_to_the_movers_viewer`.
+            slot: MoveSlot::none(),
         }
     }
 
@@ -608,8 +689,10 @@ mod tests {
     /// service methods: the mover's own sends answer through the frame and not
     /// through the mock, but they sit *between* the read-backs, so dropping them
     /// would leave the one comparison that reaches the pin's "one send per row
-    /// that came back" carrying no send at all. [`worker_calls`] puts the
-    /// worker's own sends back into those positions.
+    /// that came back" carrying no send at all. The worker's own sends go onto
+    /// the mock's timeline as they are delivered — [`replay`]'s sink for the
+    /// service half, and the real frame's for the end-to-end test — so both
+    /// kinds sit in one list in the order they happened.
     fn recorded_calls(case: &serde_json::Value) -> Vec<String> {
         case["expected"]["calls"]
             .as_array()
@@ -632,43 +715,104 @@ mod tests {
             .collect()
     }
 
-    /// The worker's own sequence in the recording's terms: one entry per request
-    /// the mock served, and one `bulkUpdate` after each read-back whose row the
-    /// worker handed back.
+    /// The timeline with every id taken off: the recording's own terms.
+    fn served(mock: &MockMove) -> Vec<String> {
+        mock.timeline()
+            .iter()
+            .map(|entry| entry.split(':').next().unwrap_or(entry).to_owned())
+            .collect()
+    }
+
+    /// Run one recorded packet through the worker's service half, with a sink
+    /// that pushes every row the worker delivers onto the mock's own timeline.
+    /// The rows come back too, for the field assertions.
+    async fn replay(
+        case: &serde_json::Value,
+        mock: &MockMove,
+        client: &InventoryClient,
+    ) -> Vec<GiveCopy> {
+        let delivered: Arc<Mutex<Vec<GiveCopy>>> = Arc::new(Mutex::new(Vec::new()));
+        perform_move(&job_from(case), client, &mut |copy| {
+            lock(&delivered).push(copy.clone());
+            // Where 1696 put the send: between this block's read-back and the
+            // next block's.
+            lock(&mock.timeline).push(format!("bulkUpdate:{}", copy.id));
+        })
+        .await;
+        lock(&delivered).clone()
+    }
+
+    /// The worker's own sequence against the C# recording's, entry by entry.
     ///
-    /// The marker is the worker's and not the mock's — it stands for a row
-    /// `perform_move` returned, matched to the read-back that asked for that id
-    /// — so a worker that dropped the send for a row the service held leaves the
-    /// sequence short against the recording's, and one that returned a row no
-    /// read-back asked for fails the closing assertion. The pin sends each row
-    /// where it reads it; Ferroan collects the rows and seats them on the
-    /// mover's queue in one post (`TerrainFrame::move_items_done`), so what the
-    /// two share is one send per row and the packet order, which is what this
-    /// compares.
-    fn worker_calls(mock: &MockMove, updates: &[GiveCopy]) -> Vec<String> {
-        let mut unsent: Vec<Uuid> = updates.iter().map(|copy| copy.id).collect();
-        let mut calls = Vec::new();
-        for body in mock.bodies() {
-            let method = body.split('&').next().unwrap_or_default();
-            calls.push(method.to_owned());
-            if method == "METHOD=GETITEM" {
-                let fields = form_fields(&body);
-                let asked = values(&fields, "ID")
-                    .first()
-                    .copied()
-                    .unwrap_or_else(|| panic!("a GETITEM request carries no id: {body}"));
-                if let Some(at) = unsent.iter().position(|held| *held == fixture_uuid(asked)) {
-                    unsent.remove(at);
-                    calls.push("bulkUpdate".to_owned());
-                }
-            }
-        }
-        assert!(
-            unsent.is_empty(),
-            "the worker handed back {} row(s) no read-back asked for",
-            unsent.len()
+    /// Both sides of the comparison are what happened and not what a test
+    /// rebuilt afterwards: the mock pushes each request as it serves it, and
+    /// the sink pushes each row as the worker delivers it, onto one list. A
+    /// worker that gathered the rows and posted them together leaves every
+    /// `bulkUpdate` after every `GETITEM`, and the second assertion is what
+    /// says so — each row's send sits immediately after the read-back that
+    /// brought it, which is `Scene.Inventory.cs` 1694-1699's own order and the
+    /// order `fixtures/give/cases.json`'s `move-two-items` recorded.
+    fn assert_timeline_matches(case: &serde_json::Value, mock: &MockMove) {
+        assert_eq!(
+            served(mock),
+            recorded_calls(case),
+            "{}: the worker's calls and sends, in the recording's own order",
+            name(case)
         );
-        calls
+        let entries = mock.timeline();
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(id) = entry.strip_prefix("bulkUpdate:") else {
+                continue;
+            };
+            assert_eq!(
+                index.checked_sub(1).and_then(|at| entries.get(at)),
+                Some(&format!("METHOD=GETITEM:{id}")),
+                "{}: the row for {id} was not sent where 1696 sent it, immediately after the read-back that brought it; the timeline is {entries:?}",
+                name(case)
+            );
+        }
+    }
+
+    /// The uuid an element names under `key`, or `None` when it names none. Read
+    /// back out of the packet the frame built and not out of the row the worker
+    /// said it was sending.
+    fn element_uuid(element: &str, key: &str) -> Option<Uuid> {
+        let marker = format!("<key>{key}</key><uuid>");
+        let at = element.find(&marker)?;
+        Uuid::parse_str(element.get(at + marker.len()..at + marker.len() + 36)?).ok()
+    }
+
+    /// Wait for the mover's queue to hold at least `count` elements. The frame
+    /// runs on its own thread, so the wait is on the queue and not on a log
+    /// line, and it gives up rather than hanging a test run.
+    async fn wait_for_queued(
+        queued: &Mutex<Vec<(Uuid, String)>>,
+        count: usize,
+    ) -> Vec<(Uuid, String)> {
+        for _ in 0..500 {
+            if lock(queued).len() >= count {
+                return lock(queued).clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!(
+            "the mover's queue never held {count} element(s) and held {}",
+            lock(queued).len()
+        );
+    }
+
+    /// Wait for one entry to reach the mock's timeline, for the same reason.
+    async fn wait_for_entry(mock: &MockMove, entry: &str) {
+        for _ in 0..500 {
+            if mock.timeline().iter().any(|held| held == entry) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!(
+            "the mock never served {entry}; its timeline is {:?}",
+            mock.timeline()
+        );
     }
 
     /// `Scene.MoveInventoryItem` 1691, 1694-1699: one `MoveItems` for the whole
@@ -680,12 +824,8 @@ mod tests {
         let mock = MockMove::new();
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
-        let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(
-            worker_calls(&mock, &updates),
-            recorded_calls(&case),
-            "the worker's calls and sends, in the recording's own order"
-        );
+        let updates = replay(&case, &mock, &client).await;
+        assert_timeline_matches(&case, &mock);
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), rows.len());
         for (copy, row) in updates.iter().zip(&rows) {
@@ -704,7 +844,7 @@ mod tests {
         let mock = MockMove::new();
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
-        perform_move(&job, &client).await;
+        perform_move(&job, &client, &mut |_| {}).await;
         let bodies = mock.bodies();
         let fields = form_fields(&bodies[0]);
         assert!(
@@ -797,12 +937,8 @@ mod tests {
         let mock = MockMove::new();
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
-        let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(
-            worker_calls(&mock, &updates),
-            recorded_calls(&case),
-            "the read-back the service answered nothing for carries no send, and the read-back still ran"
-        );
+        let updates = replay(&case, &mock, &client).await;
+        assert_timeline_matches(&case, &mock);
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), 1, "the one row the service held");
         assert_eq!(updates.len(), rows.len());
@@ -825,12 +961,8 @@ mod tests {
         *lock(&mock.move_answer) = false;
         serve_case(&mock, &case);
         let client = mock_service(mock.clone()).await;
-        let updates = perform_move(&job_from(&case), &client).await;
-        assert_eq!(
-            worker_calls(&mock, &updates),
-            recorded_calls(&case),
-            "a refusal changes no call and no send: the recording's own sequence"
-        );
+        let updates = replay(&case, &mock, &client).await;
+        assert_timeline_matches(&case, &mock);
         let rows = recorded_rows(&case);
         assert_eq!(updates.len(), rows.len(), "both rows come back");
         for (copy, row) in updates.iter().zip(&rows) {
@@ -859,9 +991,9 @@ mod tests {
         let client = mock_service(mock.clone()).await;
         let job = job_from(&case);
         assert!(job.items.is_empty());
-        let updates = perform_move(&job, &client).await;
+        perform_move(&job, &client, &mut |_| {}).await;
         assert!(mock.bodies().is_empty(), "Ferroan spends no request here");
-        assert!(updates.is_empty());
+        assert!(mock.timeline().is_empty(), "and the mover is told nothing");
     }
 
     /// The connector catches its own request exceptions in `GetItem` (536-561)
@@ -876,22 +1008,149 @@ mod tests {
         serve_case(&mock, &case);
         *lock(&mock.item_status) = 500;
         let client = mock_service(mock.clone()).await;
-        let updates = perform_move(&job_from(&case), &client).await;
+        let updates = replay(&case, &mock, &client).await;
         // The recording is the served road and this test drives the outage the
         // pin's connector catches and answers null with, so the recording's two
         // sends are not this worker's to make. They come out of the comparison
-        // with the reason stated at the use and not silently, as the elision
-        // this replaces did, and `updates` below is what says the worker sent
-        // nothing for either read-back.
+        // with the reason stated here and not silently, and `updates` below is
+        // what says the worker sent nothing for either read-back.
         let outage: Vec<String> = recorded_calls(&case)
             .into_iter()
             .filter(|call| call != "bulkUpdate")
             .collect();
         assert_eq!(
-            worker_calls(&mock, &updates),
+            served(&mock),
             outage,
             "both read-backs still run on the outage road"
         );
         assert!(updates.is_empty(), "no row came back, so nothing is sent");
+    }
+
+    /// Q854's independent review, the finding "a failed move still reads back":
+    /// `XInventoryServicesConnector.MoveItems` (487-514) catches nothing, so an
+    /// HTTP failure reaches `Scene.MoveInventoryItem` as an exception and 1691
+    /// exits before the read-backs at 1694 — no row is read and nothing is
+    /// sent. A worker that logged the error and fell through read the rows back
+    /// and told the mover about a move that never reached the service.
+    #[tokio::test]
+    async fn a_move_request_that_fails_ends_the_job_before_any_read_back() {
+        let case = recorded_move("move-two-items");
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        // The rows are served, so the only thing that stops the read-backs is
+        // the move call's own failure.
+        *lock(&mock.move_status) = 503;
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the one request the pin also makes, and no read-back after it: {bodies:?}"
+        );
+        assert!(
+            bodies[0].starts_with("METHOD=MOVEITEMS"),
+            "and that request is the move: {}",
+            bodies[0]
+        );
+        assert!(
+            updates.is_empty(),
+            "no row is read back, so nothing is sent"
+        );
+        assert_eq!(
+            served(&mock),
+            ["METHOD=MOVEITEMS"],
+            "the job ended at 1691, before 1694"
+        );
+    }
+
+    /// Q854's independent review, the finding "the reply order the recording
+    /// shows", driven end to end: the real worker, the real frame and the real
+    /// sink, with the second read-back held. `Scene.MoveInventoryItem` sends
+    /// each successful read where it reads it (1696, and
+    /// `fixtures/give/cases.json`'s `move-two-items` records the order), so the
+    /// first row is on the mover's queue while the second block is still being
+    /// read. A worker that collected the rows and posted them together left the
+    /// queue empty until the hold was released, which is what this reddens.
+    #[tokio::test]
+    async fn a_row_reaches_the_mover_before_the_next_read_back_is_answered() {
+        let case = recorded_move("move-two-items");
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        let job = job_from(&case);
+        let actor = job.actor;
+        let blocks: Vec<Uuid> = job.items.iter().map(|item| item.id).collect();
+        let items = job.items;
+        assert_eq!(blocks.len(), 2, "the case moves two blocks");
+        let (release, let_through) = tokio::sync::oneshot::channel();
+        *lock(&mock.hold) = Some((blocks[1], let_through));
+
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().expect("the frame"));
+        let queued: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&queued);
+        let timeline = Arc::clone(&mock.timeline);
+        frame
+            .set_give_sender(Arc::new(move |agent, bytes| {
+                let element = String::from_utf8_lossy(bytes).into_owned();
+                // The id is read back out of the packet the frame built, so the
+                // witness is what reached the mover and not what the worker
+                // meant to send.
+                let id = element_uuid(&element, "ItemID").unwrap_or_else(Uuid::nil);
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((agent, element));
+                timeline
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(format!("bulkUpdate:{id}"));
+            }))
+            .expect("the sink is installed")
+            .wait()
+            .await
+            .expect("the frame installed the sink");
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let worker = super::spawn(Arc::clone(&frame), inbox, mock_service(mock.clone()).await);
+
+        frame
+            .inventory_move_items(actor, ferroan_scene::inventory_ops::MoveItems { items })
+            .expect("the packet is admitted");
+
+        // 1696: the first row is on the mover's queue.
+        let first = wait_for_queued(&queued, 1).await;
+        assert_eq!(first[0].0, actor, "the mover's own queue");
+        assert_eq!(
+            element_uuid(&first[0].1, "ItemID"),
+            Some(blocks[0]),
+            "and it carries the first block's row"
+        );
+
+        // The second read-back is on the wire and held, and the mover has not
+        // been told anything about it.
+        wait_for_entry(&mock, &format!("METHOD=GETITEM:{}", blocks[1])).await;
+        assert!(
+            !mock
+                .timeline()
+                .iter()
+                .any(|entry| entry == &format!("bulkUpdate:{}", blocks[1])),
+            "the mover was told about the second row before the service answered its read-back; the timeline is {:?}",
+            mock.timeline()
+        );
+
+        // Released: the second row arrives, and the whole sequence is the
+        // recording's own.
+        release.send(()).expect("the held read-back is released");
+        let both = wait_for_queued(&queued, 2).await;
+        assert_eq!(both[1].0, actor, "the mover's own queue");
+        assert_eq!(
+            element_uuid(&both[1].1, "ItemID"),
+            Some(blocks[1]),
+            "and it carries the second block's row"
+        );
+        assert_ne!(both[0].1, both[1].1, "the two elements are not one draw");
+        assert_timeline_matches(&case, &mock);
+        worker.abort();
+        let _ = worker.await;
     }
 }
