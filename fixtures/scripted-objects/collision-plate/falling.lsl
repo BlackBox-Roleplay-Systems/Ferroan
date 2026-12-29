@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 // fixtures/scripted-objects/collision-plate/falling.lsl
 //
 // The falling object of Q873's split point (e), written the same way as the

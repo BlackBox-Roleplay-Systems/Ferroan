@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 // fixtures/scripted-objects/trivial/say-start.lsl
 //
 // The trivial set's one script. It says the fixed witness line its set names

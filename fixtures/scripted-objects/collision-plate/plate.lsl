@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 // fixtures/scripted-objects/collision-plate/plate.lsl
 //
 // The plate of Q873's split point (a). It says the fixed witness line
