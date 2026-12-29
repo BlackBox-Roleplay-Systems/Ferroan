@@ -137,7 +137,7 @@
 //! [`StoredScene::script_state_row`] answers [`ScriptNameScan::NoHost`] for —
 //! and both exits answer the call's own value. A refusal
 //! would not be a smaller difference: [`SceneAnswer::Failed`] is a script
-//! exception, and `executor.rs` 8682 turns it into `SCENE_THROW`, so a caller
+//! exception, and `executor.rs` 8725 turns it into `SCENE_THROW`, so a caller
 //! whose part the region had let go would die on the first of the three calls
 //! where the pin's caller answers zero and carries on.
 //!
@@ -145,11 +145,14 @@
 //! no body: the row's scene methods live here and nowhere else. The stored
 //! flag's writer is `StoredScene::set_item_running`
 //! (`crates/ferroan-scene/src/stored_scene.rs`), the door
-//! `crates/ferroan-scene/src/objects.rs` 352-376 says nothing reached before
-//! this row; the pin's other three writers of that flag — the reset reviving a
-//! crash (866), `TerminateWithError` (3463) and the restore's push-off (483-489)
-//! — all run on the script thread, which has no door to the stored scene, and
-//! `docs/found/Q509a.md` records what that leaves.
+//! `crates/ferroan-scene/src/objects.rs` 362-390 records as the pin's own
+//! "used ONLY during copy" bool that no store keeps; the pin's other three
+//! writers of it — the reset reviving a crash (866), `TerminateWithError` (3463)
+//! and the restore's push-off (483-489) — all run on the script thread, and
+//! Q878 (P4.G12.12a1) gave that thread a door of its own,
+//! `SceneBridge::set_item_running`, which waits on the frame's reply, so all
+//! four write through `StoredScene::set_item_running` and none is left
+//! standing; `docs/found/Q509a.md` records the three and the door.
 
 use super::*;
 use crate::stored_scene::ScriptNameScan;
@@ -208,10 +211,10 @@ impl Scene {
     /// arm) and leaves the gate on the flag alone.
     ///
     /// This gate is the pin's first line and `ResetNow`'s own `wasStopped` arm
-    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3307-3308
-    /// and 3345) is its second, and in Ferroan the two decline for different
+    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3327-3328
+    /// and 3373) is its second, and in Ferroan the two decline for different
     /// reasons: a stop and any reset that follows ride one FIFO command channel
-    /// (`ScriptThread::submit`, 5890-5901), so a drive that settles between the
+    /// (`ScriptThread::submit`, 6079-6090), so a drive that settles between the
     /// two calls has the thread apply the stop before the reset reaches it, and
     /// the arm then puts the flag back off. Cutting the first line does not pass
     /// where both calls ride one drive, which is the oracle recording's shape.
@@ -235,7 +238,7 @@ impl Scene {
     pub(super) fn scene_reset_other_script(&self, call: &SceneCall) -> SceneAnswer {
         // The pin's first line, `if (m_host == null) return;` (2839). Both
         // exits that reach it answer the call's own void and not a refusal:
-        // `Failed` is a script exception (`executor.rs` 8682), and the pin's
+        // `Failed` is a script exception (`executor.rs` 8725), and the pin's
         // caller carries on with none.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return SceneAnswer::Value(SceneValue::Void);

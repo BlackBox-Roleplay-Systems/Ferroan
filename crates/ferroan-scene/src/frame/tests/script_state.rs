@@ -3,7 +3,7 @@
 
 //! Q509a's three name-taking script calls driven through [`Scene::scene_call`],
 //! the door the three host bindings reach and the one
-//! `Request::ScriptScene`'s handler runs (`frame.rs` 14389) on the direct-call
+//! `Request::ScriptScene`'s handler runs (`frame.rs` 14449) on the direct-call
 //! path, with no heightmap and no physics worker behind it — the two arguments
 //! none of the three bodies reads. Every call below is addressed at the stored
 //! part by the calling script's own session and names a script in that part's
@@ -72,7 +72,7 @@ const STATE_NOTECARD: u128 = 0x509_0021;
 const STATE_ASSET: u128 = 0x509_0031;
 
 /// The local id `object_scene` hands the one part of the one group: it allocates
-/// 1, 2, 3, … in part order across the groups (`frame.rs` 41618-41628), and
+/// 1, 2, 3, … in part order across the groups (`frame.rs` 41782-41792), and
 /// `cube_group` builds a group of one.
 const STATE_LOCAL: u32 = 1;
 
@@ -121,7 +121,7 @@ const COUNTER: &str = concat!(
 /// `restart-running yes`). The line after it never runs, which is the pin's
 /// `killed-line-after no`, and the script is held with its reason standing
 /// rather than dropped — Q799's `TerminateWithError` port
-/// (`crates/ferroan-scripting/src/thread.rs` 4573-4647, `close_faulted`'s kill arm).
+/// (`crates/ferroan-scripting/src/thread.rs` 4665-4767, `close_faulted`'s kill arm).
 const CRASHER: &str = concat!(
     "default\n",
     "{\n",
@@ -694,8 +694,8 @@ fn a_name_that_is_not_a_script_misses_on_its_type_and_not_on_its_name() {
 /// witnesses is the read and the publication, and not that gate on its own — a
 /// build with the gate cut still passes here, five runs out of five, because the
 /// stop and the reset ride one FIFO command channel (`ScriptThread::submit`,
-/// `crates/ferroan-scripting/src/thread.rs` 5959-5970) in that order and
-/// `ResetNow`'s own `wasStopped` arm (3307-3308, 3345) then leaves the stopped
+/// `crates/ferroan-scripting/src/thread.rs` 6079-6090) in that order and
+/// `ResetNow`'s own `wasStopped` arm (3327-3328, 3373) then leaves the stopped
 /// script stopped. The pin carries that second arm too, and the two decline for
 /// different reasons: this rig settles between the calls, so the thread has
 /// applied the stop by the time the reset reaches it, while the recording drives
@@ -765,7 +765,7 @@ fn the_published_figure_answers_ahead_of_the_stored_flag() {
 ///
 /// The kill itself is Q799's and not this row's: `crashed-then-reset` in
 /// `fixtures/region-trace/trace.txt` 78-93 records it at the pin and
-/// `crates/ferroan-scripting/tests/script_lifecycle.rs` 665 holds it, so the
+/// `crates/ferroan-scripting/tests/script_lifecycle.rs` 823 holds it, so the
 /// case below starts from the ended session and reads only what the three calls
 /// do to it.
 #[test]
@@ -855,7 +855,7 @@ fn state_call_at(owner: SceneOwner, func: i32, name: &str, run: Option<i32>) -> 
 /// from the getter (`LSLSystemAPI.cs` 2839, 2924 and 2943 at Pin10) — before
 /// its name scan, so no script is named, no shout is raised and no exception
 /// reaches the caller. Ferroan answered `SceneAnswer::Failed` at both of those
-/// exits, and `Failed` is a script exception: `executor.rs` 8682 writes it to
+/// exits, and `Failed` is a script exception: `executor.rs` 8725 writes it to
 /// the lane's error and returns `SCENE_THROW`, which ends the calling script.
 /// A caller whose part the region had let go therefore died on the first of the
 /// three calls where the pin's caller answered zero and carried on.

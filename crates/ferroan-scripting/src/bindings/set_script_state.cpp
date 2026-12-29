@@ -27,8 +27,9 @@
 // queued door, and this call takes the same two routes (`LSLSystemAPI.cs`
 // 2954-2957 raises the same triggers for the item's own id). `SetItemRunningFlag`
 // is the frame's: it writes the stored item's `ScriptRunning` and stamps the
-// persistence, which is Q509a's door — the one `objects.rs` 352-376 says has no
-// writer yet — and the frame thread answers this call (D39).
+// persistence, which is Q509a's door and the one `objects.rs` 362-390 records
+// as the pin's own copy-only bool — Q878 (P4.G12.12a1) has since added three
+// writers of it — and the frame thread answers this call (D39).
 // The handler is in
 // crates/ferroan-scene/src/frame/scene_script_state.rs.
 //
