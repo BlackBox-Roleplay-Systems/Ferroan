@@ -4633,7 +4633,11 @@ pub(crate) enum Request {
     /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
     /// Q638): the two sibling removals under the owner's entry, no gate and no
     /// reason, the pin's method answering void. The name is folded and hashed
-    /// and kept nowhere, so no bound is charged, as the pin reads none.
+    /// and kept nowhere, and the pin reads no cap on it, so nothing in the body
+    /// charges a bound. The byte bound runs on the caller's thread at the thin
+    /// door (`TerrainFrame::remove_bot_outfit`) before the post copies the name:
+    /// `region.bot-outfit-name-bytes` under `bot.remove-outfit`, and a
+    /// past-bound name answers the `()` this door answers.
     RemoveBotOutfit {
         owner: Uuid,
         outfit_name: String,
@@ -4642,7 +4646,11 @@ pub(crate) enum Request {
     /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
     /// gate, then the record's tag set drops the tag. The answer is whether the
     /// door ran, for the reason Q637's animation doors answer it: the pin
-    /// answers void. Nothing grows, so no bound is charged.
+    /// answers void. Nothing grows, and the pin reads no cap on the tag either,
+    /// so nothing in the body charges a bound. The tag's bytes run on the
+    /// caller's thread at the thin door (`TerrainFrame::remove_bot_tag`) before
+    /// the post copies them: `region.bot-tag-bytes` under `bot.tag`, and a
+    /// past-bound tag answers the false a miss answers.
     RemoveBotTag {
         bot: Uuid,
         tag: String,
