@@ -2130,8 +2130,10 @@ fn record(
     // beside grid a's and carries no phase of its own.
     //
     // The first phase runs ahead of the three console failures below, which
-    // write no row, so what it sees is the store the `regions` dump reflects
-    // and the successful link has not yet touched.
+    // write no row, so it reads the one-row store: grid a's own region and no
+    // hyperlink. The `regions` dump further down is taken after the successful
+    // link and holds that row plus the row the link wrote, so the two
+    // witnesses are of two different stores and the fixture carries both.
     //
     // The phases ride in their own fixture field and not in `steps`, so the
     // ten route steps and four XML-RPC calls
