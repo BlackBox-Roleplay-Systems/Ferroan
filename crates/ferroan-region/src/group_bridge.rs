@@ -1032,7 +1032,10 @@ mod tests {
     /// through `SetAgentAcceptNotices` and `SetAgentListInProfile`, and **no
     /// packet** — the method sends nothing, so the answer is
     /// [`SceneReply::Applied`]. The read-back is what shows the store took
-    /// them, as the method reads no reply.
+    /// them, as the method reads no reply. The middle call drives the two flags
+    /// apart, and that call is the only one of the three that can tell one from
+    /// the other: both ends carry them equal, so a bridge that swapped the two
+    /// arguments would answer the same rows for all three.
     #[tokio::test]
     async fn the_accept_notices_flags_are_stored_and_send_no_packet() {
         let (scratch, groups) = seeded(None).await;
@@ -1051,6 +1054,28 @@ mod tests {
             .expect("the seeded membership was not read back");
         assert!(east.accept_notices);
         assert!(east.list_in_profile);
+
+        // And the two flags driven apart. This is the only shape in the test
+        // that tells them: the call above and the one below carry them equal,
+        // and so do the recording's two symmetric cases, so a bridge that
+        // swapped the two arguments would answer the same rows for every one.
+        // The second assertion is the one that fails on a swap, and
+        // `accept-notices-on-list-off` in the recording is this pair's bytes.
+        let answer = group_accept_notices(groups.clone(), MEMBER, EAST, true, false);
+        assert!(matches!(answer.reply().await, Ok(SceneReply::Applied)));
+        let rows = groups
+            .agent_group_memberships(MEMBER, MEMBER)
+            .await
+            .unwrap();
+        let east = rows
+            .iter()
+            .find(|row| row.group_id == EAST)
+            .expect("the seeded membership was not read back");
+        assert!(east.accept_notices, "the accept flag did not store");
+        assert!(
+            !east.list_in_profile,
+            "the profile flag stored the accept flag's value"
+        );
 
         // And back off again, the same call with both flags false.
         let answer = group_accept_notices(groups.clone(), MEMBER, EAST, false, false);

@@ -1535,7 +1535,11 @@ mod tests {
                 other => panic!("{name}: the circuit sent {other:?}"),
             }
         }
-        for name in ["accept-notices-on", "accept-notices-off"] {
+        for name in [
+            "accept-notices-on",
+            "accept-notices-off",
+            "accept-notices-on-list-off",
+        ] {
             let case = packet(&recording, name);
             let request = decode::<SetGroupAcceptNotices>(case, SetGroupAcceptNotices::ID);
             let (mut state, mut rx, _bridges) = armed(agent);

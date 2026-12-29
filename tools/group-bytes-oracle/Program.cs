@@ -327,6 +327,23 @@ void WritePackets(StreamWriter writer)
         ("acceptnotices", "0"),
         ("listinprofile", "0"));
 
+    // The two flags disagreeing. The cases above carry them equal, so a reader
+    // that swapped the template's two BOOL fields — `AcceptNotices` at 8112 and
+    // `ListInProfile` at 8116 — would answer the same bytes for every one of
+    // them and no test would notice. This is the case that tells the two apart.
+    notices = new();
+    notices.AgentData.AgentID = agent;
+    notices.AgentData.SessionID = session;
+    notices.Data.GroupID = created;
+    notices.Data.AcceptNotices = true;
+    notices.NewData.ListInProfile = false;
+    Packet(writer, "accept-notices-on-list-off", notices,
+        ("agentid", agent.ToString()),
+        ("sessionid", session.ToString()),
+        ("groupid", created.ToString()),
+        ("acceptnotices", "1"),
+        ("listinprofile", "0"));
+
     // The five (340) replies, each field assigned exactly as
     // `SendCreateGroupReply` (4469-4481) assigns it: the requester's own agent
     // id, the group id or the zero, the success flag and the message through
