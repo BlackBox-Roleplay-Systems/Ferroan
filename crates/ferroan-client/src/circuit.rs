@@ -125,8 +125,9 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
@@ -679,6 +680,17 @@ pub enum SceneCall {
     /// (`Scene.Inventory.cs` 1685-1700) gives to `MoveItems` and to every
     /// `GetItem` read-back — and no block carries an agent id of its own.
     InventoryMove(ferroan_scene::inventory_ops::MoveItems),
+    /// One of the three removal packets (Q855): `RemoveInventoryItem` (270),
+    /// `RemoveInventoryFolder` (276) or `RemoveInventoryObjects` (284) — the
+    /// folder and item ids the viewer asked to delete, each list in packet
+    /// order and nil among it. One post, no answer: none of the pin's three
+    /// handlers sends the viewer anything, and `Scene.RemoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1855-1863) and `Scene.RemoveInventoryFolder`
+    /// (1871-1875) make one `DeleteItems` or `DeleteFolders` call each. The
+    /// remover is the `agent` the circuit posts with — the circuit's own
+    /// authenticated agent, which is what both scene methods pass as the
+    /// principal, and no id in the post names an agent.
+    InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -5342,6 +5354,111 @@ impl State {
                                 name: ferroan_protocol::field_to_string(&block.new_name),
                             })
                             .collect(),
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryItem::ID {
+            // `HandleRemoveInventoryItem` (LLClientView.cs 10547-10559) reads
+            // every `InventoryData.ItemID` into a `List<UUID>` and raises
+            // `OnRemoveInventoryItem` once for the whole list; `Scene`
+            // subscribes it (`Scene.cs` 3670-3690) and
+            // `Scene.RemoveInventoryItem` (`Scene.Inventory.cs` 1855-1863)
+            // makes the one `DeleteItems` call with `remoteClient.AgentId` as
+            // its principal (Q855). `NeedValidateIDs` already compared the
+            // packet's two `AgentData` ids with this circuit's, so the agent
+            // below is `expect.agent_id` and no block carries an agent id of
+            // its own.
+            //
+            // Nothing tests an id: a nil `ItemID` reaches `DeleteItems` and
+            // matches no row there, so the post carries it as it came.
+            // `InventoryData` is a variable block list whose count is one byte
+            // (`Reader::block_count`), so a packet holds at most 255 of them
+            // and this count needs no bound of its own.
+            //
+            // `folder_event` is `false` and not merely empty: 10549-10558 raise
+            // the item event alone and never touch `OnRemoveInventoryFolder`, so
+            // the worker makes no folder request for this packet whatever the
+            // lists hold.
+            if let Ok(request) = packet.decode::<RemoveInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: Vec::new(),
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        folder_event: false,
+                        item_event: true,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryFolder::ID {
+            // `HandleRemoveInventoryFolder` (10561-10573) is the same shape over
+            // `FolderData.FolderID` and `OnRemoveInventoryFolder`, and
+            // `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1871-1875)
+            // makes the one `DeleteFolders` call. The pin's own comment there
+            // records what the packet is for: a right-click on a folder already
+            // in trash, choosing purge.
+            if let Ok(request) = packet.decode::<RemoveInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: Vec::new(),
+                        // 10562-10572 raise the folder event alone, and raise it
+                        // with the list the `foreach` built — empty when the
+                        // packet carried no `FolderData` block — so the worker
+                        // spends the folder request on this bit and not on the
+                        // list's length. The item leg is not raised at all: this
+                        // handler builds no item list and never touches
+                        // `OnRemoveInventoryItem`.
+                        folder_event: true,
+                        item_event: false,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryObjects::ID {
+            // `HandleRemoveInventoryObjects` (10575-10590) is the one packet
+            // that raises both events, folders first and then items, reusing one
+            // list between the two (10586 clears it). The pin runs the two scene
+            // calls in that order on the packet's own handler thread, so the
+            // post keeps the two lists separate and in their packet order and
+            // the worker deletes folders before items.
+            if let Ok(request) = packet.decode::<RemoveInventoryObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: request
+                            .item_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        // Both events, so both legs run whatever their lists hold.
+                        // 10581-10583 build the folder list before either event is
+                        // raised, 10584 raises `OnRemoveInventoryFolder` with that
+                        // list — the empty one included, since no line between
+                        // 10577 and 10589 tests a list — then 10586 clears it,
+                        // 10587-10588 build the item list and 10589 raises
+                        // `OnRemoveInventoryItem` with it. The pin's connector
+                        // catches nothing (`XInventoryServicesConnector.cs`
+                        // 385-404), so a failed `DeleteFolders` throws out of
+                        // 10584 and 10589 never runs: a worker that read the two
+                        // lists instead of these bits deleted items behind a folder
+                        // delete the pin attempted first and that may have failed
+                        // (Q855's independent review).
+                        folder_event: true,
+                        item_event: true,
                     }),
                 );
             }
@@ -10891,6 +11008,7 @@ mod tests {
                 | SceneCall::InventoryOffer(_)
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
+                | SceneCall::InventoryRemove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)

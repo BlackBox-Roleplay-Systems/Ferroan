@@ -6261,17 +6261,20 @@ pub struct TerrainFrame {
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Inventory operations the viewer sent and the region's inventory worker
     /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
-    /// packet's worth of moves. Handed out once by [`Self::inventory_op_inbox`],
-    /// as `response_rx` above is.
-    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
-    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
-    /// Moves the frame has admitted and the region has not answered yet — the
-    /// `region.inventory-op-jobs` count (Q854). A [`MoveSlot`]
-    /// (`crate::inventory_ops::MoveSlot`) is reserved here before the job is
-    /// built and freed when the frame applies the job's last delivery, so the
-    /// count holds the jobs the worker has taken as well as the ones still in
-    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
-    /// completions piling up behind it.
+    /// packet's worth of work: a move's blocks (Q854) or a removal's two id
+    /// lists (Q855). Handed out once by [`Self::inventory_op_inbox`], as
+    /// `response_rx` above is.
+    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
+    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>>>,
+    /// Operations the frame has admitted and the region has not answered yet —
+    /// the `region.inventory-op-jobs` count (Q854, extended by Q855). A
+    /// [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here before
+    /// the job is built and freed when the frame applies the job's last
+    /// delivery, or by the worker itself where the job answers nothing and so
+    /// has no delivery to wait for — a removal, and a move whose read-backs
+    /// found no row. The count holds the jobs the worker has taken as well as
+    /// the ones still in `inventory_op_tx`, and a slow frame holds capacity
+    /// instead of the completions piling up behind it.
     inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
@@ -8597,19 +8600,77 @@ impl TerrainFrame {
         let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
             return Ok(());
         };
-        self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
-            actor: agent,
-            items: packet.items,
-            slot,
-        });
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Move(
+            crate::inventory_ops::MoveJob {
+                actor: agent,
+                items: packet.items,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// A viewer's removal packet (Q855), as the circuit decoded it:
+    /// `RemoveInventoryItem` (id 270), `RemoveInventoryFolder` (276) or
+    /// `RemoveInventoryObjects` (284). `agent` is the remover — the circuit's
+    /// authenticated agent — and is the principal both service calls carry;
+    /// nothing in `packet` names an agent.
+    ///
+    /// `LLClientView.HandleRemoveInventoryItem` (10547-10559),
+    /// `HandleRemoveInventoryFolder` (10561-10573) and
+    /// `HandleRemoveInventoryObjects` (10575-10590) read their blocks into
+    /// `List<UUID>`s and raise the matching `IClientAPI` events, and
+    /// `Scene.RemoveInventoryItem` (`Scene.Inventory.cs` 1855-1863) and
+    /// `Scene.RemoveInventoryFolder` (1871-1875) make one `DeleteItems` or
+    /// `DeleteFolders` call for the list. 284 raises both events from one packet
+    /// and the pin runs both calls in that order on the packet's own handler
+    /// thread, so the three packets are one job kind and the order lives in one
+    /// place.
+    ///
+    /// Which of the two events a packet raises is the packet's id's and not what
+    /// its two lists hold — 10547-10559 raises the item event alone,
+    /// 10561-10573 the folder event alone, 10575-10590 both — so
+    /// [`RemoveItems`](crate::inventory_ops::RemoveItems)'s two event bits travel
+    /// with the lists into the job and the worker makes each delete on its own
+    /// bit. Reading `folders` instead would skip the request for a 284 whose
+    /// `FolderData` carried nothing, and the pin raises that event with the empty
+    /// list and deletes the items only if the folder call did not throw.
+    ///
+    /// None of the handlers or scene methods tests an id, and none of them
+    /// sends the viewer anything: the answer is the deletion and silence. The
+    /// nil folder ids are the region's to check before the delete, which the
+    /// pin does not do, and the place in the bound is freed by the worker and
+    /// not by a delivery, because there is no delivery.
+    pub fn inventory_remove_items(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::RemoveItems,
+    ) -> Result<(), TerrainError> {
+        // The same reservation as the move's, above: before the job is built, so
+        // a refused packet allocates nothing, and freed by the worker when it
+        // has made both deletes, since no delivery comes back to free it.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Remove(
+            crate::inventory_ops::RemoveJob {
+                actor: agent,
+                folders: packet.folders,
+                items: packet.items,
+                folder_event: packet.folder_event,
+                item_event: packet.item_event,
+                slot,
+            },
+        ));
         Ok(())
     }
 
     /// Hand one admitted inventory operation to the region's inventory worker.
     /// A closed queue, with no worker, drops it with a log line; either way
-    /// nothing moves and nobody is told, and the job's place in the bound goes
-    /// with it. The pin has no queue to fill or close, and a move the inventory
-    /// service refuses still answers with its read-backs (1691-1692).
+    /// nothing moves or is deleted and nobody is told, and the job's place in
+    /// the bound goes with it. The pin has no queue to fill or close, and a move
+    /// the inventory service refuses still answers with its read-backs
+    /// (1691-1692).
     ///
     /// The full arm is the transport's and not the bound's:
     /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot) has already counted
@@ -8617,22 +8678,30 @@ impl TerrainFrame {
     /// the channel, so a channel of the same capacity cannot be full here. The
     /// arm stays as the shape the other workers' sends carry, and reports
     /// nothing, because the bound's one readout is the slot's.
-    fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
-        // Read off before the send moves the job, and the send's own error hands
-        // it back for the closed arm's line.
-        let (actor, blocks) = (job.actor, job.items.len());
+    fn enqueue_inventory_op(&self, job: crate::inventory_ops::OpJob) {
+        // Read off before the send moves the job. A removal is counted in the
+        // ids it carries and not in the one job it is, which is what the two
+        // lines have always counted for a move.
+        let (actor, verb, ids) = match &job {
+            crate::inventory_ops::OpJob::Move(move_job) => {
+                (move_job.actor, "moves", move_job.items.len())
+            }
+            crate::inventory_ops::OpJob::Remove(remove_job) => (
+                remove_job.actor,
+                "removals",
+                remove_job.folders.len() + remove_job.items.len(),
+            ),
+        };
         match self.inventory_op_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                 tracing::warn!(
-                    "ferroan-scene: the inventory queue is full past its bound; the {blocks} inventory moves of {actor} were not made"
+                    "ferroan-scene: the inventory queue is full past its bound; the {ids} inventory {verb} of {actor} were not made"
                 );
             }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!(
-                    "ferroan-scene: no inventory worker; the {} inventory moves of {} were not made",
-                    job.items.len(),
-                    job.actor
+                    "ferroan-scene: no inventory worker; the {ids} inventory {verb} of {actor} were not made"
                 );
             }
         }
@@ -8641,7 +8710,7 @@ impl TerrainFrame {
     /// The region's inventory worker takes this once.
     pub fn inventory_op_inbox(
         &self,
-    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>> {
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>> {
         self.inventory_op_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -87228,6 +87297,13 @@ mod tests {
         );
     }
 
+    /// The `region.inventory-op-jobs` refusal counter is process-global, and the
+    /// move's bound test and the removal's below both read it before and after
+    /// their own call, so both take this one lock in turn. A static inside
+    /// either test would be a lock nobody else holds — two function-local
+    /// statics are two locks, and the counter would race between them.
+    static INVENTORY_OP_JOBS_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
     /// admitted onto the region's inventory worker as one job carrying the
     /// circuit's agent, the worker's read-backs seated on the mover's own queue
@@ -87249,10 +87325,7 @@ mod tests {
     /// agent id alone and the sink is the whole of the witness.
     #[test]
     fn an_inventory_move_travels_from_the_queue_to_the_movers_viewer() {
-        // The refusal counter is process-global, so this test takes the lock in
-        // turn, as the script-rez queue bound test does.
-        static MOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = MOVE_METRICS.lock().unwrap();
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
 
         let mover = Uuid::from_u128(0x854_0001);
         let stranger = Uuid::from_u128(0x854_0002);
@@ -87310,6 +87383,12 @@ mod tests {
         frame.inventory_move_items(mover, blocks()).unwrap();
         let mut inbox = frame.inventory_op_inbox().expect("the inbox");
         let job = inbox.try_recv().expect("the admitted move is queued");
+        // Q855 put both kinds of job on this one queue under one bound, so the
+        // test says which kind it admitted rather than reading fields off the
+        // enum.
+        let crate::inventory_ops::OpJob::Move(job) = job else {
+            panic!("a move packet queues a move job");
+        };
         assert_eq!(job.actor, mover, "the circuit's authenticated agent");
         assert_ne!(job.actor, stranger, "and not some other agent");
         assert_eq!(
@@ -87501,6 +87580,137 @@ mod tests {
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before,
             "a closed queue is not the bound and reports nothing"
+        );
+    }
+
+    /// Q855: the frame half of a removal. `inventory_remove_items` reserves a
+    /// place in `region.inventory-op-jobs` before it builds the job, queues one
+    /// `OpJob::Remove` on the same channel a move travels, carries the circuit's
+    /// agent and both lists unchanged — the nil folder id is the worker's rule
+    /// and not the frame's, so it arrives here — and answers the viewer with
+    /// nothing, since neither scene method sends an event.
+    ///
+    /// The bound is the one Q854's move shares and not a second one: the filling
+    /// loop below alternates the two packets, so a removal that had its own bound
+    /// would let thirty-two operations through instead of sixteen. What frees a
+    /// removal's place is the job's own `Drop` and not a delivery, which is why
+    /// the last part drops the held job and admits again rather than posting
+    /// rows the way the move's test does — a removal has no rows to post, and
+    /// `move_job_done` is unreachable for it.
+    ///
+    /// The decode from the wire packet is
+    /// `crates/ferroan-client/src/circuit_tests.rs`'s and the worker's calls,
+    /// the nil rule and the ordering are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s. Neither reaches this
+    /// wiring — `SceneCall::InventoryRemove`'s arm in `scene_call.rs`,
+    /// `inventory_remove_items` and `MoveSlot::take` — so this is the test that
+    /// reddens when any of them is deleted.
+    #[test]
+    fn an_inventory_removal_travels_from_the_queue_under_the_moves_bound() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let remover = Uuid::from_u128(0x855_0001);
+        let stranger = Uuid::from_u128(0x855_0002);
+        let first_folder = Uuid::from_u128(0x855_0010);
+        let second_folder = Uuid::from_u128(0x855_0011);
+        let first_item = Uuid::from_u128(0x855_0040);
+        let second_item = Uuid::from_u128(0x855_0041);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(remover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+
+        // 10575-10590: both lists off one packet, each in packet order and the
+        // nil among them, with the circuit's agent as the remover. Both event
+        // bits are this packet's id's and travel with the lists.
+        let removal = || crate::inventory_ops::RemoveItems {
+            folders: vec![first_folder, Uuid::nil(), second_folder],
+            items: vec![first_item, second_item],
+            folder_event: true,
+            item_event: true,
+        };
+        let moves = || crate::inventory_ops::MoveItems {
+            items: vec![crate::inventory_ops::MoveItem {
+                id: first_item,
+                folder: first_folder,
+                name: String::new(),
+            }],
+        };
+        frame.inventory_remove_items(remover, removal()).unwrap();
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = inbox.try_recv().expect("the admitted removal is queued");
+        let crate::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("a removal packet queues a removal job");
+        };
+        assert_eq!(job.actor, remover, "the circuit's authenticated agent");
+        assert_ne!(job.actor, stranger, "and not some other agent");
+        assert_eq!(
+            job.folders,
+            vec![first_folder, Uuid::nil(), second_folder],
+            "the folder ids unchanged and in packet order: the frame does not filter"
+        );
+        assert_eq!(
+            job.items,
+            vec![first_item, second_item],
+            "and the item ids after them"
+        );
+        assert!(
+            job.folder_event && job.item_event,
+            "both of 10584's and 10589's events, carried unchanged: the frame does not read the lists to decide either"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one packet is one job and not one per id"
+        );
+        assert!(
+            frame.inventory_op_inbox().is_none(),
+            "the region's worker takes the inbox once"
+        );
+
+        // Sixteen jobs admitted and not yet answered, moves and removals alike,
+        // and the seventeenth refused and reported. The held job's place is
+        // still held and the fifteen the channel took are held too, so nothing
+        // has been freed yet.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        for index in 0..INVENTORY_OP_JOBS - 1 {
+            let admitted = if index % 2 == 0 {
+                frame.inventory_move_items(stranger, moves())
+            } else {
+                frame.inventory_remove_items(stranger, removal())
+            };
+            admitted.unwrap();
+        }
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once for the seventeenth"
+        );
+
+        // The job's own `Drop` is a removal's free. One place comes back and one
+        // more admission takes it; the next is refused, which is one report and
+        // not two — a slot whose `Drop` forgot the counter would leave sixteen
+        // held here and refuse the admission instead.
+        drop(job);
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the dropped job's place is free, and the bound reports once more"
         );
     }
 
