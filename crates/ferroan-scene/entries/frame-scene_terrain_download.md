@@ -1,0 +1,3 @@
+## `src/frame/scene_terrain_download.rs` (Q737)
+
+Q737 (P5.18e) added `src/frame/scene_terrain_download.rs` beside them the same way, a feature file and not a split of a banner: its `impl Scene` block holds `apply_request_terrain`, the terrain download's save through the Q733 table, its two alerts, the Q735 Xfer registration and the opening `InitiateDownload`, with `src/frame.rs` carrying the `mod` declaration, the `TerrainFrame::request_terrain` push, the `InitiateDownload` arm of the `packet_kinds` test helper and the test module's own `mod` line, and `src/frame/inbound.rs` the post and its apply arm; its tests are `src/frame/tests/terrain_download.rs`.
