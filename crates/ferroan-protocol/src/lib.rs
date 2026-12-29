@@ -746,6 +746,23 @@ pub fn field_str(b: &[u8]) -> String {
 /// bytes are not UTF-8. The lossy conversion is the reference's
 /// `Encoding.UTF8.GetString`, which replaces each undecodable byte with U+FFFD;
 /// `ff fe` therefore decodes to two of them, not to one.
+///
+/// The rule is not new to the workspace, and this is its first port and not its
+/// consolidation. Four other named helpers already carry the same rule —
+/// `bytes_to_string` in `ferroan-client`'s `estate_owner_message.rs` and in
+/// `ferroan-scene`'s `payloads.rs` and `oar/assets.rs`, and `message_str` in
+/// `ferroan-client`'s `circuit.rs` — and several more sites write it inline.
+/// What is new here is that the rule is `pub`, that it is documented against the
+/// range and that a fixture answers it. Gathering the others into it would mean
+/// editing shipped code belonging to other items, which is not this row's, so
+/// they are named in the crate README's *String rules* and left alone. The same
+/// reasoning is already recorded in `docs/found/Q759.md`, for the
+/// character-boundary cut this row made a third copy of.
+///
+/// One same-named helper is **not** this rule, and it is the confusion this
+/// paragraph exists to head off: `ferroan-services`' `asset/fservice.rs`
+/// `bytes_to_string` cuts at the **first** NUL, which is [`field_str`]'s rule and
+/// `Util.CleanString`'s, while documenting itself as `Utils.BytesToString`.
 pub fn bytes_to_string(b: &[u8]) -> String {
     let bytes = b.strip_suffix(&[0]).unwrap_or(b);
     String::from_utf8_lossy(bytes).into_owned()
