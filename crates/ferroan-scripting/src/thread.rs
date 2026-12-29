@@ -3371,8 +3371,9 @@ fn reset_held(
 ///
 /// The batch this rides in is the pin's `m_EnableDisableQueue` (131), and its
 /// bound is the command channel's own `script.command-queue`: every entry
-/// arrives as one [`Command::RegionSetEnabled`], so the batch cannot outgrow
-/// the channel that fed it and no bound of its own is needed.
+/// arrives as one [`Command::RegionSetEnabled`], and the loop takes at most
+/// [`COMMAND_QUEUE`] commands while a batch stands, so the batch cannot
+/// outgrow the channel that fed it and no bound of its own is needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EnableRequest {
     item: Uuid,
@@ -3458,9 +3459,22 @@ fn record_enable(
 /// script ran the entry the start had queued. The pin cannot do that — its
 /// `DoWork` applies both requests at 1363 and only then timeslices at 1370 —
 /// and neither can this one now: the loop collects the channel's requests
-/// into the batch as it takes the first, and a command that is not a request
-/// waits in the inbox for the next pass rather than running between the
-/// batch's own entries.
+/// into the batch as it takes the first and holds its own pass off — the
+/// window — while the batch stands, so a command that is not a request runs
+/// in the channel's own order between two entries instead of waiting for a
+/// pass, and no drive runs between them either.
+///
+/// What the pin does with a load that is still queued when the batch is
+/// applied is to not wait for it: `ApplyEnableDisable` returns at 2041 for an
+/// item `m_AllScripts` holds no interpreter for, and the `finally` at
+/// 2028-2034 spends the request's pending mark whether the entry applied or
+/// passed, the `Seq` check at 2032 keeping a newer request's. `ChangeEnabledStatus`
+/// (774-783) records under the queue lock without looking at `m_AllScripts`,
+/// so the pin's drop is at apply time and this thread's is at record time, in
+/// [`record_enable`]'s no-session branch, where the reply says so. What the pin
+/// does guarantee, and the window keeps, is that nothing runs between two
+/// entries of one batch: `DoWork` applies the whole queue at 1363 and only
+/// then timeslices at 1370.
 ///
 /// Applying both entries is not the same as collapsing them to the latest,
 /// and the order inside the batch is what tells the two apart. A start then a
@@ -8705,13 +8719,32 @@ fn script_main(
         }),
     );
     let mut account = ScriptAccount::new();
-    // The pass's batch of start and stop requests, and the commands the batch
-    // has not reached (Q509a's review FIX 1). Both are the command channel's
-    // own depth, `COMMAND_QUEUE`: an entry enters the batch as one command and
-    // a command enters the inbox from that channel, so `script.command-queue`
-    // bounds them and neither needs a bound or a readout of its own.
+    // The pass's batch of start and stop requests (Q509a's review FIX 1, built
+    // the other way round on the manager's ruling of 29 December: hold back the
+    // pass's drives, not the other commands). An entry is the command channel's
+    // own depth, `COMMAND_QUEUE` — one command puts one entry in it — so
+    // `script.command-queue` bounds it and it needs no bound or a readout of
+    // its own.
     let mut enable_batch: Vec<EnableRequest> = Vec::new();
-    let mut inbox: VecDeque<Command> = VecDeque::new();
+    // The window a batch holds open: `Some(taken)` while `enable_batch` is not
+    // empty and the loop is still taking the channel's own commands behind it.
+    // The pin applies its whole enable/disable queue at `DoWork`
+    // (`PhloxExecutionScheduler.cs` 1363) and only then takes its timeslices at
+    // 1370, so no drive runs between the queue's entries; this loop takes one
+    // command per pass and runs the pass's drives inside [`region_work`], so the
+    // pair is collected here instead. The window holds the pass's drives back —
+    // the lane step and `region_work` together, the pass being both — and lets
+    // every other command through in the channel's own order, so an admission
+    // between two requests has run before the batch is applied, a save is
+    // answered in its place, a stop ends the thread where it stands in the
+    // channel and a reset between two requests does not break the batch in two,
+    // which was the reason for the drain. `taken` counts the commands taken
+    // since the batch was opened and closes the window at [`COMMAND_QUEUE`], the
+    // channel's own depth, so a producer that keeps refilling cannot hold the
+    // pass. Nothing is held in the window itself: a command is taken up out of
+    // the channel and its slot released there, so the bound stays charged for
+    // every command in flight and no command waits behind the batch.
+    let mut window: Option<usize> = None;
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
         // `WorkLoop`): the lane step first — the deadline sweep and the
@@ -8720,70 +8753,105 @@ fn script_main(
         // pass — then the due work, then round again at once while a session
         // is runnable, otherwise wait for a command or the earliest wake. A
         // command is taken between passes, so a busy script does not shut
-        // the thread's callers out.
-        lane_step(&mut lane, &mut started, &mut region_host, &runtime);
-        region_work(
-            &mut lane,
-            &mut started,
-            &mut region_host,
-            &account,
-            scene_bridge.as_ref(),
-            &runtime,
-            &enable_batch,
-        );
-        // The batch is this pass's queue and the pass has taken its timeslices:
-        // every entry in it has been applied and retired, and the next pass
-        // starts with an empty one.
-        enable_batch.clear();
-        // The pin waits at most the earliest of the next sleep wake and the
-        // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
-        // `EarliestServiceDeadline` 1219-1226). The fold holds only while
-        // the lane clock shares the sessions' clock basis; the
-        // test-injected clock is moved by hand and stepped with `LaneStep`.
-        let deadline_wake = if lane.clock_is_monotonic() {
-            let now = runtime.now_ms();
-            lane.earliest_deadline_delta(now)
-                .map(|delta| now.saturating_add(delta))
-        } else {
-            None
-        };
-        let wake = match (region_host.next_wake(), deadline_wake) {
-            (Some(sleep), Some(deadline)) => Some(sleep.min(deadline)),
-            (Some(sleep), None) => Some(sleep),
-            (None, Some(deadline)) => Some(deadline),
-            (None, None) => None,
-        };
-        // The inbox first (Q509a's review FIX 1): a command the batch's drain
-        // moved out of the channel keeps the order the channel had it in, and
-        // its slot was released when the drain took it, so this pass must not
-        // release it a second time.
-        let next = if let Some(command) = inbox.pop_front() {
-            Some((command, true))
-        } else if !region_host.running.is_empty() {
+        // the thread's callers out. A batch holds the pass off entirely (the
+        // pin's 1363 before 1370): while the window stands, the pass — both
+        // halves, because the pass's drives are the only thing `region_work`
+        // runs and the batch must be applied before any of them — does not run.
+        if window.is_none() {
+            lane_step(&mut lane, &mut started, &mut region_host, &runtime);
+            region_work(
+                &mut lane,
+                &mut started,
+                &mut region_host,
+                &account,
+                scene_bridge.as_ref(),
+                &runtime,
+                &enable_batch,
+            );
+            // The batch is this pass's queue and the pass has taken its
+            // timeslices: every entry in it has been applied and retired, and
+            // the next pass starts with an empty one.
+            enable_batch.clear();
+        }
+        // A window's own take: the channel's next command and nothing else,
+        // because the pass that would apply the batch is what this branch is
+        // holding back. Every take counts itself, and the count reaching
+        // [`COMMAND_QUEUE`] closes the window behind the command it counted, so
+        // the pass the next iteration runs applies the batch and the bound is
+        // the channel's own depth. A channel that runs empty closes the window
+        // at once, which is the ordinary "apply what is queued" the pin's 1363
+        // does before its 1370.
+        let next = if let Some(taken) = window {
             match rx.try_recv() {
-                Ok(command) => Some((command, false)),
-                Err(TryRecvError::Empty) => None,
+                Ok(command) => {
+                    let taken = taken + 1;
+                    window = if taken < COMMAND_QUEUE {
+                        Some(taken)
+                    } else {
+                        None
+                    };
+                    Some(command)
+                }
+                Err(TryRecvError::Empty) => {
+                    window = None;
+                    continue;
+                }
                 Err(TryRecvError::Disconnected) => break,
             }
-        } else if let Some(wake) = wake {
-            let wait = Duration::from_millis(wake.saturating_sub(runtime.now_ms()));
-            match rx.recv_timeout(wait) {
-                Ok(command) => Some((command, false)),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
         } else {
-            match rx.recv() {
-                Ok(command) => Some((command, false)),
-                Err(_) => break,
+            // The pin waits at most the earliest of the next sleep wake and the
+            // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
+            // `EarliestServiceDeadline` 1219-1226). The fold holds only while
+            // the lane clock shares the sessions' clock basis; the
+            // test-injected clock is moved by hand and stepped with `LaneStep`.
+            let deadline_wake = if lane.clock_is_monotonic() {
+                let now = runtime.now_ms();
+                lane.earliest_deadline_delta(now)
+                    .map(|delta| now.saturating_add(delta))
+            } else {
+                None
+            };
+            let wake = match (region_host.next_wake(), deadline_wake) {
+                (Some(sleep), Some(deadline)) => Some(sleep.min(deadline)),
+                (Some(sleep), None) => Some(sleep),
+                (None, Some(deadline)) => Some(deadline),
+                (None, None) => None,
+            };
+            if !region_host.running.is_empty() {
+                match rx.try_recv() {
+                    Ok(command) => Some(command),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            } else if let Some(wake) = wake {
+                let wait = Duration::from_millis(wake.saturating_sub(runtime.now_ms()));
+                match rx.recv_timeout(wait) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(command) => Some(command),
+                    Err(_) => break,
+                }
             }
         };
-        let Some((command, from_inbox)) = next else {
+        let Some(command) = next else {
             continue;
         };
-        if !from_inbox && !matches!(command, Command::Stop | Command::LaneWake) {
+        // Every slot is released when its command is really taken up, which is
+        // the only place it is taken up; `Stop` and `LaneWake` never held one.
+        if !matches!(command, Command::Stop | Command::LaneWake) {
             release_slot(&waiting, is_mailbox(&command));
         }
+        // Whether the batch already stood when this command was taken. Only the
+        // request's own arm opens it and that arm runs to the end of the match,
+        // so an arm that `continue`s leaves the window exactly as the take set
+        // it: a window iteration has counted itself already, and a pass
+        // iteration leaves the window closed so the next iteration runs the
+        // pass that applies the batch.
+        let batch_stood = !enable_batch.is_empty();
         match command {
             Command::Stop => {
                 // The thread is ending: retire every run-time mark, so a
@@ -9752,60 +9820,26 @@ fn script_main(
                     &runtime,
                     &mut enable_batch,
                 );
-                // Q509a's review FIX 1: the pin's queue holds every request
-                // and `ProcessEnableDisable` drains the whole of it in one
-                // pass, applied entry by entry, before `DoTimeslices` runs
+                // Q509a's review FIX 1, built the other way round on the
+                // manager's ruling of 29 December: the pin's queue holds every
+                // request and `ProcessEnableDisable` drains the whole of it in
+                // one pass, applied entry by entry, before `DoTimeslices` runs
                 // anything (2010-2036, called from `DoWork` 1363 against the
-                // timeslices at 1370). This loop takes one command per pass
-                // and runs the pass's drives inside [`region_work`], so the
-                // rest of the pass's batch is collected here rather than a
-                // pass later. A command that is not a request is moved to the
-                // inbox and kept in the channel's order instead of being left
-                // behind the batch, which is what would let it run between the
-                // batch's own entries; the whole channel is drained because a
-                // reset sitting between two requests must not break the batch in
-                // two.
-                // `Stop` and the lane's wake are answered here and not left for
-                // the inbox. The wake's command is what clears
-                // `LaneCore::wake_pending`, "immediately before the pass that
-                // drains the return queue, so a return posted while the flag
-                // stood is drained by that pass" (`lane.rs` 644-647); a wake
-                // parked behind the batch would clear it a pass late and take
-                // the returns a pass late with it. The stop ends the thread
-                // where the take would have ended it, and the requests the
-                // drain has already taken keep the order the channel gave them.
-                let mut stopping = false;
-                while let Ok(command) = rx.try_recv() {
-                    if !matches!(command, Command::Stop | Command::LaneWake) {
-                        release_slot(&waiting, is_mailbox(&command));
-                    }
-                    match command {
-                        Command::RegionSetEnabled {
-                            item,
-                            enable,
-                            reply,
-                        } => {
-                            record_enable(
-                                item,
-                                enable,
-                                reply,
-                                &mut started,
-                                &runtime,
-                                &mut enable_batch,
-                            );
-                        }
-                        Command::LaneWake => lane.core().clear_wake(),
-                        Command::Stop => stopping = true,
-                        other => inbox.push_back(other),
-                    }
-                }
-                if stopping {
-                    // The thread is ending: retire every run-time mark, so a
-                    // frame still holding the runtime reads no session that no
-                    // longer exists (Q510).
-                    runtime.clear();
-                    break;
-                }
+                // timeslices at 1370). This loop takes one command per pass and
+                // runs the pass's drives inside [`region_work`], so the rest of
+                // the pass's batch is collected here rather than a pass later —
+                // by holding the pass's drives back, not the other commands. The
+                // window the loop opens once this arm has returned takes the
+                // channel's own commands in the channel's own order through the
+                // ordinary match, for at most [`COMMAND_QUEUE`] of them, so an
+                // admission between two requests has run before the batch is
+                // applied, a save is answered in its place, a stop ends the
+                // thread where it stands in the channel, and a reset between two
+                // requests does not break the batch in two, which was the reason
+                // for the drain. Nothing is deferred and no command is held: the
+                // loop keeps no inbox of its own, every slot is released when its
+                // command is really taken up, and a producer that keeps refilling
+                // cannot hold the pass.
             }
             Command::InjectUnmarkedSleep {
                 item,
@@ -10736,10 +10770,17 @@ fn script_main(
                 let mut drives = 0u64;
                 let mut capped = false;
                 loop {
-                    // An empty batch (Q509a's review FIX 1): the loop clears
-                    // it after every pass and only then takes a command, so
-                    // nothing is in it while this command is being handled,
-                    // and this drain takes no commands of its own.
+                    // The batch this command found standing, if any (Q509a's
+                    // review FIX 1): a request the loop took before this one
+                    // opened the window, and the window holds the loop's own
+                    // pass off — the pass being the drives — so the drain is
+                    // the pass that applies it. `region_work` applies the
+                    // batch before its drives, as the pin's `DoWork` applies
+                    // the queue at 1363 before its timeslices at 1370, and
+                    // the clear below is what makes the drain's second and
+                    // later passes take an empty one: the entries are spent,
+                    // and applying them twice would run the same start or
+                    // stop twice. The drain takes no commands of its own.
                     drives += region_work(
                         &mut lane,
                         &mut started,
@@ -10747,8 +10788,9 @@ fn script_main(
                         &account,
                         scene_bridge.as_ref(),
                         &runtime,
-                        &[],
+                        &enable_batch,
                     ) as u64;
+                    enable_batch.clear();
                     passes += 1;
                     if region_host.running.is_empty() {
                         break;
@@ -10764,6 +10806,11 @@ fn script_main(
                         break;
                     }
                 }
+                // The batch is spent, so the window that held this loop's pass
+                // off has nothing left to hold off: close it here rather than
+                // let the loop take up to [`COMMAND_QUEUE`] more commands
+                // behind an empty batch.
+                window = None;
                 note(&ran);
                 let _ = reply.send(Ok(RegionPump {
                     passes,
@@ -11193,14 +11240,22 @@ fn script_main(
                 let _ = release.recv();
             }
         }
+        // A request this command opened, and the only kind of command that
+        // opens one: hold the pass off and take the channel's own commands
+        // behind it, counting this one as the first take. A batch that already
+        // stood keeps the window the take set, count and all, so the bound is
+        // the commands taken since the batch was opened and not per request.
+        if !batch_stood && !enable_batch.is_empty() {
+            window = Some(1);
+        }
     }
     // Every route the loop leaves by breaking retires the marks, not only
     // `Command::Stop`'s own above: the command channel ending ends the thread
-    // the same way, at the three breaks in the command select, and the frame
-    // holds an `Arc` of this runtime after the thread is gone. A panic
-    // unwinding through a drive skips this line; what such a thread leaves is
-    // bounded by the session bounds, and the frame reads a runtime only for a
-    // session that runtime's own thread published.
+    // the same way, at the breaks in the take that a disconnected channel
+    // reaches, and the frame holds an `Arc` of this runtime after the thread is
+    // gone. A panic unwinding through a drive skips this line; what such a
+    // thread leaves is bounded by the session bounds, and the frame reads a
+    // runtime only for a session that runtime's own thread published.
     runtime.clear();
     // Stop the lane's workers and join them, as the pin's scheduler
     // teardown waits for its service threads. A worker blocked in a body
@@ -18277,11 +18332,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
         };
 
-        // Stopped and applied — the lifecycle read is the barrier that says the
-        // stop rode the channel and the pass applied it.
+        // Stopped. The read is the barrier that says the stop rode the channel
+        // and was recorded against a session, and it is the pin's own answer
+        // for a request not yet applied: `GetScriptRunning` (924-939) puts the
+        // pending request ahead of the applied flag, and [`RegionHeld::running`]
+        // answers it the same way. The window holds the pass that applies the
+        // batch off while the batch stands, so this read is not by itself the
+        // apply; the silence below is what waits the apply out.
         thread.queue_region_set_enabled(item(71), false).unwrap();
         let (running, _terminated, life) = figures(&thread);
-        assert!(!running, "the stop did not apply: {life:?}");
+        assert!(!running, "the stop did not take: {life:?}");
 
         // The reset of a stopped script: it runs, the flag goes back off, and
         // the fresh `state_entry` waits on the script's own queue.
@@ -18309,6 +18369,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
             !running,
             "the batch's last request was a stop and the script reads running: {life:?}"
         );
+        // The apply runs on the script thread while this waits, so the silence
+        // below is the applied script's and not merely the recorded request's:
+        // the batch's start arm posts a fresh `state_entry` (2054) and its stop
+        // arm takes the session off the run queue (2065) before any drive of
+        // either could say it.
         assert_quiet(&notes);
         thread.stop().unwrap();
     }
