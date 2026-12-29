@@ -337,7 +337,10 @@ impl State {
             );
             return Ok(());
         }
-        match engine.jobs.try_send(AsyncJob::Profile(ProfileJob { method, args })) {
+        match engine
+            .jobs
+            .try_send(AsyncJob::Profile(ProfileJob { method, args }))
+        {
             Ok(()) => {}
             // Unreachable while the count above holds, since the shared queue is
             // [`ASYNC_QUEUE`] deep and this row admits at most

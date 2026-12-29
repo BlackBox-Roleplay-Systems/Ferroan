@@ -22592,10 +22592,12 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
                     target: asked,
                     classifieds: vec![(asked, "held".to_owned())],
                 }),
-                _ => Ok(SceneReply::PresenceNotifications(ScenePresenceNotifications {
-                    online: vec![asked],
-                    offline: Vec::new(),
-                })),
+                _ => Ok(SceneReply::PresenceNotifications(
+                    ScenePresenceNotifications {
+                        online: vec![asked],
+                        offline: Vec::new(),
+                    },
+                )),
             }
         })
     });
@@ -22637,7 +22639,13 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
 
     // The online-notification request the review posted from the same viewer
     // while the classifieds call was still out.
-    handle_packet(&mut state, &io, &expect, &generic_datagram(&expect, &[asked], 5)).await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram(&expect, &[asked], 5),
+    )
+    .await;
     // Yield past the point where a second worker would have started its own
     // lookup. One worker cannot: it is inside the first job.
     for _ in 0..16 {
