@@ -581,7 +581,7 @@ fn link_inv_frame_seeded(recording: &LinkInvRecording, child_serial: Option<u32>
 /// A frame whose OSSL master switch is off, for the disabled section.
 fn link_inv_frame_disabled(recording: &LinkInvRecording) -> TerrainFrame {
     let config = ferroan_config::Config::parse(
-        "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+        "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .unwrap();
     let root = link_inv_part(

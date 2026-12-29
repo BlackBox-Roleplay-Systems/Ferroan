@@ -768,6 +768,13 @@ pub(super) struct Scene {
     /// `PhloxEngine.cs` 311). The script thread's engine state has no third
     /// switch, so the frame holds this reading itself.
     pub(super) http_in_flight_throttle: bool,
+    /// `[InWorldz.Phlox] LinkMessageThrottle`, default true (P4.23/Q275): the
+    /// switch `LinkMessageBackPressure` tests before it walks the receivers
+    /// (`LSLSystemAPI.cs` 312 at Pin10, `PhloxEngine.cs` 190-191, 307). The
+    /// frame holds this reading itself for the same reason as the one above:
+    /// the script thread's engine state carries no copy of it, and the walk is
+    /// the frame's.
+    pub(super) link_message_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
@@ -1339,12 +1346,6 @@ pub(super) struct Scene {
     /// landed; the receiver goes to the region once through
     /// [`TerrainFrame::remote_load_inbox`].
     pub(super) remote_load_tx: tokio::sync::mpsc::Sender<crate::remote_load::RemoteLoadRez>,
-    /// The next `Command::Rez` key a remote-load post allocates (Q452): the
-    /// thread's API carries a `u64` and not the item UUID, and a destination
-    /// part's local id would collide when a second script loads into the same
-    /// part. One allocation per post, never reused; the production rez flow
-    /// owns the field that would carry the item itself.
-    pub(super) next_remote_load_id: u64,
     /// The script thread's run-time state (Q510): the shared clock
     /// [`ScriptThread::set_region_clock`] freezes and the per-session
     /// run-time marks the thread publishes, which the Time row's scene

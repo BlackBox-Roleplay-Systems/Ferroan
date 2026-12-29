@@ -421,8 +421,15 @@ fn zone_config(zone: Option<&str>, yengine_zone: Option<&str>) -> Config {
     let mut text = String::from(
         "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
     );
+    // One `[InWorldz.Phlox]` section, written once and before the key below: a
+    // repeated section removes the earlier one
+    // (`crates/ferroan-config/src/parse.rs` 83-95), so a second section
+    // carrying `GetWallclockTimeZone` would drop `ChatThrottle` with it and
+    // this replay would run the pin's default rather than the workspace's
+    // shared test set-up (`crate::frame::default_jolt_config`).
+    text.push_str("\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if let Some(zone) = zone {
-        text.push_str("\n[InWorldz.Phlox]\nGetWallclockTimeZone = ");
+        text.push_str("GetWallclockTimeZone = ");
         text.push_str(zone);
         text.push('\n');
     }
