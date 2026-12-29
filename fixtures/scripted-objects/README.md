@@ -143,11 +143,19 @@ Q873's split point (a) asks for so a reset is witnessed too.
 
 `ferroan_bot::scripted_objects::witness` is the bot's one function: it logs both
 harness accounts in, sends the ask, waits until every script of the set has said
-its line and names the ones that did not. A set's witness line is refused if it
-*is* the ask, because the waiter counts every heard chat whose text is one of
-the set's lines and would otherwise answer its own question. An object that is visible but whose
-script never started is a failure of the set-up, and the run reports it as such
-rather than as a result.
+its line and names the ones that did not. What it waits for is a **pair** — the
+line and the UUID of the object that owes it — because `ChatModule.cs` 246 at
+Pin10 sends an object's chat with the object's own `prims.UUID` as its sender,
+and a waiter that matched text alone would take a line from any sender as a
+start. In a copy of the plate set where the plate says both objects' lines and
+the falling script has a syntax error, the pin logs the compilation failure for
+item `89500002-0000-4000-8000-000000000102` and a text-only waiter still
+reported `all 2 witness lines heard` and exited 0; the pair leaves the falling
+object's line missing. A set's witness line is still refused if it *is* the ask,
+now as a check on the data rather than as the guard: the ask comes from the
+witness's own avatar and can never carry an object's UUID. An object that is
+visible but whose script never started is a failure of the set-up, and the run
+reports it as such rather than as a result.
 
 ## The sets
 

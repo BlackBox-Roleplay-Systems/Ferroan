@@ -169,14 +169,15 @@ pub struct Harness {
     /// and to recover at most one lost C# region logout per user per run.
     /// A run shares one ledger across every bot run it makes.
     pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
-    /// The fixed witness lines a scripted-object set's scripts say
-    /// (Q895, row P4.20d3c). [`crate::scripted_objects::witness`] waits for all
-    /// of them, so an object whose script never started is reported as a failure
-    /// of the set-up and not as a result of the test. Empty for every run that
-    /// installed no set, and the caller that fills it in calls the witness once
-    /// per run rather than from [`run`]: a sequence scenario reaches `run` once
-    /// per scenario of its selection, and a set is witnessed once.
-    pub scripted_witnesses: Vec<String>,
+    /// What a scripted-object set's scripts must say, and from which object
+    /// (Q895, row P4.20d3c). [`crate::scripted_objects::witness`] waits for
+    /// every pair, so an object whose script never started is reported as a
+    /// failure of the set-up and not as a result of the test, and a line heard
+    /// from an object the set does not name is not a start. Empty for every run
+    /// that installed no set, and the caller that fills it in calls the witness
+    /// once per run rather than from [`run`]: a sequence scenario reaches `run`
+    /// once per scenario of its selection, and a set is witnessed once.
+    pub scripted_witnesses: Vec<crate::scripted_objects::Expected>,
 }
 
 /// The home region's remote console: its HTTP base, the console user and the

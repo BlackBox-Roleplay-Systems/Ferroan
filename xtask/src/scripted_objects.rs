@@ -145,19 +145,25 @@
 //!
 //! # The witness
 //!
-//! [`Set::witness_lines`] is what the bot waits for: one fixed line per script,
-//! said from the script's `state_entry`. A region starts its stored scripts
-//! before any agent is in the region (`Scene.Inventory.cs` 64-84), so a line
-//! said only there is lost to a bot that logs in afterwards; every script in a
-//! committed set therefore also listens on channel 0 and says the same line
-//! again when it hears [`ferroan_bot::scripted_objects::ASK`]. The bot's waiter
-//! is `ferroan_bot::scripted_objects::witness`, which asks and names the lines
-//! it never heard. The question and the answer are kept apart by the loader,
-//! which refuses a set whose witness line *is* the ask: the waiter counts every
-//! heard chat whose text is one of the set's lines, so the same words would let
-//! it answer its own question and report a set whose scripts never started. An
-//! object that is visible but whose script did not start is a failure of this
-//! set-up and never a result of the test.
+//! [`Set::witnesses`] is what the bot waits for: one fixed line per script, said
+//! from the script's `state_entry`, paired with the UUID of the object whose
+//! script says it. A region starts its stored scripts before any agent is in the
+//! region (`Scene.Inventory.cs` 64-84), so a line said only there is lost to a
+//! bot that logs in afterwards; every script in a committed set therefore also
+//! listens on channel 0 and says the same line again when it hears
+//! [`ferroan_bot::scripted_objects::ASK`]. The bot's waiter is
+//! `ferroan_bot::scripted_objects::witness`, which asks and names the pairs it
+//! never heard.
+//!
+//! The pair is the evidence and not the text. `ChatModule.cs` 246 at Pin10 puts
+//! the sending object's UUID in `ChatFromSimulator.chat_data.source_id`, so the
+//! waiter matches sender and text together: a set copied so that one object says
+//! another's line, or one whose falling script fails to compile while its plate
+//! says both, is refused rather than reported as a pass. The loader still refuses
+//! a witness line that *is* the ask, now as a check on the data rather than as
+//! the guard it used to be, since the ask comes from the witness's own avatar and
+//! can never carry an object's UUID. An object that is visible but whose script
+//! did not start is a failure of this set-up and never a result of the test.
 //!
 //! # The later way
 //!
@@ -289,15 +295,27 @@ pub(crate) struct Set {
 }
 
 impl Set {
-    /// Every witness line, in the order the set names them. Two scripts of one
-    /// set never share a line, so a missing line names the script that did not
-    /// start.
-    pub fn witness_lines(&self) -> Vec<String> {
-        self.objects
-            .iter()
-            .flat_map(|object| object.scripts.iter())
-            .map(|script| script.witness.clone())
-            .collect()
+    /// What the bot's waiter must hear, in the order the set names them: one
+    /// entry per script, carrying its line and the UUID of the object whose
+    /// script says it.
+    ///
+    /// The UUID is the pair's other half. `ChatModule.cs` 246 at Pin10 sends an
+    /// object's chat with the object's own UUID as its sender, so the waiter can
+    /// tell one script's line from another's and from a line said by an object
+    /// the set does not name. Two scripts of one object may share a line and two
+    /// objects may not — the loader refuses a repeat — so the pair names one
+    /// script.
+    pub fn witnesses(&self) -> Vec<ferroan_bot::scripted_objects::Expected> {
+        let mut out = Vec::new();
+        for object in &self.objects {
+            for script in &object.scripts {
+                out.push(ferroan_bot::scripted_objects::Expected {
+                    object: object.id,
+                    line: script.witness.clone(),
+                });
+            }
+        }
+        out
     }
 }
 
@@ -1459,7 +1477,20 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(set.witness_lines().len(), lines.len());
+            // One pair per script, each carrying the uuid of the object its
+            // script belongs to, so the waiter can match a heard line against
+            // the object that owes it and not against any sender.
+            let witnesses = set.witnesses();
+            assert_eq!(witnesses.len(), lines.len());
+            for expected in &witnesses {
+                assert!(
+                    set.objects
+                        .iter()
+                        .any(|object| object.id == expected.object),
+                    "{name}: no object carries the uuid the pair names"
+                );
+                assert!(lines.contains(expected.line.as_str()));
+            }
         }
     }
 
@@ -1539,7 +1570,10 @@ mod tests {
         );
         assert!(!object.physics && !object.temporary);
         assert_eq!(object.scripts[0].source, b"default {\n}\n");
-        assert_eq!(set.witness_lines(), ["ferroan scripted probe started"]);
+        let witnesses = set.witnesses();
+        assert_eq!(witnesses.len(), 1, "one script, one pair");
+        assert_eq!(witnesses[0].object, object.id);
+        assert_eq!(witnesses[0].line, "ferroan scripted probe started");
         let _ = fs::remove_dir_all(&dir);
 
         // Both named accounts, and an owner given as a uuid.
