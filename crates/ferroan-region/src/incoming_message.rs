@@ -546,6 +546,27 @@ mod tests {
         );
     }
 
+    /// The `ferroan_limit_hits_total` count for one limit id under the refuse
+    /// action, read the way `grid.rs`'s and `experience.rs`'s tests read them:
+    /// `ferroan_diag::metrics` renders one counter per `(limit, action)` pair and
+    /// the action label for a refusal is `refuse`. Zero when the registry carries
+    /// no such row, which is its state before any call has crossed that bound.
+    ///
+    /// A caller compares two reads rather than asserting one value. The registry
+    /// is process-wide and every test in this binary shares it, and
+    /// `grid_instant_message::tests::a_saturated_bound_answers_false_without_posting_a_read`
+    /// crosses the same bound in another thread, so one read here is that test's
+    /// number as often as this one's and would pass with [`Admission::admit`]
+    /// reporting nothing at all. A delta is the claim that survives the
+    /// concurrency.
+    fn limit_refusals(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// Q868's finding 6: `im.grid-inflight` refuses past its own bound, reports
     /// the refusal under that id so a readout says what was held and what crossed
     /// it, and holds nothing for the request it turned away.
@@ -563,21 +584,24 @@ mod tests {
             held.push(permit);
         }
         assert_eq!(admission.outstanding(), GRID_INFLIGHT);
+        // The two reads are adjacent on purpose: the delta below is this refusal
+        // and nothing else that fits between them.
+        let before = limit_refusals(IM_GRID_INFLIGHT);
         assert!(
             admission.admit().is_none(),
             "the request past the bound is turned away"
         );
+        let after = limit_refusals(IM_GRID_INFLIGHT);
         assert_eq!(
             admission.outstanding(),
             GRID_INFLIGHT,
             "a turned-away request holds nothing"
         );
-        let readout = ferroan_diag::metrics();
         assert!(
-            readout.contains(&format!(
-                "ferroan_limit_hits_total{{limit=\"{IM_GRID_INFLIGHT}\",action=\"refuse\"}}"
-            )),
-            "the refusal is reported under its own limit id, and the readout was\n{readout}"
+            after > before,
+            "the refusal is reported under its own limit id, which stood at {before} before this \
+             request and at {after} after it; the readout was\n{}",
+            ferroan_diag::metrics()
         );
         drop(held.pop());
         assert_eq!(admission.outstanding(), GRID_INFLIGHT - 1);
