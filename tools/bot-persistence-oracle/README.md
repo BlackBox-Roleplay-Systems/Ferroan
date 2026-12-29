@@ -121,9 +121,25 @@ namespace, with a note at the type about what it leaves out:
 - `BotManager` — the five members the manager calls (263, 313, 1096, 1128, 1268).
   The real one is not compiled: Q631 records it in its own fixture against the
   real file, and compiling it would drag in the NPC module, the outfit store and
-  the scene's rez path for members this row never reaches.
+  the scene's rez path for members this row never reaches. 313 is `GetBotTags`,
+  and Q638 gives the double a per-bot tag map for it to answer from, seeded by
+  `SetTags` — which is **not** a pin member and no scenario calls through the
+  manager's own doors: it is the harness putting a list into the double so the
+  two Q638 scenarios record a `tags` column that is not SQL NULL. The double
+  answers an empty list for a bot it has no entry for, so 314's `Count > 0` test
+  still binds `null` in every other scenario, exactly as the pin's own empty
+  `HashSet<string>` would.
 
-## The seventeen scenarios
+## The scenarios
+
+`fixtures/bot-persistence/store.txt` holds 23. The list below documents 19 of
+them and stops at `appearance-data`; the four it does not cover — `cleanup-pass`,
+`save-positions`, `list-clear` and `respawn-pass` — were added to the fixture by
+an earlier item and this file was never updated for them, which is a gap Q638
+records rather than repairs, since none of the four is a scenario this row's
+bounds or columns touch. Q638 added the two it documents,
+`row-columns-tagged` and `tags-json-escape`, beside the `row-columns` bullet
+because that is where the fixture holds them.
 
 The six scenarios that hand the pin an ini — `section-missing`, `enabled-false`,
 `enabled-key-missing`, `section-lower-miss`, `defaults` and `explicit-values` — each
@@ -181,6 +197,28 @@ happens to agree with it.
   an explicit position under explicit names, all distinct and all exactly
   representable in a float, and records which column each landed in. The four
   columns the run draws are skipped and `columns_dumped` shows the skip.
+- `row-columns-tagged` — Q638's, and the first scenario whose `tags` column is
+  not SQL NULL. `row-columns` above records the column as NULL because the
+  doubled `BotManager` left its tag map empty for every bot, so 313–316's
+  `GetBotTags` answered an empty list and 314's `tags.Count > 0` test bound
+  `null`; the double now seeds a three-tag list through `SetTags` for this one
+  bot, and the scenario records `column_tags` — the text `System.Text.Json`'s
+  `Serialize` wrote over a `List<string>` — and `column_custom_data`, still NULL,
+  because 357 binds `DBNull.Value` for that column on every insert whether or not
+  its neighbour carries text. The three tags are distinct, ordinary and in a
+  deliberately non-alphabetical order, so the recorded text witnesses the order
+  `HashSet<string>.ToList()` produced and not a sorted one.
+- `tags-json-escape` — the same column over eleven tags chosen for what each one
+  does to the encoder, recorded because Ferroan hand-rolls the serialisation
+  rather than calling a JSON library and needs the pin's own bytes to check
+  against. Two of the eleven are the reason: a tag carrying a double quote comes
+  back as the six-character unicode escape and not as a backslash-quote, and the
+  three HTML-sensitive marks, the apostrophe and the plus come back as unicode
+  escapes too, none of which is what a Rust JSON encoder writes by default. The
+  rest cover the backslash, a non-ASCII letter, the newline and tab short forms,
+  a control byte and DEL, which the ten before it do not settle, and a
+  non-BMP character, which comes back as a surrogate pair. `tag_count` is
+  recorded beside `column_tags` so a one-sided edit of either fails.
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;

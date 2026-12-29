@@ -45,8 +45,8 @@ fn id(n: u128) -> Uuid {
 }
 
 /// A write with fixed values, so each walk changes the owner and the parcel and
-/// nothing else. The appearance is small and the names are short, so neither of
-/// this crate's own two bounds is anywhere near firing.
+/// nothing else. The appearance is small, the names are short and there are no
+/// tags, so none of this crate's own three bounds is anywhere near firing.
 fn write(bot: Uuid, owner: Uuid, parcel: Uuid) -> PersistentBotWrite {
     PersistentBotWrite {
         bot_id: bot,
@@ -59,6 +59,7 @@ fn write(bot: Uuid, owner: Uuid, parcel: Uuid) -> PersistentBotWrite {
         position: Vec3::new(128.0, 256.0, 300.0),
         rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
         appearance: Some(b"<osd/>".to_vec()),
+        tags: Vec::new(),
         ttl_seconds: 0,
     }
 }

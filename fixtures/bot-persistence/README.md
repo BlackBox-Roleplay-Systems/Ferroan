@@ -4,18 +4,25 @@ The output of [tools/bot-persistence-oracle](../../tools/bot-persistence-oracle/
 on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: what Q632 compares
 against — the file the pinned `BotPersistenceManager` creates and where it puts
 it, the schema it creates in that file, the three capacity limits it enforces and
-in which order, the TTL arithmetic it runs, and the eight error codes it answers
-with. The stack is .NET 10 (no patch recorded, see below), Nini 0.9.2.16,
+in which order, the TTL arithmetic it runs, the eight error codes it answers with,
+and — since Q638 — the text 313–316 writes into the `tags` column. The stack is
+.NET 10 (no patch recorded, see below), Nini 0.9.2.16,
 OpenMetaverse 1.2.9 and System.Data.SQLite 2.0.4 over the native SQLite 3.54.1
 engine; the first lines of `store.txt` record the pin, those packages, the two pin
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Seventeen scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Twenty-three scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
 `defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
-`row-columns`, `file-name-split`, `connect-string`, `schema-columns`,
-`caps-defaults`, `caps-configured`, `ttl` and `appearance-data`.
+`row-columns`, `row-columns-tagged`, `tags-json-escape`, `file-name-split`,
+`connect-string`, `schema-columns`, `caps-defaults`, `caps-configured`, `ttl`,
+`appearance-data`, `cleanup-pass`, `save-positions`, `list-clear` and
+`respawn-pass`. Q638 added `row-columns-tagged` and `tags-json-escape`, the only
+two whose `tags` column is not SQL NULL; the last four were added to the fixture
+by an earlier item and the tool's README documents neither group, which
+[tools/bot-persistence-oracle/README.md](../../tools/bot-persistence-oracle/README.md)
+records as a gap rather than a claim.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -135,6 +142,41 @@ writes the same values and asserts each column holds the one the pin held, and
 swapping `.bind(write.creator_script)` with `.bind(write.creator_object)` or
 `.bind(write.position.x)` with `.bind(write.rotation.x)` each turn it red on the
 one column that moved.
+
+`row-columns-tagged` and `tags-json-escape` are Q638's, and they are the only two
+scenarios in the file whose `tags` column carries text. 313–316 reads
+`m_botManager.GetBotTags(botID)` and serialises the list when it is non-empty, so
+the column is SQL NULL exactly when the bot holds no tags — which is what every
+scenario above recorded, the doubled `BotManager` having no tag map to answer
+from. The two below seed one list each, and `column_custom_data` is recorded
+beside `column_tags` in both to hold the other half of 355–357: `custom_data` is
+bound `DBNull.Value` on every insert, tagged or not, so a row whose `tags` is text
+still has a NULL neighbour.
+
+`row-columns-tagged`'s three tags are distinct, ordinary and deliberately not in
+alphabetical order, so the recorded text witnesses the order
+`HashSet<string>.ToList()` produced — the order tags were added, a removal moving
+the last entry into the freed slot — and not a sorted one. That is the order
+Ferroan's `tags` cell has to reproduce, and the reason its container is not a
+`BTreeSet`.
+
+`tags-json-escape`'s eleven tags are chosen for what each does to the encoder, and
+they are recorded because Ferroan hand-rolls the serialisation instead of calling a
+JSON library: a Rust encoder's default output differs from `System.Text.Json` on
+net10.0 at the quote, which the pin writes as the six-character unicode escape and
+not as a backslash-quote, and at the three HTML-sensitive marks, the apostrophe
+and the plus, which it escapes as unicode escapes and a Rust encoder leaves
+literal. The remaining tags cover the backslash, a non-ASCII letter, the newline
+and tab short forms, a control byte and DEL — which the ten before it do not
+settle, since a control byte below 0x20 other than the five short forms is the
+only case left and DEL is not one — and a non-BMP character, which comes back as a
+surrogate pair. `tag_count` is recorded beside `column_tags` in both scenarios so
+that editing one list and not the other fails on the count.
+
+`the_tags_column_matches_the_persistence_oracle` writes both lists through
+`set_persistent` and asserts each `tags` cell equals the recorded text
+character for character, and `a_tag_list_wider_than_the_cell_bound_refuses_the_write`
+holds the bound Ferroan puts on the column the pin writes uncapped.
 
 `file-name-split` is the 149–150 stem and extension split for the three names
 `dotfile-database` does not cover, each read off the file that run created:

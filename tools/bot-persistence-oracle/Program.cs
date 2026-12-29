@@ -336,6 +336,8 @@ static class BotPersistenceOracle
         DotfileDatabase(lines);
         Removal(lines);
         RowColumns(lines);
+        RowColumnsTagged(lines);
+        TagsJsonEscape(lines);
         FileNameSplit(lines);
         ConnectString(lines);
         SchemaColumns(lines);
@@ -658,6 +660,103 @@ static class BotPersistenceOracle
         lines.Value("column_count_dumped", kept);
         for (int index = 0; index < kept; index++)
             lines.Value("column_" + keptNames[index], keptValues[index]);
+    }
+
+    /// <summary>One column of a row <see cref="ReadRow"/> read, by name.</summary>
+    static string ColumnValue((string[] Names, string[] Values) row, string name)
+    {
+        int index = Array.IndexOf(row.Names, name);
+        Require(index >= 0, $"the row has no {name} column");
+        return row.Values[index];
+    }
+
+    /// <summary>
+    /// Scenario 7d-2 (Q638): the `tags` column of a bot that **carries** tags,
+    /// where `row-columns` carries one with none. 313 reads the record's tag list
+    /// through <c>GetBotTags</c> (1729-1734), 314-315 serialises it with
+    /// <c>System.Text.Json</c> or leaves it null when the list is empty, and 355
+    /// binds that text or <c>DBNull.Value</c>. The doubled <c>BotManager</c>
+    /// answers the list this harness seeds (Stubs.cs 490-502), so the column below
+    /// is the pinned writer's own JSON and not a transcription of it; the pair
+    /// with `row-columns`' <c>&lt;null&gt;</c> is the tagged and the untagged row
+    /// the review asked for. <c>column_custom_data</c> beside it stays
+    /// <c>DBNull</c> (357), showing the neighbour is untouched. The restore side,
+    /// 1124-1133, deserialises the same text and hands each tag to
+    /// <c>AddTagToBot</c>.
+    /// </summary>
+    static void RowColumnsTagged(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(
+            rig.Enabled && rig.Initialized,
+            "the tagged-row sub-run did not initialise the manager");
+        List<string> tags = new() { "patrol", "quick", "alpha" };
+        rig.Bots.SetTags(BotId(1), tags);
+        int code = AddBotWith(
+            rig, 1, 1, 1, 600,
+            RowFirst, RowLast,
+            RowOffsetX, RowPositionY, RowPositionZ,
+            new Quaternion(RowRotationX, RowRotationY, RowRotationZ, RowRotationW));
+        Require(code == BotPersistError.OK, "the tagged-row sub-run did not persist its bot");
+
+        (string[] Names, string[] Values) row = ReadRow(rig, BotId(1));
+        lines.Scenario("row-columns-tagged");
+        lines.Value("tag_count", tags.Count);
+        lines.Value("column_tags", ColumnValue(row, "tags"));
+        lines.Value("column_custom_data", ColumnValue(row, "custom_data"));
+    }
+
+    /// <summary>
+    /// Scenario 7d-3 (Q638): the escape set 314's <c>JsonSerializer.Serialize</c>
+    /// gives the characters a tag can carry. The list is one this tool chose — a
+    /// quote, a backslash, the three HTML-sensitive marks, an apostrophe, a plus,
+    /// a non-ASCII letter, a newline, a tab, a control byte, the DEL byte and an
+    /// astral pair — and the column is the pinned writer's own text for it, so the
+    /// Rust writer's encoder is matched against the pin and not against a guess.
+    /// JSON escapes every one of these inside its string, so the recorded line
+    /// stays one line.
+    /// <para>
+    /// Two of the eleven are the reason the Rust side hand-rolls the encoder rather
+    /// than calling one: the recorded column escapes the quote as a six-character
+    /// unicode escape and not as a backslash-quote, and escapes the three
+    /// HTML-sensitive marks, the apostrophe and the plus the same way. None of that
+    /// is what <c>serde_json</c>'s writer produces for the same list. The DEL byte
+    /// is recorded because it is the one printable-ASCII neighbour whose fate the
+    /// ten before it do not settle.
+    /// </para>
+    /// </summary>
+    static void TagsJsonEscape(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(
+            rig.Enabled && rig.Initialized,
+            "the tag-escape sub-run did not initialise the manager");
+        List<string> tags = new()
+        {
+            "quote\"inside",
+            "back\\slash",
+            "lt<amp&",
+            "apos'",
+            "plus+",
+            "acuteé",
+            "nl\nline",
+            "tab\there",
+            "ctl\u0001byte",
+            "del\u007Fbyte",
+            "emoji\U0001F600",
+        };
+        rig.Bots.SetTags(BotId(2), tags);
+        int code = AddBotWith(
+            rig, 2, 2, 2, 600,
+            RowFirst, RowLast,
+            RowOffsetX, RowPositionY, RowPositionZ,
+            new Quaternion(RowRotationX, RowRotationY, RowRotationZ, RowRotationW));
+        Require(code == BotPersistError.OK, "the tag-escape sub-run did not persist its bot");
+
+        (string[] Names, string[] Values) row = ReadRow(rig, BotId(2));
+        lines.Scenario("tags-json-escape");
+        lines.Value("tag_count", tags.Count);
+        lines.Value("column_tags", ColumnValue(row, "tags"));
     }
 
     /// <summary>

@@ -117,6 +117,13 @@ column_tags <null>
 column_custom_data <null>
 column_active 1
 column_deactivation_reason <null>
+scenario row-columns-tagged
+tag_count 3
+column_tags ["patrol","quick","alpha"]
+column_custom_data <null>
+scenario tags-json-escape
+tag_count 11
+column_tags ["quote\u0022inside","back\\slash","lt\u003Camp\u0026","apos\u0027","plus\u002B","acute\u00E9","nl\nline","tab\there","ctl\u0001byte","del\u007Fbyte","emoji\uD83D\uDE00"]
 scenario file-name-split
 trailing_file trailing.
 trailing_created true
