@@ -2005,13 +2005,19 @@ mod tests {
     /// fixtures byte for byte, which witnesses framing and widths but not where a
     /// field sits. These four are the other direction: every one of them is a
     /// packet whose `AgentData` the circuit reads only to check the session, and
-    /// whose payload block is what reaches the module. The three ids at 10, 26 and
-    /// 42 are the same deterministic UUID in each recording, so a reader that
-    /// took the target from `AgentData.AgentID` instead of `Data` — the mistake
+    /// whose payload block is what reaches the module.
+    ///
+    /// In the (177), the (46) and the (186) the three ids at 10, 26 and 42 are
+    /// the same deterministic UUID, so a reader that took the target from
+    /// `AgentData.AgentID` instead of `Data` — the mistake
     /// `LLClientView.HandleAvatarNotesUpdate` (12411) is careful to avoid — would
-    /// decode these to the same bytes and stay green here. What reddens is the
-    /// offset: 42 is where `Data` starts in all four, and 58 and 43 are where the
-    /// two text fields' lengths are.
+    /// decode these to the same bytes and stay green here; what reddens is the
+    /// offset. The (401) is not like those three and needs no such reasoning: it
+    /// carries no payload UUID at all, its `UserData` opening with the one-byte
+    /// `IMViaEmail` bool at 42 and the visibility's `Variable 1` length at 43, so
+    /// a reader that took the wrong offset reddens on the bool and the length
+    /// byte directly. 42 is where the payload block starts in all four, and 58
+    /// and 43 are where the two text fields' lengths are.
     #[test]
     fn the_four_write_recordings_carry_the_fields_the_four_decode_arms_read() {
         let deterministic = Uuid::from_bytes([
