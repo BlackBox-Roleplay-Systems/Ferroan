@@ -4474,7 +4474,9 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
             "</ServerResponse>"
         );
-        let (stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        // The reply never changes here, so the stub is held only for its port
+        // and its task; the other case moves the reply mid-test.
+        let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
         let config = Config::parse(&format!(
             "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
              [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
