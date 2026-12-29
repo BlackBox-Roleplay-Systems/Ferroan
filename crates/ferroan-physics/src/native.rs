@@ -73280,7 +73280,7 @@ mod tests {
                 Arc::clone(&ran),
                 Arc::clone(&overlapped),
             );
-            std::thread::spawn(move || {
+            std::thread::spawn(move || -> Result<(), NativeError> {
                 let _owner = crate::thread::OwnerGuard::enter();
                 let order = std::sync::atomic::Ordering::SeqCst;
                 for _ in 0..4000 {
@@ -73291,18 +73291,25 @@ mod tests {
                 }
                 if !ran.load(order) {
                     // The stepper reports this itself; nothing to conclude here.
-                    return;
+                    return Ok(());
                 }
-                let system = PhysicsSystem::new();
+                // The create is the whole witness this thread has, so its
+                // outcome is checked and not dropped: a create that is refused
+                // takes no part in the map, `in_step` is then read with nothing
+                // having raced it, `overlapped` stays false and the run reports
+                // green while pinning nothing. Propagated out of the thread for
+                // the same reason `stress_world` propagates `FlagWorld::open`.
+                let system = PhysicsSystem::new()?;
                 if in_step.load(order) {
                     overlapped.store(true, order);
                 }
                 drop(system);
+                Ok(())
             })
         };
 
         stepper.join().expect("stepper").expect("world and step");
-        observer.join().expect("observer");
+        observer.join().expect("observer").expect("world create");
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
             "the listener ran"
