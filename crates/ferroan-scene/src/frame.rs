@@ -39422,14 +39422,28 @@ impl Scene {
 
     /// `ScenePresence.IsGod` (`GodController.cs` 128) folded from the
     /// configuration, which is all it ever was: the constructor's value and not
-    /// the live flag. Q858's FIX 3 took the god mark's gate at 2398 off it —
-    /// `apply_god_mark` reads the viewer's own `GodController` — and the region's
-    /// pre-check reads the frame's `LiveGodFlags` mirror of it, so the one
-    /// production reader left is the object-owner walk's `is_god` flag. The
-    /// parcel freeze-eject gate is not one: 2562 tests the account number alone
-    /// and reads `user_level`. `is_administrator` is 1731's rule and a different
-    /// predicate, and the two disagree for a grid god who has not toggled god
-    /// mode on.
+    /// the live flag `UpdateGodLevels` moves at 196 on every toggle. Q858's FIX 3
+    /// took the god mark's gate at 2398 off it — `apply_god_mark` reads the
+    /// viewer's own `GodController` — and the region's pre-check reads the frame's
+    /// `LiveGodFlags` mirror of it. Three production readers are left, and all
+    /// three answer the constructor's value where the pin answers the live one.
+    /// The object-owner walk's `is_god` flag (`scene_object_owner.rs` 197, the
+    /// pin's 1214) is the one docs/found/Q858.md names and leaves. The other two
+    /// are the readers this row moved off the dead `DeleteRights.is_god` onto the
+    /// installed rule: the trash decision in `derez_objects` below (`Scene.
+    /// Inventory.cs` 2962) and the return context's `is_god`
+    /// (`PermissionsModule.cs` 1692). Q876's FIX 3 then moved the object-
+    /// permission door onto the live flag, so one delete now reads the pin's one
+    /// field from two sources. The difference is masked wherever the god arm is
+    /// what admitted the delete — a god who is not live fails `can_delete` and
+    /// never reaches the trash decision — and it is not masked for a group member
+    /// deleting another member's object without toggling, which the pin sends to
+    /// the copy path and this sends plain. docs/found/Q876.md names it and the
+    /// row's FIXes are its scope, so the move was not taken here.
+    /// The parcel freeze-eject gate is not one: 2562 tests the account number
+    /// alone and reads `user_level`. `is_administrator` is 1731's rule and a
+    /// different predicate, and the two disagree for a grid god who has not
+    /// toggled god mode on.
     fn is_god_mode(&self, agent: Uuid) -> bool {
         self.parcels
             .as_ref()
@@ -39599,10 +39613,14 @@ impl Scene {
         if !self.viewers.contains_key(&agent) {
             return false;
         }
-        // `sp.IsGod` (`GodController.cs` 128) is the mark the region installs
-        // on the parcel map (`ferroan-region`'s `main.rs` 313–320), so it is
-        // read once here rather than per root: the frame does no I/O and the
-        // rule is a cached level.
+        // `sp.IsGod` (`GodController.cs` 128), read here off the rule the region
+        // installs on the parcel map (`ferroan-region`'s `main.rs` 313–320) and
+        // not off the viewer's live controller, which is what the delete
+        // admission above reads since Q876's FIX 3 moved the door. One handler
+        // therefore answers the pin's one field from two sources; the doc on
+        // `is_god_mode` names where they part company and why the move was not
+        // taken. Read once here rather than per root: the frame does no I/O and
+        // the rule is a cached level.
         let god = self.is_god_mode(agent);
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
@@ -47757,6 +47775,26 @@ mod tests {
     }
 
     fn attach(frame: &TerrainFrame, agent: Uuid) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
+        attach_with(frame, agent, false)
+    }
+
+    /// [`attach`] for a viewer that is a god through its own controller:
+    /// `automatic_gods` fills `m_godlevel` and `m_viewergodlevel` together at the
+    /// rights level (`GodController.cs` 122-126), so `is_god` reads true the way
+    /// [`open_viewer_god`] makes it read true on a `Scene`. Q876's FIX 3 moved the
+    /// object-permission door onto that flag, so a test whose god must delete or
+    /// take another agent's object attaches one; the parcel rule is a second
+    /// thing to install for the two readers that still answer the constructor's
+    /// value, `derez_objects`' trash decision and the return context.
+    fn attach_god(frame: &TerrainFrame, agent: Uuid) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
+        attach_with(frame, agent, true)
+    }
+
+    fn attach_with(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: bool,
+    ) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
         let feed = frame.new_feed();
         let seeds = Arc::new(AtomicBool::new(false));
         let link = ViewerLink {
@@ -47766,7 +47804,11 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            god: crate::GodController::default(),
+            god: if god {
+                crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+            } else {
+                crate::GodController::default()
+            },
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
@@ -68062,8 +68104,9 @@ mod tests {
     /// ([`Self::is_administrator`]); 2398's `sp.IsGod` is not, since Q858 FIX 3
     /// reads it off the viewer's own `GodController`, so a test that means a god
     /// attaches one with [`open_viewer_god`] and the rule installed here is what
-    /// the remaining reader of `is_god_mode` reads — the object-owner walk. The
-    /// force owner's tests keep [`god_map`], which
+    /// the three readers of `is_god_mode` still read — the object-owner walk,
+    /// `derez_objects`' trash decision and the return context. The force owner's
+    /// tests keep [`god_map`], which
     /// installs only the first, and
     /// `the_mark_refuses_a_grid_administrator_who_has_not_toggled` keeps it on
     /// purpose: neither of that test's agents is a god at its mark.
@@ -80485,11 +80528,12 @@ mod tests {
             grouped(vec![part(0x61, owner)]),
             grouped(vec![deeded]),
         ];
-        // The frame carries a parcel map because the god mark is the rule the
-        // region installs on one (`ferroan-region`'s `main.rs` 313–320): the
-        // delete check's god arm (1272) and the trash decision's `sp.IsGod`
-        // (2962) both read it, and a pushed `DeleteRights.is_god` reaches
-        // neither since Q876's third review finding.
+        // The frame carries a parcel map because the trash decision reads the
+        // rule the region installs on one (`ferroan-region`'s `main.rs`
+        // 313–320), and the god attaches a controller for the delete check's god
+        // arm (1272): Q876's FIX 3 moved the door onto the live flag, so the two
+        // readers of the pin's `sp.IsGod` — 1272 and 2962 — take their godness
+        // from two places, and a pushed `DeleteRights.is_god` reaches neither.
         let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
         parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let frame = TerrainFrame::with_object_settings(
@@ -80507,7 +80551,13 @@ mod tests {
         let agents = [owner, watcher_agent, stranger, god, friend, member];
         let feeds: Vec<_> = agents
             .iter()
-            .map(|agent| attach(&frame, *agent).1)
+            .map(|agent| {
+                if *agent == god {
+                    attach_god(&frame, *agent).1
+                } else {
+                    attach(&frame, *agent).1
+                }
+            })
             .collect();
         for agent in agents {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
@@ -80875,10 +80925,10 @@ mod tests {
             rez_parameter: None,
             parts: vec![part],
         }];
-        // The god mark is the rule installed on a parcel map, the way the
-        // region installs it (`ferroan-region`'s `main.rs` 313–320), because
-        // 2962 reads `sp.IsGod` and the delete check reads the same mark at
-        // 1272 (Q876's third review finding).
+        // The rule installed on a parcel map, the way the region installs it
+        // (`ferroan-region`'s `main.rs` 313–320), is what 2962's trash decision
+        // reads; the delete check's god arm at 1272 reads the live flag Q876's
+        // FIX 3 moved the door onto, so the god attaches a controller too.
         let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
         parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let frame = TerrainFrame::with_object_settings(
@@ -80895,7 +80945,7 @@ mod tests {
         .unwrap();
         let owner_feed = attach(&frame, owner).1;
         let watcher_feed = attach(&frame, watcher).1;
-        let god_feed = attach(&frame, god).1;
+        let god_feed = attach_god(&frame, god).1;
         for agent in [owner, watcher, god] {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         }
@@ -83864,17 +83914,20 @@ mod tests {
     /// `CanTakeCopyObject` 2005–2027): the copyable box passes a stranger's
     /// TakeCopy on its everyone mask but refuses the stranger's Take, which
     /// needs owner, god, friend or group. A god passes both on the locked box.
-    /// The god mark is the rule the region installs on the parcel map
-    /// (`ferroan-region`'s `main.rs` 313–320), because `CanTakeObject`'s god
-    /// arm reads `sp.IsGod` (`GodController.cs` 128) at 999 and a pushed
-    /// `DeleteRights.is_god` reaches no gate since Q876's third review finding.
+    /// `CanTakeObject`'s god arm reads `sp.IsGod` (`GodController.cs` 128) at
+    /// 999, which Q876's FIX 3 moved onto the viewer's live flag, so the god
+    /// attaches a controller with it (`attach_god`); the rule the region installs
+    /// on the parcel map (`ferroan-region`'s `main.rs` 313–320) goes on beside it
+    /// because a shipped region installs that too and `derez_objects` still reads
+    /// it for the trash decision, though no assertion here turns on it. A pushed
+    /// `DeleteRights.is_god` reaches no gate.
     #[test]
     fn take_and_take_copy_follow_their_different_checks() {
         let god = Uuid::from_u128(4);
         let parcels = crate::parcels::ParcelMap::test_cover(Uuid::from_u128(1), 0);
         parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene_with(Some(parcels));
-        let god_feed = attach(&frame, god).1;
+        let god_feed = attach_god(&frame, god).1;
         login(&frame, god, pose_at([120.0, 128.0, 25.0]));
         for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
             drain_feed(feed);
