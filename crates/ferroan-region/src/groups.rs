@@ -10219,4 +10219,35 @@ mod tests {
                 .is_empty()
         );
     }
+
+    /// [`member_agent_id`] is the one output of `Util.ParseUniversalUserIdentifier`
+    /// (3928-4009) a principal read uses, and both doors — the cap's member map
+    /// and the (366)'s block rows — narrow every row through it. The four
+    /// branches below are the pin's own: a bare 36-unit id is the whole text
+    /// (3932-3938), a text shorter than 38 units answers the nil (3940-3947), a
+    /// head that is not an id answers it whatever follows (3949-3955), and a
+    /// readable head with fewer than two `;` separators answers the nil and **not**
+    /// the head (3965-3972). That last one is the branch Q762 corrected: the port
+    /// kept the head until the (366) needed the id, and `hg.rs`'s own caller reads
+    /// only the name and the url, so nothing here witnessed it before. The row is
+    /// kept either way — `ConvertGroupMembersData` (40-57, the parse at 52) drops
+    /// nothing — which is why a `MemberCount` of the whole list (11967) is still
+    /// truthful while every row carries the narrowed id.
+    #[test]
+    fn the_narrowing_answers_the_nil_where_the_pin_writes_uuid_zero() {
+        const DASHED: &str = "00000000-0000-4000-8000-00000000000a";
+        let head = DASHED.parse::<Uuid>().expect("a dashed uuid parses");
+
+        assert_eq!(member_agent_id(DASHED), head);
+        assert_eq!(member_agent_id(&DASHED.replace('-', "")), Uuid::nil());
+        assert_eq!(
+            member_agent_id("zzzzzzzz-zzzz-4000-8000-00000000000a;u;Ada"),
+            Uuid::nil()
+        );
+        assert_eq!(member_agent_id(&format!("{DASHED};Resident")), Uuid::nil());
+        assert_eq!(
+            member_agent_id(&format!("{DASHED}; Grid.example/ ;Ada Lovelace")),
+            head
+        );
+    }
 }

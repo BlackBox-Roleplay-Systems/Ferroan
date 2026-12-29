@@ -2185,7 +2185,7 @@ mod tests {
         let dashed = DASHED.parse::<Uuid>().expect("a dashed uuid parses");
         let head = Uuid::nil();
 
-        // 3932-3939: a bare 36-unit id is the whole text.
+        // 3932-3938: a bare 36-unit id is the whole text.
         assert_eq!(parse_universal_user_identifier(DASHED).uuid, dashed);
         // 3940-3947: shorter than 38 units reads nothing, so a compact 32-unit
         // id and a 37-unit text both answer the nil.
