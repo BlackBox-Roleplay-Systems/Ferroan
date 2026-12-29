@@ -1072,7 +1072,17 @@ impl Scene {
                 // The by-id overload reads the group service, not the client's
                 // own membership cache, so `membership` stays empty and
                 // `service_group_powers` carries the login-groups map.
+                // `part_membership` stays empty with it: Q876 fills that slot
+                // for `can_select`, which reads the addressed part's own group,
+                // and this gate asks `EditById` and never selects. The two
+                // fields this actor reads somewhere other than the Q876 door
+                // reads them are the service slot — the login map rather than
+                // the revalidated copy — and `is_god` above, `false` rather
+                // than the live flag; both are the pair Q846's two script gates
+                // carry for the same reason, and all four are recorded at
+                // [docs/found/Q876.md](../../../docs/found/Q876.md).
                 membership: None,
+                part_membership: None,
                 presence,
                 administrator,
                 bypass_value: bypass,

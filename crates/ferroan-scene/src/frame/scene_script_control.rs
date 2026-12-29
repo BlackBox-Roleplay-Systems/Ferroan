@@ -489,7 +489,16 @@ impl Scene {
             agent,
             is_god: false,
             mode: self.permission_mode,
+            // Both client-cache slots stay empty: with `by_id: true` the masks
+            // read the group service and never the viewer's cache
+            // (`object_permissions.rs` 494–504). Two of this actor's fields read
+            // somewhere else than the Q876 door reads them — the service slot is
+            // the login map rather than the revalidated copy, and `is_god` above
+            // is `false` rather than the live flag — which the merge onto main
+            // left as Q846 wrote it. Both are recorded at
+            // [docs/found/Q876.md](../../../docs/found/Q876.md).
             membership: None,
+            part_membership: None,
             presence: self.presence_state(agent),
             administrator: self.is_administrator(agent),
             // `m_bypassPermissionsValue` (`PermissionsModule.cs` 82), whose
@@ -549,7 +558,11 @@ impl Scene {
             agent,
             is_god: false,
             mode: self.permission_mode,
+            // The two client-cache slots, empty for the reason
+            // [`Self::allows_script_reset`] gives, and the same two fields that
+            // read somewhere else than the Q876 door reads them.
             membership: None,
+            part_membership: None,
             presence: self.presence_state(agent),
             administrator: self.is_administrator(agent),
             // The same `m_bypassPermissionsValue` and the same reason

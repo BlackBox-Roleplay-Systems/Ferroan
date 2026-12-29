@@ -1188,6 +1188,45 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// The age a viewer's group-service copy may reach before the frame reports it
+/// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
+/// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
+/// and it is the pin's own: `RemoteConnectorCacheWrapper` holds a
+/// `GroupMembershipData` for `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
+/// (`RemoteConnectorCacheWrapper.cs` 49, written at 83 through
+/// `ExpiringCacheOS.AddOrUpdate`, which turns seconds into milliseconds at
+/// 168–170) between reads of the group service, and an entry past it is removed
+/// (`ExpiringCacheOS.cs` 130) so the next read fetches again
+/// (`RemoteConnectorCacheWrapper.cs` 350). Ferroan's frame does no I/O (D39), so
+/// the region's arrival fetch stands in for the read — stamped at
+/// `Request::Attach`, refreshed by an `Inbound::DeleteRights` push, by the
+/// (386) `AgentDataUpdateRequest`'s own read and, past this age, by a
+/// revalidation the frame posts and the region's worker fetches
+/// (`region.group-powers-jobs`) — and this is how long one such fetch is served
+/// before it is reported. A check that finds the copy past the age reports here
+/// once per entry and serves it anyway: dropping the copy would refuse every
+/// group right in the region a minute after each login while the revalidation is
+/// out, and that is a wrong the pin never makes, because the pin's own read
+/// blocks until its fetch answers. It stops serving that copy once a revalidation
+/// for it fails — the pin's own answer, not a Ferroan harshness: a purged entry
+/// is a miss (378), the miss fetches (396), a thrown delegate leaves nothing
+/// `Put` (397). The configured count is the bound, the observed the age in
+/// seconds. [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+pub const REGION_GROUP_POWERS_AGE: &str = "region.group-powers-age";
+/// Group-powers revalidations the frame's queue holds
+/// (`region.group-powers-jobs`, Q876). One job is one viewer whose copy of the
+/// group service's answer has reached `GROUP_POWERS_MAX_AGE` and is waiting for
+/// the region's worker to fetch it again, because the frame thread does no I/O
+/// (D39) and the pin's own connector re-reads the service once its cache entry
+/// expires (`RemoteConnectorCacheWrapper.cs` 350). One job per agent per cache
+/// life and not one per read: the frame marks the copy before it posts, which is
+/// the pin's `m_ActiveRequests` rule (52, 385, 401) that a read finding a fetch
+/// already out starts none. A job past the bound is dropped and reported here —
+/// the copy keeps answering, as the age bound serves it, and the mark is cleared
+/// so the next read past the age posts again. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_GROUP_POWERS_JOBS: &str = "region.group-powers-jobs";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself
@@ -1741,6 +1780,32 @@ pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 /// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
 /// past the bound, so nothing oversized reaches the clone.
 pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
+/// One `set.json` the live grid harness reads to install a scripted-object set
+/// (Q895): the read stops at the bound and refuses past it, so an oversized
+/// set costs a refusal and not an allocation. Every other `live.scripted-*`
+/// bound is charged against what this file says, so one read carries the whole
+/// set's shape.
+pub const LIVE_SCRIPTED_SET_BYTES: &str = "live.scripted-set-bytes";
+/// How many objects one `set.json` may name (Q895). The count is read before
+/// any store row is built, so a set that names too many objects is refused
+/// rather than installed part way.
+pub const LIVE_SCRIPTED_OBJECTS: &str = "live.scripted-objects";
+/// How many scripts one object in a `set.json` may name (Q895). Each script
+/// costs one `primitems` row and one asset row, so the count bounds the rows one
+/// set writes into the disposable region store and the asset store.
+pub const LIVE_SCRIPTED_SCRIPTS: &str = "live.scripted-scripts";
+/// One fixed-text field a `set.json` names - an object name, a script name or a
+/// witness line (Q895): each goes into a database column and into the report the
+/// harness prints, so each read stops at the bound and refuses past it. The
+/// witness line is compared exactly by the bot's waiter, so a bound on it also
+/// bounds what one run waits for.
+pub const LIVE_SCRIPTED_NAME_BYTES: &str = "live.scripted-name-bytes";
+/// One `.lsl` file a set names (Q895): the read stops at the bound and refuses
+/// past it, so an oversized source is not loaded into the asset row. The
+/// aggregate of every source one set installs is bounded by this bound and
+/// `live.scripted-objects` times `live.scripted-scripts` together, which is the
+/// most files one `set.json` can name.
+pub const LIVE_SCRIPTED_SOURCE_BYTES: &str = "live.scripted-source-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 /// The bytes one pose-samples recording may hold while Q834's two-server motion

@@ -5,7 +5,7 @@ The landmark asset text, scalar parsing and region-handle arithmetic at Pin10
 [tools/landmark-oracle](../../tools/landmark-oracle/README.md). `cargo xtask landmark
 generate` writes `round.json`; `cargo xtask landmark verify` rebuilds the recording from
 the same pin and fails when a byte differs. The Linux live workflow runs `verify` in the
-"Verify the parcel, sit and physics oracles" step of the `scenarios_parcel` job. The
+"Verify the scene, sit and physics oracles" step of the `scenarios_scene` job. The
 commands do not start a region or the live harness, and `cargo xtask check` does not build
 the oracle.
 
