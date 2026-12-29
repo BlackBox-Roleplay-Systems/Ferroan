@@ -67,10 +67,11 @@
 //! fields off a presence this region holds and calls no service, so there is no
 //! call whose ordering with a classifieds POST matters.
 //!
-//! The arm's six fixed arguments live here and not in the frame, because they are
-//! literals of the arm and not of the bot: the membership text, the flags, the
-//! three zero ids and the empty profile URL of the (171), and the four of the
-//! (172). The frame answers with the three that are the bot's — `profileAbout`,
+//! The arm's eleven fixed arguments live here and not in the frame, because
+//! they are literals of the arm and not of the bot: the six of the (171) — the
+//! membership text, the other text, the flags, the two zero ids and the empty
+//! profile URL — and the five of the (172), two zero masks and three texts. The
+//! frame answers with the three that are the bot's — `profileAbout`,
 //! `Born` and `profileImage` — and
 //! [`super::SceneReply::NpcProfile`] carries them.
 //!
@@ -266,17 +267,20 @@ impl State {
     }
 }
 
-/// The five literals `UserProfileModule.RequestAvatarProperties`'s NPC arm passes
-/// to the two senders (`UserProfileModule.cs` 1650-1654) and that
+/// The arm's eleven fixed literals, seven of them named here. The eleven are what
+/// `UserProfileModule.RequestAvatarProperties`'s NPC arm passes to the two senders
+/// (`UserProfileModule.cs` 1650-1654) and that
 /// [`State::send_npc_avatar_properties`] and [`State::send_npc_avatar_interests`]
-/// write. They are the arm's and not the bot's: the same five go out for every bot
-/// the arm answers, and the four scenarios of
-/// `fixtures/profiles/botprofile.json` that answer each carry all five unchanged
-/// beside the three fields that do differ.
+/// write. The other four are the two zero ids and the two zero masks, each written
+/// where its own packet takes it and needing no name. They are the arm's and not
+/// the bot's: the same eleven go out for every bot the arm answers, and the four
+/// scenarios of `fixtures/profiles/botprofile.json` that answer each carry all
+/// eleven unchanged beside the three fields that do differ.
 ///
 /// `NPC_MEMBERSHIP` is the `charter_member` byte array the arm builds at 1651 and
-/// hands to `SendAvatarProperties` as its `membershipType`; the other four are
-/// strings each sender cuts, or does not cut, on its own rule.
+/// hands to `SendAvatarProperties` as its `membershipType`; `NPC_FLAGS` is the
+/// arm's `0x10` at the same line; and the other five are strings each sender
+/// cuts, or does not cut, on its own rule.
 const NPC_MEMBERSHIP: &str = "Non Player Character (NPC)";
 const NPC_FL_ABOUT: &str = "NPCs have no life";
 const NPC_FLAGS: u32 = 0x10;

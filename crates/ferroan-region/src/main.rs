@@ -4684,8 +4684,8 @@ mod tests {
     /// frame's own door. The formatter is pinned against all six recorded
     /// instants in `crates/ferroan-scene/src/npc.rs`, the two widths against the
     /// recording's cut rows in the client's test, and the (172) below is compared
-    /// whole with no substitution at all: it holds five literals, two masks and
-    /// the two ids, and no field the clock owns.
+    /// whole with no substitution at all: it holds the two ids and
+    /// five fields of its own, two of them masks, and no field the clock owns.
     ///
     /// The four controls are the recording's four, sent first while nothing has
     /// been answered on either circuit and a quiet socket therefore means

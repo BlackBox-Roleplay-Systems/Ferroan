@@ -46,9 +46,10 @@
 //! presence and not a child of it — then `p.IsNPC`, and then three reads off
 //! `((INPC)(p.ControllingClient))`: `profileAbout`, `Born` and `profileImage`.
 //! Those three are [`crate::npc::NpcAvatarProfile`] and they are all this method
-//! answers. The six arguments the arm passes beside them are literals of the arm
-//! and not of the bot — the membership text, the interests reply's four, the
-//! flags, and the three zero ids and the empty profile URL — and they live in
+//! answers. The eleven arguments the arm passes beside them are literals of the
+//! arm and not of the bot — the six of the (171), the membership text, the other
+//! text, the flags, the two zero ids and the empty profile URL, and the five of
+//! the (172), two zero masks and three texts — and they live in
 //! `ferroan-client`'s `circuit_avatar_properties`, which builds the two packets.
 //! A request the frame answers with nothing sends nothing, which is what the pin
 //! does past 1655 for an id that is not a root NPC here: it goes on to the

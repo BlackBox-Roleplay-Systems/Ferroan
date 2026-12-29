@@ -1973,8 +1973,8 @@ pub enum SceneReply {
     /// is not a root bot keeps sending nothing and this variant is the only new
     /// packet on the request.
     ///
-    /// The six arguments the arm passes beside these three are literals of the arm
-    /// and not of the bot, and they are not carried here: they live with the two
+    /// The eleven arguments the arm passes beside these three are literals of the
+    /// arm and not of the bot, and they are not carried here: they live with the two
     /// packets in `circuit_avatar_properties`. `target` is carried because
     /// `SendAvatarProperties` writes it to the reply's own `AgentData.AvatarID`
     /// (`LLClientView.cs` 3386) rather than echoing the requester's, and the
