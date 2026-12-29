@@ -87,13 +87,23 @@ use ferroan_scripting::{ScriptUnload, StatsError};
 /// refused, and is read by the worker at the top of every pass before it takes a
 /// command.
 ///
-/// The pass is not "every item the region has let go", which is what the
-/// paragraph in `crates/ferroan-scene/README.md` above this module's list says
-/// and what this file said of it before: it reads the owed number per item and
-/// takes off exactly that, in `retire_owed_scripts` in
-/// `crates/ferroan-scripting/src/thread.rs`, so an end whose batch is still
-/// queued is answered by that batch and not twice, and an end whose departure
-/// raised nothing is owed nothing and the pass passes it. One order is kept from
+/// The pass is not "every item the region has let go", which is what this file
+/// said of it before and what `crates/ferroan-scene/README.md` said at the
+/// revision the fifth review's NIT was raised against, whose module-list
+/// paragraph then carried "going instead as one `retire_marked` sweep, a
+/// payloadless command that ends every item the region has let go and clears
+/// each of their marks". Main struck that clause at `4c6c3d5b66` and this
+/// branch's first merge of `origin/main` (`ed80a6c1eb`) carried the strike in,
+/// so the file names neither the sweep nor any script end now: `grep -c -F
+/// retire_marked` and `grep -c -F 'let go'` over it both answer **0**, `grep
+/// -niE 'marked|sweep|retire'` answers only line 7 and there about the
+/// temporary-objects deadline, and this branch's own diff over it is empty.
+/// There is no stale guide left to correct and the line is off limits here in
+/// any case. The pass reads the owed number per item and takes off exactly
+/// that, in `retire_owed_scripts` in `crates/ferroan-scripting/src/thread.rs`,
+/// so an end whose batch is still queued is answered by that batch and not
+/// twice, and an end whose departure raised nothing is owed nothing and the
+/// pass passes it. One order is kept from
 /// the route it replaced. A sweep that ran as a command ran behind the loads
 /// posted before it, and one that runs at the top of a pass runs ahead of them,
 /// so an owed end of an item that still has a load posted stays owed and puts the
