@@ -143,12 +143,19 @@
 /// `scene_pause_entry` holds the shim's plain flag off for the length of its say
 /// loop (`crates/ferroan-scripting/src/executor.cpp` 3532), so the answer's own
 /// `sleep_ms` is the whole pause and the frame writes [`chat_sleep`] of the
-/// region's switch at every site whose text carries one of the pin's three
-/// wrapper prefixes — `LSL Runtime Error: `, `Command not implemented: ` and
-/// `Command deprecated: ` (277-279) — and `0` at the rest. The census behind
-/// that reading counts all 47 diagnostic sites, the 42 that carry no sleep of
-/// their own once the guard is in, and the wrapper family it must not starve,
-/// at `docs/decisions/D-Q275-a-deferred-scene-shout-owns-its-own-pause.md`.
+/// region's switch where the pin raises one of its three wrappers — `LSLError`,
+/// `NotImplemented` and `Deprecated` (277-279) — and `0` where it raises the
+/// bare form. The wrapper is the criterion and not the diagnostic's text: a
+/// literal search for the three prefixes those wrappers raise finds eleven shout
+/// texts in the crate's non-test files, and the eight this entry does not move
+/// answer with a pause the tree already wrote — `line_miss_sleep` of
+/// `notecard.rs` 1222-1224 for the four vehicle refusals, the switch read
+/// inline at `frame.rs` 29509 and `scene_bot_identity.rs` 336, and the media
+/// row's own `PARCEL_MEDIA_SLEEP_MS` of 2 s at `scene_parcel_media_music.rs`
+/// 734 and 812. The census behind that reading counts all 47 diagnostic sites,
+/// the 42 that carry no sleep of their own once the guard is in, and the
+/// wrapper family it must not starve, at
+/// `docs/decisions/D-Q275-a-deferred-scene-shout-owns-its-own-pause.md`.
 pub const CHAT_SLEEP_MS: u32 = 15;
 
 /// The pause a chat call leaves with `[InWorldz.Phlox] ChatThrottle` off:
@@ -270,9 +277,9 @@ mod tests {
             .parse()
             .unwrap_or_else(|error| panic!("the section's depth is not a count: {error}"));
 
-        // The control is the reading for a receiver the engine publishes no
-        // depth of, which is what an empty one answers, and the pressed drive
-        // is the depth the section leaves that receiver with.
+        // The control is the reading for a receiver the thread holds no session
+        // for, which an empty queue is not — it answers `Some(0)` and the same
+        // `1.0` — and the pressed drive is the depth the section leaves it with.
         assert_eq!(
             link_back_pressure_sleep([None].into_iter()),
             wake(&lines, "drive 1 wake ")
