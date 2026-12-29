@@ -1,0 +1,1816 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section double
+case \00095 OK 4014000000000000
+case 5\0009 OK 4014000000000000
+case \00095\0009 OK 4014000000000000
+case \0009NaN OK fff8000000000000
+case NaN\0009 OK fff8000000000000
+case \0009-NaN OK fff8000000000000
+case \0009+NaN OK fff8000000000000
+case \0009\u221e OK 7ff0000000000000
+case \u221e\0009 OK 7ff0000000000000
+case \0009-\u221e OK fff0000000000000
+case +\u221e\0009 OK 7ff0000000000000
+case \0009Infinity ERR FormatException The input string '\0009Infinity' was not in a correct format.
+case Infinity\0009 ERR FormatException The input string 'Infinity\0009' was not in a correct format.
+case \00091e3 OK 408f400000000000
+case \00091,000 OK 408f400000000000
+case \000a5 OK 4014000000000000
+case 5\000a OK 4014000000000000
+case \000a5\000a OK 4014000000000000
+case \000aNaN OK fff8000000000000
+case NaN\000a OK fff8000000000000
+case \000a-NaN OK fff8000000000000
+case \000a+NaN OK fff8000000000000
+case \000a\u221e OK 7ff0000000000000
+case \u221e\000a OK 7ff0000000000000
+case \000a-\u221e OK fff0000000000000
+case +\u221e\000a OK 7ff0000000000000
+case \000aInfinity ERR FormatException The input string '\000aInfinity' was not in a correct format.
+case Infinity\000a ERR FormatException The input string 'Infinity\000a' was not in a correct format.
+case \000a1e3 OK 408f400000000000
+case \000a1,000 OK 408f400000000000
+case \000b5 OK 4014000000000000
+case 5\000b OK 4014000000000000
+case \000b5\000b OK 4014000000000000
+case \000bNaN OK fff8000000000000
+case NaN\000b OK fff8000000000000
+case \000b-NaN OK fff8000000000000
+case \000b+NaN OK fff8000000000000
+case \000b\u221e OK 7ff0000000000000
+case \u221e\000b OK 7ff0000000000000
+case \000b-\u221e OK fff0000000000000
+case +\u221e\000b OK 7ff0000000000000
+case \000bInfinity ERR FormatException The input string '\000bInfinity' was not in a correct format.
+case Infinity\000b ERR FormatException The input string 'Infinity\000b' was not in a correct format.
+case \000b1e3 OK 408f400000000000
+case \000b1,000 OK 408f400000000000
+case \000c5 OK 4014000000000000
+case 5\000c OK 4014000000000000
+case \000c5\000c OK 4014000000000000
+case \000cNaN OK fff8000000000000
+case NaN\000c OK fff8000000000000
+case \000c-NaN OK fff8000000000000
+case \000c+NaN OK fff8000000000000
+case \000c\u221e OK 7ff0000000000000
+case \u221e\000c OK 7ff0000000000000
+case \000c-\u221e OK fff0000000000000
+case +\u221e\000c OK 7ff0000000000000
+case \000cInfinity ERR FormatException The input string '\000cInfinity' was not in a correct format.
+case Infinity\000c ERR FormatException The input string 'Infinity\000c' was not in a correct format.
+case \000c1e3 OK 408f400000000000
+case \000c1,000 OK 408f400000000000
+case \000d5 OK 4014000000000000
+case 5\000d OK 4014000000000000
+case \000d5\000d OK 4014000000000000
+case \000dNaN OK fff8000000000000
+case NaN\000d OK fff8000000000000
+case \000d-NaN OK fff8000000000000
+case \000d+NaN OK fff8000000000000
+case \000d\u221e OK 7ff0000000000000
+case \u221e\000d OK 7ff0000000000000
+case \000d-\u221e OK fff0000000000000
+case +\u221e\000d OK 7ff0000000000000
+case \000dInfinity ERR FormatException The input string '\000dInfinity' was not in a correct format.
+case Infinity\000d ERR FormatException The input string 'Infinity\000d' was not in a correct format.
+case \000d1e3 OK 408f400000000000
+case \000d1,000 OK 408f400000000000
+case  5 OK 4014000000000000
+case 5  OK 4014000000000000
+case  5  OK 4014000000000000
+case  NaN OK fff8000000000000
+case NaN  OK fff8000000000000
+case  -NaN OK fff8000000000000
+case  +NaN OK fff8000000000000
+case  \u221e OK 7ff0000000000000
+case \u221e  OK 7ff0000000000000
+case  -\u221e OK fff0000000000000
+case +\u221e  OK 7ff0000000000000
+case  Infinity ERR FormatException The input string ' Infinity' was not in a correct format.
+case Infinity  ERR FormatException The input string 'Infinity ' was not in a correct format.
+case  1e3 OK 408f400000000000
+case  1,000 OK 408f400000000000
+case \u00855 ERR FormatException The input string '\u00855' was not in a correct format.
+case 5\u0085 ERR FormatException The input string '5\u0085' was not in a correct format.
+case \u00855\u0085 ERR FormatException The input string '\u00855\u0085' was not in a correct format.
+case \u0085NaN OK fff8000000000000
+case NaN\u0085 OK fff8000000000000
+case \u0085-NaN OK fff8000000000000
+case \u0085+NaN OK fff8000000000000
+case \u0085\u221e OK 7ff0000000000000
+case \u221e\u0085 OK 7ff0000000000000
+case \u0085-\u221e OK fff0000000000000
+case +\u221e\u0085 OK 7ff0000000000000
+case \u0085Infinity ERR FormatException The input string '\u0085Infinity' was not in a correct format.
+case Infinity\u0085 ERR FormatException The input string 'Infinity\u0085' was not in a correct format.
+case \u00851e3 ERR FormatException The input string '\u00851e3' was not in a correct format.
+case \u00851,000 ERR FormatException The input string '\u00851,000' was not in a correct format.
+case \u00a05 ERR FormatException The input string '\u00a05' was not in a correct format.
+case 5\u00a0 ERR FormatException The input string '5\u00a0' was not in a correct format.
+case \u00a05\u00a0 ERR FormatException The input string '\u00a05\u00a0' was not in a correct format.
+case \u00a0NaN OK fff8000000000000
+case NaN\u00a0 OK fff8000000000000
+case \u00a0-NaN OK fff8000000000000
+case \u00a0+NaN OK fff8000000000000
+case \u00a0\u221e OK 7ff0000000000000
+case \u221e\u00a0 OK 7ff0000000000000
+case \u00a0-\u221e OK fff0000000000000
+case +\u221e\u00a0 OK 7ff0000000000000
+case \u00a0Infinity ERR FormatException The input string '\u00a0Infinity' was not in a correct format.
+case Infinity\u00a0 ERR FormatException The input string 'Infinity\u00a0' was not in a correct format.
+case \u00a01e3 ERR FormatException The input string '\u00a01e3' was not in a correct format.
+case \u00a01,000 ERR FormatException The input string '\u00a01,000' was not in a correct format.
+case \u16805 ERR FormatException The input string '\u16805' was not in a correct format.
+case 5\u1680 ERR FormatException The input string '5\u1680' was not in a correct format.
+case \u16805\u1680 ERR FormatException The input string '\u16805\u1680' was not in a correct format.
+case \u1680NaN OK fff8000000000000
+case NaN\u1680 OK fff8000000000000
+case \u1680-NaN OK fff8000000000000
+case \u1680+NaN OK fff8000000000000
+case \u1680\u221e OK 7ff0000000000000
+case \u221e\u1680 OK 7ff0000000000000
+case \u1680-\u221e OK fff0000000000000
+case +\u221e\u1680 OK 7ff0000000000000
+case \u1680Infinity ERR FormatException The input string '\u1680Infinity' was not in a correct format.
+case Infinity\u1680 ERR FormatException The input string 'Infinity\u1680' was not in a correct format.
+case \u16801e3 ERR FormatException The input string '\u16801e3' was not in a correct format.
+case \u16801,000 ERR FormatException The input string '\u16801,000' was not in a correct format.
+case \u20005 ERR FormatException The input string '\u20005' was not in a correct format.
+case 5\u2000 ERR FormatException The input string '5\u2000' was not in a correct format.
+case \u20005\u2000 ERR FormatException The input string '\u20005\u2000' was not in a correct format.
+case \u2000NaN OK fff8000000000000
+case NaN\u2000 OK fff8000000000000
+case \u2000-NaN OK fff8000000000000
+case \u2000+NaN OK fff8000000000000
+case \u2000\u221e OK 7ff0000000000000
+case \u221e\u2000 OK 7ff0000000000000
+case \u2000-\u221e OK fff0000000000000
+case +\u221e\u2000 OK 7ff0000000000000
+case \u2000Infinity ERR FormatException The input string '\u2000Infinity' was not in a correct format.
+case Infinity\u2000 ERR FormatException The input string 'Infinity\u2000' was not in a correct format.
+case \u20001e3 ERR FormatException The input string '\u20001e3' was not in a correct format.
+case \u20001,000 ERR FormatException The input string '\u20001,000' was not in a correct format.
+case \u20015 ERR FormatException The input string '\u20015' was not in a correct format.
+case 5\u2001 ERR FormatException The input string '5\u2001' was not in a correct format.
+case \u20015\u2001 ERR FormatException The input string '\u20015\u2001' was not in a correct format.
+case \u2001NaN OK fff8000000000000
+case NaN\u2001 OK fff8000000000000
+case \u2001-NaN OK fff8000000000000
+case \u2001+NaN OK fff8000000000000
+case \u2001\u221e OK 7ff0000000000000
+case \u221e\u2001 OK 7ff0000000000000
+case \u2001-\u221e OK fff0000000000000
+case +\u221e\u2001 OK 7ff0000000000000
+case \u2001Infinity ERR FormatException The input string '\u2001Infinity' was not in a correct format.
+case Infinity\u2001 ERR FormatException The input string 'Infinity\u2001' was not in a correct format.
+case \u20011e3 ERR FormatException The input string '\u20011e3' was not in a correct format.
+case \u20011,000 ERR FormatException The input string '\u20011,000' was not in a correct format.
+case \u20025 ERR FormatException The input string '\u20025' was not in a correct format.
+case 5\u2002 ERR FormatException The input string '5\u2002' was not in a correct format.
+case \u20025\u2002 ERR FormatException The input string '\u20025\u2002' was not in a correct format.
+case \u2002NaN OK fff8000000000000
+case NaN\u2002 OK fff8000000000000
+case \u2002-NaN OK fff8000000000000
+case \u2002+NaN OK fff8000000000000
+case \u2002\u221e OK 7ff0000000000000
+case \u221e\u2002 OK 7ff0000000000000
+case \u2002-\u221e OK fff0000000000000
+case +\u221e\u2002 OK 7ff0000000000000
+case \u2002Infinity ERR FormatException The input string '\u2002Infinity' was not in a correct format.
+case Infinity\u2002 ERR FormatException The input string 'Infinity\u2002' was not in a correct format.
+case \u20021e3 ERR FormatException The input string '\u20021e3' was not in a correct format.
+case \u20021,000 ERR FormatException The input string '\u20021,000' was not in a correct format.
+case \u20035 ERR FormatException The input string '\u20035' was not in a correct format.
+case 5\u2003 ERR FormatException The input string '5\u2003' was not in a correct format.
+case \u20035\u2003 ERR FormatException The input string '\u20035\u2003' was not in a correct format.
+case \u2003NaN OK fff8000000000000
+case NaN\u2003 OK fff8000000000000
+case \u2003-NaN OK fff8000000000000
+case \u2003+NaN OK fff8000000000000
+case \u2003\u221e OK 7ff0000000000000
+case \u221e\u2003 OK 7ff0000000000000
+case \u2003-\u221e OK fff0000000000000
+case +\u221e\u2003 OK 7ff0000000000000
+case \u2003Infinity ERR FormatException The input string '\u2003Infinity' was not in a correct format.
+case Infinity\u2003 ERR FormatException The input string 'Infinity\u2003' was not in a correct format.
+case \u20031e3 ERR FormatException The input string '\u20031e3' was not in a correct format.
+case \u20031,000 ERR FormatException The input string '\u20031,000' was not in a correct format.
+case \u20045 ERR FormatException The input string '\u20045' was not in a correct format.
+case 5\u2004 ERR FormatException The input string '5\u2004' was not in a correct format.
+case \u20045\u2004 ERR FormatException The input string '\u20045\u2004' was not in a correct format.
+case \u2004NaN OK fff8000000000000
+case NaN\u2004 OK fff8000000000000
+case \u2004-NaN OK fff8000000000000
+case \u2004+NaN OK fff8000000000000
+case \u2004\u221e OK 7ff0000000000000
+case \u221e\u2004 OK 7ff0000000000000
+case \u2004-\u221e OK fff0000000000000
+case +\u221e\u2004 OK 7ff0000000000000
+case \u2004Infinity ERR FormatException The input string '\u2004Infinity' was not in a correct format.
+case Infinity\u2004 ERR FormatException The input string 'Infinity\u2004' was not in a correct format.
+case \u20041e3 ERR FormatException The input string '\u20041e3' was not in a correct format.
+case \u20041,000 ERR FormatException The input string '\u20041,000' was not in a correct format.
+case \u20055 ERR FormatException The input string '\u20055' was not in a correct format.
+case 5\u2005 ERR FormatException The input string '5\u2005' was not in a correct format.
+case \u20055\u2005 ERR FormatException The input string '\u20055\u2005' was not in a correct format.
+case \u2005NaN OK fff8000000000000
+case NaN\u2005 OK fff8000000000000
+case \u2005-NaN OK fff8000000000000
+case \u2005+NaN OK fff8000000000000
+case \u2005\u221e OK 7ff0000000000000
+case \u221e\u2005 OK 7ff0000000000000
+case \u2005-\u221e OK fff0000000000000
+case +\u221e\u2005 OK 7ff0000000000000
+case \u2005Infinity ERR FormatException The input string '\u2005Infinity' was not in a correct format.
+case Infinity\u2005 ERR FormatException The input string 'Infinity\u2005' was not in a correct format.
+case \u20051e3 ERR FormatException The input string '\u20051e3' was not in a correct format.
+case \u20051,000 ERR FormatException The input string '\u20051,000' was not in a correct format.
+case \u20065 ERR FormatException The input string '\u20065' was not in a correct format.
+case 5\u2006 ERR FormatException The input string '5\u2006' was not in a correct format.
+case \u20065\u2006 ERR FormatException The input string '\u20065\u2006' was not in a correct format.
+case \u2006NaN OK fff8000000000000
+case NaN\u2006 OK fff8000000000000
+case \u2006-NaN OK fff8000000000000
+case \u2006+NaN OK fff8000000000000
+case \u2006\u221e OK 7ff0000000000000
+case \u221e\u2006 OK 7ff0000000000000
+case \u2006-\u221e OK fff0000000000000
+case +\u221e\u2006 OK 7ff0000000000000
+case \u2006Infinity ERR FormatException The input string '\u2006Infinity' was not in a correct format.
+case Infinity\u2006 ERR FormatException The input string 'Infinity\u2006' was not in a correct format.
+case \u20061e3 ERR FormatException The input string '\u20061e3' was not in a correct format.
+case \u20061,000 ERR FormatException The input string '\u20061,000' was not in a correct format.
+case \u20075 ERR FormatException The input string '\u20075' was not in a correct format.
+case 5\u2007 ERR FormatException The input string '5\u2007' was not in a correct format.
+case \u20075\u2007 ERR FormatException The input string '\u20075\u2007' was not in a correct format.
+case \u2007NaN OK fff8000000000000
+case NaN\u2007 OK fff8000000000000
+case \u2007-NaN OK fff8000000000000
+case \u2007+NaN OK fff8000000000000
+case \u2007\u221e OK 7ff0000000000000
+case \u221e\u2007 OK 7ff0000000000000
+case \u2007-\u221e OK fff0000000000000
+case +\u221e\u2007 OK 7ff0000000000000
+case \u2007Infinity ERR FormatException The input string '\u2007Infinity' was not in a correct format.
+case Infinity\u2007 ERR FormatException The input string 'Infinity\u2007' was not in a correct format.
+case \u20071e3 ERR FormatException The input string '\u20071e3' was not in a correct format.
+case \u20071,000 ERR FormatException The input string '\u20071,000' was not in a correct format.
+case \u20085 ERR FormatException The input string '\u20085' was not in a correct format.
+case 5\u2008 ERR FormatException The input string '5\u2008' was not in a correct format.
+case \u20085\u2008 ERR FormatException The input string '\u20085\u2008' was not in a correct format.
+case \u2008NaN OK fff8000000000000
+case NaN\u2008 OK fff8000000000000
+case \u2008-NaN OK fff8000000000000
+case \u2008+NaN OK fff8000000000000
+case \u2008\u221e OK 7ff0000000000000
+case \u221e\u2008 OK 7ff0000000000000
+case \u2008-\u221e OK fff0000000000000
+case +\u221e\u2008 OK 7ff0000000000000
+case \u2008Infinity ERR FormatException The input string '\u2008Infinity' was not in a correct format.
+case Infinity\u2008 ERR FormatException The input string 'Infinity\u2008' was not in a correct format.
+case \u20081e3 ERR FormatException The input string '\u20081e3' was not in a correct format.
+case \u20081,000 ERR FormatException The input string '\u20081,000' was not in a correct format.
+case \u20095 ERR FormatException The input string '\u20095' was not in a correct format.
+case 5\u2009 ERR FormatException The input string '5\u2009' was not in a correct format.
+case \u20095\u2009 ERR FormatException The input string '\u20095\u2009' was not in a correct format.
+case \u2009NaN OK fff8000000000000
+case NaN\u2009 OK fff8000000000000
+case \u2009-NaN OK fff8000000000000
+case \u2009+NaN OK fff8000000000000
+case \u2009\u221e OK 7ff0000000000000
+case \u221e\u2009 OK 7ff0000000000000
+case \u2009-\u221e OK fff0000000000000
+case +\u221e\u2009 OK 7ff0000000000000
+case \u2009Infinity ERR FormatException The input string '\u2009Infinity' was not in a correct format.
+case Infinity\u2009 ERR FormatException The input string 'Infinity\u2009' was not in a correct format.
+case \u20091e3 ERR FormatException The input string '\u20091e3' was not in a correct format.
+case \u20091,000 ERR FormatException The input string '\u20091,000' was not in a correct format.
+case \u200a5 ERR FormatException The input string '\u200a5' was not in a correct format.
+case 5\u200a ERR FormatException The input string '5\u200a' was not in a correct format.
+case \u200a5\u200a ERR FormatException The input string '\u200a5\u200a' was not in a correct format.
+case \u200aNaN OK fff8000000000000
+case NaN\u200a OK fff8000000000000
+case \u200a-NaN OK fff8000000000000
+case \u200a+NaN OK fff8000000000000
+case \u200a\u221e OK 7ff0000000000000
+case \u221e\u200a OK 7ff0000000000000
+case \u200a-\u221e OK fff0000000000000
+case +\u221e\u200a OK 7ff0000000000000
+case \u200aInfinity ERR FormatException The input string '\u200aInfinity' was not in a correct format.
+case Infinity\u200a ERR FormatException The input string 'Infinity\u200a' was not in a correct format.
+case \u200a1e3 ERR FormatException The input string '\u200a1e3' was not in a correct format.
+case \u200a1,000 ERR FormatException The input string '\u200a1,000' was not in a correct format.
+case \u20285 ERR FormatException The input string '\u20285' was not in a correct format.
+case 5\u2028 ERR FormatException The input string '5\u2028' was not in a correct format.
+case \u20285\u2028 ERR FormatException The input string '\u20285\u2028' was not in a correct format.
+case \u2028NaN OK fff8000000000000
+case NaN\u2028 OK fff8000000000000
+case \u2028-NaN OK fff8000000000000
+case \u2028+NaN OK fff8000000000000
+case \u2028\u221e OK 7ff0000000000000
+case \u221e\u2028 OK 7ff0000000000000
+case \u2028-\u221e OK fff0000000000000
+case +\u221e\u2028 OK 7ff0000000000000
+case \u2028Infinity ERR FormatException The input string '\u2028Infinity' was not in a correct format.
+case Infinity\u2028 ERR FormatException The input string 'Infinity\u2028' was not in a correct format.
+case \u20281e3 ERR FormatException The input string '\u20281e3' was not in a correct format.
+case \u20281,000 ERR FormatException The input string '\u20281,000' was not in a correct format.
+case \u20295 ERR FormatException The input string '\u20295' was not in a correct format.
+case 5\u2029 ERR FormatException The input string '5\u2029' was not in a correct format.
+case \u20295\u2029 ERR FormatException The input string '\u20295\u2029' was not in a correct format.
+case \u2029NaN OK fff8000000000000
+case NaN\u2029 OK fff8000000000000
+case \u2029-NaN OK fff8000000000000
+case \u2029+NaN OK fff8000000000000
+case \u2029\u221e OK 7ff0000000000000
+case \u221e\u2029 OK 7ff0000000000000
+case \u2029-\u221e OK fff0000000000000
+case +\u221e\u2029 OK 7ff0000000000000
+case \u2029Infinity ERR FormatException The input string '\u2029Infinity' was not in a correct format.
+case Infinity\u2029 ERR FormatException The input string 'Infinity\u2029' was not in a correct format.
+case \u20291e3 ERR FormatException The input string '\u20291e3' was not in a correct format.
+case \u20291,000 ERR FormatException The input string '\u20291,000' was not in a correct format.
+case \u202f5 ERR FormatException The input string '\u202f5' was not in a correct format.
+case 5\u202f ERR FormatException The input string '5\u202f' was not in a correct format.
+case \u202f5\u202f ERR FormatException The input string '\u202f5\u202f' was not in a correct format.
+case \u202fNaN OK fff8000000000000
+case NaN\u202f OK fff8000000000000
+case \u202f-NaN OK fff8000000000000
+case \u202f+NaN OK fff8000000000000
+case \u202f\u221e OK 7ff0000000000000
+case \u221e\u202f OK 7ff0000000000000
+case \u202f-\u221e OK fff0000000000000
+case +\u221e\u202f OK 7ff0000000000000
+case \u202fInfinity ERR FormatException The input string '\u202fInfinity' was not in a correct format.
+case Infinity\u202f ERR FormatException The input string 'Infinity\u202f' was not in a correct format.
+case \u202f1e3 ERR FormatException The input string '\u202f1e3' was not in a correct format.
+case \u202f1,000 ERR FormatException The input string '\u202f1,000' was not in a correct format.
+case \u205f5 ERR FormatException The input string '\u205f5' was not in a correct format.
+case 5\u205f ERR FormatException The input string '5\u205f' was not in a correct format.
+case \u205f5\u205f ERR FormatException The input string '\u205f5\u205f' was not in a correct format.
+case \u205fNaN OK fff8000000000000
+case NaN\u205f OK fff8000000000000
+case \u205f-NaN OK fff8000000000000
+case \u205f+NaN OK fff8000000000000
+case \u205f\u221e OK 7ff0000000000000
+case \u221e\u205f OK 7ff0000000000000
+case \u205f-\u221e OK fff0000000000000
+case +\u221e\u205f OK 7ff0000000000000
+case \u205fInfinity ERR FormatException The input string '\u205fInfinity' was not in a correct format.
+case Infinity\u205f ERR FormatException The input string 'Infinity\u205f' was not in a correct format.
+case \u205f1e3 ERR FormatException The input string '\u205f1e3' was not in a correct format.
+case \u205f1,000 ERR FormatException The input string '\u205f1,000' was not in a correct format.
+case \u30005 ERR FormatException The input string '\u30005' was not in a correct format.
+case 5\u3000 ERR FormatException The input string '5\u3000' was not in a correct format.
+case \u30005\u3000 ERR FormatException The input string '\u30005\u3000' was not in a correct format.
+case \u3000NaN OK fff8000000000000
+case NaN\u3000 OK fff8000000000000
+case \u3000-NaN OK fff8000000000000
+case \u3000+NaN OK fff8000000000000
+case \u3000\u221e OK 7ff0000000000000
+case \u221e\u3000 OK 7ff0000000000000
+case \u3000-\u221e OK fff0000000000000
+case +\u221e\u3000 OK 7ff0000000000000
+case \u3000Infinity ERR FormatException The input string '\u3000Infinity' was not in a correct format.
+case Infinity\u3000 ERR FormatException The input string 'Infinity\u3000' was not in a correct format.
+case \u30001e3 ERR FormatException The input string '\u30001e3' was not in a correct format.
+case \u30001,000 ERR FormatException The input string '\u30001,000' was not in a correct format.
+case \001c5 ERR FormatException The input string '\001c5' was not in a correct format.
+case 5\001c ERR FormatException The input string '5\001c' was not in a correct format.
+case \001c5\001c ERR FormatException The input string '\001c5\001c' was not in a correct format.
+case \001cNaN ERR FormatException The input string '\001cNaN' was not in a correct format.
+case NaN\001c ERR FormatException The input string 'NaN\001c' was not in a correct format.
+case \001c-NaN ERR FormatException The input string '\001c-NaN' was not in a correct format.
+case \001c+NaN ERR FormatException The input string '\001c+NaN' was not in a correct format.
+case \001c\u221e ERR FormatException The input string '\001c\u221e' was not in a correct format.
+case \u221e\001c ERR FormatException The input string '\u221e\001c' was not in a correct format.
+case \001c-\u221e ERR FormatException The input string '\001c-\u221e' was not in a correct format.
+case +\u221e\001c ERR FormatException The input string '+\u221e\001c' was not in a correct format.
+case \001cInfinity ERR FormatException The input string '\001cInfinity' was not in a correct format.
+case Infinity\001c ERR FormatException The input string 'Infinity\001c' was not in a correct format.
+case \001c1e3 ERR FormatException The input string '\001c1e3' was not in a correct format.
+case \001c1,000 ERR FormatException The input string '\001c1,000' was not in a correct format.
+case \001d5 ERR FormatException The input string '\001d5' was not in a correct format.
+case 5\001d ERR FormatException The input string '5\001d' was not in a correct format.
+case \001d5\001d ERR FormatException The input string '\001d5\001d' was not in a correct format.
+case \001dNaN ERR FormatException The input string '\001dNaN' was not in a correct format.
+case NaN\001d ERR FormatException The input string 'NaN\001d' was not in a correct format.
+case \001d-NaN ERR FormatException The input string '\001d-NaN' was not in a correct format.
+case \001d+NaN ERR FormatException The input string '\001d+NaN' was not in a correct format.
+case \001d\u221e ERR FormatException The input string '\001d\u221e' was not in a correct format.
+case \u221e\001d ERR FormatException The input string '\u221e\001d' was not in a correct format.
+case \001d-\u221e ERR FormatException The input string '\001d-\u221e' was not in a correct format.
+case +\u221e\001d ERR FormatException The input string '+\u221e\001d' was not in a correct format.
+case \001dInfinity ERR FormatException The input string '\001dInfinity' was not in a correct format.
+case Infinity\001d ERR FormatException The input string 'Infinity\001d' was not in a correct format.
+case \001d1e3 ERR FormatException The input string '\001d1e3' was not in a correct format.
+case \001d1,000 ERR FormatException The input string '\001d1,000' was not in a correct format.
+case \001e5 ERR FormatException The input string '\001e5' was not in a correct format.
+case 5\001e ERR FormatException The input string '5\001e' was not in a correct format.
+case \001e5\001e ERR FormatException The input string '\001e5\001e' was not in a correct format.
+case \001eNaN ERR FormatException The input string '\001eNaN' was not in a correct format.
+case NaN\001e ERR FormatException The input string 'NaN\001e' was not in a correct format.
+case \001e-NaN ERR FormatException The input string '\001e-NaN' was not in a correct format.
+case \001e+NaN ERR FormatException The input string '\001e+NaN' was not in a correct format.
+case \001e\u221e ERR FormatException The input string '\001e\u221e' was not in a correct format.
+case \u221e\001e ERR FormatException The input string '\u221e\001e' was not in a correct format.
+case \001e-\u221e ERR FormatException The input string '\001e-\u221e' was not in a correct format.
+case +\u221e\001e ERR FormatException The input string '+\u221e\001e' was not in a correct format.
+case \001eInfinity ERR FormatException The input string '\001eInfinity' was not in a correct format.
+case Infinity\001e ERR FormatException The input string 'Infinity\001e' was not in a correct format.
+case \001e1e3 ERR FormatException The input string '\001e1e3' was not in a correct format.
+case \001e1,000 ERR FormatException The input string '\001e1,000' was not in a correct format.
+case \001f5 ERR FormatException The input string '\001f5' was not in a correct format.
+case 5\001f ERR FormatException The input string '5\001f' was not in a correct format.
+case \001f5\001f ERR FormatException The input string '\001f5\001f' was not in a correct format.
+case \001fNaN ERR FormatException The input string '\001fNaN' was not in a correct format.
+case NaN\001f ERR FormatException The input string 'NaN\001f' was not in a correct format.
+case \001f-NaN ERR FormatException The input string '\001f-NaN' was not in a correct format.
+case \001f+NaN ERR FormatException The input string '\001f+NaN' was not in a correct format.
+case \001f\u221e ERR FormatException The input string '\001f\u221e' was not in a correct format.
+case \u221e\001f ERR FormatException The input string '\u221e\001f' was not in a correct format.
+case \001f-\u221e ERR FormatException The input string '\001f-\u221e' was not in a correct format.
+case +\u221e\001f ERR FormatException The input string '+\u221e\001f' was not in a correct format.
+case \001fInfinity ERR FormatException The input string '\001fInfinity' was not in a correct format.
+case Infinity\001f ERR FormatException The input string 'Infinity\001f' was not in a correct format.
+case \001f1e3 ERR FormatException The input string '\001f1e3' was not in a correct format.
+case \001f1,000 ERR FormatException The input string '\001f1,000' was not in a correct format.
+case \u00ad5 ERR FormatException The input string '\u00ad5' was not in a correct format.
+case 5\u00ad ERR FormatException The input string '5\u00ad' was not in a correct format.
+case \u00ad5\u00ad ERR FormatException The input string '\u00ad5\u00ad' was not in a correct format.
+case \u00adNaN ERR FormatException The input string '\u00adNaN' was not in a correct format.
+case NaN\u00ad ERR FormatException The input string 'NaN\u00ad' was not in a correct format.
+case \u00ad-NaN ERR FormatException The input string '\u00ad-NaN' was not in a correct format.
+case \u00ad+NaN ERR FormatException The input string '\u00ad+NaN' was not in a correct format.
+case \u00ad\u221e ERR FormatException The input string '\u00ad\u221e' was not in a correct format.
+case \u221e\u00ad ERR FormatException The input string '\u221e\u00ad' was not in a correct format.
+case \u00ad-\u221e ERR FormatException The input string '\u00ad-\u221e' was not in a correct format.
+case +\u221e\u00ad ERR FormatException The input string '+\u221e\u00ad' was not in a correct format.
+case \u00adInfinity ERR FormatException The input string '\u00adInfinity' was not in a correct format.
+case Infinity\u00ad ERR FormatException The input string 'Infinity\u00ad' was not in a correct format.
+case \u00ad1e3 ERR FormatException The input string '\u00ad1e3' was not in a correct format.
+case \u00ad1,000 ERR FormatException The input string '\u00ad1,000' was not in a correct format.
+case \u180e5 ERR FormatException The input string '\u180e5' was not in a correct format.
+case 5\u180e ERR FormatException The input string '5\u180e' was not in a correct format.
+case \u180e5\u180e ERR FormatException The input string '\u180e5\u180e' was not in a correct format.
+case \u180eNaN ERR FormatException The input string '\u180eNaN' was not in a correct format.
+case NaN\u180e ERR FormatException The input string 'NaN\u180e' was not in a correct format.
+case \u180e-NaN ERR FormatException The input string '\u180e-NaN' was not in a correct format.
+case \u180e+NaN ERR FormatException The input string '\u180e+NaN' was not in a correct format.
+case \u180e\u221e ERR FormatException The input string '\u180e\u221e' was not in a correct format.
+case \u221e\u180e ERR FormatException The input string '\u221e\u180e' was not in a correct format.
+case \u180e-\u221e ERR FormatException The input string '\u180e-\u221e' was not in a correct format.
+case +\u221e\u180e ERR FormatException The input string '+\u221e\u180e' was not in a correct format.
+case \u180eInfinity ERR FormatException The input string '\u180eInfinity' was not in a correct format.
+case Infinity\u180e ERR FormatException The input string 'Infinity\u180e' was not in a correct format.
+case \u180e1e3 ERR FormatException The input string '\u180e1e3' was not in a correct format.
+case \u180e1,000 ERR FormatException The input string '\u180e1,000' was not in a correct format.
+case \u200b5 ERR FormatException The input string '\u200b5' was not in a correct format.
+case 5\u200b ERR FormatException The input string '5\u200b' was not in a correct format.
+case \u200b5\u200b ERR FormatException The input string '\u200b5\u200b' was not in a correct format.
+case \u200bNaN ERR FormatException The input string '\u200bNaN' was not in a correct format.
+case NaN\u200b ERR FormatException The input string 'NaN\u200b' was not in a correct format.
+case \u200b-NaN ERR FormatException The input string '\u200b-NaN' was not in a correct format.
+case \u200b+NaN ERR FormatException The input string '\u200b+NaN' was not in a correct format.
+case \u200b\u221e ERR FormatException The input string '\u200b\u221e' was not in a correct format.
+case \u221e\u200b ERR FormatException The input string '\u221e\u200b' was not in a correct format.
+case \u200b-\u221e ERR FormatException The input string '\u200b-\u221e' was not in a correct format.
+case +\u221e\u200b ERR FormatException The input string '+\u221e\u200b' was not in a correct format.
+case \u200bInfinity ERR FormatException The input string '\u200bInfinity' was not in a correct format.
+case Infinity\u200b ERR FormatException The input string 'Infinity\u200b' was not in a correct format.
+case \u200b1e3 ERR FormatException The input string '\u200b1e3' was not in a correct format.
+case \u200b1,000 ERR FormatException The input string '\u200b1,000' was not in a correct format.
+case \u202e5 ERR FormatException The input string '\u202e5' was not in a correct format.
+case 5\u202e ERR FormatException The input string '5\u202e' was not in a correct format.
+case \u202e5\u202e ERR FormatException The input string '\u202e5\u202e' was not in a correct format.
+case \u202eNaN ERR FormatException The input string '\u202eNaN' was not in a correct format.
+case NaN\u202e ERR FormatException The input string 'NaN\u202e' was not in a correct format.
+case \u202e-NaN ERR FormatException The input string '\u202e-NaN' was not in a correct format.
+case \u202e+NaN ERR FormatException The input string '\u202e+NaN' was not in a correct format.
+case \u202e\u221e ERR FormatException The input string '\u202e\u221e' was not in a correct format.
+case \u221e\u202e ERR FormatException The input string '\u221e\u202e' was not in a correct format.
+case \u202e-\u221e ERR FormatException The input string '\u202e-\u221e' was not in a correct format.
+case +\u221e\u202e ERR FormatException The input string '+\u221e\u202e' was not in a correct format.
+case \u202eInfinity ERR FormatException The input string '\u202eInfinity' was not in a correct format.
+case Infinity\u202e ERR FormatException The input string 'Infinity\u202e' was not in a correct format.
+case \u202e1e3 ERR FormatException The input string '\u202e1e3' was not in a correct format.
+case \u202e1,000 ERR FormatException The input string '\u202e1,000' was not in a correct format.
+case \0009-5 OK c014000000000000
+case \0009+5 OK 4014000000000000
+case +\0009\u221e ERR FormatException The input string '+\0009\u221e' was not in a correct format.
+case -\0009\u221e ERR FormatException The input string '-\0009\u221e' was not in a correct format.
+case \0009NaN\0009 OK fff8000000000000
+case N\0009aN ERR FormatException The input string 'N\0009aN' was not in a correct format.
+case \0009 ERR FormatException The input string '\0009' was not in a correct format.
+case \0009\00095 OK 4014000000000000
+case 5\0009\0000 OK 4014000000000000
+case \0000\00095 ERR FormatException The input string '\0000\00095' was not in a correct format.
+case \0000\0009NaN ERR FormatException The input string '\0000\0009NaN' was not in a correct format.
+case \00095\0000 OK 4014000000000000
+case 5\0000\0009 ERR FormatException The input string '5\0000\0009' was not in a correct format.
+case \000a-5 OK c014000000000000
+case \000a+5 OK 4014000000000000
+case +\000a\u221e ERR FormatException The input string '+\000a\u221e' was not in a correct format.
+case -\000a\u221e ERR FormatException The input string '-\000a\u221e' was not in a correct format.
+case \000aNaN\000a OK fff8000000000000
+case N\000aaN ERR FormatException The input string 'N\000aaN' was not in a correct format.
+case \000a ERR FormatException The input string '\000a' was not in a correct format.
+case \000a\000a5 OK 4014000000000000
+case 5\000a\0000 OK 4014000000000000
+case \0000\000a5 ERR FormatException The input string '\0000\000a5' was not in a correct format.
+case \0000\000aNaN ERR FormatException The input string '\0000\000aNaN' was not in a correct format.
+case \000a5\0000 OK 4014000000000000
+case 5\0000\000a ERR FormatException The input string '5\0000\000a' was not in a correct format.
+case \000b-5 OK c014000000000000
+case \000b+5 OK 4014000000000000
+case +\000b\u221e ERR FormatException The input string '+\000b\u221e' was not in a correct format.
+case -\000b\u221e ERR FormatException The input string '-\000b\u221e' was not in a correct format.
+case \000bNaN\000b OK fff8000000000000
+case N\000baN ERR FormatException The input string 'N\000baN' was not in a correct format.
+case \000b ERR FormatException The input string '\000b' was not in a correct format.
+case \000b\000b5 OK 4014000000000000
+case 5\000b\0000 OK 4014000000000000
+case \0000\000b5 ERR FormatException The input string '\0000\000b5' was not in a correct format.
+case \0000\000bNaN ERR FormatException The input string '\0000\000bNaN' was not in a correct format.
+case \000b5\0000 OK 4014000000000000
+case 5\0000\000b ERR FormatException The input string '5\0000\000b' was not in a correct format.
+case \000c-5 OK c014000000000000
+case \000c+5 OK 4014000000000000
+case +\000c\u221e ERR FormatException The input string '+\000c\u221e' was not in a correct format.
+case -\000c\u221e ERR FormatException The input string '-\000c\u221e' was not in a correct format.
+case \000cNaN\000c OK fff8000000000000
+case N\000caN ERR FormatException The input string 'N\000caN' was not in a correct format.
+case \000c ERR FormatException The input string '\000c' was not in a correct format.
+case \000c\000c5 OK 4014000000000000
+case 5\000c\0000 OK 4014000000000000
+case \0000\000c5 ERR FormatException The input string '\0000\000c5' was not in a correct format.
+case \0000\000cNaN ERR FormatException The input string '\0000\000cNaN' was not in a correct format.
+case \000c5\0000 OK 4014000000000000
+case 5\0000\000c ERR FormatException The input string '5\0000\000c' was not in a correct format.
+case \000d-5 OK c014000000000000
+case \000d+5 OK 4014000000000000
+case +\000d\u221e ERR FormatException The input string '+\000d\u221e' was not in a correct format.
+case -\000d\u221e ERR FormatException The input string '-\000d\u221e' was not in a correct format.
+case \000dNaN\000d OK fff8000000000000
+case N\000daN ERR FormatException The input string 'N\000daN' was not in a correct format.
+case \000d ERR FormatException The input string '\000d' was not in a correct format.
+case \000d\000d5 OK 4014000000000000
+case 5\000d\0000 OK 4014000000000000
+case \0000\000d5 ERR FormatException The input string '\0000\000d5' was not in a correct format.
+case \0000\000dNaN ERR FormatException The input string '\0000\000dNaN' was not in a correct format.
+case \000d5\0000 OK 4014000000000000
+case 5\0000\000d ERR FormatException The input string '5\0000\000d' was not in a correct format.
+case  -5 OK c014000000000000
+case  +5 OK 4014000000000000
+case + \u221e ERR FormatException The input string '+ \u221e' was not in a correct format.
+case - \u221e ERR FormatException The input string '- \u221e' was not in a correct format.
+case  NaN  OK fff8000000000000
+case N aN ERR FormatException The input string 'N aN' was not in a correct format.
+case   ERR FormatException The input string ' ' was not in a correct format.
+case   5 OK 4014000000000000
+case 5 \0000 OK 4014000000000000
+case \0000 5 ERR FormatException The input string '\0000 5' was not in a correct format.
+case \0000 NaN ERR FormatException The input string '\0000 NaN' was not in a correct format.
+case  5\0000 OK 4014000000000000
+case 5\0000  ERR FormatException The input string '5\0000 ' was not in a correct format.
+case \u0085-5 ERR FormatException The input string '\u0085-5' was not in a correct format.
+case \u0085+5 ERR FormatException The input string '\u0085+5' was not in a correct format.
+case +\u0085\u221e ERR FormatException The input string '+\u0085\u221e' was not in a correct format.
+case -\u0085\u221e ERR FormatException The input string '-\u0085\u221e' was not in a correct format.
+case \u0085NaN\u0085 OK fff8000000000000
+case N\u0085aN ERR FormatException The input string 'N\u0085aN' was not in a correct format.
+case \u0085 ERR FormatException The input string '\u0085' was not in a correct format.
+case \u0085\u00855 ERR FormatException The input string '\u0085\u00855' was not in a correct format.
+case 5\u0085\0000 ERR FormatException The input string '5\u0085\0000' was not in a correct format.
+case \0000\u00855 ERR FormatException The input string '\0000\u00855' was not in a correct format.
+case \0000\u0085NaN ERR FormatException The input string '\0000\u0085NaN' was not in a correct format.
+case \u00855\0000 ERR FormatException The input string '\u00855\0000' was not in a correct format.
+case 5\0000\u0085 ERR FormatException The input string '5\0000\u0085' was not in a correct format.
+case \u00a0-5 ERR FormatException The input string '\u00a0-5' was not in a correct format.
+case \u00a0+5 ERR FormatException The input string '\u00a0+5' was not in a correct format.
+case +\u00a0\u221e ERR FormatException The input string '+\u00a0\u221e' was not in a correct format.
+case -\u00a0\u221e ERR FormatException The input string '-\u00a0\u221e' was not in a correct format.
+case \u00a0NaN\u00a0 OK fff8000000000000
+case N\u00a0aN ERR FormatException The input string 'N\u00a0aN' was not in a correct format.
+case \u00a0 ERR FormatException The input string '\u00a0' was not in a correct format.
+case \u00a0\u00a05 ERR FormatException The input string '\u00a0\u00a05' was not in a correct format.
+case 5\u00a0\0000 ERR FormatException The input string '5\u00a0\0000' was not in a correct format.
+case \0000\u00a05 ERR FormatException The input string '\0000\u00a05' was not in a correct format.
+case \0000\u00a0NaN ERR FormatException The input string '\0000\u00a0NaN' was not in a correct format.
+case \u00a05\0000 ERR FormatException The input string '\u00a05\0000' was not in a correct format.
+case 5\0000\u00a0 ERR FormatException The input string '5\0000\u00a0' was not in a correct format.
+case \u1680-5 ERR FormatException The input string '\u1680-5' was not in a correct format.
+case \u1680+5 ERR FormatException The input string '\u1680+5' was not in a correct format.
+case +\u1680\u221e ERR FormatException The input string '+\u1680\u221e' was not in a correct format.
+case -\u1680\u221e ERR FormatException The input string '-\u1680\u221e' was not in a correct format.
+case \u1680NaN\u1680 OK fff8000000000000
+case N\u1680aN ERR FormatException The input string 'N\u1680aN' was not in a correct format.
+case \u1680 ERR FormatException The input string '\u1680' was not in a correct format.
+case \u1680\u16805 ERR FormatException The input string '\u1680\u16805' was not in a correct format.
+case 5\u1680\0000 ERR FormatException The input string '5\u1680\0000' was not in a correct format.
+case \0000\u16805 ERR FormatException The input string '\0000\u16805' was not in a correct format.
+case \0000\u1680NaN ERR FormatException The input string '\0000\u1680NaN' was not in a correct format.
+case \u16805\0000 ERR FormatException The input string '\u16805\0000' was not in a correct format.
+case 5\0000\u1680 ERR FormatException The input string '5\0000\u1680' was not in a correct format.
+case \u2000-5 ERR FormatException The input string '\u2000-5' was not in a correct format.
+case \u2000+5 ERR FormatException The input string '\u2000+5' was not in a correct format.
+case +\u2000\u221e ERR FormatException The input string '+\u2000\u221e' was not in a correct format.
+case -\u2000\u221e ERR FormatException The input string '-\u2000\u221e' was not in a correct format.
+case \u2000NaN\u2000 OK fff8000000000000
+case N\u2000aN ERR FormatException The input string 'N\u2000aN' was not in a correct format.
+case \u2000 ERR FormatException The input string '\u2000' was not in a correct format.
+case \u2000\u20005 ERR FormatException The input string '\u2000\u20005' was not in a correct format.
+case 5\u2000\0000 ERR FormatException The input string '5\u2000\0000' was not in a correct format.
+case \0000\u20005 ERR FormatException The input string '\0000\u20005' was not in a correct format.
+case \0000\u2000NaN ERR FormatException The input string '\0000\u2000NaN' was not in a correct format.
+case \u20005\0000 ERR FormatException The input string '\u20005\0000' was not in a correct format.
+case 5\0000\u2000 ERR FormatException The input string '5\0000\u2000' was not in a correct format.
+case \u2001-5 ERR FormatException The input string '\u2001-5' was not in a correct format.
+case \u2001+5 ERR FormatException The input string '\u2001+5' was not in a correct format.
+case +\u2001\u221e ERR FormatException The input string '+\u2001\u221e' was not in a correct format.
+case -\u2001\u221e ERR FormatException The input string '-\u2001\u221e' was not in a correct format.
+case \u2001NaN\u2001 OK fff8000000000000
+case N\u2001aN ERR FormatException The input string 'N\u2001aN' was not in a correct format.
+case \u2001 ERR FormatException The input string '\u2001' was not in a correct format.
+case \u2001\u20015 ERR FormatException The input string '\u2001\u20015' was not in a correct format.
+case 5\u2001\0000 ERR FormatException The input string '5\u2001\0000' was not in a correct format.
+case \0000\u20015 ERR FormatException The input string '\0000\u20015' was not in a correct format.
+case \0000\u2001NaN ERR FormatException The input string '\0000\u2001NaN' was not in a correct format.
+case \u20015\0000 ERR FormatException The input string '\u20015\0000' was not in a correct format.
+case 5\0000\u2001 ERR FormatException The input string '5\0000\u2001' was not in a correct format.
+case \u2002-5 ERR FormatException The input string '\u2002-5' was not in a correct format.
+case \u2002+5 ERR FormatException The input string '\u2002+5' was not in a correct format.
+case +\u2002\u221e ERR FormatException The input string '+\u2002\u221e' was not in a correct format.
+case -\u2002\u221e ERR FormatException The input string '-\u2002\u221e' was not in a correct format.
+case \u2002NaN\u2002 OK fff8000000000000
+case N\u2002aN ERR FormatException The input string 'N\u2002aN' was not in a correct format.
+case \u2002 ERR FormatException The input string '\u2002' was not in a correct format.
+case \u2002\u20025 ERR FormatException The input string '\u2002\u20025' was not in a correct format.
+case 5\u2002\0000 ERR FormatException The input string '5\u2002\0000' was not in a correct format.
+case \0000\u20025 ERR FormatException The input string '\0000\u20025' was not in a correct format.
+case \0000\u2002NaN ERR FormatException The input string '\0000\u2002NaN' was not in a correct format.
+case \u20025\0000 ERR FormatException The input string '\u20025\0000' was not in a correct format.
+case 5\0000\u2002 ERR FormatException The input string '5\0000\u2002' was not in a correct format.
+case \u2003-5 ERR FormatException The input string '\u2003-5' was not in a correct format.
+case \u2003+5 ERR FormatException The input string '\u2003+5' was not in a correct format.
+case +\u2003\u221e ERR FormatException The input string '+\u2003\u221e' was not in a correct format.
+case -\u2003\u221e ERR FormatException The input string '-\u2003\u221e' was not in a correct format.
+case \u2003NaN\u2003 OK fff8000000000000
+case N\u2003aN ERR FormatException The input string 'N\u2003aN' was not in a correct format.
+case \u2003 ERR FormatException The input string '\u2003' was not in a correct format.
+case \u2003\u20035 ERR FormatException The input string '\u2003\u20035' was not in a correct format.
+case 5\u2003\0000 ERR FormatException The input string '5\u2003\0000' was not in a correct format.
+case \0000\u20035 ERR FormatException The input string '\0000\u20035' was not in a correct format.
+case \0000\u2003NaN ERR FormatException The input string '\0000\u2003NaN' was not in a correct format.
+case \u20035\0000 ERR FormatException The input string '\u20035\0000' was not in a correct format.
+case 5\0000\u2003 ERR FormatException The input string '5\0000\u2003' was not in a correct format.
+case \u2004-5 ERR FormatException The input string '\u2004-5' was not in a correct format.
+case \u2004+5 ERR FormatException The input string '\u2004+5' was not in a correct format.
+case +\u2004\u221e ERR FormatException The input string '+\u2004\u221e' was not in a correct format.
+case -\u2004\u221e ERR FormatException The input string '-\u2004\u221e' was not in a correct format.
+case \u2004NaN\u2004 OK fff8000000000000
+case N\u2004aN ERR FormatException The input string 'N\u2004aN' was not in a correct format.
+case \u2004 ERR FormatException The input string '\u2004' was not in a correct format.
+case \u2004\u20045 ERR FormatException The input string '\u2004\u20045' was not in a correct format.
+case 5\u2004\0000 ERR FormatException The input string '5\u2004\0000' was not in a correct format.
+case \0000\u20045 ERR FormatException The input string '\0000\u20045' was not in a correct format.
+case \0000\u2004NaN ERR FormatException The input string '\0000\u2004NaN' was not in a correct format.
+case \u20045\0000 ERR FormatException The input string '\u20045\0000' was not in a correct format.
+case 5\0000\u2004 ERR FormatException The input string '5\0000\u2004' was not in a correct format.
+case \u2005-5 ERR FormatException The input string '\u2005-5' was not in a correct format.
+case \u2005+5 ERR FormatException The input string '\u2005+5' was not in a correct format.
+case +\u2005\u221e ERR FormatException The input string '+\u2005\u221e' was not in a correct format.
+case -\u2005\u221e ERR FormatException The input string '-\u2005\u221e' was not in a correct format.
+case \u2005NaN\u2005 OK fff8000000000000
+case N\u2005aN ERR FormatException The input string 'N\u2005aN' was not in a correct format.
+case \u2005 ERR FormatException The input string '\u2005' was not in a correct format.
+case \u2005\u20055 ERR FormatException The input string '\u2005\u20055' was not in a correct format.
+case 5\u2005\0000 ERR FormatException The input string '5\u2005\0000' was not in a correct format.
+case \0000\u20055 ERR FormatException The input string '\0000\u20055' was not in a correct format.
+case \0000\u2005NaN ERR FormatException The input string '\0000\u2005NaN' was not in a correct format.
+case \u20055\0000 ERR FormatException The input string '\u20055\0000' was not in a correct format.
+case 5\0000\u2005 ERR FormatException The input string '5\0000\u2005' was not in a correct format.
+case \u2006-5 ERR FormatException The input string '\u2006-5' was not in a correct format.
+case \u2006+5 ERR FormatException The input string '\u2006+5' was not in a correct format.
+case +\u2006\u221e ERR FormatException The input string '+\u2006\u221e' was not in a correct format.
+case -\u2006\u221e ERR FormatException The input string '-\u2006\u221e' was not in a correct format.
+case \u2006NaN\u2006 OK fff8000000000000
+case N\u2006aN ERR FormatException The input string 'N\u2006aN' was not in a correct format.
+case \u2006 ERR FormatException The input string '\u2006' was not in a correct format.
+case \u2006\u20065 ERR FormatException The input string '\u2006\u20065' was not in a correct format.
+case 5\u2006\0000 ERR FormatException The input string '5\u2006\0000' was not in a correct format.
+case \0000\u20065 ERR FormatException The input string '\0000\u20065' was not in a correct format.
+case \0000\u2006NaN ERR FormatException The input string '\0000\u2006NaN' was not in a correct format.
+case \u20065\0000 ERR FormatException The input string '\u20065\0000' was not in a correct format.
+case 5\0000\u2006 ERR FormatException The input string '5\0000\u2006' was not in a correct format.
+case \u2007-5 ERR FormatException The input string '\u2007-5' was not in a correct format.
+case \u2007+5 ERR FormatException The input string '\u2007+5' was not in a correct format.
+case +\u2007\u221e ERR FormatException The input string '+\u2007\u221e' was not in a correct format.
+case -\u2007\u221e ERR FormatException The input string '-\u2007\u221e' was not in a correct format.
+case \u2007NaN\u2007 OK fff8000000000000
+case N\u2007aN ERR FormatException The input string 'N\u2007aN' was not in a correct format.
+case \u2007 ERR FormatException The input string '\u2007' was not in a correct format.
+case \u2007\u20075 ERR FormatException The input string '\u2007\u20075' was not in a correct format.
+case 5\u2007\0000 ERR FormatException The input string '5\u2007\0000' was not in a correct format.
+case \0000\u20075 ERR FormatException The input string '\0000\u20075' was not in a correct format.
+case \0000\u2007NaN ERR FormatException The input string '\0000\u2007NaN' was not in a correct format.
+case \u20075\0000 ERR FormatException The input string '\u20075\0000' was not in a correct format.
+case 5\0000\u2007 ERR FormatException The input string '5\0000\u2007' was not in a correct format.
+case \u2008-5 ERR FormatException The input string '\u2008-5' was not in a correct format.
+case \u2008+5 ERR FormatException The input string '\u2008+5' was not in a correct format.
+case +\u2008\u221e ERR FormatException The input string '+\u2008\u221e' was not in a correct format.
+case -\u2008\u221e ERR FormatException The input string '-\u2008\u221e' was not in a correct format.
+case \u2008NaN\u2008 OK fff8000000000000
+case N\u2008aN ERR FormatException The input string 'N\u2008aN' was not in a correct format.
+case \u2008 ERR FormatException The input string '\u2008' was not in a correct format.
+case \u2008\u20085 ERR FormatException The input string '\u2008\u20085' was not in a correct format.
+case 5\u2008\0000 ERR FormatException The input string '5\u2008\0000' was not in a correct format.
+case \0000\u20085 ERR FormatException The input string '\0000\u20085' was not in a correct format.
+case \0000\u2008NaN ERR FormatException The input string '\0000\u2008NaN' was not in a correct format.
+case \u20085\0000 ERR FormatException The input string '\u20085\0000' was not in a correct format.
+case 5\0000\u2008 ERR FormatException The input string '5\0000\u2008' was not in a correct format.
+case \u2009-5 ERR FormatException The input string '\u2009-5' was not in a correct format.
+case \u2009+5 ERR FormatException The input string '\u2009+5' was not in a correct format.
+case +\u2009\u221e ERR FormatException The input string '+\u2009\u221e' was not in a correct format.
+case -\u2009\u221e ERR FormatException The input string '-\u2009\u221e' was not in a correct format.
+case \u2009NaN\u2009 OK fff8000000000000
+case N\u2009aN ERR FormatException The input string 'N\u2009aN' was not in a correct format.
+case \u2009 ERR FormatException The input string '\u2009' was not in a correct format.
+case \u2009\u20095 ERR FormatException The input string '\u2009\u20095' was not in a correct format.
+case 5\u2009\0000 ERR FormatException The input string '5\u2009\0000' was not in a correct format.
+case \0000\u20095 ERR FormatException The input string '\0000\u20095' was not in a correct format.
+case \0000\u2009NaN ERR FormatException The input string '\0000\u2009NaN' was not in a correct format.
+case \u20095\0000 ERR FormatException The input string '\u20095\0000' was not in a correct format.
+case 5\0000\u2009 ERR FormatException The input string '5\0000\u2009' was not in a correct format.
+case \u200a-5 ERR FormatException The input string '\u200a-5' was not in a correct format.
+case \u200a+5 ERR FormatException The input string '\u200a+5' was not in a correct format.
+case +\u200a\u221e ERR FormatException The input string '+\u200a\u221e' was not in a correct format.
+case -\u200a\u221e ERR FormatException The input string '-\u200a\u221e' was not in a correct format.
+case \u200aNaN\u200a OK fff8000000000000
+case N\u200aaN ERR FormatException The input string 'N\u200aaN' was not in a correct format.
+case \u200a ERR FormatException The input string '\u200a' was not in a correct format.
+case \u200a\u200a5 ERR FormatException The input string '\u200a\u200a5' was not in a correct format.
+case 5\u200a\0000 ERR FormatException The input string '5\u200a\0000' was not in a correct format.
+case \0000\u200a5 ERR FormatException The input string '\0000\u200a5' was not in a correct format.
+case \0000\u200aNaN ERR FormatException The input string '\0000\u200aNaN' was not in a correct format.
+case \u200a5\0000 ERR FormatException The input string '\u200a5\0000' was not in a correct format.
+case 5\0000\u200a ERR FormatException The input string '5\0000\u200a' was not in a correct format.
+case \u2028-5 ERR FormatException The input string '\u2028-5' was not in a correct format.
+case \u2028+5 ERR FormatException The input string '\u2028+5' was not in a correct format.
+case +\u2028\u221e ERR FormatException The input string '+\u2028\u221e' was not in a correct format.
+case -\u2028\u221e ERR FormatException The input string '-\u2028\u221e' was not in a correct format.
+case \u2028NaN\u2028 OK fff8000000000000
+case N\u2028aN ERR FormatException The input string 'N\u2028aN' was not in a correct format.
+case \u2028 ERR FormatException The input string '\u2028' was not in a correct format.
+case \u2028\u20285 ERR FormatException The input string '\u2028\u20285' was not in a correct format.
+case 5\u2028\0000 ERR FormatException The input string '5\u2028\0000' was not in a correct format.
+case \0000\u20285 ERR FormatException The input string '\0000\u20285' was not in a correct format.
+case \0000\u2028NaN ERR FormatException The input string '\0000\u2028NaN' was not in a correct format.
+case \u20285\0000 ERR FormatException The input string '\u20285\0000' was not in a correct format.
+case 5\0000\u2028 ERR FormatException The input string '5\0000\u2028' was not in a correct format.
+case \u2029-5 ERR FormatException The input string '\u2029-5' was not in a correct format.
+case \u2029+5 ERR FormatException The input string '\u2029+5' was not in a correct format.
+case +\u2029\u221e ERR FormatException The input string '+\u2029\u221e' was not in a correct format.
+case -\u2029\u221e ERR FormatException The input string '-\u2029\u221e' was not in a correct format.
+case \u2029NaN\u2029 OK fff8000000000000
+case N\u2029aN ERR FormatException The input string 'N\u2029aN' was not in a correct format.
+case \u2029 ERR FormatException The input string '\u2029' was not in a correct format.
+case \u2029\u20295 ERR FormatException The input string '\u2029\u20295' was not in a correct format.
+case 5\u2029\0000 ERR FormatException The input string '5\u2029\0000' was not in a correct format.
+case \0000\u20295 ERR FormatException The input string '\0000\u20295' was not in a correct format.
+case \0000\u2029NaN ERR FormatException The input string '\0000\u2029NaN' was not in a correct format.
+case \u20295\0000 ERR FormatException The input string '\u20295\0000' was not in a correct format.
+case 5\0000\u2029 ERR FormatException The input string '5\0000\u2029' was not in a correct format.
+case \u202f-5 ERR FormatException The input string '\u202f-5' was not in a correct format.
+case \u202f+5 ERR FormatException The input string '\u202f+5' was not in a correct format.
+case +\u202f\u221e ERR FormatException The input string '+\u202f\u221e' was not in a correct format.
+case -\u202f\u221e ERR FormatException The input string '-\u202f\u221e' was not in a correct format.
+case \u202fNaN\u202f OK fff8000000000000
+case N\u202faN ERR FormatException The input string 'N\u202faN' was not in a correct format.
+case \u202f ERR FormatException The input string '\u202f' was not in a correct format.
+case \u202f\u202f5 ERR FormatException The input string '\u202f\u202f5' was not in a correct format.
+case 5\u202f\0000 ERR FormatException The input string '5\u202f\0000' was not in a correct format.
+case \0000\u202f5 ERR FormatException The input string '\0000\u202f5' was not in a correct format.
+case \0000\u202fNaN ERR FormatException The input string '\0000\u202fNaN' was not in a correct format.
+case \u202f5\0000 ERR FormatException The input string '\u202f5\0000' was not in a correct format.
+case 5\0000\u202f ERR FormatException The input string '5\0000\u202f' was not in a correct format.
+case \u205f-5 ERR FormatException The input string '\u205f-5' was not in a correct format.
+case \u205f+5 ERR FormatException The input string '\u205f+5' was not in a correct format.
+case +\u205f\u221e ERR FormatException The input string '+\u205f\u221e' was not in a correct format.
+case -\u205f\u221e ERR FormatException The input string '-\u205f\u221e' was not in a correct format.
+case \u205fNaN\u205f OK fff8000000000000
+case N\u205faN ERR FormatException The input string 'N\u205faN' was not in a correct format.
+case \u205f ERR FormatException The input string '\u205f' was not in a correct format.
+case \u205f\u205f5 ERR FormatException The input string '\u205f\u205f5' was not in a correct format.
+case 5\u205f\0000 ERR FormatException The input string '5\u205f\0000' was not in a correct format.
+case \0000\u205f5 ERR FormatException The input string '\0000\u205f5' was not in a correct format.
+case \0000\u205fNaN ERR FormatException The input string '\0000\u205fNaN' was not in a correct format.
+case \u205f5\0000 ERR FormatException The input string '\u205f5\0000' was not in a correct format.
+case 5\0000\u205f ERR FormatException The input string '5\0000\u205f' was not in a correct format.
+case \u3000-5 ERR FormatException The input string '\u3000-5' was not in a correct format.
+case \u3000+5 ERR FormatException The input string '\u3000+5' was not in a correct format.
+case +\u3000\u221e ERR FormatException The input string '+\u3000\u221e' was not in a correct format.
+case -\u3000\u221e ERR FormatException The input string '-\u3000\u221e' was not in a correct format.
+case \u3000NaN\u3000 OK fff8000000000000
+case N\u3000aN ERR FormatException The input string 'N\u3000aN' was not in a correct format.
+case \u3000 ERR FormatException The input string '\u3000' was not in a correct format.
+case \u3000\u30005 ERR FormatException The input string '\u3000\u30005' was not in a correct format.
+case 5\u3000\0000 ERR FormatException The input string '5\u3000\0000' was not in a correct format.
+case \0000\u30005 ERR FormatException The input string '\0000\u30005' was not in a correct format.
+case \0000\u3000NaN ERR FormatException The input string '\0000\u3000NaN' was not in a correct format.
+case \u30005\0000 ERR FormatException The input string '\u30005\0000' was not in a correct format.
+case 5\0000\u3000 ERR FormatException The input string '5\0000\u3000' was not in a correct format.
+case  ERR FormatException The input string '' was not in a correct format.
+case 5 OK 4014000000000000
+case +5 OK 4014000000000000
+case -5 OK c014000000000000
+case 5. OK 4014000000000000
+case .5 OK 3fe0000000000000
+case 0.0 OK 0000000000000000
+case -0 OK 8000000000000000
+case 1e3 OK 408f400000000000
+case 1E3 OK 408f400000000000
+case 1e+3 OK 408f400000000000
+case 1e-3 OK 3f50624dd2f1a9fc
+case 1.5e10 OK 420bf08eb0000000
+case 1e23 OK 44b52d02c7e14af6
+case 1e ERR FormatException The input string '1e' was not in a correct format.
+case e5 ERR FormatException The input string 'e5' was not in a correct format.
+case .e5 ERR FormatException The input string '.e5' was not in a correct format.
+case 5e ERR FormatException The input string '5e' was not in a correct format.
+case 0x1p3 ERR FormatException The input string '0x1p3' was not in a correct format.
+case 0x10 ERR FormatException The input string '0x10' was not in a correct format.
+case 1_000 ERR FormatException The input string '1_000' was not in a correct format.
+case 0b1 ERR FormatException The input string '0b1' was not in a correct format.
+case 1d ERR FormatException The input string '1d' was not in a correct format.
+case 1f ERR FormatException The input string '1f' was not in a correct format.
+case 1,000 OK 408f400000000000
+case 1,000,000 OK 412e848000000000
+case 1,000,000,000 OK 41cdcd6500000000
+case 1,00 OK 4059000000000000
+case 1,000. OK 408f400000000000
+case 1,000.5 OK 408f440000000000
+case ,100 ERR FormatException The input string ',100' was not in a correct format.
+case 1, OK 3ff0000000000000
+case 1,0000 OK 40c3880000000000
+case 1,,000 OK 408f400000000000
+case 1,23,456 OK 40fe240000000000
+case 12,34,567 OK 4132d68700000000
+case 1 2 ERR FormatException The input string '1 2' was not in a correct format.
+case 12 a ERR FormatException The input string '12 a' was not in a correct format.
+case 12.7 a ERR FormatException The input string '12.7 a' was not in a correct format.
+case NaN OK fff8000000000000
+case nan OK fff8000000000000
+case NAN OK fff8000000000000
+case nAn OK fff8000000000000
+case  nan OK fff8000000000000
+case NAN  OK fff8000000000000
+case +NaN OK fff8000000000000
+case -NaN OK fff8000000000000
+case NaN\0000 ERR FormatException The input string 'NaN\0000' was not in a correct format.
+case \0000NaN ERR FormatException The input string '\0000NaN' was not in a correct format.
+case NaN \0000 ERR FormatException The input string 'NaN \0000' was not in a correct format.
+case \0009NaN\0000 ERR FormatException The input string '\0009NaN\0000' was not in a correct format.
+case \u221e OK 7ff0000000000000
+case -\u221e OK fff0000000000000
+case +\u221e OK 7ff0000000000000
+case \u221e\0000 ERR FormatException The input string '\u221e\0000' was not in a correct format.
+case -\u221e\0000 ERR FormatException The input string '-\u221e\0000' was not in a correct format.
+case \u221e5 ERR FormatException The input string '\u221e5' was not in a correct format.
+case 5\u221e ERR FormatException The input string '5\u221e' was not in a correct format.
+case Infinity ERR FormatException The input string 'Infinity' was not in a correct format.
+case -Infinity ERR FormatException The input string '-Infinity' was not in a correct format.
+case +Infinity ERR FormatException The input string '+Infinity' was not in a correct format.
+case Infinity\0000 ERR FormatException The input string 'Infinity\0000' was not in a correct format.
+case 99999999999999999999 OK 4415af1d78b58c40
+case 12345678901234567890 OK 43e56a95319d63e1
+case 1e308 OK 7fe1ccf385ebc8a0
+case 1e309 OK 7ff0000000000000
+case -1e309 OK fff0000000000000
+case 1e-999 OK 0000000000000000
+case 1e-320 OK 00000000000007e8
+case 3.5e39 OK 48249236f608c0da
+case 1e-46 OK 366244ce242c5561
+case --5 ERR FormatException The input string '--5' was not in a correct format.
+case ++5 ERR FormatException The input string '++5' was not in a correct format.
+case +-5 ERR FormatException The input string '+-5' was not in a correct format.
+case 1..2 ERR FormatException The input string '1..2' was not in a correct format.
+case \uff15 ERR FormatException The input string '\uff15' was not in a correct format.
+case \u0661\u0662 ERR FormatException The input string '\u0661\u0662' was not in a correct format.
+case  \0009NaN OK fff8000000000000
+case  \00095 OK 4014000000000000
+case + NaN ERR FormatException The input string '+ NaN' was not in a correct format.
+case  NaN\0000 ERR FormatException The input string ' NaN\0000' was not in a correct format.
+case \0000  ERR FormatException The input string '\0000 ' was not in a correct format.
+case  \0000 ERR FormatException The input string ' \0000' was not in a correct format.
+section single
+case \00095 OK 40a00000
+case 5\0009 OK 40a00000
+case \00095\0009 OK 40a00000
+case \0009NaN OK ffc00000
+case NaN\0009 OK ffc00000
+case \0009-NaN OK ffc00000
+case \0009+NaN OK ffc00000
+case \0009\u221e OK 7f800000
+case \u221e\0009 OK 7f800000
+case \0009-\u221e OK ff800000
+case +\u221e\0009 OK 7f800000
+case \0009Infinity ERR FormatException The input string '\0009Infinity' was not in a correct format.
+case Infinity\0009 ERR FormatException The input string 'Infinity\0009' was not in a correct format.
+case \00091e3 OK 447a0000
+case \00091,000 OK 447a0000
+case \000a5 OK 40a00000
+case 5\000a OK 40a00000
+case \000a5\000a OK 40a00000
+case \000aNaN OK ffc00000
+case NaN\000a OK ffc00000
+case \000a-NaN OK ffc00000
+case \000a+NaN OK ffc00000
+case \000a\u221e OK 7f800000
+case \u221e\000a OK 7f800000
+case \000a-\u221e OK ff800000
+case +\u221e\000a OK 7f800000
+case \000aInfinity ERR FormatException The input string '\000aInfinity' was not in a correct format.
+case Infinity\000a ERR FormatException The input string 'Infinity\000a' was not in a correct format.
+case \000a1e3 OK 447a0000
+case \000a1,000 OK 447a0000
+case \000b5 OK 40a00000
+case 5\000b OK 40a00000
+case \000b5\000b OK 40a00000
+case \000bNaN OK ffc00000
+case NaN\000b OK ffc00000
+case \000b-NaN OK ffc00000
+case \000b+NaN OK ffc00000
+case \000b\u221e OK 7f800000
+case \u221e\000b OK 7f800000
+case \000b-\u221e OK ff800000
+case +\u221e\000b OK 7f800000
+case \000bInfinity ERR FormatException The input string '\000bInfinity' was not in a correct format.
+case Infinity\000b ERR FormatException The input string 'Infinity\000b' was not in a correct format.
+case \000b1e3 OK 447a0000
+case \000b1,000 OK 447a0000
+case \000c5 OK 40a00000
+case 5\000c OK 40a00000
+case \000c5\000c OK 40a00000
+case \000cNaN OK ffc00000
+case NaN\000c OK ffc00000
+case \000c-NaN OK ffc00000
+case \000c+NaN OK ffc00000
+case \000c\u221e OK 7f800000
+case \u221e\000c OK 7f800000
+case \000c-\u221e OK ff800000
+case +\u221e\000c OK 7f800000
+case \000cInfinity ERR FormatException The input string '\000cInfinity' was not in a correct format.
+case Infinity\000c ERR FormatException The input string 'Infinity\000c' was not in a correct format.
+case \000c1e3 OK 447a0000
+case \000c1,000 OK 447a0000
+case \000d5 OK 40a00000
+case 5\000d OK 40a00000
+case \000d5\000d OK 40a00000
+case \000dNaN OK ffc00000
+case NaN\000d OK ffc00000
+case \000d-NaN OK ffc00000
+case \000d+NaN OK ffc00000
+case \000d\u221e OK 7f800000
+case \u221e\000d OK 7f800000
+case \000d-\u221e OK ff800000
+case +\u221e\000d OK 7f800000
+case \000dInfinity ERR FormatException The input string '\000dInfinity' was not in a correct format.
+case Infinity\000d ERR FormatException The input string 'Infinity\000d' was not in a correct format.
+case \000d1e3 OK 447a0000
+case \000d1,000 OK 447a0000
+case  5 OK 40a00000
+case 5  OK 40a00000
+case  5  OK 40a00000
+case  NaN OK ffc00000
+case NaN  OK ffc00000
+case  -NaN OK ffc00000
+case  +NaN OK ffc00000
+case  \u221e OK 7f800000
+case \u221e  OK 7f800000
+case  -\u221e OK ff800000
+case +\u221e  OK 7f800000
+case  Infinity ERR FormatException The input string ' Infinity' was not in a correct format.
+case Infinity  ERR FormatException The input string 'Infinity ' was not in a correct format.
+case  1e3 OK 447a0000
+case  1,000 OK 447a0000
+case \u00855 ERR FormatException The input string '\u00855' was not in a correct format.
+case 5\u0085 ERR FormatException The input string '5\u0085' was not in a correct format.
+case \u00855\u0085 ERR FormatException The input string '\u00855\u0085' was not in a correct format.
+case \u0085NaN OK ffc00000
+case NaN\u0085 OK ffc00000
+case \u0085-NaN OK ffc00000
+case \u0085+NaN OK ffc00000
+case \u0085\u221e OK 7f800000
+case \u221e\u0085 OK 7f800000
+case \u0085-\u221e OK ff800000
+case +\u221e\u0085 OK 7f800000
+case \u0085Infinity ERR FormatException The input string '\u0085Infinity' was not in a correct format.
+case Infinity\u0085 ERR FormatException The input string 'Infinity\u0085' was not in a correct format.
+case \u00851e3 ERR FormatException The input string '\u00851e3' was not in a correct format.
+case \u00851,000 ERR FormatException The input string '\u00851,000' was not in a correct format.
+case \u00a05 ERR FormatException The input string '\u00a05' was not in a correct format.
+case 5\u00a0 ERR FormatException The input string '5\u00a0' was not in a correct format.
+case \u00a05\u00a0 ERR FormatException The input string '\u00a05\u00a0' was not in a correct format.
+case \u00a0NaN OK ffc00000
+case NaN\u00a0 OK ffc00000
+case \u00a0-NaN OK ffc00000
+case \u00a0+NaN OK ffc00000
+case \u00a0\u221e OK 7f800000
+case \u221e\u00a0 OK 7f800000
+case \u00a0-\u221e OK ff800000
+case +\u221e\u00a0 OK 7f800000
+case \u00a0Infinity ERR FormatException The input string '\u00a0Infinity' was not in a correct format.
+case Infinity\u00a0 ERR FormatException The input string 'Infinity\u00a0' was not in a correct format.
+case \u00a01e3 ERR FormatException The input string '\u00a01e3' was not in a correct format.
+case \u00a01,000 ERR FormatException The input string '\u00a01,000' was not in a correct format.
+case \u16805 ERR FormatException The input string '\u16805' was not in a correct format.
+case 5\u1680 ERR FormatException The input string '5\u1680' was not in a correct format.
+case \u16805\u1680 ERR FormatException The input string '\u16805\u1680' was not in a correct format.
+case \u1680NaN OK ffc00000
+case NaN\u1680 OK ffc00000
+case \u1680-NaN OK ffc00000
+case \u1680+NaN OK ffc00000
+case \u1680\u221e OK 7f800000
+case \u221e\u1680 OK 7f800000
+case \u1680-\u221e OK ff800000
+case +\u221e\u1680 OK 7f800000
+case \u1680Infinity ERR FormatException The input string '\u1680Infinity' was not in a correct format.
+case Infinity\u1680 ERR FormatException The input string 'Infinity\u1680' was not in a correct format.
+case \u16801e3 ERR FormatException The input string '\u16801e3' was not in a correct format.
+case \u16801,000 ERR FormatException The input string '\u16801,000' was not in a correct format.
+case \u20005 ERR FormatException The input string '\u20005' was not in a correct format.
+case 5\u2000 ERR FormatException The input string '5\u2000' was not in a correct format.
+case \u20005\u2000 ERR FormatException The input string '\u20005\u2000' was not in a correct format.
+case \u2000NaN OK ffc00000
+case NaN\u2000 OK ffc00000
+case \u2000-NaN OK ffc00000
+case \u2000+NaN OK ffc00000
+case \u2000\u221e OK 7f800000
+case \u221e\u2000 OK 7f800000
+case \u2000-\u221e OK ff800000
+case +\u221e\u2000 OK 7f800000
+case \u2000Infinity ERR FormatException The input string '\u2000Infinity' was not in a correct format.
+case Infinity\u2000 ERR FormatException The input string 'Infinity\u2000' was not in a correct format.
+case \u20001e3 ERR FormatException The input string '\u20001e3' was not in a correct format.
+case \u20001,000 ERR FormatException The input string '\u20001,000' was not in a correct format.
+case \u20015 ERR FormatException The input string '\u20015' was not in a correct format.
+case 5\u2001 ERR FormatException The input string '5\u2001' was not in a correct format.
+case \u20015\u2001 ERR FormatException The input string '\u20015\u2001' was not in a correct format.
+case \u2001NaN OK ffc00000
+case NaN\u2001 OK ffc00000
+case \u2001-NaN OK ffc00000
+case \u2001+NaN OK ffc00000
+case \u2001\u221e OK 7f800000
+case \u221e\u2001 OK 7f800000
+case \u2001-\u221e OK ff800000
+case +\u221e\u2001 OK 7f800000
+case \u2001Infinity ERR FormatException The input string '\u2001Infinity' was not in a correct format.
+case Infinity\u2001 ERR FormatException The input string 'Infinity\u2001' was not in a correct format.
+case \u20011e3 ERR FormatException The input string '\u20011e3' was not in a correct format.
+case \u20011,000 ERR FormatException The input string '\u20011,000' was not in a correct format.
+case \u20025 ERR FormatException The input string '\u20025' was not in a correct format.
+case 5\u2002 ERR FormatException The input string '5\u2002' was not in a correct format.
+case \u20025\u2002 ERR FormatException The input string '\u20025\u2002' was not in a correct format.
+case \u2002NaN OK ffc00000
+case NaN\u2002 OK ffc00000
+case \u2002-NaN OK ffc00000
+case \u2002+NaN OK ffc00000
+case \u2002\u221e OK 7f800000
+case \u221e\u2002 OK 7f800000
+case \u2002-\u221e OK ff800000
+case +\u221e\u2002 OK 7f800000
+case \u2002Infinity ERR FormatException The input string '\u2002Infinity' was not in a correct format.
+case Infinity\u2002 ERR FormatException The input string 'Infinity\u2002' was not in a correct format.
+case \u20021e3 ERR FormatException The input string '\u20021e3' was not in a correct format.
+case \u20021,000 ERR FormatException The input string '\u20021,000' was not in a correct format.
+case \u20035 ERR FormatException The input string '\u20035' was not in a correct format.
+case 5\u2003 ERR FormatException The input string '5\u2003' was not in a correct format.
+case \u20035\u2003 ERR FormatException The input string '\u20035\u2003' was not in a correct format.
+case \u2003NaN OK ffc00000
+case NaN\u2003 OK ffc00000
+case \u2003-NaN OK ffc00000
+case \u2003+NaN OK ffc00000
+case \u2003\u221e OK 7f800000
+case \u221e\u2003 OK 7f800000
+case \u2003-\u221e OK ff800000
+case +\u221e\u2003 OK 7f800000
+case \u2003Infinity ERR FormatException The input string '\u2003Infinity' was not in a correct format.
+case Infinity\u2003 ERR FormatException The input string 'Infinity\u2003' was not in a correct format.
+case \u20031e3 ERR FormatException The input string '\u20031e3' was not in a correct format.
+case \u20031,000 ERR FormatException The input string '\u20031,000' was not in a correct format.
+case \u20045 ERR FormatException The input string '\u20045' was not in a correct format.
+case 5\u2004 ERR FormatException The input string '5\u2004' was not in a correct format.
+case \u20045\u2004 ERR FormatException The input string '\u20045\u2004' was not in a correct format.
+case \u2004NaN OK ffc00000
+case NaN\u2004 OK ffc00000
+case \u2004-NaN OK ffc00000
+case \u2004+NaN OK ffc00000
+case \u2004\u221e OK 7f800000
+case \u221e\u2004 OK 7f800000
+case \u2004-\u221e OK ff800000
+case +\u221e\u2004 OK 7f800000
+case \u2004Infinity ERR FormatException The input string '\u2004Infinity' was not in a correct format.
+case Infinity\u2004 ERR FormatException The input string 'Infinity\u2004' was not in a correct format.
+case \u20041e3 ERR FormatException The input string '\u20041e3' was not in a correct format.
+case \u20041,000 ERR FormatException The input string '\u20041,000' was not in a correct format.
+case \u20055 ERR FormatException The input string '\u20055' was not in a correct format.
+case 5\u2005 ERR FormatException The input string '5\u2005' was not in a correct format.
+case \u20055\u2005 ERR FormatException The input string '\u20055\u2005' was not in a correct format.
+case \u2005NaN OK ffc00000
+case NaN\u2005 OK ffc00000
+case \u2005-NaN OK ffc00000
+case \u2005+NaN OK ffc00000
+case \u2005\u221e OK 7f800000
+case \u221e\u2005 OK 7f800000
+case \u2005-\u221e OK ff800000
+case +\u221e\u2005 OK 7f800000
+case \u2005Infinity ERR FormatException The input string '\u2005Infinity' was not in a correct format.
+case Infinity\u2005 ERR FormatException The input string 'Infinity\u2005' was not in a correct format.
+case \u20051e3 ERR FormatException The input string '\u20051e3' was not in a correct format.
+case \u20051,000 ERR FormatException The input string '\u20051,000' was not in a correct format.
+case \u20065 ERR FormatException The input string '\u20065' was not in a correct format.
+case 5\u2006 ERR FormatException The input string '5\u2006' was not in a correct format.
+case \u20065\u2006 ERR FormatException The input string '\u20065\u2006' was not in a correct format.
+case \u2006NaN OK ffc00000
+case NaN\u2006 OK ffc00000
+case \u2006-NaN OK ffc00000
+case \u2006+NaN OK ffc00000
+case \u2006\u221e OK 7f800000
+case \u221e\u2006 OK 7f800000
+case \u2006-\u221e OK ff800000
+case +\u221e\u2006 OK 7f800000
+case \u2006Infinity ERR FormatException The input string '\u2006Infinity' was not in a correct format.
+case Infinity\u2006 ERR FormatException The input string 'Infinity\u2006' was not in a correct format.
+case \u20061e3 ERR FormatException The input string '\u20061e3' was not in a correct format.
+case \u20061,000 ERR FormatException The input string '\u20061,000' was not in a correct format.
+case \u20075 ERR FormatException The input string '\u20075' was not in a correct format.
+case 5\u2007 ERR FormatException The input string '5\u2007' was not in a correct format.
+case \u20075\u2007 ERR FormatException The input string '\u20075\u2007' was not in a correct format.
+case \u2007NaN OK ffc00000
+case NaN\u2007 OK ffc00000
+case \u2007-NaN OK ffc00000
+case \u2007+NaN OK ffc00000
+case \u2007\u221e OK 7f800000
+case \u221e\u2007 OK 7f800000
+case \u2007-\u221e OK ff800000
+case +\u221e\u2007 OK 7f800000
+case \u2007Infinity ERR FormatException The input string '\u2007Infinity' was not in a correct format.
+case Infinity\u2007 ERR FormatException The input string 'Infinity\u2007' was not in a correct format.
+case \u20071e3 ERR FormatException The input string '\u20071e3' was not in a correct format.
+case \u20071,000 ERR FormatException The input string '\u20071,000' was not in a correct format.
+case \u20085 ERR FormatException The input string '\u20085' was not in a correct format.
+case 5\u2008 ERR FormatException The input string '5\u2008' was not in a correct format.
+case \u20085\u2008 ERR FormatException The input string '\u20085\u2008' was not in a correct format.
+case \u2008NaN OK ffc00000
+case NaN\u2008 OK ffc00000
+case \u2008-NaN OK ffc00000
+case \u2008+NaN OK ffc00000
+case \u2008\u221e OK 7f800000
+case \u221e\u2008 OK 7f800000
+case \u2008-\u221e OK ff800000
+case +\u221e\u2008 OK 7f800000
+case \u2008Infinity ERR FormatException The input string '\u2008Infinity' was not in a correct format.
+case Infinity\u2008 ERR FormatException The input string 'Infinity\u2008' was not in a correct format.
+case \u20081e3 ERR FormatException The input string '\u20081e3' was not in a correct format.
+case \u20081,000 ERR FormatException The input string '\u20081,000' was not in a correct format.
+case \u20095 ERR FormatException The input string '\u20095' was not in a correct format.
+case 5\u2009 ERR FormatException The input string '5\u2009' was not in a correct format.
+case \u20095\u2009 ERR FormatException The input string '\u20095\u2009' was not in a correct format.
+case \u2009NaN OK ffc00000
+case NaN\u2009 OK ffc00000
+case \u2009-NaN OK ffc00000
+case \u2009+NaN OK ffc00000
+case \u2009\u221e OK 7f800000
+case \u221e\u2009 OK 7f800000
+case \u2009-\u221e OK ff800000
+case +\u221e\u2009 OK 7f800000
+case \u2009Infinity ERR FormatException The input string '\u2009Infinity' was not in a correct format.
+case Infinity\u2009 ERR FormatException The input string 'Infinity\u2009' was not in a correct format.
+case \u20091e3 ERR FormatException The input string '\u20091e3' was not in a correct format.
+case \u20091,000 ERR FormatException The input string '\u20091,000' was not in a correct format.
+case \u200a5 ERR FormatException The input string '\u200a5' was not in a correct format.
+case 5\u200a ERR FormatException The input string '5\u200a' was not in a correct format.
+case \u200a5\u200a ERR FormatException The input string '\u200a5\u200a' was not in a correct format.
+case \u200aNaN OK ffc00000
+case NaN\u200a OK ffc00000
+case \u200a-NaN OK ffc00000
+case \u200a+NaN OK ffc00000
+case \u200a\u221e OK 7f800000
+case \u221e\u200a OK 7f800000
+case \u200a-\u221e OK ff800000
+case +\u221e\u200a OK 7f800000
+case \u200aInfinity ERR FormatException The input string '\u200aInfinity' was not in a correct format.
+case Infinity\u200a ERR FormatException The input string 'Infinity\u200a' was not in a correct format.
+case \u200a1e3 ERR FormatException The input string '\u200a1e3' was not in a correct format.
+case \u200a1,000 ERR FormatException The input string '\u200a1,000' was not in a correct format.
+case \u20285 ERR FormatException The input string '\u20285' was not in a correct format.
+case 5\u2028 ERR FormatException The input string '5\u2028' was not in a correct format.
+case \u20285\u2028 ERR FormatException The input string '\u20285\u2028' was not in a correct format.
+case \u2028NaN OK ffc00000
+case NaN\u2028 OK ffc00000
+case \u2028-NaN OK ffc00000
+case \u2028+NaN OK ffc00000
+case \u2028\u221e OK 7f800000
+case \u221e\u2028 OK 7f800000
+case \u2028-\u221e OK ff800000
+case +\u221e\u2028 OK 7f800000
+case \u2028Infinity ERR FormatException The input string '\u2028Infinity' was not in a correct format.
+case Infinity\u2028 ERR FormatException The input string 'Infinity\u2028' was not in a correct format.
+case \u20281e3 ERR FormatException The input string '\u20281e3' was not in a correct format.
+case \u20281,000 ERR FormatException The input string '\u20281,000' was not in a correct format.
+case \u20295 ERR FormatException The input string '\u20295' was not in a correct format.
+case 5\u2029 ERR FormatException The input string '5\u2029' was not in a correct format.
+case \u20295\u2029 ERR FormatException The input string '\u20295\u2029' was not in a correct format.
+case \u2029NaN OK ffc00000
+case NaN\u2029 OK ffc00000
+case \u2029-NaN OK ffc00000
+case \u2029+NaN OK ffc00000
+case \u2029\u221e OK 7f800000
+case \u221e\u2029 OK 7f800000
+case \u2029-\u221e OK ff800000
+case +\u221e\u2029 OK 7f800000
+case \u2029Infinity ERR FormatException The input string '\u2029Infinity' was not in a correct format.
+case Infinity\u2029 ERR FormatException The input string 'Infinity\u2029' was not in a correct format.
+case \u20291e3 ERR FormatException The input string '\u20291e3' was not in a correct format.
+case \u20291,000 ERR FormatException The input string '\u20291,000' was not in a correct format.
+case \u202f5 ERR FormatException The input string '\u202f5' was not in a correct format.
+case 5\u202f ERR FormatException The input string '5\u202f' was not in a correct format.
+case \u202f5\u202f ERR FormatException The input string '\u202f5\u202f' was not in a correct format.
+case \u202fNaN OK ffc00000
+case NaN\u202f OK ffc00000
+case \u202f-NaN OK ffc00000
+case \u202f+NaN OK ffc00000
+case \u202f\u221e OK 7f800000
+case \u221e\u202f OK 7f800000
+case \u202f-\u221e OK ff800000
+case +\u221e\u202f OK 7f800000
+case \u202fInfinity ERR FormatException The input string '\u202fInfinity' was not in a correct format.
+case Infinity\u202f ERR FormatException The input string 'Infinity\u202f' was not in a correct format.
+case \u202f1e3 ERR FormatException The input string '\u202f1e3' was not in a correct format.
+case \u202f1,000 ERR FormatException The input string '\u202f1,000' was not in a correct format.
+case \u205f5 ERR FormatException The input string '\u205f5' was not in a correct format.
+case 5\u205f ERR FormatException The input string '5\u205f' was not in a correct format.
+case \u205f5\u205f ERR FormatException The input string '\u205f5\u205f' was not in a correct format.
+case \u205fNaN OK ffc00000
+case NaN\u205f OK ffc00000
+case \u205f-NaN OK ffc00000
+case \u205f+NaN OK ffc00000
+case \u205f\u221e OK 7f800000
+case \u221e\u205f OK 7f800000
+case \u205f-\u221e OK ff800000
+case +\u221e\u205f OK 7f800000
+case \u205fInfinity ERR FormatException The input string '\u205fInfinity' was not in a correct format.
+case Infinity\u205f ERR FormatException The input string 'Infinity\u205f' was not in a correct format.
+case \u205f1e3 ERR FormatException The input string '\u205f1e3' was not in a correct format.
+case \u205f1,000 ERR FormatException The input string '\u205f1,000' was not in a correct format.
+case \u30005 ERR FormatException The input string '\u30005' was not in a correct format.
+case 5\u3000 ERR FormatException The input string '5\u3000' was not in a correct format.
+case \u30005\u3000 ERR FormatException The input string '\u30005\u3000' was not in a correct format.
+case \u3000NaN OK ffc00000
+case NaN\u3000 OK ffc00000
+case \u3000-NaN OK ffc00000
+case \u3000+NaN OK ffc00000
+case \u3000\u221e OK 7f800000
+case \u221e\u3000 OK 7f800000
+case \u3000-\u221e OK ff800000
+case +\u221e\u3000 OK 7f800000
+case \u3000Infinity ERR FormatException The input string '\u3000Infinity' was not in a correct format.
+case Infinity\u3000 ERR FormatException The input string 'Infinity\u3000' was not in a correct format.
+case \u30001e3 ERR FormatException The input string '\u30001e3' was not in a correct format.
+case \u30001,000 ERR FormatException The input string '\u30001,000' was not in a correct format.
+case \001c5 ERR FormatException The input string '\001c5' was not in a correct format.
+case 5\001c ERR FormatException The input string '5\001c' was not in a correct format.
+case \001c5\001c ERR FormatException The input string '\001c5\001c' was not in a correct format.
+case \001cNaN ERR FormatException The input string '\001cNaN' was not in a correct format.
+case NaN\001c ERR FormatException The input string 'NaN\001c' was not in a correct format.
+case \001c-NaN ERR FormatException The input string '\001c-NaN' was not in a correct format.
+case \001c+NaN ERR FormatException The input string '\001c+NaN' was not in a correct format.
+case \001c\u221e ERR FormatException The input string '\001c\u221e' was not in a correct format.
+case \u221e\001c ERR FormatException The input string '\u221e\001c' was not in a correct format.
+case \001c-\u221e ERR FormatException The input string '\001c-\u221e' was not in a correct format.
+case +\u221e\001c ERR FormatException The input string '+\u221e\001c' was not in a correct format.
+case \001cInfinity ERR FormatException The input string '\001cInfinity' was not in a correct format.
+case Infinity\001c ERR FormatException The input string 'Infinity\001c' was not in a correct format.
+case \001c1e3 ERR FormatException The input string '\001c1e3' was not in a correct format.
+case \001c1,000 ERR FormatException The input string '\001c1,000' was not in a correct format.
+case \001d5 ERR FormatException The input string '\001d5' was not in a correct format.
+case 5\001d ERR FormatException The input string '5\001d' was not in a correct format.
+case \001d5\001d ERR FormatException The input string '\001d5\001d' was not in a correct format.
+case \001dNaN ERR FormatException The input string '\001dNaN' was not in a correct format.
+case NaN\001d ERR FormatException The input string 'NaN\001d' was not in a correct format.
+case \001d-NaN ERR FormatException The input string '\001d-NaN' was not in a correct format.
+case \001d+NaN ERR FormatException The input string '\001d+NaN' was not in a correct format.
+case \001d\u221e ERR FormatException The input string '\001d\u221e' was not in a correct format.
+case \u221e\001d ERR FormatException The input string '\u221e\001d' was not in a correct format.
+case \001d-\u221e ERR FormatException The input string '\001d-\u221e' was not in a correct format.
+case +\u221e\001d ERR FormatException The input string '+\u221e\001d' was not in a correct format.
+case \001dInfinity ERR FormatException The input string '\001dInfinity' was not in a correct format.
+case Infinity\001d ERR FormatException The input string 'Infinity\001d' was not in a correct format.
+case \001d1e3 ERR FormatException The input string '\001d1e3' was not in a correct format.
+case \001d1,000 ERR FormatException The input string '\001d1,000' was not in a correct format.
+case \001e5 ERR FormatException The input string '\001e5' was not in a correct format.
+case 5\001e ERR FormatException The input string '5\001e' was not in a correct format.
+case \001e5\001e ERR FormatException The input string '\001e5\001e' was not in a correct format.
+case \001eNaN ERR FormatException The input string '\001eNaN' was not in a correct format.
+case NaN\001e ERR FormatException The input string 'NaN\001e' was not in a correct format.
+case \001e-NaN ERR FormatException The input string '\001e-NaN' was not in a correct format.
+case \001e+NaN ERR FormatException The input string '\001e+NaN' was not in a correct format.
+case \001e\u221e ERR FormatException The input string '\001e\u221e' was not in a correct format.
+case \u221e\001e ERR FormatException The input string '\u221e\001e' was not in a correct format.
+case \001e-\u221e ERR FormatException The input string '\001e-\u221e' was not in a correct format.
+case +\u221e\001e ERR FormatException The input string '+\u221e\001e' was not in a correct format.
+case \001eInfinity ERR FormatException The input string '\001eInfinity' was not in a correct format.
+case Infinity\001e ERR FormatException The input string 'Infinity\001e' was not in a correct format.
+case \001e1e3 ERR FormatException The input string '\001e1e3' was not in a correct format.
+case \001e1,000 ERR FormatException The input string '\001e1,000' was not in a correct format.
+case \001f5 ERR FormatException The input string '\001f5' was not in a correct format.
+case 5\001f ERR FormatException The input string '5\001f' was not in a correct format.
+case \001f5\001f ERR FormatException The input string '\001f5\001f' was not in a correct format.
+case \001fNaN ERR FormatException The input string '\001fNaN' was not in a correct format.
+case NaN\001f ERR FormatException The input string 'NaN\001f' was not in a correct format.
+case \001f-NaN ERR FormatException The input string '\001f-NaN' was not in a correct format.
+case \001f+NaN ERR FormatException The input string '\001f+NaN' was not in a correct format.
+case \001f\u221e ERR FormatException The input string '\001f\u221e' was not in a correct format.
+case \u221e\001f ERR FormatException The input string '\u221e\001f' was not in a correct format.
+case \001f-\u221e ERR FormatException The input string '\001f-\u221e' was not in a correct format.
+case +\u221e\001f ERR FormatException The input string '+\u221e\001f' was not in a correct format.
+case \001fInfinity ERR FormatException The input string '\001fInfinity' was not in a correct format.
+case Infinity\001f ERR FormatException The input string 'Infinity\001f' was not in a correct format.
+case \001f1e3 ERR FormatException The input string '\001f1e3' was not in a correct format.
+case \001f1,000 ERR FormatException The input string '\001f1,000' was not in a correct format.
+case \u00ad5 ERR FormatException The input string '\u00ad5' was not in a correct format.
+case 5\u00ad ERR FormatException The input string '5\u00ad' was not in a correct format.
+case \u00ad5\u00ad ERR FormatException The input string '\u00ad5\u00ad' was not in a correct format.
+case \u00adNaN ERR FormatException The input string '\u00adNaN' was not in a correct format.
+case NaN\u00ad ERR FormatException The input string 'NaN\u00ad' was not in a correct format.
+case \u00ad-NaN ERR FormatException The input string '\u00ad-NaN' was not in a correct format.
+case \u00ad+NaN ERR FormatException The input string '\u00ad+NaN' was not in a correct format.
+case \u00ad\u221e ERR FormatException The input string '\u00ad\u221e' was not in a correct format.
+case \u221e\u00ad ERR FormatException The input string '\u221e\u00ad' was not in a correct format.
+case \u00ad-\u221e ERR FormatException The input string '\u00ad-\u221e' was not in a correct format.
+case +\u221e\u00ad ERR FormatException The input string '+\u221e\u00ad' was not in a correct format.
+case \u00adInfinity ERR FormatException The input string '\u00adInfinity' was not in a correct format.
+case Infinity\u00ad ERR FormatException The input string 'Infinity\u00ad' was not in a correct format.
+case \u00ad1e3 ERR FormatException The input string '\u00ad1e3' was not in a correct format.
+case \u00ad1,000 ERR FormatException The input string '\u00ad1,000' was not in a correct format.
+case \u180e5 ERR FormatException The input string '\u180e5' was not in a correct format.
+case 5\u180e ERR FormatException The input string '5\u180e' was not in a correct format.
+case \u180e5\u180e ERR FormatException The input string '\u180e5\u180e' was not in a correct format.
+case \u180eNaN ERR FormatException The input string '\u180eNaN' was not in a correct format.
+case NaN\u180e ERR FormatException The input string 'NaN\u180e' was not in a correct format.
+case \u180e-NaN ERR FormatException The input string '\u180e-NaN' was not in a correct format.
+case \u180e+NaN ERR FormatException The input string '\u180e+NaN' was not in a correct format.
+case \u180e\u221e ERR FormatException The input string '\u180e\u221e' was not in a correct format.
+case \u221e\u180e ERR FormatException The input string '\u221e\u180e' was not in a correct format.
+case \u180e-\u221e ERR FormatException The input string '\u180e-\u221e' was not in a correct format.
+case +\u221e\u180e ERR FormatException The input string '+\u221e\u180e' was not in a correct format.
+case \u180eInfinity ERR FormatException The input string '\u180eInfinity' was not in a correct format.
+case Infinity\u180e ERR FormatException The input string 'Infinity\u180e' was not in a correct format.
+case \u180e1e3 ERR FormatException The input string '\u180e1e3' was not in a correct format.
+case \u180e1,000 ERR FormatException The input string '\u180e1,000' was not in a correct format.
+case \u200b5 ERR FormatException The input string '\u200b5' was not in a correct format.
+case 5\u200b ERR FormatException The input string '5\u200b' was not in a correct format.
+case \u200b5\u200b ERR FormatException The input string '\u200b5\u200b' was not in a correct format.
+case \u200bNaN ERR FormatException The input string '\u200bNaN' was not in a correct format.
+case NaN\u200b ERR FormatException The input string 'NaN\u200b' was not in a correct format.
+case \u200b-NaN ERR FormatException The input string '\u200b-NaN' was not in a correct format.
+case \u200b+NaN ERR FormatException The input string '\u200b+NaN' was not in a correct format.
+case \u200b\u221e ERR FormatException The input string '\u200b\u221e' was not in a correct format.
+case \u221e\u200b ERR FormatException The input string '\u221e\u200b' was not in a correct format.
+case \u200b-\u221e ERR FormatException The input string '\u200b-\u221e' was not in a correct format.
+case +\u221e\u200b ERR FormatException The input string '+\u221e\u200b' was not in a correct format.
+case \u200bInfinity ERR FormatException The input string '\u200bInfinity' was not in a correct format.
+case Infinity\u200b ERR FormatException The input string 'Infinity\u200b' was not in a correct format.
+case \u200b1e3 ERR FormatException The input string '\u200b1e3' was not in a correct format.
+case \u200b1,000 ERR FormatException The input string '\u200b1,000' was not in a correct format.
+case \u202e5 ERR FormatException The input string '\u202e5' was not in a correct format.
+case 5\u202e ERR FormatException The input string '5\u202e' was not in a correct format.
+case \u202e5\u202e ERR FormatException The input string '\u202e5\u202e' was not in a correct format.
+case \u202eNaN ERR FormatException The input string '\u202eNaN' was not in a correct format.
+case NaN\u202e ERR FormatException The input string 'NaN\u202e' was not in a correct format.
+case \u202e-NaN ERR FormatException The input string '\u202e-NaN' was not in a correct format.
+case \u202e+NaN ERR FormatException The input string '\u202e+NaN' was not in a correct format.
+case \u202e\u221e ERR FormatException The input string '\u202e\u221e' was not in a correct format.
+case \u221e\u202e ERR FormatException The input string '\u221e\u202e' was not in a correct format.
+case \u202e-\u221e ERR FormatException The input string '\u202e-\u221e' was not in a correct format.
+case +\u221e\u202e ERR FormatException The input string '+\u221e\u202e' was not in a correct format.
+case \u202eInfinity ERR FormatException The input string '\u202eInfinity' was not in a correct format.
+case Infinity\u202e ERR FormatException The input string 'Infinity\u202e' was not in a correct format.
+case \u202e1e3 ERR FormatException The input string '\u202e1e3' was not in a correct format.
+case \u202e1,000 ERR FormatException The input string '\u202e1,000' was not in a correct format.
+case \0009-5 OK c0a00000
+case \0009+5 OK 40a00000
+case +\0009\u221e ERR FormatException The input string '+\0009\u221e' was not in a correct format.
+case -\0009\u221e ERR FormatException The input string '-\0009\u221e' was not in a correct format.
+case \0009NaN\0009 OK ffc00000
+case N\0009aN ERR FormatException The input string 'N\0009aN' was not in a correct format.
+case \0009 ERR FormatException The input string '\0009' was not in a correct format.
+case \0009\00095 OK 40a00000
+case 5\0009\0000 OK 40a00000
+case \0000\00095 ERR FormatException The input string '\0000\00095' was not in a correct format.
+case \0000\0009NaN ERR FormatException The input string '\0000\0009NaN' was not in a correct format.
+case \00095\0000 OK 40a00000
+case 5\0000\0009 ERR FormatException The input string '5\0000\0009' was not in a correct format.
+case \000a-5 OK c0a00000
+case \000a+5 OK 40a00000
+case +\000a\u221e ERR FormatException The input string '+\000a\u221e' was not in a correct format.
+case -\000a\u221e ERR FormatException The input string '-\000a\u221e' was not in a correct format.
+case \000aNaN\000a OK ffc00000
+case N\000aaN ERR FormatException The input string 'N\000aaN' was not in a correct format.
+case \000a ERR FormatException The input string '\000a' was not in a correct format.
+case \000a\000a5 OK 40a00000
+case 5\000a\0000 OK 40a00000
+case \0000\000a5 ERR FormatException The input string '\0000\000a5' was not in a correct format.
+case \0000\000aNaN ERR FormatException The input string '\0000\000aNaN' was not in a correct format.
+case \000a5\0000 OK 40a00000
+case 5\0000\000a ERR FormatException The input string '5\0000\000a' was not in a correct format.
+case \000b-5 OK c0a00000
+case \000b+5 OK 40a00000
+case +\000b\u221e ERR FormatException The input string '+\000b\u221e' was not in a correct format.
+case -\000b\u221e ERR FormatException The input string '-\000b\u221e' was not in a correct format.
+case \000bNaN\000b OK ffc00000
+case N\000baN ERR FormatException The input string 'N\000baN' was not in a correct format.
+case \000b ERR FormatException The input string '\000b' was not in a correct format.
+case \000b\000b5 OK 40a00000
+case 5\000b\0000 OK 40a00000
+case \0000\000b5 ERR FormatException The input string '\0000\000b5' was not in a correct format.
+case \0000\000bNaN ERR FormatException The input string '\0000\000bNaN' was not in a correct format.
+case \000b5\0000 OK 40a00000
+case 5\0000\000b ERR FormatException The input string '5\0000\000b' was not in a correct format.
+case \000c-5 OK c0a00000
+case \000c+5 OK 40a00000
+case +\000c\u221e ERR FormatException The input string '+\000c\u221e' was not in a correct format.
+case -\000c\u221e ERR FormatException The input string '-\000c\u221e' was not in a correct format.
+case \000cNaN\000c OK ffc00000
+case N\000caN ERR FormatException The input string 'N\000caN' was not in a correct format.
+case \000c ERR FormatException The input string '\000c' was not in a correct format.
+case \000c\000c5 OK 40a00000
+case 5\000c\0000 OK 40a00000
+case \0000\000c5 ERR FormatException The input string '\0000\000c5' was not in a correct format.
+case \0000\000cNaN ERR FormatException The input string '\0000\000cNaN' was not in a correct format.
+case \000c5\0000 OK 40a00000
+case 5\0000\000c ERR FormatException The input string '5\0000\000c' was not in a correct format.
+case \000d-5 OK c0a00000
+case \000d+5 OK 40a00000
+case +\000d\u221e ERR FormatException The input string '+\000d\u221e' was not in a correct format.
+case -\000d\u221e ERR FormatException The input string '-\000d\u221e' was not in a correct format.
+case \000dNaN\000d OK ffc00000
+case N\000daN ERR FormatException The input string 'N\000daN' was not in a correct format.
+case \000d ERR FormatException The input string '\000d' was not in a correct format.
+case \000d\000d5 OK 40a00000
+case 5\000d\0000 OK 40a00000
+case \0000\000d5 ERR FormatException The input string '\0000\000d5' was not in a correct format.
+case \0000\000dNaN ERR FormatException The input string '\0000\000dNaN' was not in a correct format.
+case \000d5\0000 OK 40a00000
+case 5\0000\000d ERR FormatException The input string '5\0000\000d' was not in a correct format.
+case  -5 OK c0a00000
+case  +5 OK 40a00000
+case + \u221e ERR FormatException The input string '+ \u221e' was not in a correct format.
+case - \u221e ERR FormatException The input string '- \u221e' was not in a correct format.
+case  NaN  OK ffc00000
+case N aN ERR FormatException The input string 'N aN' was not in a correct format.
+case   ERR FormatException The input string ' ' was not in a correct format.
+case   5 OK 40a00000
+case 5 \0000 OK 40a00000
+case \0000 5 ERR FormatException The input string '\0000 5' was not in a correct format.
+case \0000 NaN ERR FormatException The input string '\0000 NaN' was not in a correct format.
+case  5\0000 OK 40a00000
+case 5\0000  ERR FormatException The input string '5\0000 ' was not in a correct format.
+case \u0085-5 ERR FormatException The input string '\u0085-5' was not in a correct format.
+case \u0085+5 ERR FormatException The input string '\u0085+5' was not in a correct format.
+case +\u0085\u221e ERR FormatException The input string '+\u0085\u221e' was not in a correct format.
+case -\u0085\u221e ERR FormatException The input string '-\u0085\u221e' was not in a correct format.
+case \u0085NaN\u0085 OK ffc00000
+case N\u0085aN ERR FormatException The input string 'N\u0085aN' was not in a correct format.
+case \u0085 ERR FormatException The input string '\u0085' was not in a correct format.
+case \u0085\u00855 ERR FormatException The input string '\u0085\u00855' was not in a correct format.
+case 5\u0085\0000 ERR FormatException The input string '5\u0085\0000' was not in a correct format.
+case \0000\u00855 ERR FormatException The input string '\0000\u00855' was not in a correct format.
+case \0000\u0085NaN ERR FormatException The input string '\0000\u0085NaN' was not in a correct format.
+case \u00855\0000 ERR FormatException The input string '\u00855\0000' was not in a correct format.
+case 5\0000\u0085 ERR FormatException The input string '5\0000\u0085' was not in a correct format.
+case \u00a0-5 ERR FormatException The input string '\u00a0-5' was not in a correct format.
+case \u00a0+5 ERR FormatException The input string '\u00a0+5' was not in a correct format.
+case +\u00a0\u221e ERR FormatException The input string '+\u00a0\u221e' was not in a correct format.
+case -\u00a0\u221e ERR FormatException The input string '-\u00a0\u221e' was not in a correct format.
+case \u00a0NaN\u00a0 OK ffc00000
+case N\u00a0aN ERR FormatException The input string 'N\u00a0aN' was not in a correct format.
+case \u00a0 ERR FormatException The input string '\u00a0' was not in a correct format.
+case \u00a0\u00a05 ERR FormatException The input string '\u00a0\u00a05' was not in a correct format.
+case 5\u00a0\0000 ERR FormatException The input string '5\u00a0\0000' was not in a correct format.
+case \0000\u00a05 ERR FormatException The input string '\0000\u00a05' was not in a correct format.
+case \0000\u00a0NaN ERR FormatException The input string '\0000\u00a0NaN' was not in a correct format.
+case \u00a05\0000 ERR FormatException The input string '\u00a05\0000' was not in a correct format.
+case 5\0000\u00a0 ERR FormatException The input string '5\0000\u00a0' was not in a correct format.
+case \u1680-5 ERR FormatException The input string '\u1680-5' was not in a correct format.
+case \u1680+5 ERR FormatException The input string '\u1680+5' was not in a correct format.
+case +\u1680\u221e ERR FormatException The input string '+\u1680\u221e' was not in a correct format.
+case -\u1680\u221e ERR FormatException The input string '-\u1680\u221e' was not in a correct format.
+case \u1680NaN\u1680 OK ffc00000
+case N\u1680aN ERR FormatException The input string 'N\u1680aN' was not in a correct format.
+case \u1680 ERR FormatException The input string '\u1680' was not in a correct format.
+case \u1680\u16805 ERR FormatException The input string '\u1680\u16805' was not in a correct format.
+case 5\u1680\0000 ERR FormatException The input string '5\u1680\0000' was not in a correct format.
+case \0000\u16805 ERR FormatException The input string '\0000\u16805' was not in a correct format.
+case \0000\u1680NaN ERR FormatException The input string '\0000\u1680NaN' was not in a correct format.
+case \u16805\0000 ERR FormatException The input string '\u16805\0000' was not in a correct format.
+case 5\0000\u1680 ERR FormatException The input string '5\0000\u1680' was not in a correct format.
+case \u2000-5 ERR FormatException The input string '\u2000-5' was not in a correct format.
+case \u2000+5 ERR FormatException The input string '\u2000+5' was not in a correct format.
+case +\u2000\u221e ERR FormatException The input string '+\u2000\u221e' was not in a correct format.
+case -\u2000\u221e ERR FormatException The input string '-\u2000\u221e' was not in a correct format.
+case \u2000NaN\u2000 OK ffc00000
+case N\u2000aN ERR FormatException The input string 'N\u2000aN' was not in a correct format.
+case \u2000 ERR FormatException The input string '\u2000' was not in a correct format.
+case \u2000\u20005 ERR FormatException The input string '\u2000\u20005' was not in a correct format.
+case 5\u2000\0000 ERR FormatException The input string '5\u2000\0000' was not in a correct format.
+case \0000\u20005 ERR FormatException The input string '\0000\u20005' was not in a correct format.
+case \0000\u2000NaN ERR FormatException The input string '\0000\u2000NaN' was not in a correct format.
+case \u20005\0000 ERR FormatException The input string '\u20005\0000' was not in a correct format.
+case 5\0000\u2000 ERR FormatException The input string '5\0000\u2000' was not in a correct format.
+case \u2001-5 ERR FormatException The input string '\u2001-5' was not in a correct format.
+case \u2001+5 ERR FormatException The input string '\u2001+5' was not in a correct format.
+case +\u2001\u221e ERR FormatException The input string '+\u2001\u221e' was not in a correct format.
+case -\u2001\u221e ERR FormatException The input string '-\u2001\u221e' was not in a correct format.
+case \u2001NaN\u2001 OK ffc00000
+case N\u2001aN ERR FormatException The input string 'N\u2001aN' was not in a correct format.
+case \u2001 ERR FormatException The input string '\u2001' was not in a correct format.
+case \u2001\u20015 ERR FormatException The input string '\u2001\u20015' was not in a correct format.
+case 5\u2001\0000 ERR FormatException The input string '5\u2001\0000' was not in a correct format.
+case \0000\u20015 ERR FormatException The input string '\0000\u20015' was not in a correct format.
+case \0000\u2001NaN ERR FormatException The input string '\0000\u2001NaN' was not in a correct format.
+case \u20015\0000 ERR FormatException The input string '\u20015\0000' was not in a correct format.
+case 5\0000\u2001 ERR FormatException The input string '5\0000\u2001' was not in a correct format.
+case \u2002-5 ERR FormatException The input string '\u2002-5' was not in a correct format.
+case \u2002+5 ERR FormatException The input string '\u2002+5' was not in a correct format.
+case +\u2002\u221e ERR FormatException The input string '+\u2002\u221e' was not in a correct format.
+case -\u2002\u221e ERR FormatException The input string '-\u2002\u221e' was not in a correct format.
+case \u2002NaN\u2002 OK ffc00000
+case N\u2002aN ERR FormatException The input string 'N\u2002aN' was not in a correct format.
+case \u2002 ERR FormatException The input string '\u2002' was not in a correct format.
+case \u2002\u20025 ERR FormatException The input string '\u2002\u20025' was not in a correct format.
+case 5\u2002\0000 ERR FormatException The input string '5\u2002\0000' was not in a correct format.
+case \0000\u20025 ERR FormatException The input string '\0000\u20025' was not in a correct format.
+case \0000\u2002NaN ERR FormatException The input string '\0000\u2002NaN' was not in a correct format.
+case \u20025\0000 ERR FormatException The input string '\u20025\0000' was not in a correct format.
+case 5\0000\u2002 ERR FormatException The input string '5\0000\u2002' was not in a correct format.
+case \u2003-5 ERR FormatException The input string '\u2003-5' was not in a correct format.
+case \u2003+5 ERR FormatException The input string '\u2003+5' was not in a correct format.
+case +\u2003\u221e ERR FormatException The input string '+\u2003\u221e' was not in a correct format.
+case -\u2003\u221e ERR FormatException The input string '-\u2003\u221e' was not in a correct format.
+case \u2003NaN\u2003 OK ffc00000
+case N\u2003aN ERR FormatException The input string 'N\u2003aN' was not in a correct format.
+case \u2003 ERR FormatException The input string '\u2003' was not in a correct format.
+case \u2003\u20035 ERR FormatException The input string '\u2003\u20035' was not in a correct format.
+case 5\u2003\0000 ERR FormatException The input string '5\u2003\0000' was not in a correct format.
+case \0000\u20035 ERR FormatException The input string '\0000\u20035' was not in a correct format.
+case \0000\u2003NaN ERR FormatException The input string '\0000\u2003NaN' was not in a correct format.
+case \u20035\0000 ERR FormatException The input string '\u20035\0000' was not in a correct format.
+case 5\0000\u2003 ERR FormatException The input string '5\0000\u2003' was not in a correct format.
+case \u2004-5 ERR FormatException The input string '\u2004-5' was not in a correct format.
+case \u2004+5 ERR FormatException The input string '\u2004+5' was not in a correct format.
+case +\u2004\u221e ERR FormatException The input string '+\u2004\u221e' was not in a correct format.
+case -\u2004\u221e ERR FormatException The input string '-\u2004\u221e' was not in a correct format.
+case \u2004NaN\u2004 OK ffc00000
+case N\u2004aN ERR FormatException The input string 'N\u2004aN' was not in a correct format.
+case \u2004 ERR FormatException The input string '\u2004' was not in a correct format.
+case \u2004\u20045 ERR FormatException The input string '\u2004\u20045' was not in a correct format.
+case 5\u2004\0000 ERR FormatException The input string '5\u2004\0000' was not in a correct format.
+case \0000\u20045 ERR FormatException The input string '\0000\u20045' was not in a correct format.
+case \0000\u2004NaN ERR FormatException The input string '\0000\u2004NaN' was not in a correct format.
+case \u20045\0000 ERR FormatException The input string '\u20045\0000' was not in a correct format.
+case 5\0000\u2004 ERR FormatException The input string '5\0000\u2004' was not in a correct format.
+case \u2005-5 ERR FormatException The input string '\u2005-5' was not in a correct format.
+case \u2005+5 ERR FormatException The input string '\u2005+5' was not in a correct format.
+case +\u2005\u221e ERR FormatException The input string '+\u2005\u221e' was not in a correct format.
+case -\u2005\u221e ERR FormatException The input string '-\u2005\u221e' was not in a correct format.
+case \u2005NaN\u2005 OK ffc00000
+case N\u2005aN ERR FormatException The input string 'N\u2005aN' was not in a correct format.
+case \u2005 ERR FormatException The input string '\u2005' was not in a correct format.
+case \u2005\u20055 ERR FormatException The input string '\u2005\u20055' was not in a correct format.
+case 5\u2005\0000 ERR FormatException The input string '5\u2005\0000' was not in a correct format.
+case \0000\u20055 ERR FormatException The input string '\0000\u20055' was not in a correct format.
+case \0000\u2005NaN ERR FormatException The input string '\0000\u2005NaN' was not in a correct format.
+case \u20055\0000 ERR FormatException The input string '\u20055\0000' was not in a correct format.
+case 5\0000\u2005 ERR FormatException The input string '5\0000\u2005' was not in a correct format.
+case \u2006-5 ERR FormatException The input string '\u2006-5' was not in a correct format.
+case \u2006+5 ERR FormatException The input string '\u2006+5' was not in a correct format.
+case +\u2006\u221e ERR FormatException The input string '+\u2006\u221e' was not in a correct format.
+case -\u2006\u221e ERR FormatException The input string '-\u2006\u221e' was not in a correct format.
+case \u2006NaN\u2006 OK ffc00000
+case N\u2006aN ERR FormatException The input string 'N\u2006aN' was not in a correct format.
+case \u2006 ERR FormatException The input string '\u2006' was not in a correct format.
+case \u2006\u20065 ERR FormatException The input string '\u2006\u20065' was not in a correct format.
+case 5\u2006\0000 ERR FormatException The input string '5\u2006\0000' was not in a correct format.
+case \0000\u20065 ERR FormatException The input string '\0000\u20065' was not in a correct format.
+case \0000\u2006NaN ERR FormatException The input string '\0000\u2006NaN' was not in a correct format.
+case \u20065\0000 ERR FormatException The input string '\u20065\0000' was not in a correct format.
+case 5\0000\u2006 ERR FormatException The input string '5\0000\u2006' was not in a correct format.
+case \u2007-5 ERR FormatException The input string '\u2007-5' was not in a correct format.
+case \u2007+5 ERR FormatException The input string '\u2007+5' was not in a correct format.
+case +\u2007\u221e ERR FormatException The input string '+\u2007\u221e' was not in a correct format.
+case -\u2007\u221e ERR FormatException The input string '-\u2007\u221e' was not in a correct format.
+case \u2007NaN\u2007 OK ffc00000
+case N\u2007aN ERR FormatException The input string 'N\u2007aN' was not in a correct format.
+case \u2007 ERR FormatException The input string '\u2007' was not in a correct format.
+case \u2007\u20075 ERR FormatException The input string '\u2007\u20075' was not in a correct format.
+case 5\u2007\0000 ERR FormatException The input string '5\u2007\0000' was not in a correct format.
+case \0000\u20075 ERR FormatException The input string '\0000\u20075' was not in a correct format.
+case \0000\u2007NaN ERR FormatException The input string '\0000\u2007NaN' was not in a correct format.
+case \u20075\0000 ERR FormatException The input string '\u20075\0000' was not in a correct format.
+case 5\0000\u2007 ERR FormatException The input string '5\0000\u2007' was not in a correct format.
+case \u2008-5 ERR FormatException The input string '\u2008-5' was not in a correct format.
+case \u2008+5 ERR FormatException The input string '\u2008+5' was not in a correct format.
+case +\u2008\u221e ERR FormatException The input string '+\u2008\u221e' was not in a correct format.
+case -\u2008\u221e ERR FormatException The input string '-\u2008\u221e' was not in a correct format.
+case \u2008NaN\u2008 OK ffc00000
+case N\u2008aN ERR FormatException The input string 'N\u2008aN' was not in a correct format.
+case \u2008 ERR FormatException The input string '\u2008' was not in a correct format.
+case \u2008\u20085 ERR FormatException The input string '\u2008\u20085' was not in a correct format.
+case 5\u2008\0000 ERR FormatException The input string '5\u2008\0000' was not in a correct format.
+case \0000\u20085 ERR FormatException The input string '\0000\u20085' was not in a correct format.
+case \0000\u2008NaN ERR FormatException The input string '\0000\u2008NaN' was not in a correct format.
+case \u20085\0000 ERR FormatException The input string '\u20085\0000' was not in a correct format.
+case 5\0000\u2008 ERR FormatException The input string '5\0000\u2008' was not in a correct format.
+case \u2009-5 ERR FormatException The input string '\u2009-5' was not in a correct format.
+case \u2009+5 ERR FormatException The input string '\u2009+5' was not in a correct format.
+case +\u2009\u221e ERR FormatException The input string '+\u2009\u221e' was not in a correct format.
+case -\u2009\u221e ERR FormatException The input string '-\u2009\u221e' was not in a correct format.
+case \u2009NaN\u2009 OK ffc00000
+case N\u2009aN ERR FormatException The input string 'N\u2009aN' was not in a correct format.
+case \u2009 ERR FormatException The input string '\u2009' was not in a correct format.
+case \u2009\u20095 ERR FormatException The input string '\u2009\u20095' was not in a correct format.
+case 5\u2009\0000 ERR FormatException The input string '5\u2009\0000' was not in a correct format.
+case \0000\u20095 ERR FormatException The input string '\0000\u20095' was not in a correct format.
+case \0000\u2009NaN ERR FormatException The input string '\0000\u2009NaN' was not in a correct format.
+case \u20095\0000 ERR FormatException The input string '\u20095\0000' was not in a correct format.
+case 5\0000\u2009 ERR FormatException The input string '5\0000\u2009' was not in a correct format.
+case \u200a-5 ERR FormatException The input string '\u200a-5' was not in a correct format.
+case \u200a+5 ERR FormatException The input string '\u200a+5' was not in a correct format.
+case +\u200a\u221e ERR FormatException The input string '+\u200a\u221e' was not in a correct format.
+case -\u200a\u221e ERR FormatException The input string '-\u200a\u221e' was not in a correct format.
+case \u200aNaN\u200a OK ffc00000
+case N\u200aaN ERR FormatException The input string 'N\u200aaN' was not in a correct format.
+case \u200a ERR FormatException The input string '\u200a' was not in a correct format.
+case \u200a\u200a5 ERR FormatException The input string '\u200a\u200a5' was not in a correct format.
+case 5\u200a\0000 ERR FormatException The input string '5\u200a\0000' was not in a correct format.
+case \0000\u200a5 ERR FormatException The input string '\0000\u200a5' was not in a correct format.
+case \0000\u200aNaN ERR FormatException The input string '\0000\u200aNaN' was not in a correct format.
+case \u200a5\0000 ERR FormatException The input string '\u200a5\0000' was not in a correct format.
+case 5\0000\u200a ERR FormatException The input string '5\0000\u200a' was not in a correct format.
+case \u2028-5 ERR FormatException The input string '\u2028-5' was not in a correct format.
+case \u2028+5 ERR FormatException The input string '\u2028+5' was not in a correct format.
+case +\u2028\u221e ERR FormatException The input string '+\u2028\u221e' was not in a correct format.
+case -\u2028\u221e ERR FormatException The input string '-\u2028\u221e' was not in a correct format.
+case \u2028NaN\u2028 OK ffc00000
+case N\u2028aN ERR FormatException The input string 'N\u2028aN' was not in a correct format.
+case \u2028 ERR FormatException The input string '\u2028' was not in a correct format.
+case \u2028\u20285 ERR FormatException The input string '\u2028\u20285' was not in a correct format.
+case 5\u2028\0000 ERR FormatException The input string '5\u2028\0000' was not in a correct format.
+case \0000\u20285 ERR FormatException The input string '\0000\u20285' was not in a correct format.
+case \0000\u2028NaN ERR FormatException The input string '\0000\u2028NaN' was not in a correct format.
+case \u20285\0000 ERR FormatException The input string '\u20285\0000' was not in a correct format.
+case 5\0000\u2028 ERR FormatException The input string '5\0000\u2028' was not in a correct format.
+case \u2029-5 ERR FormatException The input string '\u2029-5' was not in a correct format.
+case \u2029+5 ERR FormatException The input string '\u2029+5' was not in a correct format.
+case +\u2029\u221e ERR FormatException The input string '+\u2029\u221e' was not in a correct format.
+case -\u2029\u221e ERR FormatException The input string '-\u2029\u221e' was not in a correct format.
+case \u2029NaN\u2029 OK ffc00000
+case N\u2029aN ERR FormatException The input string 'N\u2029aN' was not in a correct format.
+case \u2029 ERR FormatException The input string '\u2029' was not in a correct format.
+case \u2029\u20295 ERR FormatException The input string '\u2029\u20295' was not in a correct format.
+case 5\u2029\0000 ERR FormatException The input string '5\u2029\0000' was not in a correct format.
+case \0000\u20295 ERR FormatException The input string '\0000\u20295' was not in a correct format.
+case \0000\u2029NaN ERR FormatException The input string '\0000\u2029NaN' was not in a correct format.
+case \u20295\0000 ERR FormatException The input string '\u20295\0000' was not in a correct format.
+case 5\0000\u2029 ERR FormatException The input string '5\0000\u2029' was not in a correct format.
+case \u202f-5 ERR FormatException The input string '\u202f-5' was not in a correct format.
+case \u202f+5 ERR FormatException The input string '\u202f+5' was not in a correct format.
+case +\u202f\u221e ERR FormatException The input string '+\u202f\u221e' was not in a correct format.
+case -\u202f\u221e ERR FormatException The input string '-\u202f\u221e' was not in a correct format.
+case \u202fNaN\u202f OK ffc00000
+case N\u202faN ERR FormatException The input string 'N\u202faN' was not in a correct format.
+case \u202f ERR FormatException The input string '\u202f' was not in a correct format.
+case \u202f\u202f5 ERR FormatException The input string '\u202f\u202f5' was not in a correct format.
+case 5\u202f\0000 ERR FormatException The input string '5\u202f\0000' was not in a correct format.
+case \0000\u202f5 ERR FormatException The input string '\0000\u202f5' was not in a correct format.
+case \0000\u202fNaN ERR FormatException The input string '\0000\u202fNaN' was not in a correct format.
+case \u202f5\0000 ERR FormatException The input string '\u202f5\0000' was not in a correct format.
+case 5\0000\u202f ERR FormatException The input string '5\0000\u202f' was not in a correct format.
+case \u205f-5 ERR FormatException The input string '\u205f-5' was not in a correct format.
+case \u205f+5 ERR FormatException The input string '\u205f+5' was not in a correct format.
+case +\u205f\u221e ERR FormatException The input string '+\u205f\u221e' was not in a correct format.
+case -\u205f\u221e ERR FormatException The input string '-\u205f\u221e' was not in a correct format.
+case \u205fNaN\u205f OK ffc00000
+case N\u205faN ERR FormatException The input string 'N\u205faN' was not in a correct format.
+case \u205f ERR FormatException The input string '\u205f' was not in a correct format.
+case \u205f\u205f5 ERR FormatException The input string '\u205f\u205f5' was not in a correct format.
+case 5\u205f\0000 ERR FormatException The input string '5\u205f\0000' was not in a correct format.
+case \0000\u205f5 ERR FormatException The input string '\0000\u205f5' was not in a correct format.
+case \0000\u205fNaN ERR FormatException The input string '\0000\u205fNaN' was not in a correct format.
+case \u205f5\0000 ERR FormatException The input string '\u205f5\0000' was not in a correct format.
+case 5\0000\u205f ERR FormatException The input string '5\0000\u205f' was not in a correct format.
+case \u3000-5 ERR FormatException The input string '\u3000-5' was not in a correct format.
+case \u3000+5 ERR FormatException The input string '\u3000+5' was not in a correct format.
+case +\u3000\u221e ERR FormatException The input string '+\u3000\u221e' was not in a correct format.
+case -\u3000\u221e ERR FormatException The input string '-\u3000\u221e' was not in a correct format.
+case \u3000NaN\u3000 OK ffc00000
+case N\u3000aN ERR FormatException The input string 'N\u3000aN' was not in a correct format.
+case \u3000 ERR FormatException The input string '\u3000' was not in a correct format.
+case \u3000\u30005 ERR FormatException The input string '\u3000\u30005' was not in a correct format.
+case 5\u3000\0000 ERR FormatException The input string '5\u3000\0000' was not in a correct format.
+case \0000\u30005 ERR FormatException The input string '\0000\u30005' was not in a correct format.
+case \0000\u3000NaN ERR FormatException The input string '\0000\u3000NaN' was not in a correct format.
+case \u30005\0000 ERR FormatException The input string '\u30005\0000' was not in a correct format.
+case 5\0000\u3000 ERR FormatException The input string '5\0000\u3000' was not in a correct format.
+case  ERR FormatException The input string '' was not in a correct format.
+case 5 OK 40a00000
+case +5 OK 40a00000
+case -5 OK c0a00000
+case 5. OK 40a00000
+case .5 OK 3f000000
+case 0.0 OK 00000000
+case -0 OK 80000000
+case 1e3 OK 447a0000
+case 1E3 OK 447a0000
+case 1e+3 OK 447a0000
+case 1e-3 OK 3a83126f
+case 1.5e10 OK 505f8476
+case 1e23 OK 65a96816
+case 1e ERR FormatException The input string '1e' was not in a correct format.
+case e5 ERR FormatException The input string 'e5' was not in a correct format.
+case .e5 ERR FormatException The input string '.e5' was not in a correct format.
+case 5e ERR FormatException The input string '5e' was not in a correct format.
+case 0x1p3 ERR FormatException The input string '0x1p3' was not in a correct format.
+case 0x10 ERR FormatException The input string '0x10' was not in a correct format.
+case 1_000 ERR FormatException The input string '1_000' was not in a correct format.
+case 0b1 ERR FormatException The input string '0b1' was not in a correct format.
+case 1d ERR FormatException The input string '1d' was not in a correct format.
+case 1f ERR FormatException The input string '1f' was not in a correct format.
+case 1,000 OK 447a0000
+case 1,000,000 OK 49742400
+case 1,000,000,000 OK 4e6e6b28
+case 1,00 OK 42c80000
+case 1,000. OK 447a0000
+case 1,000.5 OK 447a2000
+case ,100 ERR FormatException The input string ',100' was not in a correct format.
+case 1, OK 3f800000
+case 1,0000 OK 461c4000
+case 1,,000 OK 447a0000
+case 1,23,456 OK 47f12000
+case 12,34,567 OK 4996b438
+case 1 2 ERR FormatException The input string '1 2' was not in a correct format.
+case 12 a ERR FormatException The input string '12 a' was not in a correct format.
+case 12.7 a ERR FormatException The input string '12.7 a' was not in a correct format.
+case NaN OK ffc00000
+case nan OK ffc00000
+case NAN OK ffc00000
+case nAn OK ffc00000
+case  nan OK ffc00000
+case NAN  OK ffc00000
+case +NaN OK ffc00000
+case -NaN OK ffc00000
+case NaN\0000 ERR FormatException The input string 'NaN\0000' was not in a correct format.
+case \0000NaN ERR FormatException The input string '\0000NaN' was not in a correct format.
+case NaN \0000 ERR FormatException The input string 'NaN \0000' was not in a correct format.
+case \0009NaN\0000 ERR FormatException The input string '\0009NaN\0000' was not in a correct format.
+case \u221e OK 7f800000
+case -\u221e OK ff800000
+case +\u221e OK 7f800000
+case \u221e\0000 ERR FormatException The input string '\u221e\0000' was not in a correct format.
+case -\u221e\0000 ERR FormatException The input string '-\u221e\0000' was not in a correct format.
+case \u221e5 ERR FormatException The input string '\u221e5' was not in a correct format.
+case 5\u221e ERR FormatException The input string '5\u221e' was not in a correct format.
+case Infinity ERR FormatException The input string 'Infinity' was not in a correct format.
+case -Infinity ERR FormatException The input string '-Infinity' was not in a correct format.
+case +Infinity ERR FormatException The input string '+Infinity' was not in a correct format.
+case Infinity\0000 ERR FormatException The input string 'Infinity\0000' was not in a correct format.
+case 99999999999999999999 OK 60ad78ec
+case 12345678901234567890 OK 5f2b54aa
+case 1e308 OK 7f800000
+case 1e309 OK 7f800000
+case -1e309 OK ff800000
+case 1e-999 OK 00000000
+case 1e-320 OK 00000000
+case 3.5e39 OK 7f800000
+case 1e-46 OK 00000000
+case --5 ERR FormatException The input string '--5' was not in a correct format.
+case ++5 ERR FormatException The input string '++5' was not in a correct format.
+case +-5 ERR FormatException The input string '+-5' was not in a correct format.
+case 1..2 ERR FormatException The input string '1..2' was not in a correct format.
+case \uff15 ERR FormatException The input string '\uff15' was not in a correct format.
+case \u0661\u0662 ERR FormatException The input string '\u0661\u0662' was not in a correct format.
+case  \0009NaN OK ffc00000
+case  \00095 OK 40a00000
+case + NaN ERR FormatException The input string '+ NaN' was not in a correct format.
+case  NaN\0000 ERR FormatException The input string ' NaN\0000' was not in a correct format.
+case \0000  ERR FormatException The input string '\0000 ' was not in a correct format.
+case  \0000 ERR FormatException The input string ' \0000' was not in a correct format.
+section script-hollow
+engine InWorldz.Phlox
+script ef0b7a2b3b4464bfe0b46c51a282db3ae73d60015eed507881e68a92c21d881d
+said 0 6265666f7265
+said 0 6166746572
+hollow-profile before 0
+hollow-profile after 49500

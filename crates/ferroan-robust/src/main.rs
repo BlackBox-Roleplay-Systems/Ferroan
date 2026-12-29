@@ -748,6 +748,18 @@ fn run() -> Result<(), String> {
                 http.service().clone(),
                 &tokio::runtime::Handle::current(),
             );
+            // The four the pin's `HypergridLinker` constructor registers
+            // (`HypergridLinker.cs` 116–131), which sits outside the six's
+            // suppression gate (`GridService.cs` 140 against 92–135) and behind
+            // the linker's own gate, so this reads `linker()` and registers
+            // nothing when the gate is closed. The console the four share holds
+            // the pin's auto mapping statics (50–52), so `link-mapping` moves
+            // the coordinate a later `link-region` links at.
+            ferroan_robust::console_wiring::register_hypergrid_console_commands(
+                &log_guard,
+                http.service().clone(),
+                &tokio::runtime::Handle::current(),
+            );
             pools = pools.grid(http.clone());
             listeners.merge(mount, http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{mount}");
