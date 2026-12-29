@@ -228,6 +228,14 @@ pub(crate) struct MediaGates {
     /// granting nothing still admits the write here, and it is the facade's
     /// alone — [`ActionPermissions::allows`](crate::object_permissions::ActionPermissions::allows)
     /// carries the same shape for the twelve gates.
+    ///
+    /// It is ahead of the module's two other checks as well (Q876's fourth
+    /// review finding): `CheckFaceParam` and the `media[face]` index both live
+    /// inside `GetMediaEntry` (`MoapModule.cs` 144, 155), which only the
+    /// handler calls, so a handlerless region reads neither — a shape that
+    /// changed under a stored media list still navigates the entry the list
+    /// holds. The callers' own bounds are what answer then, and they are the
+    /// handler's, not the facade's.
     no_module: bool,
 }
 
@@ -267,12 +275,24 @@ fn check_face_param(face: i32, sides: i32) -> Result<(), MediaError> {
 /// entry, or no list at all, answers that the face can be controlled, which
 /// is how a stranger creates the first media on a prim. The Modify bit
 /// itself is [`MediaGates::control`].
+///
+/// Both halves are the **module's**, and a region with no handler installed
+/// never reaches either: `Scene.Permissions.CanControlPrimMedia` (1287–1299)
+/// loops over `OnControlPrimMedia`'s invocation list and falls through to
+/// `return true` at 1298 when the handler is null, so `CheckFaceParam` — which
+/// only `GetMediaEntry` calls, at 144 — never runs. The facade's answer is
+/// therefore first here too (Q876's fourth review finding), and the update
+/// loop's own bound at 415 is what answers a face past the request's array.
 fn can_control(
     gates: &MediaGates,
     entries: Option<&[Option<MediaFace>]>,
     face: usize,
     sides: i32,
 ) -> Result<bool, MediaError> {
+    if gates.no_module {
+        // 1298: no handler, so no module body and no face check.
+        return Ok(true);
+    }
     check_face_param(face as i32, sides)?;
     let Some(entries) = entries else {
         // 148–151: no list means no entry, and 2583–2585 reads a null entry
@@ -283,20 +303,32 @@ fn can_control(
         // 153: `media[face]` past the list throws before any answer.
         None => Err(MediaError::ListIndex),
         Some(None) => Ok(true),
-        // 2596–2598 reads the Modify bit, and 1298 answers `true` before the
-        // module body that reads it ever runs.
-        Some(Some(_)) => Ok(gates.no_module || gates.control),
+        // 2596–2598 reads the Modify bit. The handlerless region never gets
+        // here: the facade's `true` at 1298 answered above.
+        Some(Some(_)) => Ok(gates.control),
     }
 }
 
 /// `CanInteractWithPrimMedia` (2602–2625): the same face and entry half,
 /// then the entry's own interact bits through [`generic_prim_media_permission`].
+///
+/// The handlerless answer comes first, as in [`can_control`]: the facade
+/// returns `true` at `Scene.Permissions.cs` 1312 before the module body that
+/// holds both the face check and the bit test runs, so a navigate on a region
+/// with no permission handler indexes the **stored** list and nothing else
+/// bounds the face (Q876's fourth review finding). [`run_navigate`]'s own list
+/// index, null-entry and whitelist checks are the handler's, not the facade's,
+/// and every one of them still runs.
 fn can_interact(
     gates: &MediaGates,
     entries: Option<&[Option<MediaFace>]>,
     face: i32,
     sides: i32,
 ) -> Result<bool, MediaError> {
+    if gates.no_module {
+        // 1312: no handler, so the entry's bits at 2633–2646 are never read.
+        return Ok(true);
+    }
     check_face_param(face, sides)?;
     let Some(entries) = entries else {
         return Ok(true);
@@ -305,12 +337,10 @@ fn can_interact(
         None => Err(MediaError::ListIndex),
         Some(None) => Ok(true),
         // 2625 hands the entry's bits to `GenericPrimMediaPermission`, which
-        // reads them at 2633–2646, and 1312 answers `true` before either runs,
-        // so the facade's answer is ahead of an entry granting nothing and not
-        // a bit of it.
-        Some(Some(entry)) => {
-            Ok(gates.no_module || generic_prim_media_permission(gates, entry.perms_interact))
-        }
+        // reads them at 2633–2646. An entry granting nothing refuses a stranger
+        // here, and the handlerless region never reaches this arm: 1312's `true`
+        // answered above, ahead of an entry granting nothing and not a bit of it.
+        Some(Some(entry)) => Ok(generic_prim_media_permission(gates, entry.perms_interact)),
     }
 }
 
@@ -1639,15 +1669,121 @@ mod tests {
         // did.
         assert_eq!(can_control(&facade, None, 0, 6), Ok(true));
         assert_eq!(can_interact(&facade, None, 0, 6), Ok(true));
-        // The request's shape still throws: the facade answers the permission
-        // question, not the face bound.
-        assert_eq!(
-            can_control(&facade, Some(&entries), 6, 6),
-            Err(MediaError::FaceInvalid)
+        // Neither of the module's own bounds runs on this path, so neither the
+        // shape's side count nor the stored list's index answers here: both are
+        // reached through `GetMediaEntry`'s `CheckFaceParam` (144) and its
+        // `media[face]` (155), and the facade returned before the module body
+        // that holds them. What bounds a face handlerless is the caller's own
+        // list — `run_navigate`'s index at 498 and the update loop's request
+        // bound at 415 — and
+        // `a_handlerless_region_navigates_a_stored_entry_past_the_side_count`
+        // and `a_handlerless_region_still_reads_its_own_list_and_whitelist`
+        // below are where those two are witnessed.
+        assert_eq!(can_control(&facade, Some(&entries), 6, 6), Ok(true));
+        assert_eq!(can_interact(&facade, Some(&entries), 1, 6), Ok(true));
+        // A negative face reaches the same answer, and the navigate's own
+        // `as usize` bound is what refuses it.
+        assert_eq!(can_interact(&facade, Some(&entries), -1, 6), Ok(true));
+    }
+
+    /// A six-sided shape still holding a seventh stored media entry, as a shape
+    /// change leaves it, navigated on a region with no permission handler
+    /// (Q876's fourth review finding).
+    ///
+    /// The pin answers `true` at `Scene.Permissions.cs` 1312 before any module
+    /// body runs, so `CheckFaceParam` — reached only through `GetMediaEntry`
+    /// (`MoapModule.cs` 144, 548–557) — never runs on this path. The navigate
+    /// handler then indexes the *stored* list at 498, seven entries so face 6
+    /// is in range, and writes the URL at 524. The shape's side count is not
+    /// read anywhere on it.
+    #[test]
+    fn a_handlerless_region_navigates_a_stored_entry_past_the_side_count() {
+        let mut part = media_part();
+        assert_eq!(sides_of(&part), 6);
+        // A shape change left the seventh entry behind: the stored list
+        // outlives the shape it was written for.
+        let mut entries = vec![None; 6];
+        entries.push(Some(face()));
+        part.shape.media_entries = Some(entries);
+
+        let run = run_navigate(
+            &mut part,
+            6,
+            "https://two.example/b",
+            &MediaGates::new(false, false, false).no_module(),
+            Uuid::nil(),
         );
+        assert_eq!(run.outcome, Ok(()), "1312 answers before any face check");
+        assert!(run.wrote);
         assert_eq!(
-            can_interact(&facade, Some(&entries), 1, 6),
-            Err(MediaError::ListIndex)
+            part.shape.media_entries.as_ref().and_then(|list| list
+                .get(6)
+                .and_then(|entry| entry.as_ref())
+                .and_then(|entry| entry.current_url.as_deref())),
+            Some("https://two.example/b"),
+            "524 writes the URL"
+        );
+    }
+
+    /// The three bounds the handlerless answer does *not* remove, each of them
+    /// the navigate handler's own and not the facade's: the stored list's index
+    /// (498, a `List<MediaEntry>` indexer that throws past its length), the null
+    /// entry (500–501) and the whitelist (503–514). `MediaGates::no_module`
+    /// answers the permission question only.
+    #[test]
+    fn a_handlerless_region_still_reads_its_own_list_and_whitelist() {
+        let facade = MediaGates::new(false, false, false).no_module();
+
+        // Past the stored list: the pin's `media[omn.Face]` throws and the
+        // handler's `catch` answers the bad request.
+        let mut part = media_part();
+        part.shape.media_entries = Some(vec![Some(face())]);
+        let run = run_navigate(&mut part, 6, "https://two.example/b", &facade, Uuid::nil());
+        assert_eq!(run.outcome, Err(MediaError::ListIndex));
+        assert!(!run.wrote);
+        // A negative face reaches the same bound: `List<T>`'s indexer throws on
+        // it too, and Ferroan's `as usize` lands past the end rather than
+        // panicking.
+        let run = run_navigate(&mut part, -1, "https://two.example/b", &facade, Uuid::nil());
+        assert_eq!(run.outcome, Err(MediaError::ListIndex));
+        assert!(!run.wrote);
+
+        // A null entry on a list that has one: 498–501 breaks with `bad`.
+        let mut part = media_part();
+        part.shape.media_entries = Some(vec![None]);
+        let run = run_navigate(&mut part, 0, "https://two.example/b", &facade, Uuid::nil());
+        assert_eq!(run.outcome, Err(MediaError::NullEntry));
+        assert!(!run.wrote);
+
+        // No list at all: 491–493.
+        let mut part = media_part();
+        let run = run_navigate(&mut part, 0, "https://two.example/b", &facade, Uuid::nil());
+        assert_eq!(run.outcome, Err(MediaError::NoList));
+        assert!(!run.wrote);
+
+        // The whitelist, which the facade never sees.
+        let mut part = media_part();
+        let mut entry = face();
+        entry.current_url = None;
+        entry.whitelist_enable = true;
+        entry.whitelist = Some(vec!["https://allowed.example".to_owned()]);
+        part.shape.media_entries = Some(vec![Some(entry)]);
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://other.example/b",
+            &facade,
+            Uuid::nil(),
+        );
+        assert_eq!(run.outcome, Err(MediaError::Whitelist));
+        assert!(!run.wrote);
+        // And the URL it would have written is unchanged.
+        assert_eq!(
+            part.shape.media_entries.as_ref().and_then(|list| list
+                .get(0)
+                .and_then(|entry| entry.as_ref()))
+                .and_then(|entry| entry.current_url.as_deref()),
+            None
         );
     }
 
