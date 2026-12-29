@@ -264,17 +264,21 @@ and the (184) carries neither.
 `m["classifieduuid"]` at 580) answers for a row whose id member is not a UUID
 text, over nine rows read off a body the JSON reader parsed rather than off
 `OSD.FromString` as `fixtures/experience/write.json`'s coercion arm measures it:
-bad text, JSON `null`, an integer, a boolean, an array, a map, a row with no id
-member at all and two rows that are a UUID text, each carrying the name it
-answers and the throw's name. The throw's name is empty for all nine, and the
-zero UUID is what every one but the two texts answers — so a bad stored id costs
-that row its identity and keeps the row, which is the rule `wire/members.rs`
-reads a UUID field through and the reason a (178) answered from a SQLite store
-can carry a zero pick the viewer cannot open. The absent row records one member
-beside the rest, `indexer`: what the pin's own unguarded indexer answers for a
-row with no id member is `null` and not a throw. The one exit inside the loop
-that loses every row read before it is a row that is not a map at all, because
-the send sits after it.
+bad text, an empty text, an integer, a boolean, an array, a map, a row with no
+id member at all and two rows that are a UUID text, each carrying the name it
+answers and the throw's name. No row is seeded with a JSON `null` member, and
+the empty text is the one that reads like one: the reader boxes `""` as an
+`Unknown` OSD, which `OSDParser.SerializeJsonString` writes back as `null`, so
+the recording carries `"member": null` and `"member_type": "Unknown"` for that
+row rather than the two empty quotes it was seeded with. The throw's name is
+empty for all nine, and the zero UUID is what every one but the two texts
+answers — so a bad stored id costs that row its identity and keeps the row,
+which is the rule `wire/members.rs` reads a UUID field through and the reason a
+(178) answered from a SQLite store can carry a zero pick the viewer cannot open.
+The absent row records one member beside the rest, `indexer`: what the pin's own
+unguarded indexer answers for a row with no id member is `null` and not a throw.
+The one exit inside the loop that loses every row read before it is a row that
+is not a map at all, because the send sits after it.
 
 `order` is the permutation `spicks.Sort((a, b) => string.Compare(a.Value,
 b.Value))` (`LLClientView.cs` 4387) produces under that culture, before and
