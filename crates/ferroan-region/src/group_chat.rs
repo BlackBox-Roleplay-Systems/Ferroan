@@ -1842,6 +1842,78 @@ pub fn agent_list_updates(group: Uuid, updates: &[Update]) -> Llsd {
     build_event("ChatterBoxSessionAgentListUpdates", body)
 }
 
+/// One component of 183's `Vector3`, as the pinned encoder writes it.
+///
+/// `AddElem(string, Vector3, osUTF8)` writes each component with that component's
+/// own `ToString` and special-cases a zero. Measured at
+/// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 — the package
+/// `Directory.Build.props` 30 pins and the group chat oracle builds against — by
+/// calling that overload the way 183 calls it and reading the buffer back the way
+/// `InstantMessageBody` does: `96.1f` comes back `<real>96.1</real>`, `0.1f`
+/// `<real>0.1</real>`, `1234.5678f` `<real>1234.5677</real>`, `-0f`
+/// `<real>0</real>`, `1e-5f` `<real>1E-05</real>` and the smallest positive
+/// subnormal — `float.Epsilon` in the assembly's own spelling, and not
+/// `f32::EPSILON`, which is 2^-23 and a different value — `<real>1E-45</real>`,
+/// the same text under the invariant, `de-DE` and `en-US` cultures. The same
+/// encoder's `Double` overload over the widened value answers
+/// `<real>96.0999984741211</real>` for that `96.1f`, which is what widening a
+/// component to an `f64` here and letting [`ferroan_llsd::format_real`] render the
+/// double produced: the digits of the exact widening and not the digits of the
+/// single, seventeen of them where the pin writes at most nine.
+///
+/// [`crate::instant_message::format_single`] is the single's rule already ported
+/// for the XML-RPC position fields, so a component goes through its text and back
+/// as the double nearest it, and that double renders as the same text:
+/// `format_single` never emits more than nine significant digits, and a double's
+/// rounding interval at one magnitude is narrower than the gap between two
+/// decimals of nine digits or fewer.
+///
+/// Three components the round trip does not carry. Each is measured, none is
+/// witnessed by a recording, and `docs/found/Q754.md` carries all three with the
+/// measurement behind them.
+///
+/// A component at or above 1e9 keeps the pin's nine digits and loses its
+/// notation: .NET's general format turns scientific at an exponent of 9 for a
+/// `Single` and at 17 for a `Double`, so the pin writes `1.234568E+09` for
+/// `1234567890f` where this writes `1234568000`.
+///
+/// Any component the pin writes in scientific notation loses the case of its
+/// exponent marker, above 1e9 and below 1e-4 alike, because `LLSDxmlEncode2`
+/// writes `E` and [`ferroan_llsd::format_real`] writes `e`. That one is the
+/// builder writer's own pre-existing difference and not this round trip's: the
+/// same package's `OSDParser.SerializeLLSDXmlToBytes`, which wrote
+/// `fixtures/oracle/llsd/xml/real-max.bin`, writes `e` too. Correcting it would
+/// change every scientific real in every builder-form element, so it is a finding
+/// of its own and not a line of a review fix.
+///
+/// A non-finite component writes [`ferroan_llsd::format_real`]'s infinity, which
+/// the writer reduces to the single byte 0x1E, where the pin writes the ASCII
+/// `Infinity`. That one is not reachable from the wire:
+/// `crates/ferroan-llsd/src/dotnet.rs` 60-72 reads `∞` and `nan` as a real and not
+/// the ASCII word, so the element a viewer would have to send is one this tree
+/// parses as `0`.
+///
+/// The one non-finite shape the round trip does carry is `NaN`, and it is carried
+/// for a stated reason and not by luck: [`crate::instant_message::format_single`]
+/// writes the ASCII word, `f64::from_str` reads it back as a NaN, and
+/// [`ferroan_llsd::format_real`] answers `NaN` for a NaN double, so the assembly
+/// and this writer spell it the same. `src/group_chat/tests.rs` asserts that row
+/// beside the infinity above it, so the count of three stays witnessed rather
+/// than assumed.
+///
+/// None of the three is a digit loss and no region coordinate reaches any of
+/// them.
+fn position_component(value: f32) -> Llsd {
+    // Every text `format_single` writes — a decimal, a scientific form, `0`,
+    // `NaN`, `Infinity` or `-Infinity` — `f64::from_str` reads, so the fallback
+    // is unreachable; that was checked against the toolchain rather than assumed,
+    // all six spellings parsing. It is a fallback and not an `unwrap` because the
+    // component came off a packet, and what it falls back to is the widening this
+    // row used before the round trip.
+    let text = crate::instant_message::format_single(value);
+    Llsd::Real(text.parse::<f64>().unwrap_or(f64::from(value)))
+}
+
 /// `ChatterBoxInvitation` (`EventQueueGetHandlers.cs` 214-230), enqueued at 229
 /// to the agent 619-635 names as `AgentID` — the member the fan-out reached at
 /// 579 who has not opened the session yet. For that member the invitation is the
@@ -1941,11 +2013,11 @@ pub fn invitation(packet: &GroupChatPacket, stamp: &Stamp, group: Uuid, group_na
     // 183, a `Vector3`. The overload (585-616) special-cases each zero component
     // and always closes the array after Z, which lands on the same bytes as three
     // reals in an array: its `<real>0</real>` is what this writer writes for a
-    // zero, and `<real>96</real>` for 96.0f is what `format_real` gives it.
-    params.insert(
-        "position",
-        packet.position.map(f64::from).map(Llsd::Real).to_vec(),
-    );
+    // zero, including the `-0` a widened component would otherwise carry. Each
+    // component is written with that component's own single-precision rule and
+    // not with the widened double's, which is [`position_component`] and not
+    // `f64::from`.
+    params.insert("position", packet.position.map(position_component).to_vec());
     // 184: hard-coded `UUID.Zero`, which the builder family writes `<uuid />`.
     params.insert("region_id", Uuid::nil());
     params.insert("to_id", packet.to_agent);

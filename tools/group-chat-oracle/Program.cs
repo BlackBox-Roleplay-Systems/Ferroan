@@ -664,7 +664,16 @@ public static class Program
             fromGroup = false,
             message = LineMessage,
             offline = LineOffline,
-            Position = new Vector3(96, 128, 20),
+            // X carries a fraction on purpose, and the reason is the encoder and
+            // not the value. 183 passes this `Vector3` to
+            // `LLSDxmlEncode2.AddElem`, whose `Vector3` overload writes each
+            // component with that component's own `ToString` under the invariant
+            // culture: a `Single`'s general format, the shortest text that reads
+            // back as the same single and not as the same double. 96.1f prints
+            // `<real>96.1</real>`. A whole coordinate prints the same way under
+            // either rule, so a row whose X is 96 cannot tell the two apart and
+            // this one's is not.
+            Position = new Vector3(96.1f, 128, 20),
             binaryBucket = Array.Empty<byte>(),
             ParentEstateID = LineParentEstateId,
             RegionID = Guid.Empty,

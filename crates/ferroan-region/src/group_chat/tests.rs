@@ -1519,6 +1519,112 @@ fn the_two_elements_are_built_in_the_pins_order() {
     assert_eq!(queued[0], wrapped[6..wrapped.len() - 7].to_vec());
 }
 
+/// The `<real>` text this writer produces for one component of 183's `Vector3`,
+/// read back through the encoder the invitation really goes through and not
+/// through [`ferroan_llsd::format_real`] directly, so a change in either half of
+/// the pair shows here.
+fn position_real_text(value: f32) -> String {
+    let element = ferroan_llsd::Llsd::Array(vec![super::position_component(value)]);
+    let text = String::from_utf8(ferroan_llsd::to_xml_builder(&element))
+        .expect("the builder writes UTF-8");
+    let open = text.find("<real>").unwrap_or_else(|| panic!("no real in {text}")) + "<real>".len();
+    let close = open
+        + text[open..]
+            .find("</real>")
+            .unwrap_or_else(|| panic!("no closing real in {text}"));
+    text[open..close].to_owned()
+}
+
+/// The components 183's overload writes and this writer agrees with, byte for
+/// byte. The witness for the row the fixture carries is
+/// `crates/ferroan-region/tests/group_chat_session.rs`'s
+/// `the_invitation_is_the_bytes_the_pin_enqueued`, which compares the whole
+/// element; a recording holds one value and one value only, so the rule is
+/// measured over the rest here against the assembly that wrote that row —
+/// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9,
+/// `LLSDxmlEncode2.AddElem(string, Vector3, osUTF8)` called the way
+/// `InstantMessageBody` 183 calls it and its buffer read back the way
+/// `InstantMessageBody` reads it. Every right-hand side below is that assembly's
+/// own text under the invariant, `de-DE` and `en-US` cultures alike, and
+/// `docs/found/Q754.md`'s entry of 29 December 2026 carries the measurement.
+///
+/// The first row is the recorded one: the rig drove `96.1f` and the pin enqueued
+/// `<real>96.1</real>`, where widening the component to a double and rendering
+/// that double wrote `<real>96.0999984741211</real>` — seventeen digits of the
+/// exact widening instead of the nine of the single.
+#[test]
+fn each_position_component_is_written_as_the_pinned_overload_writes_it() {
+    // The recorded row and the two whole numbers beside it.
+    assert_eq!(position_real_text(96.1), "96.1", "the component the fixture records");
+    assert_eq!(position_real_text(128.0), "128");
+    assert_eq!(position_real_text(20.0), "20");
+    // The overload's zero rule, which the widening does not reach: the assembly
+    // answers `0` for `-0f` and `format_real` answers `-0` for the `-0.0` that
+    // `f64::from` makes of it.
+    assert_eq!(position_real_text(0.0), "0");
+    assert_eq!(position_real_text(-0.0), "0");
+    // Fractions, where the widening is what the finding was about.
+    assert_eq!(position_real_text(0.1), "0.1");
+    assert_eq!(position_real_text(1.0 / 3.0), "0.33333334");
+    assert_eq!(position_real_text(1234.5678), "1234.5677");
+    // The two ends of the window the single's general format keeps in fixed
+    // notation, and the largest fixed-notation whole number there is.
+    assert_eq!(position_real_text(1e-4), "0.0001");
+    assert_eq!(position_real_text(1e8), "100000000");
+    // The one non-finite shape the round trip carries, and it is carried for a
+    // reason worth naming rather than left to agree by luck: `format_single`
+    // writes the ASCII word `NaN`, `f64::from_str` reads it, and `format_real`
+    // answers `NaN` for a NaN double, so the assembly and this writer spell it
+    // the same. The infinity beside it in the test below does not, which is why
+    // the count of shapes this writer does not carry is three and not four.
+    assert_eq!(position_real_text(f32::NAN), "NaN");
+}
+
+/// The components this writer does not carry, asserted as what it writes with the
+/// assembly's text beside each, so the difference is recorded where a change to
+/// it fails and is not left for a reader to find. Three shapes, and
+/// `docs/found/Q754.md` carries the measurement behind all three.
+///
+/// The case of the exponent marker is the builder writer's own pre-existing
+/// difference and not the position's: `LLSDxmlEncode2` writes `E`,
+/// [`ferroan_llsd::format_real`] writes `e`, and the same package's
+/// `OSDParser.SerializeLLSDXmlToBytes` — which wrote
+/// `fixtures/oracle/llsd/xml/real-max.bin` — writes `e` too. The notation window
+/// is the single's and the double's disagreeing, .NET turning scientific at an
+/// exponent of 9 for a `Single` and at 17 for a `Double`, so the digits agree at
+/// 1e9 and the notation does not. And the infinity is `format_real`'s U+221E,
+/// which the writer reduces to the single byte 0x1E, where the assembly writes the
+/// ASCII word; that shape is not reachable from the wire,
+/// `crates/ferroan-llsd/src/dotnet.rs` 60-72 reading `∞` and `nan` as a real and
+/// not the word, so the element a viewer would have to send is one this tree
+/// parses as `0`. `-Infinity` takes the same shape with a sign.
+#[test]
+fn the_position_components_this_writer_does_not_carry_are_named() {
+    // component, what the assembly wrote, what this writer answers.
+    let rows: [(f32, &str, &str); 8] = [
+        (1e-5, "1E-05", "1e-05"),
+        (-4.371139e-8, "-4.371139E-08", "-4.371139e-08"),
+        // The smallest positive subnormal, `float.Epsilon` in the assembly's own
+        // spelling and not `f32::EPSILON`, which is 2^-23 and a different value.
+        (f32::from_bits(1), "1E-45", "1e-45"),
+        (f32::MAX, "3.4028235E+38", "3.4028235e+38"),
+        (f32::MIN, "-3.4028235E+38", "-3.4028235e+38"),
+        // The notation window's edge, beside the 1e8 the test above carries: the
+        // digits agree and the notation does not, the assembly turning scientific
+        // at an exponent of 9 for a `Single` where a `Double` turns at 17.
+        (1e9, "1E+09", "1000000000"),
+        (1234567890.0, "1.234568E+09", "1234568000"),
+        (f32::INFINITY, "Infinity", "\u{1e}"),
+    ];
+    for (component, pin, here) in rows {
+        assert_eq!(
+            position_real_text(component),
+            here,
+            "the assembly wrote {pin} for {component} and this writer changed"
+        );
+    }
+}
+
 /// The pin `fixtures/group-chat/session.json` records, and the one case whose
 /// two elements the driven path below is compared against. The fixture's own
 /// field guide is `fixtures/group-chat/README.md` and the rig's notes are
