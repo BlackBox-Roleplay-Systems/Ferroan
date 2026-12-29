@@ -198,7 +198,7 @@ pub(super) async fn dispatch_circuits(
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
         // circuit holds the viewer's packet and not the region's `RegionInfo`.
-        // The region id is the configured one: `main.rs` 275-287 proves the
+        // The region id is the configured one: `main.rs` 283-295 proves the
         // stored row is looked up by it and so carries it, which is what the
         // frame's own `im_region_id` resolves to. The estate parent 97 stamps is
         // deliberately not read here. The pin reads it per message — 9135 builds

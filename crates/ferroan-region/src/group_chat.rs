@@ -259,13 +259,13 @@ const ROUTE_MEMBERS: &str = "group-chat-members";
 /// comes from `GETGROUPMEMBERS`, which carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), and the pin walks all of it,
 /// sending one packet per member. Ferroan walks this many and reports the rest:
-/// the frame's request channel is unbounded (`frame.rs` 12055-12057), so without
+/// the frame's request channel is unbounded (`frame.rs` 12184-12186), so without
 /// this one viewer packet could put 100,000 sends on the wire.
 const MAX_FANOUT: usize = 1024;
 /// The places one region holds for deliveries it has taken and not yet handed on
 /// (Q754). [`MAX_FANOUT`] bounds one fan-out's members and not the number of
 /// deliveries the region can have in flight: the frame's request channel is
-/// unbounded (`frame.rs` 12055-12057) and a delivery carries no reply to wait
+/// unbounded (`frame.rs` 12184-12186) and a delivery carries no reply to wait
 /// on, so eight session packets in flight ([`ferroan_diag::REGION_GROUP_CHAT_POSTS`],
 /// eight per region) each walking 1024 members is 8192 requests with nothing
 /// reading them. Four times the fan-out bound is four lines' worth, and past this
@@ -513,7 +513,7 @@ impl Presence for RegionPresence {
 /// exists and the send cannot fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryError {
-    /// The frame's request channel is closed, which `frame.rs` 12055-12057
+    /// The frame's request channel is closed, which `frame.rs` 12184-12186
     /// refuses for one reason only: the region is stopping.
     Stopped,
     /// Every place in the region's delivery budget was held, so this delivery
@@ -613,7 +613,7 @@ impl Delivery for FrameDelivery {
 /// reply, so nothing else in the system says when one has left: the fan-out
 /// posts and moves to the next member. This is that count. It is a semaphore
 /// rather than a counter of its own because the region already bounds a
-/// similar window the same way — `main.rs` 1553's eight session packets in
+/// similar window the same way — `main.rs` 1561's eight session packets in
 /// flight — and an owned permit returns its place on every exit path, a panic's
 /// unwind included, without a `Drop` impl to keep correct.
 ///
@@ -664,14 +664,14 @@ impl Default for DeliveryBudget {
 /// often as a line arrives: an estate whose parent changes is followed on the
 /// next line, and a line already in flight carries the parent that stood when it
 /// was built. [`TerrainFrame::region_info_state`] is the frame's own answer, read
-/// on its thread because that is where the model lives (`frame.rs` 7796-7820),
+/// on its thread because that is where the model lives (`frame.rs` 7846-7870),
 /// and it is the read the estate handler's transport already makes.
 pub trait EstateAsk: Send + Sync {
     /// The region's estate parent, or `None` when the frame does not answer.
     ///
     /// There is one reason and the pin has no case for it, because the pin reads
     /// the scene it is standing in: the frame's request channel is closed, which
-    /// `frame.rs` 12055-12057 refuses for one reason only — the region is
+    /// `frame.rs` 12184-12186 refuses for one reason only — the region is
     /// stopping. The caller drops the line and logs it.
     fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>>;
 }
@@ -1286,7 +1286,7 @@ impl GroupChat {
         // that value — the scene constructor does it at `GridInstantMessage.cs`
         // 98 — comes back the same either way, so the null test chooses between
         // two copies of the region's own id. Ferroan holds that id as the
-        // configured one, which `crates/ferroan-region/src/main.rs` 275-287
+        // configured one, which `crates/ferroan-region/src/main.rs` 283-295
         // proves is the same value the frame stamps.
         // 334-339: an empty or lone-zero-byte bucket is the group's name.
         if (line.bucket.is_empty() || (line.bucket.len() == 1 && line.bucket[0] == 0))
@@ -1426,7 +1426,7 @@ impl GroupChat {
     /// put every id into one request. `GETGROUPMEMBERS` carries no cap of the
     /// service's own (`docs/limits/groups.reply-rows.md`, Q824), so the only
     /// bound above is the store's `groups.store-rows` — 100,000 rows in one read
-    /// — and the frame's request channel is unbounded (`frame.rs` 12055-12057),
+    /// — and the frame's request channel is unbounded (`frame.rs` 12184-12186),
     /// refusing only when the region is stopping.
     ///
     /// A failed call answers nobody, which is the same answer a group with no
