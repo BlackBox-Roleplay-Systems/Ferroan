@@ -18,17 +18,17 @@ struct carries four fields, and the fourth is new with the review round's second
 finding: `service`, the viewer's own copy, and `carried`, an answer read for
 this very agent off the frame thread, which wins over `service` and is read
 instead of it rather than after it. `src/frame.rs` carries the `mod` declaration
-(546), the test module's own `mod` line (41683), the attach stamp (12786), the
-`Request::GroupPowersUpdated` arm (13528) and the one call inside it (13536),
+(552), the test module's own `mod` line (42299), the attach stamp (13248), the
+`Request::GroupPowersUpdated` arm (14011) and the one call inside it (14019),
 the `Request::GroupPowersRevalidated` arm (13498) whose `None` half is the
-failure note (13520), the departure removal (14331), `with_target`'s
+failure note (14003), the departure removal (14814), `with_target`'s
 `IsAttachment` read (40569), `object_media_write`'s own `ActionTarget`
 (37918–37929), `apply_permission_packet` (38014), `can_rez_at_with` (24777) and
 the twelve gates' bodies; `src/frame/scene_state.rs` (627) carries the
 `group_powers` field and (1205, 1208) the queue's sender and its held receiver,
 `src/frame/scene_open.rs` (380–381, 504, 607–608, 708) builds the channel and
 the three initialisers it feeds and (874–877) hands the receiver to the region,
-and `src/frame/inbound.rs` (1428, 1434) carries the second stamp, on the
+and `src/frame/inbound.rs` (1443, 1449) carries the second stamp, on the
 `Inbound::DeleteRights` arm. The queue is `src/group_powers.rs` and its worker
 is `ferroan-region`'s `src/group_powers_drive.rs`. Its tests are
 `src/frame/tests/permission_facts.rs`.
@@ -49,8 +49,8 @@ merge this branch's documents and comments were re-pointed against, and no commi
 after it moves a line of any file they name: every edit between that merge and
 this entry is a same-line substitution in a comment or in a document. Each was
 resolved by the symbol its own sentence names — `note_group_powers` at 269, the
-`mod` declaration at 546, the attach stamp at 12786, the departure removal at
-14331 — and read back at the line it lands on before it was written. The note
+`mod` declaration at 552, the attach stamp at 13248, the departure removal at
+14814 — and read back at the line it lands on before it was written. The note
 this paragraph used to carry measured
 them at `847fa1debd` and left them alone, on the ground that "a bare number
 carries no path and no symbol, so resolving one is a hand job and not a check".
@@ -156,9 +156,9 @@ gates: `group_powers_copy` returns `None` for a copy a failure marked
 `None` arm makes. An outage then costs the group rights the service has not
 renewed since it began, and not the grant it handed out before. It also asks,
 which is the fourth of the four refresh triggers and the only one that is not a
-push. The first is the arrival at `Request::Attach` (12786), carrying the region's
+push. The first is the arrival at `Request::Attach` (13248), carrying the region's
 fetch; the second is the `Inbound::DeleteRights` arm
-(`src/frame/inbound.rs` 1428, 1434), the door a role change reaches; the third is
+(`src/frame/inbound.rs` 1443, 1449), the door a role change reaches; the third is
 the (386) `AgentDataUpdateRequest`'s own read, which posts the agent's whole
 membership list through `TerrainFrame::group_powers_updated` because the lookup
 `SendDataUpdate` makes fills the pin's own cache entry as a side effect

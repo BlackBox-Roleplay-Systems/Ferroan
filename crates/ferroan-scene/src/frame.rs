@@ -2905,7 +2905,7 @@ impl LiveGodFlags {
 /// the same flag at `Scene.Inventory.cs` 2962, so neither can disagree with the
 /// other. A second source for the same predicate is what made the dead one
 /// invisible, and the rule the region installs on the parcel map
-/// (`ferroan-region`'s `main.rs` 316–323) is exactly such a second source:
+/// (`ferroan-region`'s `main.rs` 324–331) is exactly such a second source:
 /// [`Scene::is_god_mode`] answers from settings alone and does not move when a
 /// viewer toggles, which is the disagreement this review's delete finding
 /// reproduced.
@@ -49550,7 +49550,7 @@ mod tests {
     /// `PermissionsModule.cs` 1272 for the delete admission and at
     /// `Scene.Inventory.cs` 2962 for the trash decision. Read off the frame's
     /// [`LiveGodFlags`] mirror, which the frame thread fills from the viewer's
-    /// own `GodController` at attach — read at 12778, published at 12796 — and
+    /// own `GodController` at attach — read at 13231, published at 13249 — and
     /// again at every toggle (`frame/scene_god_mode.rs` 114), so it carries the
     /// same two values `viewer.link.god` holds and a test outside the frame
     /// thread can reach it.

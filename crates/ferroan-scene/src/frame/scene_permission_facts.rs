@@ -620,7 +620,7 @@ impl PermissionFacts<'_> {
     /// [`GodController::is_god`](crate::GodController::is_god), which
     /// `GodController.cs` 196 moves on every toggle and which
     /// [`Scene::apply_god_mark`] reads the same way (`frame.rs`
-    /// 22041–22044, Q858 FIX 3). An agent with no viewer answers false, which
+    /// 23331–23336, Q858 FIX 3). An agent with no viewer answers false, which
     /// is what 990–991's early return answers before it reads the flag. The
     /// UUID overload's `IsAdministrator` (944) is the `administrator` slot
     /// below, which [`Scene::is_administrator`] answers from the parcel map's
@@ -669,7 +669,7 @@ impl PermissionFacts<'_> {
         // Q876 FIX 3: 999's `sp.IsGod`, off the live controller on the viewer's
         // link and not off the settings rule the region installs, which would
         // answer the arrival flag and miss a toggle (`apply_god_mark` reads it
-        // the same way at `frame.rs` 22804–22807). No viewer is the pin's null
+        // the same way at `frame.rs` 23331–23336). No viewer is the pin's null
         // presence at 990–991, which returns before it reads the flag.
         let is_god = rights.is_some_and(|viewer| viewer.link.god.is_god());
         // The service slot: [`Self::group_powers`] over the copy, so the two
