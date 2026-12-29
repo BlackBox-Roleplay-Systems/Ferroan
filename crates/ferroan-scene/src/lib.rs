@@ -206,6 +206,7 @@ mod sim_stats;
 pub mod simulator_data;
 pub mod sit;
 mod sky;
+mod sleeps;
 pub mod sound;
 mod store;
 mod stored_scene;

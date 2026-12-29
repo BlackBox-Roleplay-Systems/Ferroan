@@ -32,9 +32,11 @@
 // positive infinity, `ChatModule.TrySendChatMessage`'s `default` arm 438-441
 // gives it no cap), so the whole region hears it. The refusal rides the
 // answer's shout, the shape the pin's other in-call `ShoutError`s take; the
-// 15 ms `ChatSleep` is the P4.19o recording and its implementation is P4.23
-// (Q275), so this call carries no pause here, as Q364's whisper and shout
-// carry none. `ChatToWorldComm` is not ported: Ferroan has no core WorldComm
+// 15 ms `ChatSleep` is the P4.19o recording and P4.23 (Q275) carries it now,
+// on the answer the handler gives — the spoken line's and the refusal's both,
+// the refusal being a `ScriptShoutError` (269-272) whose own `ChatSleep` runs.
+// This trampoline still carries no pause of its own. `ChatToWorldComm` is not
+// ported: Ferroan has no core WorldComm
 // delivery, the same absence Q364 records for the three typed calls.
 //
 // The message crosses the boundary as the engine holds it, and the conversion

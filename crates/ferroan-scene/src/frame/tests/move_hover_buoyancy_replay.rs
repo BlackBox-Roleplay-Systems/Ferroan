@@ -550,7 +550,7 @@ fn mh_part() -> ObjectPart {
 /// the six calls drive it, which is the case this recording does not carry
 /// (`MoveHoverBuoyancy.cs` 65-70 and 342 flag its non-physical section
 /// `Phantom`); the frame tests carry it instead.
-const MH_INI: &str = "[Startup]\nphysics = Jolt\n";
+const MH_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// A frame holding the section's part, on the stock ini, with the part flagged
 /// `Physics` or `Phantom` as the section names.

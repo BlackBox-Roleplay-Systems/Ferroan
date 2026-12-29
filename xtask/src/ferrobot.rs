@@ -1071,7 +1071,7 @@ mod tests {
                                 false,
                                 &[],
                                 &mut bytes,
-                            );
+                            ).unwrap();
                             region.send_to(&bytes, bot).await.unwrap();
                             return;
                         }
@@ -1086,7 +1086,7 @@ mod tests {
                                 false,
                                 &[],
                                 &mut bytes,
-                            );
+                            ).unwrap();
                             sequence += 1;
                             let _ = region.send_to(&bytes, bot).await;
                         }
@@ -1107,7 +1107,7 @@ mod tests {
 
     fn datagram<M: Msg>(kind: Kind, time_ms: u64, message: &M) -> Record {
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes).unwrap();
         Record {
             kind,
             time_ms,

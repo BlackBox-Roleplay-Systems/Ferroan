@@ -3514,7 +3514,7 @@ mod tests {
             ..ObjectData::default()
         });
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(&object, sequence, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(&object, sequence, true, false, &[], &mut bytes).unwrap();
         sim.send_to(&bytes, peer).await.unwrap();
     }
 

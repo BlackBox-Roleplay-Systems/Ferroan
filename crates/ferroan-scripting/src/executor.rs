@@ -484,13 +484,20 @@ pub enum RanEvent {
     NoSensor,
 }
 
-/// The ran-event codes of the two stimuli the region posts (P4.10), equal to
-/// `FERROAN_RAN_TOUCH_START` and `FERROAN_RAN_CHANGED` in
-/// `ferroan_executor.h`: the post entry's `kind` and the drive report's
-/// handler starts name their events with the ran-event vocabulary, so the
-/// Rust side never reads the engine's own event numbers.
+/// The ran-event codes the Rust side names by number, equal to
+/// `FERROAN_RAN_TOUCH_START`, `FERROAN_RAN_CHANGED` and
+/// `FERROAN_RAN_LINK_MESSAGE` in `ferroan_executor.h`: the post entry's
+/// `kind` and the drive report's handler starts name their events with the
+/// ran-event vocabulary, so the Rust side never reads the engine's own event
+/// numbers.
+///
+/// The first two are the stimuli the region posts (P4.10). The third is the
+/// fan-out's own (Q275): it asks [`region_handles`] whether a receiver's
+/// script would take a link message at all, so that a message the pin's
+/// queue drops before it takes one is not retained here either.
 pub const RAN_TOUCH_START: i32 = 7;
 pub const RAN_CHANGED: i32 = 3;
+pub const RAN_LINK_MESSAGE: i32 = 19;
 
 impl RanEvent {
     /// The object event this ran event is, when it is one of the nine the
@@ -1868,6 +1875,34 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+/// The region's `[InWorldz.Phlox] ChatThrottle` for the chat call the shim
+/// serves on this thread (Q275).
+///
+/// The pin's `ChatSleep` tests the switch before it calls `ScriptSleep(15)`
+/// (`LSLSystemAPI.cs` 257-261 at Pin10 `7dbaf74dd6`), and `llSay` is the one
+/// chat call the native binding serves rather than the scene: `executor.cpp`'s
+/// `ll_start_say` packs the line into the drive's outbox for the host to drain,
+/// so the call has no scene answer to hang a pause on and writes the sleep
+/// itself, under this. The command loop calls it where it calls
+/// [`set_engine_throttles`], which carries the same switch to the Rust cell the
+/// two shout paths read. A thread that never got one runs the chat switch
+/// off, which is the harness reading and not the pin's default
+/// (`PhloxEngine.cs` 185): `t_chat_throttle`'s own comment in `executor.cpp`
+/// and `CHAT_THROTTLE`'s doc below name the reason, and the two initial
+/// values move together.
+pub(crate) fn set_chat_throttle(chat_throttle: bool) -> bool {
+    let on: c_int = if chat_throttle { 1 } else { 0 };
+    // SAFETY: ownership: `chat_throttle` crosses as a flag by value and the
+    // shim copies it into its own thread-local bool, keeping no pointer into
+    // the caller. Lifetime: nothing is borrowed across the call. Threading:
+    // the value is thread-local in the shim, so it reaches only the scripts
+    // this thread runs and no other thread's copy, and the call touches no
+    // engine state. Bounds: there is no size to bound — one flag in, one code
+    // out, and the shim reads no argument beyond the flag.
+    let code = unsafe { ferroan_executor_set_chat_throttle(on) };
+    code == 0
+}
+
 /// The longest count of named OSSL verdicts the shim takes, in entries, and
 /// the longest a verdict's name is, in bytes. Keep these equal to
 /// `FERROAN_EXECUTOR_OSSL_NAMED_MAX` and `FERROAN_EXECUTOR_OSSL_NAME_BYTES` in
@@ -1977,7 +2012,32 @@ thread_local! {
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
     /// over-limit shout's and the codec shout's `ChatSleep`
     /// ([`chat_throttle`]).
-    static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
+    ///
+    /// The initial value is the **harness's**, not the pin's default. The
+    /// pin's default is `true` (`PhloxEngine.cs` 185, read at 304), it is
+    /// what [`crate::throttles::EngineThrottles::defaults`] carries, and
+    /// `every_throttle_defaults_to_on` in that module fails if it moves.
+    /// This cell is a different thing: a thread's copy of the setting, put
+    /// there by [`set_engine_throttles`] from the region's ini. Every
+    /// production `ScriptThread::start` in the workspace is
+    /// `crates/ferroan-scene/src/frame/run.rs` 507, and the install at 510
+    /// follows it before any script runs, so a region never reads this
+    /// initial value. What does read it is a thread started bare — the
+    /// 146 `ScriptThread::start()` calls in this crate's own tests and
+    /// `tests/`, `ferroan-scene`'s bare-thread replays, and the
+    /// `script-fuzz` binary — and a bare thread is the pin's CLI harness,
+    /// which drives a script to completion without running
+    /// `PhloxEngine.Initialise` and so without the region's ini behind it.
+    /// A throttled `llSay` parks the script that said it
+    /// (`LSLSystemAPI.cs` 257-261), and a harness drive with no scheduler
+    /// behind the park reports a run that never finished; the recordings
+    /// those tests compare against were taken by a harness that serves the
+    /// sleep and so records a completed run. The switch is off here so those
+    /// tests stay tests of the answer and not of the pause. The runs that
+    /// are about the pause set the switch themselves:
+    /// `crates/ferroan-scene/src/frame/tests/sleeps_run.rs` on and off, and
+    /// the `llSay` section's own pair below it.
+    static CHAT_THROTTLE: Cell<bool> = const { Cell::new(false) };
     /// The `iwFormatString` walk's clock on this thread: `None` runs the real
     /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
     /// production source. A test installs an advancing or a frozen clock — the
@@ -2021,12 +2081,16 @@ pub(crate) fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), Strin
         .map_err(|error| error.to_string())
 }
 
-/// The region's two engine throttles for the `iwFormatString` body on this
-/// thread (Q348). The command loop calls this from
+/// The region's engine throttles for this thread (Q348): the two the Rust
+/// bodies read, and the shim's copy the start environment's `llSay` reads
+/// (Q275). The command loop calls this from
 /// [`crate::ScriptThread::set_engine_throttles`].
 pub(crate) fn set_engine_throttles(format_string_throttle: bool, chat_throttle: bool) {
     FORMAT_THROTTLE.with(|value| value.set(format_string_throttle));
     CHAT_THROTTLE.with(|value| value.set(chat_throttle));
+    // The shim's own copy: the cell above is the two shout paths' reading of
+    // the switch, and the binding's sleep is the recorded `say` section's.
+    let _ = set_chat_throttle(chat_throttle);
 }
 
 fn engine_throttles() -> (bool, bool) {
@@ -2042,8 +2106,12 @@ fn engine_throttles() -> (bool, bool) {
 /// `ScriptShoutError` (269-272) reaches after its shout — so every shout that
 /// pauses reads the cell here: the format walk's over-limit shout
 /// (`functions/formatstrings.rs` 321-336) and the codec's (`halcyon.rs`'s
-/// `EngineHost`). A thread that never got them runs both on, the pin's defaults
-/// (`PhloxEngine.cs` 185 and 203-204).
+/// `EngineHost`).
+///
+/// A thread that never got them runs the chat switch off and the format
+/// switch on: [`CHAT_THROTTLE`'s own doc names why the initial values differ,
+/// and `every_throttle_defaults_to_on` is the witness that the pin's two
+/// defaults (`PhloxEngine.cs` 185 and 204) have not moved.
 pub(crate) fn chat_throttle() -> bool {
     CHAT_THROTTLE.with(|value| value.get())
 }
@@ -6837,6 +6905,7 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_set_chat_throttle(on: c_int) -> c_int;
     fn ferroan_executor_set_ossl_named_verdicts(
         entries: *const FerroanOsslNamedVerdict,
         count: c_int,
@@ -7066,12 +7135,21 @@ pub(crate) const PURE_OK_STR: c_int = 1;
 pub(crate) const PURE_THROW: c_int = 2;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const PURE_INTERNAL: c_int = 3;
-/// The pin's `ShoutError` speaks the `Script error: ` text in `err` on
-/// DEBUG_CHANNEL and the call answers the empty string; the script goes on.
+/// The pin's `ScriptShoutError` (`LSLSystemAPI.cs` 269-272 at Pin10) speaks
+/// the `Script error: ` text in `err` on DEBUG_CHANNEL, the call answers the
+/// empty string, the script goes on, and `ChatSleep` (257-261) leaves the
+/// calling script under `[InWorldz.Phlox] ChatThrottle`. Every `LSLError`,
+/// `NotImplemented` and `Deprecated` diagnostic (277-279) is of this half.
 pub(crate) const PURE_SHOUT: c_int = 4;
 /// The pin's `TerminateWithError` stops the script; `err` carries the .NET
 /// message the kill shout names, and the shim marks the fault as a kill.
 pub(crate) const PURE_KILL: c_int = 5;
+/// The pin's bare `ShoutError` (658-662): the same line on DEBUG_CHANNEL and
+/// the same empty answer, and **no** `ChatSleep` — the send is the whole of
+/// it. The shim speaks it through the transport with the chat pause held off
+/// (`executor.cpp`'s `shout_error`), which is the difference between this
+/// status and [`PURE_SHOUT`] and the reason the two exist.
+pub(crate) const PURE_SHOUT_PLAIN: c_int = 6;
 
 /// What one call produced.
 pub(crate) enum Outcome {
@@ -7084,8 +7162,20 @@ pub(crate) enum Outcome {
     Throw(Cow<'static, str>),
     /// The pin shouts and answers empty, the script going on; the
     /// `Script error: ` text [`ferroan_pure_call`] writes to `err` rides
-    /// in the variant, as in [`Self::Throw`] (Q353).
+    /// in the variant, as in [`Self::Throw`] (Q353). This is the
+    /// `ScriptShoutError` half of the pin's divide (`LSLSystemAPI.cs`
+    /// 269-272 at Pin10): the send and then `ChatSleep` (257-261), so the
+    /// diagnostic parks the calling script under `[InWorldz.Phlox]
+    /// ChatThrottle`. A diagnostic the pin raises through the bare
+    /// `ShoutError` is [`Self::ShoutPlain`] and not this.
     Shout(Cow<'static, str>),
+    /// The pin sends the diagnostic and returns, with no `ChatSleep` behind
+    /// it: the bare `ShoutError` (`LSLSystemAPI.cs` 658-662 at Pin10), which
+    /// the damage denial (20148), the four `osAES` refusals (11888-11889) and
+    /// the regex timeout (15651) take. The text rides as in [`Self::Shout`]
+    /// and the shim answers the empty string the same way; what separates the
+    /// two variants is the pause, and only the pause.
+    ShoutPlain(Cow<'static, str>),
     /// The pin's `TerminateWithError` stops the script; the .NET message
     /// [`ferroan_pure_call`] writes to `err` rides in the variant, as in
     /// [`Self::Throw`] (Q353).
@@ -7605,6 +7695,10 @@ pub unsafe extern "C" fn ferroan_pure_call(
         Ok(Outcome::Shout(text)) => {
             write_err(err, err_cap, &text);
             PURE_SHOUT
+        }
+        Ok(Outcome::ShoutPlain(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_SHOUT_PLAIN
         }
         Ok(Outcome::Kill(text)) => {
             write_err(err, err_cap, &text);

@@ -73,7 +73,7 @@ const MAP_DETECT_BASE_MS: u64 = 5_000;
 
 /// The ini every section runs on: the shipped stance, as the other scene
 /// replays use it. No section of this row reads a configuration line.
-const MAP_INI: &str = "[Startup]\nphysics = Jolt\n";
+const MAP_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The recording's sections, in the order the oracle runs them.
 const MAP_SECTIONS: [&str; 7] = [
