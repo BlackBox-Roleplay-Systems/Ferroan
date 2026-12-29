@@ -114,10 +114,39 @@
 //!   before they propagated. The absent worker's two motion answers are seeded
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
+//!
+//! The last six are Q889's, the spin of a physical root reaching its body.
+//! They sit here rather than in a file of their own because the rig above is
+//! the whole of what they need: a placed body, a settled worker, and the one
+//! scene call the pin's `PrimTargetOmega` reaches from.
+//!
+//! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
+//!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
+//!   handler that dropped the branch answers `axis * spinrate`, `<0,0,2>` over
+//!   the `<0,0,1>` a gain of 0.5 asks for; one that dropped the write leaves
+//!   the body at rest under a part that holds the spin.
+//! - `a_physical_groups_child_stores_its_spin_and_writes_no_body`: the
+//!   setter's third test, `ParentGroup.RootPart == this`, on a welded
+//!   linkset. The child's part takes the spin and neither the child's actor
+//!   nor the root's moves, and the root's own ask on the same rig proves the
+//!   worker would have taken one.
+//! - `a_gain_of_zero_stops_a_physical_root_through_the_rate`: 11223's gain
+//!   test is the else branch's, so on a physical root the stop rides the rate
+//!   and reaches the body as a zero rather than as a refusal.
+//! - `the_primitives_param_rule_takes_the_same_branch_and_write`: PRIM_OMEGA
+//!   through `llSetPrimitiveParams`, the row's second caller, on the same
+//!   branch and the same write as `llTargetOmega`.
+//! - `a_non_finite_axis_stores_zero_and_pushes_zero_to_the_body`: the guard at
+//!   1110-1113 runs before the actor write at 1118, so the body takes the
+//!   guarded zero and not the NaN, and not the spin it held before either.
+//! - `a_region_with_no_worker_takes_the_else_branch_and_writes_no_body`: the
+//!   pin's module-less region, which holds no `PhysActor` and so takes 11223.
+//!   That is the figure `fixtures/script-oracle/lookat.txt`'s `ph-om`
+//!   records, and the one `lookat_replay.rs` names as its single divergence.
 
 use super::*;
 
-use ferroan_scripting::SceneArgs;
+use ferroan_scripting::{ListValue, SceneArgs};
 
 /// The worker's step, as the falling-body test's and the push rig's are: the
 /// recording's heartbeat, 1/11 s, not the frame's. `Physics::start` takes it as
@@ -1516,5 +1545,294 @@ fn a_worker_that_cannot_be_asked_kills_every_read_and_no_worker_does_not() {
         matches!(&answer, SceneAnswer::Failed(text)
             if text.contains("llSetVelocity") && text.contains("the worker did not answer")),
         "a local-frame write did not die on the worker's refusal, and answered {answer:?}"
+    );
+}
+
+/// Q889's one call carrying both halves of the row: the pin's physical branch
+/// at `LSLSystemAPI.cs` 11220-11222 and the setter's actor write at
+/// `SceneObjectPart.cs` 1115-1119, on a root the worker placed.
+///
+/// The gain is 0.5 so the two branches differ by a factor of two: 11222's
+/// `axis * (spinrate * gain)` is `<0,0,1>` and 11223's `axis * spinrate` is
+/// `<0,0,2>`. A handler that never learned the branch exists answers the
+/// second; one that learned it but never reached the body answers the first
+/// on the part and leaves the worker at rest. The two assertions below are
+/// therefore two different mutations and not one fact stated twice.
+#[test]
+fn a_physical_root_spin_reaches_its_body_and_its_part() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    // Both facts the branch turns on, asserted rather than assumed, and the
+    // body at rest so the landing below is the write's and not the rig's.
+    assert!(
+        rig.scene.objects.holds_actor(rig.root),
+        "the root holds no actor, so the choice would fall to 11223 whatever \
+         the handler computes"
+    );
+    assert_turned(
+        "the root's body before the ask",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void("llTargetOmega on a physical root", &rig.ask(&call));
+
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11222's `axis * (spinrate * gain)`"
+    );
+    assert_turned(
+        "the body the spin reached",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+    // The two readouts a script takes and a viewer sees, and the unsaved
+    // `s_primOmegas` entry (11225) that makes PRIM_OMEGA's read answer the
+    // gain this call asked for rather than the scene's.
+    let omega = assert_vector(
+        "llGetOmega on a physical root",
+        &rig.ask(&rig.read(SCENE_GET_OMEGA, rig.root, &[])),
+    );
+    assert_turned("llGetOmega on a physical root", omega, [0.0, 0.0, 1.0]);
+    assert_eq!(
+        rig.scene.objects.prim_omega(rig.root),
+        Some(([0.0, 0.0, 1.0], 2.0, 0.5)),
+        "the omega record does not carry the write's own axis, rate and gain"
+    );
+}
+
+/// The setter's third test, `ParentGroup.RootPart == this`
+/// (`SceneObjectPart.cs` 1116), on a linkset the worker welded: a script in a
+/// physical group's child names itself, and `UpdateAngularVelocity` reaches
+/// the part and not the group.
+///
+/// The child's actor is not left alone by accident. `set_prim_angular` takes a
+/// welded child's spin and stores it on the weld record without pushing a body
+/// (`native.rs` 8324-8331), so a handler that dropped the third test would
+/// move `rig.motion(child)` and leave `rig.motion(root)` where it was — which
+/// is what the two zeros below tell apart, and why the root's own ask closes
+/// the test: it proves this rig's worker takes an angular write at all, so
+/// the child's zero is 1116's test and not the rig's inability.
+#[test]
+fn a_physical_groups_child_stores_its_spin_and_writes_no_body() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_linkset(
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    )]);
+    settle(&rig);
+    let child = rig.child();
+    // The branch's two facts hold for the child too — `ApplyPhysicsToParts`
+    // hands every member of the linkset the root's effective flags
+    // (`SceneObjectGroup.cs` 3163-3178) — so it is the third test alone that
+    // stops the write, and the weld that makes the child's actor readable.
+    assert!(
+        rig.scene.objects.holds_actor(child),
+        "the child holds no actor, so 11223 would decide and this proves nothing"
+    );
+    assert!(
+        rig.scene.objects.root_uses_physics(child).unwrap_or(false),
+        "the child's root carries no Physics bit, so the branch is not what \
+         this test turns on"
+    );
+    assert!(
+        rig.state(child).welded,
+        "the child was not welded into its root's compound, so its actor is a \
+         body of its own and the write below would land"
+    );
+    assert_turned(
+        "the child's actor before the ask",
+        rig.motion(child).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = rig.target_omega(child, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void(
+        "llTargetOmega from a script in a physical group's child",
+        &rig.ask(&call),
+    );
+
+    assert_eq!(
+        rig.stored(child).1,
+        [0.0, 0.0, 1.0],
+        "the addressed part did not take the spin the pin stores on it"
+    );
+    assert_turned(
+        "the child's actor after the ask",
+        rig.motion(child).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_turned(
+        "the root's body after the child's ask",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(rig.root),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        "the child's ask reached the root's own part"
+    );
+
+    // The same call on the root of this same rig.
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void("llTargetOmega on the linkset's root", &rig.ask(&call));
+    assert_turned(
+        "the root's body after the root's own ask",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+}
+
+/// 11223's gain-of-zero stop is the **else** branch's, so on a physical root
+/// the stop rides 11222's rate: `axis * (spinrate * 0)` is the zero vector,
+/// and the body takes it through the same write the spin took.
+///
+/// The first call is what makes the second one a stop rather than a no-op:
+/// the body is turning at `<0,0,2>` before the gain of zero arrives, so a
+/// handler that skipped the write whenever the omega came out zero leaves it
+/// turning and this reddens.
+#[test]
+fn a_gain_of_zero_stops_a_physical_root_through_the_rate() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 1.0);
+    assert_void("llTargetOmega on a physical root", &rig.ask(&call));
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 2.0],
+        "the first spin did not land, so the stop below has nothing to stop"
+    );
+    assert_turned(
+        "the body the first spin reached",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 2.0],
+    );
+
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.0);
+    assert_void("llTargetOmega with a gain of zero", &rig.ask(&call));
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the gain of zero did not stop the physical branch"
+    );
+    assert_turned(
+        "the body the gain of zero stopped",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+}
+
+/// The row's second caller: `PRIM_OMEGA` through `llSetPrimitiveParams`
+/// (8057-8070), which reaches the same `PrimTargetOmega` body
+/// (`LSLSystemAPI.cs` 11218-11226) and therefore the same branch, the same
+/// `NotEqual` gate and the same actor write as `llTargetOmega`.
+#[test]
+fn the_primitives_param_rule_takes_the_same_branch_and_write() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    let call = SceneCall {
+        func: SCENE_SET_PRIMITIVE_PARAMS,
+        owner: SceneOwner::Local(u64::from(rig.root)),
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            texts: Vec::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            vectors: Vec::new(),
+            rotations: Vec::new(),
+            lists: vec![vec![
+                ListValue::Int(crate::prim_params::PRIM_OMEGA),
+                ListValue::Vector([0.0, 0.0, 1.0]),
+                ListValue::Float(2.0),
+                ListValue::Float(0.5),
+            ]],
+        },
+    };
+    assert_void(
+        "llSetPrimitiveParams with PRIM_OMEGA on a physical root",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the rule did not take 11222's branch"
+    );
+    assert_turned(
+        "the body the rule reached",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+}
+
+/// The setter's guard (1110-1113) runs **before** the actor write (1118), so a
+/// non-finite omega reaches the body as the zero the guard put in its place —
+/// and not as a refusal, and not as the spin the part held before.
+///
+/// This is the one place the two seams could disagree with nobody the wiser:
+/// Ferroan's angular setter refuses a value that is not a number
+/// (`native.rs` 8318-8323, carrying the guard the physics crate cites at
+/// `JoltPrim.cs` 1594-1605 at Pin9, the same setter at Pin10 1810-1821) and
+/// answers `Ok(false)`, which this row's write reads as the pin's `pa == null`
+/// arm and does nothing about. A handler that handed it the raw
+/// omega would leave the body turning at `<0,0,2>` under a part that had
+/// stopped, and would raise `physics.prim-finite` on a call the pin answers
+/// with its void.
+#[test]
+fn a_non_finite_axis_stores_zero_and_pushes_zero_to_the_body() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 1.0);
+    assert_void("llTargetOmega on a physical root", &rig.ask(&call));
+    assert_turned(
+        "the body before the non-finite ask",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 2.0],
+    );
+
+    let call = rig.target_omega(rig.root, [f32::NAN, 0.0, 0.0], 2.0, 1.0);
+    assert_void(
+        "llTargetOmega with a NaN axis on a physical root",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the part did not take the zero the guard replaces a NaN with"
+    );
+    assert_turned(
+        "the body a NaN axis reached",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+}
+
+/// A region with no worker holds no `PhysActor`, which is the pin's
+/// module-less region and the state `lookat.txt`'s physical section was
+/// recorded in: its `actor root` line names a `NullPhysicsActor`
+/// (`PhysicsActor.cs` 218-220, 783-787) whose `IsPhysical` is hardcoded
+/// false. So 11220's test fails there and 11223 answers `axis * spinrate` —
+/// `<0,0,2>` over a gain of 0.5, the figure the recording carries and the one
+/// `lookat_replay.rs` names as its single divergence from a region that
+/// places bodies.
+#[test]
+fn a_region_with_no_worker_takes_the_else_branch_and_writes_no_body() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.5);
+    let answer = rig.scene.scene_call(&call, None, None);
+    assert_void("llTargetOmega with no worker", &answer);
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 2.0],
+        "the branch a worker-less region takes is not 11223's"
+    );
+    assert_turned(
+        "the body a worker-less region wrote",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
     );
 }

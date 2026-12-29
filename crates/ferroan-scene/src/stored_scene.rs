@@ -1117,7 +1117,9 @@ pub(crate) struct OmegaSet {
     /// The gain the write named.
     pub gain: f32,
     /// `part.AngularVelocity` as `UpdateAngularVelocity` left it, which is the
-    /// non-physical branch's omega past the setter's NaN and infinity guard
+    /// omega of whichever branch `PrimTargetOmega` took — 11222's for an actor
+    /// that is physical, 11223's for every other part (`LSLSystemAPI.cs`
+    /// 11220-11223, Q889) — past the setter's NaN and infinity guard
     /// (`SceneObjectPart.cs` 1110-1113).
     pub omega: [f32; 3],
 }
@@ -4972,9 +4974,11 @@ impl StoredScene {
     /// revision and root stamp the pin's `ScheduleTerseUpdate` and
     /// `HasGroupChanged` ride with. The `NotEqual` gate at 1081 and the
     /// rotate-drag's `RecordScriptOmega` refusal (5165-5177) belong to the
-    /// caller and to a drag this scene never holds; the actor write
-    /// (1109-1113) has no counterpart this turn. `false` is the pin's null
-    /// host: a hidden or unknown part.
+    /// caller, as does the setter's actor write (1115-1119), which Q889 gives
+    /// `frame/scene_prim_params_physics_sit.rs`'s `prim_omega_write` beside
+    /// this call: the pin assigns the cache at 1113 and then writes the actor,
+    /// so the two are one sequence and the cache is what the actor takes.
+    /// `false` is the pin's null host: a hidden or unknown part.
     pub(crate) fn script_angular_velocity(&self, local_id: u32, omega: [f32; 3]) -> bool {
         if self.hidden(local_id) {
             return false;
@@ -5001,8 +5005,11 @@ impl StoredScene {
     /// that revises a block carries the zero, as the pin's next scheduled
     /// update does. A runtime part takes the zero on its live field; an
     /// admitted part takes it on the posed overlay over the block it already
-    /// holds, the way the animation insert rides one. The setter's actor
-    /// write (1109-1113) has no counterpart this turn.
+    /// holds, the way the animation insert rides one. The pin's direct set
+    /// goes through the same setter and so writes the actor too, for a
+    /// physical group root (1115-1119); this has no worker to write with and
+    /// neither caller of it carries one, which `docs/found/Q889.md` records as
+    /// a gap the spin row does not close.
     pub(crate) fn zero_angular_velocity_silent(&self, local_id: u32) {
         if self.hidden(local_id) {
             return;

@@ -171,6 +171,29 @@ const PPS_FIELDS: [&str; 15] = [
     "-omega",
 ];
 
+/// What `-omega` stores where the recording cannot carry it, named at the one
+/// comparison that reads it.
+///
+/// The pin's oracle harness registers its physics module with no backend, so
+/// every part it ran holds a `NullPhysicsActor` whose `IsPhysical` is hardcoded
+/// false (`PhysicsActor.cs` 218-220, 783-787) and `PrimTargetOmega`'s test at
+/// 11220 fails: this set's own source says the physical-actor branch
+/// (`LSLSystemAPI.cs` 11220-11222) is the one "no harness prim takes"
+/// (`Sets/PrimParamsPhysicsSit.cs` 57-58). Ferroan's replay region starts a real
+/// worker (`frame/run.rs` 464-469) and places the flagged root's body at startup
+/// (499), so 11222 runs and the gain enters the rate: the `link-omega` case's
+/// `<0,1,0>` at a rate of 1.0 and a gain of 2.0 stores `<0,2,0>` on every part
+/// the walk reaches, where the recording carries 11223's `<0,1,0>`.
+///
+/// The divergence is the two harnesses' and not the port's, and Q465's module
+/// note states the standing answer for it: a recording harness runs no live
+/// physics, and what the worker does is proved beside the recording rather than
+/// by it (`frame/scene_velocity_mass.rs` 65-69) — here by the six tests in
+/// `frame/tests/velocity_mass_worker.rs`. Closing it needs the harness to hold a
+/// backend, which is a `cargo xtask script-oracle generate` re-run over every
+/// set; `docs/found/Q889.md` names the cost and the row that would carry it.
+const PPS_OMEGA_ON_A_PLACED_BODY: [f32; 3] = [0.0, 2.0, 0.0];
+
 /// The one bit the pin's group copy puts on a child's recorded word and Ferroan's
 /// stored word does not carry: `PrimFlags.InventoryEmpty`.
 /// `GetEffectiveObjectFlags` (`SceneObjectPart.cs` 2645-2651) is not the stored
@@ -927,10 +950,20 @@ fn assert_pps_state(frame: &TerrainFrame, uuid: u128, record: &PPSRecord, copied
         "the {} part's collision sound volume differs",
         record.what
     );
+    // The one stored line the recording cannot carry, and why, stands at
+    // `PPS_OMEGA_ON_A_PLACED_BODY`. The second assertion is the witness that the
+    // exception is not vacuous: the recording still holds 11223's value, so a
+    // harness that grew a backend and brought the two into agreement fails here
+    // rather than passing quietly on a constant nobody compares any more.
+    let recorded_omega = record.omega();
     assert_eq!(
-        part.angular_velocity,
-        record.omega(),
+        part.angular_velocity, PPS_OMEGA_ON_A_PLACED_BODY,
         "the {} part's angular velocity differs",
+        record.what
+    );
+    assert_ne!(
+        part.angular_velocity, recorded_omega,
+        "the {} part's omega answers the recording, so the divergence docs/found/Q889.md names no longer holds and the exception above should go",
         record.what
     );
 }

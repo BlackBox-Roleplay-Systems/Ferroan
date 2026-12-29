@@ -143,12 +143,13 @@
 //! the regeneration discipline). The unit tests below carry the probe's bit
 //! patterns.
 //!
-//! The physical-actor omega branch (`PrimTargetOmega` 11222: `axis *
-//! (spinrate * gain)` when the part's actor is physical) has no Ferroan
-//! counterpart this turn: no scene-prim rotational-velocity seam exists
-//! yet, and the harness the recording comes from can never reach the branch
-//! (its physics actors answer `IsPhysical` false). [docs/found/Q467.md]
-//! records the gap.
+//! Both `PrimTargetOmega` branches are here (11220-11223): the addressed
+//! part's actor physical, `axis * (spinrate * gain)`, and otherwise the gain
+//! of zero stopping the spin with `axis * spinrate` beside it. Which actor a
+//! call reads is the scene's to decide — `part.PhysActor.IsPhysical` at the
+//! addressed part, and the body write only for a physical group root — so
+//! [`target_omega`] takes the state as a flag and its two callers resolve it
+//! (`crate::frame::scene_prim_params_physics_sit::prim_omega_write`, Q889).
 
 /// The pin's `Vector3.Normalize` (`Vector3.cs` 816-845), SSE4.1 path: the
 /// three squares summed left-to-right — the hardware dot product's pairwise
@@ -297,15 +298,27 @@ pub(crate) fn levelled_rotation(
     Some(normalize_quat(raw))
 }
 
-/// The spin `PrimTargetOmega` (`LSLSystemAPI.cs` 11218-11226) computes for
-/// the non-physical actor — the branch every harness recording takes, and
-/// the only one Ferroan reaches this turn: a gain of zero stops the spin
-/// (`gain == 0f` answers for a negative zero too, as in C#), and otherwise
-/// the omega is the axis times the spin rate, the axis not normalized (the
-/// pin's own doc at 11210-11217 says so, quoting the SL wiki). The physical
-/// branch (`axis * (spinrate * gain)`) waits for the physics seam
-/// [docs/found/Q467.md] records.
-pub(crate) fn target_omega(axis: [f32; 3], spinrate: f32, gain: f32) -> [f32; 3] {
+/// The spin `PrimTargetOmega` (`LSLSystemAPI.cs` 11218-11226) computes, for
+/// the addressed part's actor as `StoredScene::holds_actor` and
+/// `StoredScene::root_uses_physics` read it.
+///
+/// A physical actor takes 11222, `axis * (spinrate * gain)`: the gain scales
+/// the spin rate before it scales the axis, and the axis is not normalized
+/// (the pin's own doc at 11210-11217 says so, quoting the SL wiki). A gain of
+/// zero scales the rate to zero there and stops the spin, which is what a
+/// physical root's stop writes.
+///
+/// Otherwise 11223 decides: `gain == 0f` stops the spin — the `==` answers
+/// for a negative zero too, as in C# — and the gain otherwise does not enter,
+/// the axis times the spin rate as it lies. This is the branch every harness
+/// recording takes, the recording harnesses registering their physics module
+/// with no backend, so every part they ran holds a `NullPhysicsActor` whose
+/// `IsPhysical` is hardcoded false (`PhysicsActor.cs` 783-787).
+pub(crate) fn target_omega(axis: [f32; 3], spinrate: f32, gain: f32, physical: bool) -> [f32; 3] {
+    if physical {
+        let rate = spinrate * gain;
+        return [axis[0] * rate, axis[1] * rate, axis[2] * rate];
+    }
     if gain == 0.0 {
         return [0.0, 0.0, 0.0];
     }
@@ -640,17 +653,79 @@ mod tests {
         assert_eq!(normalize_quat([0.0, 0.0, 0.0, 0.0]), IDENTITY);
     }
 
-    /// `target_omega`: the gain of zero stops the spin, a negative zero is
-    /// zero to the `==`, and otherwise the gain does not enter — the axis is
-    /// not normalized and the spin rate scales it as it lies.
+    /// `target_omega` on the non-physical actor, 11223: the gain of zero stops
+    /// the spin, a negative zero is zero to the `==`, and otherwise the gain
+    /// does not enter — the axis is not normalized and the spin rate scales it
+    /// as it lies. Every harness recording takes this branch.
     #[test]
     fn target_omega_takes_the_else_branch_shapes() {
-        assert_eq!(target_omega([1.0, 0.0, 0.0], 2.0, 0.0), [0.0, 0.0, 0.0]);
-        assert_eq!(target_omega([1.0, 0.0, 0.0], 2.0, -0.0), [0.0, 0.0, 0.0]);
-        assert_eq!(target_omega([1.0, 0.0, 0.0], 0.0, 5.0), [0.0, 0.0, 0.0]);
-        assert_eq!(target_omega([1.0, 0.0, 0.0], 2.0, 3.0), [2.0, 0.0, 0.0]);
-        assert_eq!(target_omega([0.0, 2.0, 0.0], 0.5, 7.0), [0.0, 1.0, 0.0]);
-        assert_eq!(target_omega([0.0, 0.0, 1.0], -2.0, 1.0), [0.0, 0.0, -2.0]);
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 2.0, 0.0, false),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 2.0, -0.0, false),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 0.0, 5.0, false),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 2.0, 3.0, false),
+            [2.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([0.0, 2.0, 0.0], 0.5, 7.0, false),
+            [0.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([0.0, 0.0, 1.0], -2.0, 1.0, false),
+            [0.0, 0.0, -2.0]
+        );
+    }
+
+    /// `target_omega` on a physical actor, 11222: the gain scales the spin
+    /// rate before it scales the axis, so a gain of 0.5 halves the spin and a
+    /// gain of 2 doubles it, and the gain of 0 stops it through the rate
+    /// rather than through the `==` the else branch uses. The axis is still
+    /// not normalized. A handler that carried the else branch's product here
+    /// answers the spin rate and misses the gain, which is the divergence
+    /// `ph-om`'s recording line carries.
+    #[test]
+    fn target_omega_takes_the_physical_branch_shapes() {
+        assert_eq!(
+            target_omega([0.0, 0.0, 1.0], 2.0, 0.5, true),
+            [0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            target_omega([0.0, 0.0, 1.0], 2.0, 2.0, true),
+            [0.0, 0.0, 4.0]
+        );
+        assert_eq!(
+            target_omega([0.0, 0.0, 1.0], 2.0, 1.0, true),
+            [0.0, 0.0, 2.0]
+        );
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 2.0, 0.0, true),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([1.0, 0.0, 0.0], 2.0, -0.0, true),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            target_omega([0.0, 0.0, 1.0], -2.0, 1.0, true),
+            [0.0, 0.0, -2.0]
+        );
+        // The gain scales the rate and the rate scales the axis, so `<0,2,0>` at
+        // a rate of 3.0 and a gain of 0.5 lands on `<0,3,0>`; a handler that
+        // scaled the axis by the gain alone answers `<0,1,0>`, and one that
+        // carried the else branch's product answers `<0,6,0>`.
+        assert_eq!(
+            target_omega([0.0, 2.0, 0.0], 3.0, 0.5, true),
+            [0.0, 3.0, 0.0]
+        );
     }
 
     #[test]

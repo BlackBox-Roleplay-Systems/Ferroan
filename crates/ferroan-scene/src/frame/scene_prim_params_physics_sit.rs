@@ -544,16 +544,20 @@ impl Scene {
     /// the strict reader instead, so the two conversions differ here on a
     /// numeric string, a null and a parseable key alone, and nowhere else.
     ///
-    /// The omega itself, the `NotEqual` gate and the `s_primOmegas` record are
-    /// [`Self::prim_omega_write`]'s, which Q467's `llTargetOmega` reaches
-    /// through the same body. The physical-actor branch of the pin's pair
-    /// (`axis * (spinrate * gain)` when the part's actor is physical,
-    /// 11220-11222) has no Ferroan counterpart this turn — D147 puts the actor
-    /// seam with the physics row, as Q467's `llTargetOmega` records for the
-    /// identical call — and [`crate::look_at::target_omega`] is the else branch
-    /// every harness recording takes, the harness having no physics module and
-    /// so no part it ran ever carrying a `PhysActor`.
-    pub(super) fn prim_omega_set(&self, local_id: u32, values: &[ListValue]) {
+    /// The omega itself, the `NotEqual` gate, the body write and the
+    /// `s_primOmegas` record are [`Self::prim_omega_write`]'s, which Q467's
+    /// `llTargetOmega` reaches through the same body.
+    ///
+    /// `physics` is the frame's worker handle, carried so the write can reach
+    /// the body; `None` is a region whose worker is not running, and the pin's
+    /// counterpart of that region holds no `PhysActor` at all, so the choice
+    /// stays the stored flags' and only the write is lost.
+    pub(super) fn prim_omega_set(
+        &self,
+        local_id: u32,
+        values: &[ListValue],
+        physics: Option<&Physics>,
+    ) {
         let Some(ListValue::Vector(axis)) = values.first() else {
             return;
         };
@@ -566,13 +570,13 @@ impl Scene {
         let Some(facts) = self.objects.describe(local_id) else {
             return;
         };
-        self.prim_omega_write(local_id, &facts, *axis, spinrate, gain);
+        self.prim_omega_write(local_id, &facts, *axis, spinrate, gain, physics);
     }
 
     /// `PrimTargetOmega` 11218-11226 over one resolved write. The pin reaches
     /// this one body from three entry points — `llTargetOmega` (11204-11208),
     /// this row's PRIM_OMEGA rule (8057-8070) and `iwLinkTargetOmega`
-    /// (11261-11264), which walks a link's parts — and Ferroan's two are
+    /// (11261-11265), which walks a link's parts — and Ferroan's two are
     /// [`Self::prim_omega_set`] and Q467's `scene_target_omega`, so both run
     /// the same omega, the same gate and the same record.
     ///
@@ -585,29 +589,43 @@ impl Scene {
     /// drag's `RecordScriptOmega` refusal (`SceneObjectGroup.cs`
     /// 5165-5177) never fires on a scene with no drag.
     ///
-    /// The omega is the pin's **else** branch (11224): a gain of zero stops the
-    /// spin and otherwise the axis times the spin rate, the axis not
-    /// normalized. The branch beside it (11220-11222), `axis * (spinrate *
-    /// gain)` for a part whose actor is physical, has no Ferroan counterpart.
-    /// Two facts put it there. The pin's physical branch exists to spin a
-    /// **body**, and what it does next with that spin — `actor.RotationalVelocity`
-    /// (1115-1119), and the `AngularVelocity` getter's refresh off it
-    /// (1101-1105) — is the scene-prim rotational-velocity seam D147 and
-    /// [docs/found/Q467.md] put with the physics row; computing the gain-scaled
-    /// omega with no seam to carry it would store a spin no body takes. And
-    /// this row's capture cannot witness the branch either: the harness that
-    /// recorded it — `PPSHarness` in `PrimParamsPhysicsSit.cs` — registers no
-    /// physics module, only the `ChatModule`, and `SceneHelpers.SetupSceneModules`
-    /// at Pin10 `7dbaf74dd6` adds no other, so `SceneObjectPart.PhysActor`, an
-    /// auto-property no physics code ever sets there, is null on every part it
-    /// ran and `actor != null` at 11220 is false for all three sections.
-    /// Ferroan's own replay region is not that region: its frame thread runs
-    /// the startup `ApplyPhysics` counterpart (`run.rs`'s `sync_prim_bodies`)
-    /// and places a body for the box, whose recorded flag word carries
-    /// `Physics` (`00000001`), so a branch keyed on the placed record would
-    /// answer the other way and turn the three recorded `*-omega after` lines
-    /// against a capture that never had a body to read. The branch therefore
-    /// waits for the seam.
+    /// The omega is the pin's pair and [`crate::look_at::target_omega`] takes
+    /// which one it is. The physical branch (11220-11222) is `axis *
+    /// (spinrate * gain)`; the else branch (11223) is `axis * spinrate` with a
+    /// gain of zero stopping it. The pin tests the **addressed** part's own
+    /// actor at 11220 — `m_host` for `llTargetOmega` (11207), the part the walk
+    /// names for this rule (8068) and for `iwLinkTargetOmega`'s (11264) — so a
+    /// script in a child that names itself is tested on the child's actor and
+    /// not the root's. Ferroan reads the two facts the pin's actor carries:
+    /// `PhysActor != null` is [`StoredScene::holds_actor`] and `IsPhysical` is
+    /// [`StoredScene::root_uses_physics`], the root's `PrimFlags.Physics` bit
+    /// `UsesPhysics` reads off the root and `ApplyPhysicsToParts` hands to every
+    /// member of the group (`SceneObjectGroup.cs` 510-514, 3163-3178). A region
+    /// with no worker holds no actor at all, so the choice falls to 11223 there
+    /// as it does in the pin's module-less region.
+    ///
+    /// The body write is the setter's (1115-1119) and its three tests are the
+    /// pin's: the actor is not null, it is physical, and **the part is the
+    /// group's root** (`ParentGroup.RootPart == this`). A child of a physical
+    /// group therefore stores the value and writes no body, `UpdateAngularVelocity`
+    /// having reached the part and not the group. The route is the one Q465
+    /// opened, `physics.set_scene_prim_angular`, and no second one.
+    /// `Ok(false)` is the worker holding no body for the local — the pin's
+    /// `pa == null` arm — and `Err` is a Ferroan failure with no C# equivalent;
+    /// neither changes what is stored, because the pin assigns the cache at
+    /// 1113 **before** it writes the actor at 1118, and an `Err` is reported
+    /// rather than answered because neither caller of this body answers a
+    /// failure the pin does not answer.
+    ///
+    /// The value the body takes is the **stored** one, past the setter's NaN and
+    /// infinity guard, and not the omega this computed: C# writes
+    /// `m_angularVelocity` at 1111 or 1113 according to that guard and then
+    /// hands the actor the field it just wrote (1118), so a guard-shaped zero
+    /// reaches the body rather than the omega that tripped it. The actor's own
+    /// setter refuses a value that is not a number as well (`JoltPrim.cs`
+    /// 1810-1821, 1815), which is the second guard this row's `stored` already
+    /// satisfies. The gain of zero on a physical root stops it through the rate
+    /// rather than through the else branch's `==`.
     ///
     /// The unsaved `s_primOmegas` entry (11225) is stored **whatever** the gate
     /// did, because the pin's `AddOrUpdate` runs after it and not inside it.
@@ -627,6 +645,7 @@ impl Scene {
         axis: [f32; 3],
         spinrate: f32,
         gain: f32,
+        physics: Option<&Physics>,
     ) {
         let Some(current) = self
             .objects
@@ -635,10 +654,43 @@ impl Scene {
         else {
             return;
         };
-        let omega = crate::look_at::target_omega(axis, spinrate, gain);
+        let physical = physics.is_some()
+            && self.objects.holds_actor(local_id)
+            && self.objects.root_uses_physics(local_id).unwrap_or(false);
+        let omega = crate::look_at::target_omega(axis, spinrate, gain, physical);
+        let stored = if crate::look_at::is_nan_or_infinity(omega) {
+            [0.0, 0.0, 0.0]
+        } else {
+            omega
+        };
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
         {
+            // 1115-1119, and its third test: the group's root. A child of a
+            // physical group stores above and writes no body here, and a part
+            // whose actor is not physical stores and writes nothing either.
+            if physical
+                && facts.is_root
+                && let Some(physics) = physics
+            {
+                // The three arms of `Physics::set_scene_prim_angular`, as
+                // `scene_velocity_mass.rs` answers its two writes: the body took
+                // the spin, or the worker holds no body for the local and
+                // answers the pin's `pa == null` arm, and neither changes what
+                // is stored. An `Err` is a Ferroan failure with no C# equivalent,
+                // reported here because neither caller of this body answers a
+                // failure the pin does not answer.
+                match physics.set_scene_prim_angular(local_id, stored) {
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            local_id,
+                            %error,
+                            "the spin reached the part and not its body: the worker did not answer"
+                        );
+                    }
+                }
+            }
             let offer = if facts.attachment {
                 Offer::Full(local_id)
             } else {
@@ -646,11 +698,6 @@ impl Scene {
             };
             self.offer_edit(&[offer]);
         }
-        let stored = if crate::look_at::is_nan_or_infinity(omega) {
-            [0.0, 0.0, 0.0]
-        } else {
-            omega
-        };
         self.objects.note_omega(
             local_id,
             crate::stored_scene::OmegaSet {
