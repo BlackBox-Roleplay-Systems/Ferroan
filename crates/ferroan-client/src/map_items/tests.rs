@@ -155,8 +155,8 @@ fn a_name_over_the_bound_is_cut_to_254_bytes_and_a_terminator() {
 #[test]
 fn a_multibyte_name_is_cut_on_the_byte_bound_not_the_character_bound() {
     // The loop's stop is `dst < dstend` in bytes (Util.cs 3000-3002) while the
-    // source stop is 254 UTF-16 code units (2994), so 200 two-byte characters
-    // write 127 of them and no more.
+    // source stop is 254 UTF-16 code units (2993-2994), so 200 two-byte
+    // characters write 127 of them and no more.
     let accents = "é".repeat(200);
     let messages = item_replies(AGENT, FLAGS, TYPE, &items(1, &accents));
     let bytes = datagram(&messages[0]);
@@ -174,7 +174,7 @@ fn a_name_ending_in_a_nul_gets_no_second_terminator() {
     // The tail is `if (NullTerm && ret > 0 && *(dst - 1) != 0)` (Util.cs 3063):
     // the terminator is added only when the last byte written is not already a
     // NUL, and `ret` counts the bytes written, not the field. A name whose last
-    // character is U+0000 writes that NUL as its own byte (3008-3009), so the
+    // character is U+0000 writes that NUL as its own byte (3009), so the
     // field ends on one and no second is appended. A port that pushed the
     // terminator unconditionally would write three bytes here and read the
     // length byte as 3, and the recording's cases would not show it — none of

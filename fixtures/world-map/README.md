@@ -374,17 +374,17 @@ comes first because the cases name its numbers.
     silence.
   - `one-green-dot`, `type-agent-locations` — the pin's own row shape,
     `UUID.Zero` for the id and a 32-character hash for the name
-    (WorldMapModule.cs 445-452).
+    (WorldMapModule.cs 434-439).
   - `empty-name` — `Util.osUTF8Getbytes` returns 0 on an empty source
     (Util.cs 2976-2977), so the length byte is 0 and no terminator follows.
   - `long-name` (300 `a`) and `multibyte-name` (200 `é`) — the name field's two
-    bounds: 254 UTF-16 code units on the source side (2994) and 254 bytes on the
-    destination side, with the terminator counted inside the returned length.
-    Both fill the field to 255 and make a 288-byte row, and the multibyte one
-    does it because the guard is `dst + 1 >= dstend` (3015-3016), which reserves
-    one byte and not one whole character. A port that stopped on a character
-    boundary would write 252 and a 321-byte datagram; these two rows tell the two
-    apart.
+    bounds: 254 UTF-16 code units on the source side (2993-2994) and 254 bytes
+    on the destination side, with the terminator counted inside the returned
+    length. Both fill the field to 255 and make a 288-byte row, and the
+    multibyte one does it because the guard is `dst + 1 >= dstend` (3016),
+    which reserves one byte and not one whole character. A port that stopped on
+    a character boundary would write 252 and a 321-byte datagram; these two
+    rows tell the two apart.
   - `arm-cut` (33 rows of 35 bytes), `arm-boundary` (five rows of 226),
     `carry-long-row` (six rows of 288) and `many-short` (60 rows of 38 bytes) —
     the cut. The arm is `MAXPAYLOAD - pos`, charged once per datagram and not
@@ -397,7 +397,7 @@ comes first because the cases name its numbers.
     row's own id, x, y and the two extras are distinct, so a recording that
     dropped or reordered one cannot read the same.
 
-    The last two cases are sized to land on a boundary the other two cannot
+    Two of the four are sized to land on a boundary the other two cannot
     reach. 35- and 38-byte rows pass 1165 and 1166 alike without touching
     either, so a header read as 34 arms one byte high and cuts `arm-cut` and
     `many-short` at the same row; `arm-boundary`'s 226-byte rows put the fifth

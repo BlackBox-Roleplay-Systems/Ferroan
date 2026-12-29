@@ -33,7 +33,8 @@
 //   Source/OpenSim.Region.CoreModules/World/WorldMap/WorldMapModule.cs
 //     (`HandleMapItemRequest` 369-629 and its six local call sites at 444, 462,
 //     513, 567, 584 and 625, the remote answer's mask at 866 and its re-send at
-//     676, `itemTypesForcedSend` at 733 and the fetch worker at 861-895)
+//     676, `itemTypesForcedSend` at 733 and `RequestMapItemsAsync` 749-898,
+//     whose re-send loop is 861-895)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs (`MAXPAYLOAD` 239)
 // at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10).
 // The item-type numbers are `GridItemType`'s, read off the `OpenMetaverse.dll`
@@ -86,26 +87,37 @@ use crate::world_map::{MAX_PAYLOAD, NAME_FIELD, name_field};
 ///
 /// `WorldMapModule.HandleMapItemRequest` (369-629) answers only four of the
 /// nine: [`AGENT_LOCATIONS`], [`TELEHUB`], [`LAND_FOR_SALE`] and
-/// [`ADULT_LAND_FOR_SALE`]. Types 2, 3, 4, 8 and 9 fall through the pin's
-/// `switch` to a `// TODO` and a `break`, and `default` logs and sends nothing.
+/// [`ADULT_LAND_FOR_SALE`]. Types 2, 3, 4, 8 and 9 are the five `case` labels at
+/// 516-520, which fall through to the `// TODO` and `break` at 521-523, and
+/// `default` at 525-528 logs and sends nothing.
 pub mod item_type {
-    /// `GridItemType.Telehub` — the region's telehub prim.
+    /// `GridItemType.Telehub` — the region's telehub prim. Its `case` is at 447
+    /// and the arm sends at 462.
     pub const TELEHUB: u32 = 1;
-    /// `GridItemType.PgEvent`. The pin answers it with nothing (483-486).
+    /// `GridItemType.PgEvent`. The pin answers it with nothing: its `case` is at
+    /// 516 and the arm the five unanswered types share is 521-523.
     pub const PG_EVENT: u32 = 2;
-    /// `GridItemType.MatureEvent`. The pin answers it with nothing (487-490).
+    /// `GridItemType.MatureEvent`. The pin answers it with nothing (`case` 517,
+    /// the shared arm 521-523).
     pub const MATURE_EVENT: u32 = 3;
-    /// `GridItemType.Popular`. The pin answers it with nothing (491-494).
+    /// `GridItemType.Popular`. The pin answers it with nothing (`case` 520, the
+    /// shared arm 521-523).
     pub const POPULAR: u32 = 4;
-    /// `GridItemType.AgentLocations` — the green dots.
+    /// `GridItemType.AgentLocations` — the green dots. Its `case` is at 411 and
+    /// the arm sends at 444.
     pub const AGENT_LOCATIONS: u32 = 6;
-    /// `GridItemType.LandForSale`.
+    /// `GridItemType.LandForSale`. Its `case` is at 467, sharing the arm
+    /// 466-513 with [`ADULT_LAND_FOR_SALE`], which sends at 513.
     pub const LAND_FOR_SALE: u32 = 7;
-    /// `GridItemType.Classified`. The pin answers it with nothing (517-520).
+    /// `GridItemType.Classified`. The pin answers it with nothing (`case` 519,
+    /// the shared arm 521-523).
     pub const CLASSIFIED: u32 = 8;
-    /// `GridItemType.AdultEvent`. The pin answers it with nothing (521-524).
+    /// `GridItemType.AdultEvent`. The pin answers it with nothing (`case` 518,
+    /// the shared arm 521-523).
     pub const ADULT_EVENT: u32 = 9;
-    /// `GridItemType.AdultLandForSale` — land for sale in a mature region.
+    /// `GridItemType.AdultLandForSale` — land for sale in a mature region. Its
+    /// `case` is at 466, sharing the arm 466-513 with [`LAND_FOR_SALE`], which
+    /// sends at 513.
     pub const ADULT_LAND_FOR_SALE: u32 = 10;
 }
 

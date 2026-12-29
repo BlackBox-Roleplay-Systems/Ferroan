@@ -85,7 +85,7 @@ public static class ItemCases
             Case("empty", Agent, 0, AgentLocations, []),
 
             // One green dot: the pin's own row shape, `UUID.Zero` for the id, a
-            // hash for the name and Extra 1 (WorldMapModule.cs 445-452).
+            // hash for the name and Extra 1 (WorldMapModule.cs 434-439).
             Case("one-green-dot", Agent, 0, AgentLocations,
                 [Row(1, 1, UUID.Zero, Hash(0), 1, 0)]),
 
@@ -99,14 +99,15 @@ public static class ItemCases
             Case("long-name", Agent, 0, LandForSale,
                 [Row(1, 1, Id(1), new string('a', 300), 1024, 500)]),
 
-            // The source stop is 254 UTF-16 code units (Util.cs 2994) while the
-            // destination stop is in bytes, so 200 two-byte characters write 127
-            // of them and fill `dstlen`'s 254 exactly: the guard is `dst + 1 >=
-            // dstend` (3015-3016), which reserves one byte and not one whole
-            // character. The terminator makes the field's whole 255, so this row
-            // is the same 288 bytes as `long-name`'s and its datagram the same
-            // 323 — a port that stopped on a character boundary would write 252
-            // and a 321-byte datagram, and the recording tells the two apart.
+            // The source stop is 254 UTF-16 code units (Util.cs 2993-2994)
+            // while the destination stop is in bytes, so 200 two-byte
+            // characters write 127 of them and fill `dstlen`'s 254 exactly:
+            // the guard is `dst + 1 >= dstend` (3016), which reserves one byte
+            // and not one whole character. The terminator makes the field's
+            // whole 255, so this row is the same 288 bytes as `long-name`'s and
+            // its datagram the same 323 — a port that stopped on a character
+            // boundary would write 252 and a 321-byte datagram, and the
+            // recording tells the two apart.
             Case("multibyte-name", Agent, 0, LandForSale,
                 [Row(1, 1, Id(1), new string('é', 200), 1024, 500)]),
 
@@ -318,7 +319,7 @@ public static class ItemCases
         }
 
         /// The outbox drain, in category order, through the server's own final
-        /// send. `SendUDPPacket` only queues (LLClientView.cs 2094 and 2108),
+        /// send. `SendUDPPacket` only queues (LLClientView.cs 2092 and 2108),
         /// and `LLUDPClient.DequeueOutgoing` fires a queue-empty callback that
         /// needs an `ObjectQueueEngine` this harness does not build, so the
         /// outboxes are walked in the same order and each packet handed to the
