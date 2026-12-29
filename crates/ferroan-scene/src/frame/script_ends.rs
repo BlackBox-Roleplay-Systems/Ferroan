@@ -182,9 +182,9 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     // unmarked, because neither stands behind a session or a count for the
     // unload to answer.
     //
-    // The copy is sized from the batch the store handed over, which is the batch
-    // `script.exit-pending`'s row bounds and reports; nothing here adds a size
-    // of its own.
+    // The copy is sized from the batch the store handed over, and nothing here
+    // adds a size of its own: the batch is bounded by the store's contents and
+    // the admission caps, and the row bounds the post below and not this copy.
     let mut unloads: Vec<ScriptUnload> = Vec::with_capacity(ends.len());
     match scene.script_runtime.as_ref() {
         Some(runtime) => {
