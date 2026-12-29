@@ -115,13 +115,13 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last eleven are Q889's, the spin of a physical root reaching its body.
+//! The last twelve are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. The last five are the
-//! review's FIX 2, the spin written in the same call as the physics rule that
-//! makes the body, and they are the only ones here that read a body **after** a
-//! synchronization — [`VelocityMassRig::resync`] is that pass.
+//! scene call the pin's `PrimTargetOmega` reaches from. The last six are the
+//! review's fixes — five from its first round and one from its second — and
+//! they are the only ones here that read a body **after** a synchronization:
+//! [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
@@ -171,6 +171,13 @@
 //!   here through a phantom flip, which is none of the three keep branches — is
 //!   placed at the worker's own zero. A frame that peeked instead of taking
 //!   turns this body.
+//! - `an_equal_visual_spin_does_not_suppress_two_successive_physical_writes`: the
+//!   second round's FIX 2. The first physical request compares equal to the
+//!   visual cache and skips the setter (1081), and its unconditional read
+//!   (11225 over 1104) refreshes the cache to the fresh actor's zero, so the
+//!   second request writes Z=1. A read that answered the requested value while
+//!   placement was pending suppresses that second write and leaves the body at
+//!   rest under a part that reads as spinning.
 
 use super::*;
 
@@ -2443,5 +2450,80 @@ fn a_second_synchronization_sends_no_owed_spin_again() {
         [0.0, 0.0, 1.0],
         "the second placement disturbed the part's cache, which the pin's \
          recreate does not: the owed spin is the body's and the body is gone"
+    );
+}
+/// Q889's review FIX 2 of the second round (29 December): an equal visual spin
+/// must not suppress two successive physical writes.
+///
+/// The review's rule list is a visual spin, the physics rule, and the **same**
+/// physical spin twice: `<0,0,1>` at rate 1 while the actor is nonphysical is
+/// 11223's `axis * spinrate`, `<0,0,1>`, and `<0,0,1>` at rate 2 with gain 0.5
+/// is 11222's `axis * (spinrate * gain)`, the same `<0,0,1>`. Both physical
+/// requests therefore compare equal to the cache the visual write left and skip
+/// `UpdateAngularVelocity`'s gate at 1081 — which is the pin's shape too, and
+/// not the bug. What differs is the read at 11225 that follows each one: the
+/// pin's getter (1101-1105) refreshes the cache **from the actor**, and the
+/// actor by then is the one the physics rule's `RecreateBody` (1399) just made,
+/// holding zero, so the first request leaves the cache at zero and the second
+/// finds it unequal and writes Z=1. Ferroan read the branch's own product on a
+/// skipped gate, so both requests skipped and the body stood at rest.
+///
+/// The expectation is those three lines and not a figure computed here: the
+/// body holds Z=1 after the synchronization, and the part holds the same figure
+/// the pin's second write leaves at 1113.
+#[test]
+fn an_equal_visual_spin_does_not_suppress_two_successive_physical_writes() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    assert_turned(
+        "the static body before the one call",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = params(
+        rig.root,
+        vec![
+            // 11223's else branch: the actor is not physical yet.
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(1.0),
+            ListValue::Float(1.0),
+            // The flag rule, which is what makes the next two physical.
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+            // 11222's branch twice, both products `<0,0,1>`.
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with a visual spin, physics, and the same physical \
+         spin twice",
+        &rig.ask(&call),
+    );
+    assert!(
+        rig.scene.objects.actor_is_physical(rig.root),
+        "the actor is not physical, so the two requests below took 11223 and \
+         this is not the equal-visual-spin case"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take the second request's write, which is the whole of \
+         what 1104's refresh buys the gate"
+    );
+
+    rig.resync();
+    assert_turned(
+        "the body after the synchronization, under two equal physical requests",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
     );
 }

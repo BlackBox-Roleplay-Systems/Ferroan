@@ -676,6 +676,18 @@ impl Scene {
     /// beside the record, as the getter's assignment (1104) does and as
     /// [`StoredScene::prim_omega`]'s comparison against the part's live field
     /// needs.
+    ///
+    /// Q889's second round's FIX 2 adds the case where the actor holds nothing at
+    /// all yet. A gate that skipped **and** a placement still pending leaves the
+    /// body the record holds static, so the read-back above has no dynamic actor
+    /// to answer, and the pin's getter (1104) would refresh the cache from the
+    /// **fresh** actor the next placement builds at `SceneObjectPart.cs` 4992 —
+    /// whose `_rotationalVelocity` nothing wrote, and so is zero. The record then
+    /// takes that zero and refreshes the cache to it, which is what lets the
+    /// second of two equal physical requests through the gate at 1081 instead of
+    /// letting both skip and leaving the body at rest under a part that reads as
+    /// spinning. A gate that admitted keeps the branch's own product, because that
+    /// is the figure the actor will hold once the placement sends the owed value.
     pub(super) fn prim_omega_write(
         &self,
         local_id: u32,
@@ -712,6 +724,13 @@ impl Scene {
         } else {
             omega
         };
+        // Q889's review FIX 2 (29 December, second round): whether this call
+        // queued a spin the placement has not sent yet. The read below answers
+        // a different figure for the two cases, and only the store can tell them
+        // apart — a gate that skipped queues nothing, and a gate that admitted
+        // and found the body already dynamic queues nothing either, but the
+        // first of the two leaves the actor holding what it held.
+        let mut queued = false;
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
         {
@@ -753,6 +772,7 @@ impl Scene {
                     // back for the roots it placed as dynamic, which is the pin's
                     // order — the body holds the spin before the step runs.
                     self.objects.note_owed_spin(local_id, stored);
+                    queued = true;
                 }
             }
             let offer = if facts.attachment {
@@ -808,6 +828,31 @@ impl Scene {
                     );
                 }
             }
+        } else if physical && facts.is_root && !queued {
+            // Q889's review FIX 2 (29 December, second round): the gate skipped
+            // **and** the placement is still pending, so this call queued no spin
+            // and the actor the placement makes is a fresh one — the pin's
+            // `AddToPhysics` at `SceneObjectPart.cs` 4992 where 4982 took the old
+            // one away, or `JoltPrim.IsPhysical`'s `RecreateBody` (1399) building
+            // from a `_rotationalVelocity` nothing wrote. Its spin is zero, and
+            // 11225's read is the getter (1101-1105), which refreshes the part's
+            // cache **from the actor** and not from the branch's product.
+            //
+            // Recording the requested value here is what let two equal physical
+            // requests both skip: the first left the cache holding the figure the
+            // second then compared against, so neither ever reached 1118 and the
+            // body the synchronization placed stood at rest under a part that
+            // read as spinning. The zero is the actor's own and not a figure this
+            // computed, and a gate that admitted leaves `queued` set and keeps the
+            // branch's product above, which is the figure the actor will hold once
+            // the placement hands it the owed value. The cache assignment is the
+            // getter's (1104) and nothing more, for the reason the arm above
+            // gives: no CRC step, no properties and no offer.
+            recorded = [0.0, 0.0, 0.0];
+            let _ = self.objects.apply_script_field(
+                local_id,
+                &crate::stored_scene::ScriptFieldEdit::AngularVelocity { angular: recorded },
+            );
         }
         self.objects.note_omega(
             local_id,
