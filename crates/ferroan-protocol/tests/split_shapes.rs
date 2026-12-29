@@ -164,11 +164,15 @@ fn a_list_past_the_count_byte_is_refused_on_the_default_splitter() {
 /// `FF FF` and a big-endian `u16` (`MsgId::encode`, `src/lib.rs` 71-83), so the
 /// fixed part is 6 + 4 + 28 + 1 = 39. That is 48 rows a datagram, 39 + 48 × 24
 /// = 1191 under the MTU where the 49th reaches 1215, and at the 256-datagram
-/// budget 12,288 rows. Both bounds are reachable from a stored row rather than being
-/// shapes no region can produce: the stored parcel cap is 65,536
-/// (`crates/ferroan-scene/src/parcels/access.rs` `MAX_PARCEL_ACCESS`), which is
-/// past the 12,288 the budget carries and under the 65,280
-/// (`split::MAX_SECTION_BLOCKS`, 256 × 255) the count bound carries.
+/// budget 12,288 rows. Both bounds are reachable from a stored row rather than
+/// being shapes no region can produce, and the stored parcel cap sits past
+/// **both** of them: `MAX_PARCEL_ACCESS` is 65,536
+/// (`crates/ferroan-scene/src/parcels/access.rs`), so a parcel at the cap is
+/// refused by the section bound first — 65,280 is `split::MAX_SECTION_BLOCKS`,
+/// 256 × 255, and the section is refused before a block is copied at all, under
+/// `udp.split-section` — while a bucket between the 12,288 the budget carries
+/// and that 65,280 is refused by the datagram bound instead, under
+/// `udp.split-datagrams`.
 ///
 /// The review's 65,000 rows sit between them, and that is the case the eager
 /// copy got wrong: the generated splitter materialised every section before
