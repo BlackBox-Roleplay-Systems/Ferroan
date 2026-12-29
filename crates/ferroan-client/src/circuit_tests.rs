@@ -22703,3 +22703,173 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
         "the two replies left in the order the viewer posted them, the (42) before the (322)"
     );
 }
+
+/// The shared answer channel's own bound, which Q860's review fix had to give an
+/// id of its own rather than report under the two rows it is built from:
+/// `client.async-answers`, its row `docs/limits/client.async-answers.md`.
+///
+/// The worker lowers a row's count when it **sends** an answer and not when the
+/// serve loop **drains** it, so the two admission caps do not bound what that
+/// channel can hold. A serve loop that is slow or stopped lets finished answers
+/// pile up to the channel's depth while the counts fall back to zero, and the next
+/// job's answer then finds it full and is dropped — the viewer never getting a
+/// reply the region already sent.
+///
+/// Both caps holding throughout is the point and not a detail of the setup: the
+/// two bridges' own full arms are unreachable, an admitted job occupying a slot of
+/// the same depth until the worker finishes it, so this is the one place a refusal
+/// can happen while both counts are inside their caps.
+///
+/// The expectation is Ferroan's own bound and its readout, and not a figure read
+/// off the wire: the pin has no counterpart queue at all, `HandleGenericMessage`
+/// invoking whichever handler the one dictionary named inline at `LLClientView.cs`
+/// 9006 inside the one job `ProcessPacketMethod` queued at 786, so a handler's own
+/// sends go onto the client's one packet outbox with nothing between them and the
+/// wire. What the pin witnesses is the sharing — one engine, one job at a time —
+/// and the drop is Ferroan's answer to a serve loop that has stopped draining.
+///
+/// The witness is the pair of assertions either side of the seventeenth job:
+/// removing the `drop_bound` in that arm reddens the second, and shrinking the
+/// channel below the two caps reddens the first, which says sixteen answers fit
+/// and nothing was dropped before the seventeenth.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that_id() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let asked = Uuid::parse_str("00000000-0000-4000-8000-000000000870").unwrap();
+
+    // A scene that answers every call at once. This test is about what happens to
+    // finished answers and not about what makes them, so nothing is held open and
+    // the only gate is the serve loop it never runs.
+    let finished = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&finished);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        counted.fetch_add(1, Ordering::AcqRel);
+        let reply = match &call {
+            SceneCall::GenericMessage { .. } => Ok(SceneReply::Classifieds {
+                target: asked,
+                classifieds: vec![(asked, "answered".to_owned())],
+            }),
+            SceneCall::RequestOnlineNotification(_) => Ok(SceneReply::PresenceNotifications(
+                ScenePresenceNotifications {
+                    online: vec![asked],
+                    offline: Vec::new(),
+                },
+            )),
+            _ => Ok(SceneReply::Missing),
+        };
+        SceneAnswer::Ready(reply)
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut answers) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let installed = state
+        .async_engine
+        .as_ref()
+        .expect("the engine is installed");
+    let presence_inflight = Arc::clone(&installed.presence);
+    let profile_inflight = Arc::clone(&installed.profile);
+
+    let before = limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop");
+    let io = FakeIo::default();
+    // Sixteen jobs, each row's cap of eight, so both counts reach their caps and
+    // neither bridge's own full arm is what could fire here.
+    for sequence in 1..=8_u32 {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], sequence),
+        )
+        .await;
+    }
+    for sequence in 1..=8_u32 {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &generic_datagram(&expect, &[asked], 100 + sequence),
+        )
+        .await;
+    }
+
+    // The worker answers all sixteen into the channel this test never drains.
+    for _ in 0..4096 {
+        if finished.load(Ordering::Acquire) == 16 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        finished.load(Ordering::Acquire),
+        16,
+        "the worker finished every admitted job"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (0, 0),
+        "both counts are back to zero, which is what lets a seventeenth job in"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
+        before,
+        "sixteen answers fit the channel, so nothing was dropped before the seventeenth"
+    );
+
+    // The seventeenth. Its row's count is free, so it is admitted, answered, and
+    // its answer finds the channel full.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], 501),
+    )
+    .await;
+    for _ in 0..4096 {
+        if limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop") > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
+        before + 1,
+        "the seventeenth answer is dropped under the channel's own id and not under either row's"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (0, 0),
+        "the dropped answer's job still settles its own count"
+    );
+
+    // The drop cost the seventeenth answer and none of the sixteen: the channel
+    // still holds every one the worker sent before it.
+    let mut kept = 0;
+    while let Ok(answer) = answers.try_recv() {
+        match answer {
+            AsyncAnswer::Profile(ProfileRequest::Classifieds { .. })
+            | AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(_)) => kept += 1,
+            other => panic!("the engine answered {other:?}"),
+        }
+    }
+    assert_eq!(
+        kept, 16,
+        "the sixteen answers the channel already held are intact"
+    );
+}

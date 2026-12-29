@@ -298,14 +298,26 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// rows share one queue and one worker, because that is what the pin's one engine
 /// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. The bound and its
 /// readout are `client.profile-requests`
-/// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md)).
+/// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md));
+/// the answers this row's jobs finish come back on the one channel [`ASYNC_QUEUE`]
+/// sizes, and that channel's own bound is `client.async-answers`.
 const MAX_PROFILE_REQUESTS: usize = 8;
-/// The one queue both halves of the pin's generic-message engine share (Q860).
-/// [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`] each cap the jobs of
-/// their own row that a circuit may have admitted and not finished, so the queue
-/// holds both caps together and a `try_send` past its end cannot happen. Both
-/// arms that report it stay: a cap that moves without its queue must leave a
-/// readout behind rather than turn a refusal into a silent drop.
+/// The depth of **both** halves of the circuit's one generic-message engine
+/// (Q860): the queue the two bridges post jobs on, and the channel their finished
+/// answers come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
+/// each cap the jobs of their own row that a circuit may have admitted and not
+/// finished, and the two added is what one channel has to carry, so the **job**
+/// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
+/// of the same depth until the worker finishes it, and the count is raised before
+/// the send and lowered after it.
+///
+/// The **answer** channel's can, and that is the bound the review's fix had to
+/// give an id of its own rather than report under the two rows above. The worker
+/// lowers a row's count when it sends an answer and not when the serve loop drains
+/// it, so a loop that is slow or stopped lets finished answers pile up while the
+/// counts fall back, and a later job's answer then finds the channel full. Both
+/// arms that report stay: a cap that moves without its queue must leave a readout
+/// behind rather than turn a refusal into a silent drop.
 const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
@@ -2088,30 +2100,23 @@ fn spawn_async_engine(
             {
                 match error {
                     mpsc::error::TrySendError::Full(_) => {
-                        // Unreachable while the two counts hold: they admit at
-                        // most [`ASYNC_QUEUE`] between them and this channel is
-                        // that deep. Reported rather than swallowed, as the
-                        // bridges' own full arm is, so a cap that moves without
-                        // its queue still leaves a readout naming the row.
-                        let (id, bound, kind) = if raised_presence {
-                            (
-                                ferroan_diag::CLIENT_GENERIC_REQUESTS,
-                                MAX_GENERIC_REQUESTS,
-                                "presence",
-                            )
-                        } else {
-                            (
-                                ferroan_diag::CLIENT_PROFILE_REQUESTS,
-                                MAX_PROFILE_REQUESTS,
-                                "profiles",
-                            )
-                        };
+                        // Reachable, and the reason this channel carries an id of
+                        // its own instead of reporting under the two rows: the
+                        // worker lowers a count when it **sends** an answer and not
+                        // when the serve loop **drains** it, so a loop that is slow
+                        // or stopped lets finished answers pile up while the counts
+                        // fall back, and a later job's answer then finds the channel
+                        // full. The bridges' own full arms are unreachable by
+                        // contrast, an admitted job occupying a slot of the same
+                        // depth until the worker finishes it. The bound named here
+                        // is this channel's and not a row's, since one channel
+                        // carries both rows and its depth is the two added.
                         ferroan_diag::drop_bound(
-                            id,
+                            ferroan_diag::CLIENT_ASYNC_ANSWERS,
                             Kind::Hard,
-                            bound as u64,
-                            bound as u64 + 1,
-                            kind,
+                            ASYNC_QUEUE as u64,
+                            ASYNC_QUEUE as u64 + 1,
+                            "answers",
                         );
                     }
                     mpsc::error::TrySendError::Closed(_) => {}

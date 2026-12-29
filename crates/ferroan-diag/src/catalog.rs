@@ -160,14 +160,41 @@ pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// leaves `m_concurrency` at its default of 1 (71, 75-81), so one JSON-RPC call
 /// with its ten-second timeout (`WebUtil.PostToService(uri, request, 10000, true)`,
 /// `JsonRpcRequestManager.cs` 90) holds that single worker while every later
-/// message waits. This counts a queue of the same shape as
-/// `client.group-requests` and is a third one, because the two answer from
-/// different services and a flood of one must not be able to starve the other;
-/// unlike that one, which spawns a task per request, this has a worker and so its
-/// eight are one running and seven queued.
+/// message waits. The jobs of this row are not the whole of the queue they
+/// travel on: since Q860's review fix the four methods and Q862's presence method
+/// are **one queue and one worker**, because the pin's one engine carries both
+/// halves of the one dictionary, so a flood of either does occupy the worker the
+/// other needs — which is what happens at the pin too — and the two counts stay
+/// their own. `client.group-requests` is a queue of the same shape beside them
+/// and a third one, because the group bridges answer from another service; unlike
+/// that one, which spawns a task per request, this has a worker and so its eight
+/// are one running and seven queued.
 /// The configured count is the bound and the observed count is the requests out
 /// plus the one refused.
 pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
+/// The finished answers one circuit's serve loop has not yet written
+/// (`client.async-answers`, Q860's review fix). Q860's fix put the two halves of
+/// the pin's generic-message dictionary on one queue and one worker, because
+/// `m_asyncPacketProcess` is one per client (`LLClientView.cs` 555) at a
+/// concurrency of one (`JobEngine.cs` 71 and 75-81) and `HandleGenericMessage`
+/// invokes whichever handler the one dictionary named inline (9006) inside the one
+/// job `ProcessPacketMethod` queued (786); the answers those jobs finish come back
+/// on one channel for the same reason, and its depth is the two admission caps
+/// added, `client.generic-requests` and `client.profile-requests`, 8 and 8.
+///
+/// This is a bound of its own and not a restatement of those two, because the
+/// worker lowers a row's count when it **sends** an answer and not when the serve
+/// loop **drains** it. A loop that is slow or stopped lets finished answers pile
+/// up while the counts fall back, and a later job's answer then finds the channel
+/// full and is dropped: the viewer never gets a reply the region already sent,
+/// which is the shape the pin's 5000-job drop has from the viewer at a far tighter
+/// figure. The two bridges' own full arms are unreachable by contrast, an admitted
+/// job occupying a slot of the same depth until the worker finishes it, and both
+/// stay reported rather than swallowed so a cap that moves without its queue
+/// leaves a readout behind.
+/// The configured count is the bound and the observed count is the bound plus the
+/// one answer dropped.
+pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
 /// The text one profile reply field carries (`client.profile-text-bytes`, Q860,
 /// row P5.107). Two of the four replies write a string through the one-argument
 /// `Utils.StringToBytes` overload, which has no cap of its own:
