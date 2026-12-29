@@ -1058,7 +1058,11 @@ pub struct Corner {
 /// `xtask/src/scripted_objects.rs` parses it and holds this const against it.
 /// That is a comparison and not a cross-reference: an edit to the set or to
 /// this const fails that test, so the two halves cannot drift while it is
-/// green. A run's own witness has never read this const - `run_bot` loads the
+/// green. The comparison is ordered on both sides, which is what makes the
+/// order above a claim something reads rather than a doc comment's own: the
+/// fixture's pairs are collected in the order its `objects` array names them
+/// and this const in the order it is written, and the two are asserted equal
+/// element by element, so reversing either one fails. A run's own witness has never read this const - `run_bot` loads the
 /// set `--scripted` names and waits for the pairs it carries - so nothing here
 /// changes what a live run hears.
 pub const CORNERS: [Corner; 4] = [

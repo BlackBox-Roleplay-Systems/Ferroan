@@ -1538,7 +1538,20 @@ mod tests {
             // this test, and the const's four triples are read below: naming the
             // test is not the tie, comparing against it is.
             if name == "corners" {
-                let actual: BTreeSet<(String, String, String)> = witnesses
+                // Ordered on both sides and not a set, because the order is one
+                // of the two claims these four triples carry. `CORNERS`'s own
+                // doc says it holds them "in the order
+                // `fixtures/scripted-objects/corners/set.json` names them",
+                // `corner_witnesses` says that order is the order `visit` walks
+                // them in, and `corner(n)` and `corner_line(n)` read the set's
+                // nth corner out of the const by index. A `BTreeSet` on either
+                // half holds the four triples and not their order, so reversing
+                // the fixture's `objects` array would leave all three claims
+                // describing a set this tree no longer commits with every
+                // assertion in the tree green. `Set::witnesses` walks `objects`
+                // in the order the JSON array names them, so this `Vec` is the
+                // fixture's order and the const's below has to be the same one.
+                let actual: Vec<(String, String, String)> = witnesses
                     .iter()
                     .map(|pair| {
                         (
@@ -1551,7 +1564,7 @@ mod tests {
                         )
                     })
                     .collect();
-                let wanted: BTreeSet<(String, String, String)> = [
+                let wanted: Vec<(String, String, String)> = [
                     (
                         "89500003-0000-4000-8000-000000000001",
                         "24/24/26.5",
@@ -1580,36 +1593,38 @@ mod tests {
                 .collect();
                 assert_eq!(
                     actual, wanted,
-                    "corners/set.json is not the four-corner set the bot's witness \
-                     tests are written against, so those tests would be holding a \
-                     set this tree does not commit"
+                    "corners/set.json is not the four corners in the order the bot's \
+                     witness tests are written against, so those tests would be \
+                     holding a set, or a walk order, this tree does not commit"
                 );
                 // The bot's half of the tie, read and not recalled: the corners
                 // tests in `tools/bot` walk the bot crate's public `CORNERS`
                 // const, so an edit to that const has to fail here too, or the
                 // module would hold a set this tree does not commit with every
                 // test in it green. Both halves are held against the literals
-                // above, which is the anchor neither of them moves with.
-                let bot: BTreeSet<(String, String, String)> =
-                    ferroan_bot::scripted_objects::CORNERS
-                        .iter()
-                        .map(|corner| {
-                            (
-                                corner.id.to_string(),
-                                format!(
-                                    "{}/{}/{}",
-                                    corner.position[0], corner.position[1], corner.position[2],
-                                ),
-                                corner.line.to_string(),
-                            )
-                        })
-                        .collect();
+                // above, which is the anchor neither of them moves with, and
+                // both are held in order, so the const's own claim about the
+                // fixture's order is a claim something reads rather than one a
+                // doc comment makes about itself.
+                let bot: Vec<(String, String, String)> = ferroan_bot::scripted_objects::CORNERS
+                    .iter()
+                    .map(|corner| {
+                        (
+                            corner.id.to_string(),
+                            format!(
+                                "{}/{}/{}",
+                                corner.position[0], corner.position[1], corner.position[2],
+                            ),
+                            corner.line.to_string(),
+                        )
+                    })
+                    .collect();
                 assert_eq!(
                     bot, wanted,
-                    "the bot crate's CORNERS const is not the four-corner set \
-                     fixtures/scripted-objects/corners/set.json commits, so the \
-                     corners tests in tools/bot are written against a set this \
-                     tree does not carry"
+                    "the bot crate's CORNERS const is not the four corners in the \
+                     order fixtures/scripted-objects/corners/set.json commits them, \
+                     so the corners tests in tools/bot are written against a set, \
+                     or a walk order, this tree does not carry"
                 );
             }
         }
