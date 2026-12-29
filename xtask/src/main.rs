@@ -843,6 +843,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
+       cargo xtask live compare-course <one pose-samples recording> <the other>   (Q834: judges position, collision plane and the moment of each contact against Q153d's table)
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)

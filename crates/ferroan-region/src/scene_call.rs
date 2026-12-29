@@ -594,6 +594,18 @@ pub(super) fn scene_call_with_address(
         SceneCall::ObjectDeGrab { local_id, surface } => {
             queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
         }
+        // Q859's three spin packets (P5.106): the circuit decodes the grabbed
+        // part's uuid and, for the update, the packet's own rotation. The frame
+        // holds the turn and the drag, so each is one post and no answer, as
+        // the pin's three handlers return void.
+        SceneCall::ObjectSpinStart { object_id } => {
+            queued(frame.object_spin_start(agent, object_id))
+        }
+        SceneCall::ObjectSpinUpdate {
+            object_id,
+            rotation,
+        } => queued(frame.object_spin_update(agent, object_id, rotation)),
+        SceneCall::ObjectSpinStop { object_id } => queued(frame.object_spin_stop(agent, object_id)),
         SceneCall::ObjectDuplicate {
             group_id,
             offset,
@@ -657,6 +669,17 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupAccountTransactions { .. }
         | SceneCall::GroupActiveProposals { .. }
         | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q860's (261) generic messages take the same routing: the login-scene
+        // closure answers them from the profiles bridge, which is where the pin's
+        // `UserProfileModule` does it too, and the frame holds no profile record
+        // of its own. That closure returns before it falls through to this
+        // match, so on the production route the arm below is never reached and
+        // stands to keep the match exhaustive; reached directly, it answers with
+        // nothing, which is the pin's shape for a module that registered nothing
+        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
+        // packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 8985-8986).
+        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
@@ -836,6 +859,18 @@ pub(super) fn scene_call_with_address(
             packet,
             data,
         } => queued(frame.xfer_upload_packet(agent, xfer_id, packet, data)),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        // The pin's handler (`LLClientView.cs` 10592-10596) runs no gate and the
+        // region's own check — `CanEditObjectInventory`
+        // (`PermissionsModule.cs` 1390-1403), which sets the two figures the
+        // file's asset ids and its privileged mask are built from — runs on the
+        // frame, so this arm carries the agent the packet arrived on and the
+        // local id and posts both. The answer is the `ReplyTaskInventory` and the
+        // registered file, which come back on the viewer's feed; this arm
+        // carries no reply, as Q735's three do.
+        SceneCall::RequestTaskInventory { local_id } => {
+            queued(frame.request_task_inventory(agent, local_id))
+        }
     }
 }
 

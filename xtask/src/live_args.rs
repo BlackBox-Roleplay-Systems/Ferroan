@@ -492,6 +492,12 @@ enum Command {
     Down,
     Run(RunSpec),
     RecordTwice,
+    /// The two-server motion comparator over Q830's course (Q834): two
+    /// pose-samples recordings, judged against Q153d's envelope table.
+    CompareCourse {
+        a: String,
+        b: String,
+    },
     RunningAssets {
         db: Database,
     },
@@ -639,6 +645,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Down => live::down(),
         Command::Run(spec) => run_spec(spec),
         Command::RecordTwice => live::record_twice(),
+        Command::CompareCourse { a, b } => crate::grid::course_compare::run(&a, &b),
         Command::RunningAssets { db } => match db.require_ready() {
             Ok(()) => live::run_running_assets(),
             Err(error) => live::finish(Err(error)),
@@ -867,6 +874,10 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             urls: rest.iter().map(|url| (*url).to_owned()).collect(),
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
+        ["compare-course", a, b] => Ok(Command::CompareCourse {
+            a: (*a).to_owned(),
+            b: (*b).to_owned(),
+        }),
         ["gate"] => Ok(Command::Gate),
         ["experience", rest @ ..] => {
             let flags = flags(rest)?;
