@@ -405,7 +405,8 @@ fn real_texts(text: &str) -> Vec<&str> {
 /// 5655 and the field at 5660 — and an `LLVector3` is read by `Reader::vec3`
 /// (`crates/ferroan-protocol/src/lib.rs` 249-254) as three `f32::from_le_bytes`
 /// calls (`Reader::f32`, 234-236), which refuses no bit pattern.
-/// `crates/ferroan-client/src/circuit.rs` 5239 decodes the packet and 5335 fills
+/// `crates/ferroan-client/src/circuit.rs` decodes the packet in its
+/// `ImprovedInstantMessage` arm and its `SceneCall::GroupChat` fill then writes
 /// `position: block.position.to_array()` from the block, and the pin's own
 /// handler does the same pass-through at `LLClientView.cs` 9144 without
 /// validating, so a viewer's twelve bytes are the position this tree builds the

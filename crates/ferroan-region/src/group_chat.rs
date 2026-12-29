@@ -1898,7 +1898,10 @@ pub fn agent_list_updates(group: Uuid, updates: &[Update]) -> Llsd {
 /// `Infinity`. That one **is** reachable from the wire: the position arrives as an
 /// `LLVector3`, three raw little-endian `f32`s and no bit pattern one the reader
 /// refuses, while `crates/ferroan-llsd/src/dotnet.rs` 60-72 is an LLSD document
-/// reader and a channel this field never takes.
+/// reader and a channel this field never takes. It is not closed here: the byte
+/// rule is `ferroan-llsd`'s and every caller of its XML writer moves with it, so
+/// `docs/decisions/D-Q754-the-queued-real-infinity-diverges.md` records the
+/// deferral, what the pin answers and what a fix would move.
 ///
 /// The one non-finite shape the round trip does carry is `NaN`, and it is carried
 /// for a stated reason and not by luck: [`crate::instant_message::format_single`]
@@ -1966,14 +1969,32 @@ fn position_component(value: f32) -> Llsd {
 /// `region.group-chat-bucket`) and a different element; reusing
 /// `group_bucket` here would cut bytes the pin does not cut.
 ///
-/// So this one is unbounded, like the name it comes from: the groups service
-/// answers `GetGroupRecord` (608) with no cap of its own
+/// So this one copies the whole name, like the name it comes from: the groups
+/// service answers `GetGroupRecord` (608) with no cap of its own
 /// (`docs/limits/groups.reply-rows.md`), and 634 takes the whole of it — 300
-/// characters came back as 301 bytes from the pinned assembly. The bound above it
-/// is the viewer's event queue, which reports three limits and so needs no fourth:
-/// `event.bytes`, 256 KiB, bounds this element, and `EventQueue::enqueue` measures
-/// before it serializes, so no encode is spent on an element that large. The two
-/// behind it, `event.queue` and `event.queue-bytes`, are in `event_queue.rs` 203/213.
+/// characters came back as 301 bytes from the pinned assembly.
+///
+/// What holds the name before this copies it is the read under the service.
+/// `groups.store-row-bytes` measures every text cell of every row against 64 MiB
+/// and refuses the read past it
+/// (`docs/limits/groups.store-row-bytes.md`), and `Name` is one of those cells,
+/// so a longer name reaches no Rust `String`. PostgreSQL and MySQL declare the
+/// column `character varying(255)` and `varchar(255)`; SQLite enforces neither,
+/// so on that store the row bound is the only one. One fan-out multiplies what
+/// survives by `region.group-chat-fanout`'s 1024, and the pin multiplies the
+/// same name by a member list nothing bounds at all.
+///
+/// The viewer's event queue holds the element and not the name, and sits behind
+/// this copy. It carries three limits: `event.bytes` refuses an element past
+/// 256 KiB, `EventQueue::enqueue` counts the element's own text and bytes with
+/// `check_size` before it calls `to_xml_builder` so one past that bound costs no
+/// encode, and `EventQueue::push` holds `event.queue` and `event.queue-bytes`
+/// behind those two. What `check_size`'s refusals do not carry is a limit id —
+/// they answer `EventQueueError::EventLimit` and no diagnostic call runs with
+/// them — which is a gap in `crates/ferroan-client/src/event_queue.rs` and not a
+/// fourth bound this element needs, and `docs/found/Q754.md` puts it to the
+/// manager. This module's `enqueue` logs the refusal the pin ignores at 672, 679
+/// and 639.
 ///
 /// The conversion is `invitation_bucket`, not `group_bucket`: 634 is
 /// `Utils.StringToBytes`, the one-argument OpenMetaverse overload, and 338 is

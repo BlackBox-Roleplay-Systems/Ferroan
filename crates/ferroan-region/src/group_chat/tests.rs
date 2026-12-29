@@ -110,6 +110,17 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
 VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000003');";
 
+/// A third principal in East holding `GroupPowers.JoinChat` under the same Chat
+/// role, so a fan-out has three members the loop can reach and can refuse one of
+/// them in the middle. [`SILENT_MEMBER`] cannot serve: it holds no powers at all,
+/// so 372 skips it before 584 is ever reached and the refusal would have nothing
+/// to be refused for.
+const CHAT_ROLE_THREE: &str = "\
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000030');
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000003');";
+
 /// The ids `fixtures/group-memberships/seed.sql` stores.
 fn east() -> Uuid {
     Uuid::from_u128(0x0a)
@@ -245,6 +256,16 @@ struct Seams {
     online: Mutex<Vec<Uuid>>,
     fail: Mutex<bool>,
     delivered: Mutex<Vec<(Uuid, OutboundMessage)>>,
+    /// Every agent 584 was asked to deliver to, refused ones among them, in the
+    /// order the loop reached them. [`Seams::delivered`] holds only the ones that
+    /// answered `Ok`, so the two together are what tells a member the loop never
+    /// reached from one it reached and could not hand the packet to.
+    attempted: Mutex<Vec<Uuid>>,
+    /// The agents [`RecordingDelivery`] answers `Err(DeliveryError::NoPermit)`
+    /// for instead of recording. Empty for every test but
+    /// `a_refused_delivery_does_not_stop_the_line_for_the_rest`, which is the
+    /// only one that needs 584 to fail.
+    refuse: Mutex<Vec<Uuid>>,
     /// A wait the **first** delivery makes before it records, taken off the
     /// option so later ones do not repeat it. Only
     /// `one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant`
@@ -292,6 +313,15 @@ impl Seams {
             .collect()
     }
 
+    /// Every recipient 584 was asked about, in the order the loop reached them,
+    /// whether or not the delivery answered.
+    fn attempted(&self) -> Vec<Uuid> {
+        self.attempted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
     /// Every message 584 handed over, in the pin's order — the recipients
     /// without the ids beside them, which is what a test reading a field across
     /// the whole fan-out needs.
@@ -319,6 +349,20 @@ impl Seams {
     /// members. Sending to offline members is not an option."
     fn seat_online(&self, agents: &[Uuid]) {
         self.online
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(agents);
+    }
+
+    /// Answer `Err(DeliveryError::NoPermit)` for these agents at 584 rather than
+    /// recording them. The real [`FrameDelivery`] answers that for one reason and
+    /// one only, `region.group-chat-deliveries`'s 4096 places all being held, and
+    /// a fan-out of 1024 cannot hold them inside one line, so the arm that reacts
+    /// to the answer is reachable through the real delivery only from a test that
+    /// exhausts the budget first; this is the other door and it reaches the same
+    /// arm.
+    fn refuse_delivery(&self, agents: &[Uuid]) {
+        self.refuse
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .extend_from_slice(agents);
@@ -462,11 +506,22 @@ impl Presence for RecordingPresence {
 
 /// 584: `client.SendInstantMessage(im)`, recorded rather than sent. The pin's
 /// `LLClientView.SendInstantMessage` (1167-1256) returns void, so there is no
-/// answer to give and [`DeliveryError`] has nothing to say.
+/// answer to give and [`DeliveryError`] has nothing to say of the pin; the two
+/// arms below are Ferroan's own, the attempt being recorded for
+/// `a_refused_delivery_does_not_stop_the_line_for_the_rest` and the refusal
+/// standing in for [`FrameDelivery`]'s exhausted budget.
 struct RecordingDelivery(Arc<Seams>);
 
 impl Delivery for RecordingDelivery {
     fn send(&self, to: Uuid, message: &OutboundMessage) -> Result<(), DeliveryError> {
+        // The attempt is recorded before the wait and before the refusal, so a
+        // member the loop reached and could not hand the packet to is still
+        // distinguishable from one it never reached.
+        self.0
+            .attempted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(to);
         // The wait is taken, not copied, so one run stalls once. It happens
         // here and not in the caller because the message is already built by
         // the time 584 is reached: the stall has to sit between the two
@@ -479,6 +534,15 @@ impl Delivery for RecordingDelivery {
             .take();
         if let Some(gap) = stall {
             std::thread::sleep(gap);
+        }
+        if self
+            .0
+            .refuse
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains(&to)
+        {
+            return Err(DeliveryError::NoPermit);
         }
         self.0
             .delivered
@@ -1881,6 +1945,133 @@ async fn a_session_line_reaches_an_online_member_in_this_process() {
         delivered.len(),
         2,
         "somebody else was reached: {delivered:?}"
+    );
+    region.finish().await;
+}
+
+/// The capture the refusal's readout test installs. Each module in this crate
+/// carries its own copy and none is exported, the way `attachment_save.rs`'s and
+/// `grid.rs`'s do.
+struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+    type Writer = CapturedLines;
+
+    fn make_writer(&'a self) -> CapturedLines {
+        CapturedLines(Arc::clone(&self.0))
+    }
+}
+
+/// 418's own outcome for a member the region could not hand the packet to:
+/// logged and skipped, and the loop goes on to the next member.
+///
+/// The log is the observable and not a detail. [`Delivery`] answers `Err` in
+/// production for one reason, the region's delivery budget being held, and the arm
+/// that reacts carries no state: `deliver` returns nothing and 350's loop discards
+/// `process_line`'s `Outcome`, so no change inside that arm can stop the fan-out,
+/// and a test reading only who was delivered would stay green with the arm cut out
+/// entirely. What the arm does is say so, and saying so is the pin's own outcome.
+/// So the warning naming the member is asserted, which is what reddens when the
+/// arm loses its log, and the delivery after it is asserted beside it, which is
+/// what reddens when the arm grows a way to stop.
+///
+/// Three members and not two, because with two the refused one is the last and
+/// "goes on" has nothing to go on to. The three are seated, online and invited
+/// for the reasons `a_member_whose_roles_lack_join_chat_is_skipped` gives: 388
+/// and 571 both test the registry's presence, 316-319 filters before the loop
+/// runs, and an uninvited member takes 582's branch and is queued an invitation
+/// instead of delivered a line, which would leave the refusal untested twice over.
+///
+/// [`RecordingDelivery`] stands in for [`FrameDelivery`] because the real one
+/// answers `Err` for one reason only, `region.group-chat-deliveries`'s 4096
+/// places all being held, and a fan-out cuts at 1024 so one line cannot hold
+/// them. `a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused`
+/// drives the real delivery to that refusal and reads the report off the counter,
+/// and this drives the arm beside it, the two together being the whole of the
+/// path from an exhausted budget to a line that still reaches its other members.
+#[tokio::test]
+async fn a_refused_delivery_does_not_stop_the_line_for_the_rest() {
+    let region = seeded_with(&format!("{CHAT_ROLE}\n{CHAT_ROLE_THREE}")).await;
+    let caps = seated(&[member(), owner(), stranger()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner(), stranger()]);
+    for agent in [member(), owner(), stranger()] {
+        assert_eq!(
+            chat.on_instant_message(agent, &start(agent, east())).await,
+            Outcome::Started,
+            "{agent} did not open the session, so 582 would queue an invitation for it"
+        );
+    }
+
+    // The first of the two the loop walks is refused. The order is the store's
+    // own, which 350's loop walks and which the pin walks the same way, and it is
+    // asserted rather than assumed: were the order to change, a refusal of the
+    // last member would leave every assertion below true of a fan-out that had
+    // stopped at the first, and this test would pass while witnessing nothing.
+    book.refuse_delivery(&[owner()]);
+
+    let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(CapturedLines(Arc::clone(&lines)))
+        .finish();
+    let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line,
+        "685-724 did not run to its end"
+    );
+    drop(_guard);
+
+    // 344 first, then 350-421 skipping the sender at 352.
+    assert_eq!(
+        book.attempted(),
+        vec![member(), owner(), stranger()],
+        "the loop did not reach every online member, so a refusal stopped it"
+    );
+    let delivered = book.delivered();
+    assert_eq!(
+        delivered,
+        vec![member(), stranger()],
+        "the member after the refused one was not delivered, or the refused one was: {delivered:?}"
+    );
+
+    let text = String::from_utf8_lossy(
+        &lines
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+    )
+    .into_owned();
+    let warned: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("could not be delivered to"))
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "418's readout is one warning per refused member and no more: {text}"
+    );
+    assert!(
+        warned[0].contains(&owner().to_string()),
+        "the warning does not name the member the packet could not reach: {}",
+        warned[0]
     );
     region.finish().await;
 }
