@@ -517,9 +517,13 @@ pub struct PersistentBotWrite {
     pub appearance: Option<Vec<u8>>,
     /// `tags` (207), the bot's own tag list in the order `GetBotTags` returns it:
     /// `BotData.Tags` is a `HashSet<string>` (`BotManager.cs` 67) and 313 takes
-    /// `data.Tags.ToList()`, so the order is that set's enumeration order — the
-    /// order tags were added, a removal moving the last entry into the freed slot
-    /// — and not an alphabetical one. An empty list binds SQL NULL (314–315,
+    /// `data.Tags.ToList()`, so the order is that set's enumeration order — its
+    /// slot array walked from index 0 skipping holes, which is the order the tags
+    /// were added in except that a removal frees its slot for the next add to take
+    /// again rather than moving the last entry into it — and not an alphabetical
+    /// one. [`crate::bot::TagSet`] answers that order and carries the measurement
+    /// behind it; the column therefore holds the same sequence `GetBotTags` would
+    /// have answered. An empty list binds SQL NULL (314–315,
     /// 355–356), which is what every scenario in `fixtures/bot-persistence/store.txt`
     /// recorded before Q638 and what `row-columns-tagged` and `tags-json-escape`
     /// are the two that disagree with.

@@ -298,7 +298,7 @@ rather than no default, the cut over ASCII, multibyte and astral text, the
 profile bound at the door with its readout, and the read's missing gate against
 the write's.
 
-`bot-outfits-tags.txt` is Q638's: fifty scenarios that run the pinned
+`bot-outfits-tags.txt` is Q638's: fifty-three scenarios that run the pinned
 `BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
 `RemoveOutfitFromDatabase` (1652–1664), `ChangeBotOutfit` (1666–1691) and
 `GetBotOutfitsByOwner` (1693–1702) — and its six tagging doors, `AddTagToBot`
@@ -312,9 +312,20 @@ cleared it and no branch set it — the returned key against `OutfitKey`'s
 reflection because no door shows both (the list door reads the names map alone,
 1698–1699, and the change door the saved map alone, 1676–1680), the stored
 look's tag and copy flag against the seat's, the four-line module order a
-change hands `SetNPCAppearance`, and the sorted name and tag answers — the pin
-answers `names.Values.ToList()` (1699) and `Tags.ToList()` (1733), orders .NET
-neither defines nor fixes between runs, and Ferroan's doors sort the same way.
+change hands `SetNPCAppearance`, and the name, tag and bot-id answers in the
+order the pin's own containers enumerate them. That order is recorded raw and
+matched, not sorted: `names.Values.ToList()` (1699) walks a
+`Dictionary<UUID, string>`'s slots (150–151), `Tags.ToList()` (1733) walks a
+`HashSet<string>`'s (67), and `GetBotsWithTag` (1744) with `GetAllBots`
+(601–605) walk `m_bots` (144), so an add appends, a removal frees its slot onto
+a last-in-first-out stack the next add pops, and a growth reorders nothing. Six
+scenarios carry it — `outfits-list-two-raw`, `outfits-list-remove-then-add`,
+`outfits-list-fold-replace`, `tag-get-raw`, `tag-remove-then-add` and
+`bots-list-position-after-removal`, the last recording each bot id's
+`answer_position` beside its `answer_has_id` rather than the list alone — and
+the measurement behind the rule is in
+[docs/found/Q638.md](../../docs/found/Q638.md); Ferroan answers the same orders
+through `crate::bot::TagSet` and `crate::bot::SlotMap`.
 Three of the pin's own asymmetries are recorded rather than smoothed over: the
 outfit store is keyed by the caller argument (1636–1637, 1672–1673) and not by
 the record's owner, so the zero caller saves and changes under the zero key and

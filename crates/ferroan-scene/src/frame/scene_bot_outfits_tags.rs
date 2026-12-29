@@ -362,9 +362,11 @@ impl Scene {
     /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734): the listing door's
     /// body. **No gate runs**, for the reason [`Self::bot_has_tag`] names;
     /// 1732's null answers the empty list and 1733 is `data.Tags.ToList()` —
-    /// the pin's `HashSet` order .NET does not define, so the recording sorts
-    /// ordinal and Ferroan's [`std::collections::BTreeSet`] answers that order
-    /// directly (`tag-get-sorted`).
+    /// the record's [`crate::bot::TagSet`] in the slot order .NET's
+    /// `HashSet<string>` enumerates in, so the tags come back in the order they
+    /// were added and a removal frees its slot for the next add to take
+    /// (`tag-get-raw` and `tag-remove-then-add` record both halves, and
+    /// `LSLSystemAPI.cs` 19454 hands the list to a script by position).
     pub(super) fn bot_tags(&self, bot: Uuid) -> Vec<String> {
         self.bots
             .record(bot)
@@ -381,7 +383,11 @@ impl Scene {
     /// query and is how `botGetBotsWithTag("")` lists an `osNpcCreate`'d NPC;
     /// `tag-bots-with-empty-tag` records both sides of it. A non-empty tag is
     /// the literal `Tags.Contains(tag)` (1748), which the empty string also
-    /// reaches when a record does hold it. The answer is the sorted id list.
+    /// reaches when a record does hold it. The answer is the id list in the
+    /// dictionary's slot order, since 1742–1752 walks `m_bots` and not any order
+    /// over ids — `bots-list-position-after-removal` records where a record a
+    /// `RemoveBot` freed lands after a later create takes its slot, and
+    /// `LSLSystemAPI.cs` 19466 hands the list to a script by position.
     pub(super) fn bots_with_tag(&self, tag: &str) -> Vec<Uuid> {
         self.bots.with_tag(tag)
     }

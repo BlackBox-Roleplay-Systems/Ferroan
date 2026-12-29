@@ -3328,7 +3328,8 @@ pub(crate) enum Request {
         reply: oneshot::Sender<bool>,
     },
     /// The outfit names saved under one owner from the session's reverse map
-    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
+    /// (`BotManager.cs` 149–151, read at 1693–1702), in the slot order the
+    /// pin's dictionary enumerates in (Q638).
     BotOutfits {
         owner: Uuid,
         reply: oneshot::Sender<Vec<String>>,
@@ -3342,10 +3343,11 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
     },
     /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
-    /// tag set as a list — 1731 reads `GetBot` and not the gate, and sorts:
-    /// the pin's `HashSet.ToList()` has the order .NET does not define, so
-    /// Ferroan's `BTreeSet` answers the recording's ordinal order. The answer
-    /// is empty for an id the session does not hold (1732).
+    /// tag set as a list — 1731 reads `GetBot` and not the gate. The order is
+    /// the pin's `HashSet<string>` slot order, which [`crate::bot::TagSet`]
+    /// keeps: the tags come back in the order they were added and a removal
+    /// frees its slot for the next add to take. The answer is empty for an id
+    /// the session does not hold (1732).
     BotTags {
         bot: Uuid,
         reply: oneshot::Sender<Vec<String>>,
@@ -3366,7 +3368,7 @@ pub(crate) enum Request {
     /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
     /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
     /// every record and the door has no caller argument at all. The answer is
-    /// the sorted id list.
+    /// the id list in the dictionary's slot order.
     BotsWithTag {
         tag: String,
         reply: oneshot::Sender<Vec<Uuid>>,
@@ -9972,13 +9974,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// The outfit names saved under one owner (Q631), sorted:
-    /// `BotManager.GetBotOutfitsByOwner` (1693–1702) answers the reverse map's
-    /// values, which .NET does not order, so Ferroan sorts them and the row
-    /// that lists outfits (P5.47c) compares against the recording. Q631 ported
-    /// the maps and the create's read of them; Q515's two `os*SaveAppearance`
-    /// doors are the first production caller that writes, so this is no longer
-    /// empty on its own and a region that ran a save script answers names here.
+    /// The outfit names saved under one owner (Q631), in the slot order the
+    /// pin's dictionary enumerates in: `BotManager.GetBotOutfitsByOwner`
+    /// (1693–1702) answers `names.Values.ToList()` (1699) over a
+    /// `Dictionary<UUID, string>` (150–151), and [`crate::bot::SlotMap`] keeps
+    /// that collection's slot order, so a script paging the answer by position
+    /// (`LSLSystemAPI.cs` 18841–18848) reads the same first name on both sides.
+    /// Q631 ported the maps and the create's read of them; Q515's two
+    /// `os*SaveAppearance` doors are the first production caller that writes, so
+    /// this is no longer empty on its own and a region that ran a save script
+    /// answers names here.
     pub fn bot_outfit_names(&self, owner: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BotOutfits { owner, reply })?;
@@ -10665,10 +10670,12 @@ impl TerrainFrame {
     }
 
     /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
-    /// tag set as a list — 1731 reads `GetBot` and not the gate, and the pin's
-    /// `HashSet.ToList()` has the order .NET does not define, so the recording
-    /// sorts it; Ferroan's `BTreeSet` answers the recording's ordinal order.
-    /// The answer is empty for an id the session does not hold (1732).
+    /// tag set as a list — 1731 reads `GetBot` and not the gate. The order is
+    /// the pin's `HashSet<string>` slot order, which [`crate::bot::TagSet`]
+    /// keeps: the tags come back in the order they were added and a removal
+    /// frees its slot for the next add to take, which is the order
+    /// `botGetBotTags` (`LSLSystemAPI.cs` 19454) hands a script. The answer is
+    /// empty for an id the session does not hold (1732).
     pub fn bot_tags(&self, bot: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BotTags { bot, reply })?;
@@ -10679,11 +10686,14 @@ impl TerrainFrame {
     /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
     /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
     /// every record and the door has no caller argument at all. The answer is
-    /// the sorted id list, the recording's order. The tag's bytes are charged
-    /// here for the reason the removal door's are — the walk compares the queued
-    /// copy against every record's set, so an unbounded tag is the widest of the
-    /// six — and a past-bound tag answers the empty list, which is what a tag no
-    /// record holds answers and what the empty-tag branch never reaches.
+    /// the id list in the dictionary's slot order, which
+    /// [`crate::bot::SlotMap::keys`] keeps and which `botGetBotsWithTag`
+    /// (`LSLSystemAPI.cs` 19466) hands a script element by element. The tag's
+    /// bytes are charged here for the reason the removal door's are — the walk
+    /// compares the queued copy against every record's set, so an unbounded tag
+    /// is the widest of the six — and a past-bound tag answers the empty list,
+    /// which is what a tag no record holds answers and what the empty-tag branch
+    /// never reaches.
     pub fn bots_with_tag(&self, tag: &str) -> Result<Pending<Vec<Uuid>>, TerrainError> {
         if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
             let (tx, rx) = oneshot::channel();
@@ -12915,7 +12925,8 @@ fn answer(
             let _ = reply.send(answer);
         }
         Request::BotOutfits { owner, reply } => {
-            // The reverse map's names for one owner (Q631), sorted.
+            // The reverse map's names for one owner (Q631), in the slot order
+            // the pin's dictionary enumerates in (Q638).
             let answer = scene.bot_outfit_names(owner);
             let _ = reply.send(answer);
         }
@@ -12926,7 +12937,7 @@ fn answer(
         }
         Request::BotTags { bot, reply } => {
             // `BotManager.GetBotTags` (`BotManager.cs` 1729–1734) (Q638): no
-            // gate, and the set answers sorted, as the recording orders it.
+            // gate, and the set answers in its own slot order.
             let answer = scene.bot_tags(bot);
             let _ = reply.send(answer);
         }
@@ -55158,7 +55169,7 @@ mod tests {
     }
 
     /// The reverse map's names for one owner (`GetBotOutfitsByOwner`
-    /// 1693–1702), sorted.
+    /// 1693–1702), in the pin's dictionary slot order.
     fn bot_outfit_names(scene: &mut Scene, owner: Uuid) -> Vec<String> {
         let (reply, done) = pending();
         assert!(answer(
@@ -56129,10 +56140,17 @@ mod tests {
                     .outfits_mut()
                     .store_outfit(owner, "Summer", marked(3))
             );
+            // The two saves in the order they ran, which is the order
+            // `GetBotOutfitsByOwner` (1693–1702) answers: `names.Values.ToList()`
+            // (1699) over a `Dictionary<UUID, string>` (150–151) enumerates the
+            // slots in index order and the two saves took them in this order.
+            // `fixtures/npc/bot-outfits-tags.txt`'s `outfits-list-two-raw` is the
+            // witness for that order over the pinned manager, and it is not an
+            // alphabetical one — the list this asserted before Q638 was.
             assert_eq!(
                 bot_outfit_names(&mut scene, owner),
-                vec!["Summer".to_owned(), "Winter".to_owned()],
-                "the listing is sorted"
+                vec!["Winter".to_owned(), "Summer".to_owned()],
+                "the listing is in the order the saves ran"
             );
             assert_eq!(
                 scene.bots.outfits().names(Uuid::from_u128(63126)),

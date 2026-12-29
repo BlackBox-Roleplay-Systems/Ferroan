@@ -142,11 +142,20 @@
 //! three bounds the save and tag doors charge where the pin reads no cap. The
 //! doors themselves — the save, the remove, the change and the six tag doors —
 //! are the frame's scene methods in `frame/scene_bot_outfits_tags.rs`, which
-//! cite their pin lines there; the listing door the four list scenarios ride is
+//! cite their pin lines there; the listing door the five list scenarios ride is
 //! Q631's and is not re-ported here. The recording that witnesses them is
 //! `fixtures/npc/bot-outfits-tags.txt`.
+//!
+//! Every sequence the pin's three containers answer — the names map's, the tag
+//! set's and `m_bots`'s — is recorded raw and matched here, not sorted, because
+//! the order reaches a script: `LSLSystemAPI.cs` 18841 takes the first page of a
+//! search from the listing, 19454 reads a tag at index zero and 19466 preserves
+//! the bot-id walk. [`TagSet`] and [`SlotMap`] are the two containers that answer
+//! it, and the slot rule between them was measured on the pinned runtime rather
+//! than assumed; `docs/found/Q638.md` carries the measurement and the six
+//! scenarios that witness it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use md5::{Digest, Md5};
 use uuid::Uuid;
@@ -252,6 +261,260 @@ pub(crate) const BOT_TAG_BYTES: usize = 255;
 /// growth (1712).
 pub(crate) const BOT_TAGS_PER_BOT: usize = 1024;
 
+/// The pin's `HashSet<string>` (`BotData.Tags`, `BotManager.cs` 67), in the slot
+/// order .NET enumerates it in, which is the order `GetBotTags` (1729–1734)
+/// answers and the order `BotPersistenceManager.cs` 313 serialises into the
+/// `tags` cell.
+///
+/// # The slot rule, and where it was measured
+///
+/// .NET's `HashSet<T>` and `Dictionary<TKey, TValue>` keep an array of slots and
+/// enumerate it from index zero, yielding the live entries and skipping the
+/// holes. A removal does not compact the array: the entry's slot goes empty and
+/// its index is pushed onto a stack of freed slots, and the next add pops that
+/// stack and takes the slot rather than appending. The stack is
+/// last-in-first-out — .NET links each freed slot to the one freed before it
+/// through the entry's own `next` field — so of two removals the more recent one
+/// is the first to be filled. Adding a key the collection already holds replaces
+/// its value in place and moves nothing, which is what `SaveBotOutfit` 1646 does
+/// to a name it folds onto a key it already holds.
+///
+/// A growth does not reorder it either. .NET extends the slot array and rebuilds
+/// its bucket columns by hash code, but the enumerator walks the slot array and
+/// not the buckets, so the order stays the slot order across a growth.
+///
+/// All of it was measured on .NET 10.0 rather than read off the implementation,
+/// over a throwaway probe of `Dictionary<string, string>` and `HashSet<string>`
+/// whose `string` keys have per-process-randomised hash codes — so an order that
+/// repeats across two processes is slot-driven and not hash-driven. The probe ran
+/// nine cases per container, including the pair that decides last-in-first-out
+/// against first-in-first-out: two adjacent removals then two adds answer
+/// `[a, e, d]`, where a first-in-first-out free list, a `Vec::swap_remove` and an
+/// insertion-ordered map all answer `[a, d, e]`. It held at every size from 2 to
+/// 2048 for both containers, and the first add after a free took the freed slot
+/// at n=3, 64 and 1024 with the adds that followed growing the table to 5128
+/// entries and leaving `k1` and `k2` at indices 1 and 2. `docs/found/Q638.md`
+/// carries the numbers; the probe itself is not committed. The durable witness is
+/// `fixtures/npc/bot-outfits-tags.txt`, which `cargo xtask npc-oracle verify`
+/// re-measures against the real pin on every run.
+///
+/// Two containers that look like this are not it. A `Vec` with `swap_remove`
+/// moves the last entry into the freed slot and so reorders everything after it;
+/// an `indexmap` appends and never reuses a freed slot. Both part company with
+/// `fixtures/npc/bot-outfits-tags.txt` at `outfits-list-remove-then-add`,
+/// `tag-remove-then-add` and `bots-list-position-after-removal`, where the new
+/// entry lands where the removed one was, and both part company with
+/// `outfits-list-two-raw` and `tag-get-raw`, where the answer is the order the
+/// tags were added in and not an alphabetical one. Q638 records the raw
+/// sequences because a script reads them by position: `LSLSystemAPI.cs` 19454
+/// hands `GetBotTags`' list to a script element by element, and 19466 does the
+/// same to `GetBotsWithTag`'s.
+///
+/// The set answers `Contains` (1726, 1748, 1767) through a key-to-slot index and
+/// not through a walk of the slots, because `GetBotsWithTag` and
+/// `RemoveBotsWithTag` (1736–1776) call it once per record and the record count
+/// is unbounded ([`BotSession::bots`]).
+#[derive(Clone, Debug, Default)]
+pub struct TagSet {
+    /// The slots, `None` where a removal freed one. Enumerated in index order.
+    slots: Vec<Option<String>>,
+    /// Tag to slot, so a `Contains` is a hash lookup and not a walk.
+    index: HashMap<String, usize>,
+    /// Freed slot indices, most recently freed first.
+    free: Vec<usize>,
+}
+
+impl TagSet {
+    /// An empty set, as a record's create leaves it: 541–547 stores no tags and
+    /// the pin's `BotData` initialises `Tags` to an empty `HashSet` (67).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many tags the set holds — `Tags.Count`, which the add door's count
+    /// bound reads ([`tags_within_bound`]) and which the pin's persistence write
+    /// tests against zero before serialising (314–315).
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Whether the set holds no tags, which 314–315 answers as SQL NULL rather
+    /// than as an empty JSON array.
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// `HashSet.Contains` (1726, 1748, 1767).
+    pub fn contains(&self, tag: &str) -> bool {
+        self.index.contains_key(tag)
+    }
+
+    /// `HashSet.Add` (1712): the slot a freed one gives, the next free slot when
+    /// none has been, and false without growth for a tag the set already holds —
+    /// the duplicate the fixture's `tag-add-duplicate` records and the reason
+    /// the add door's count bound never refuses a re-add.
+    ///
+    /// The tag is cloned into the index because the index owns its key and the
+    /// slot owns the other copy; one allocation of at most [`BOT_TAG_BYTES`] per
+    /// add, on a door that has already copied the tag onto the frame thread.
+    pub fn insert(&mut self, tag: String) -> bool {
+        if self.index.contains_key(&tag) {
+            return false;
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                self.slots.push(None);
+                self.slots.len() - 1
+            }
+        };
+        self.index.insert(tag.clone(), slot);
+        self.slots[slot] = Some(tag);
+        true
+    }
+
+    /// `HashSet.Remove` (1719): the slot goes onto the free stack and every entry
+    /// after it keeps its index, which is what makes the next add land here and
+    /// not at the end. A tag the set does not hold answers false, the same as one
+    /// it does (`tag-remove-missing` records the door).
+    pub fn remove(&mut self, tag: &str) -> bool {
+        let Some(slot) = self.index.remove(tag) else {
+            return false;
+        };
+        self.slots[slot] = None;
+        self.free.push(slot);
+        true
+    }
+
+    /// The tags in slot order — `Tags.ToList()` (1733), which
+    /// `BotPersistenceManager.cs` 313 serialises and `botGetBotTags`
+    /// (`LSLSystemAPI.cs` 19454) hands a script as it came.
+    pub fn iter(&self) -> impl Iterator<Item = &String> {
+        self.slots.iter().filter_map(|slot| slot.as_ref())
+    }
+}
+
+/// The pin's `Dictionary<UUID, T>` over the bot session's records
+/// (`m_bots`, 144) and over an owner's two outfit maps (145–151), in the slot
+/// order [`TagSet`]'s doc measures: slots enumerated from index zero, a removal
+/// freeing its slot onto a last-in-first-out stack the next add pops, a re-set of
+/// a held key replaced in place, and a growth reordering nothing.
+///
+/// The key is the pin's `UUID` in all three places and [`Uuid`] is `Copy`, so
+/// unlike [`TagSet`] this stores no clone: an insert moves the key into the slot
+/// and the index takes the same value by copy.
+#[derive(Clone, Debug)]
+pub struct SlotMap<V> {
+    /// The slots, `None` where a removal freed one. Enumerated in index order.
+    slots: Vec<Option<(Uuid, V)>>,
+    /// Key to slot, so a lookup is a hash step and not a walk of the slots.
+    /// [`BotSession::bots`] is the one that needs it: an NPC door's delete does
+    /// not retire a record, so the map grows without bound and the frame's
+    /// navigation poll looks a record up by id every tick.
+    index: HashMap<Uuid, usize>,
+    /// Freed slot indices, most recently freed first.
+    free: Vec<usize>,
+}
+
+impl<V> Default for SlotMap<V> {
+    /// An empty map, as the pin initialises all three (144–151). Written by hand
+    /// rather than derived: the derived impl would bound `V` by `Default`, which
+    /// neither [`crate::npc::NpcAppearance`] nor [`BotRecord`] is, and an empty
+    /// map holds no value to default.
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            index: HashMap::new(),
+            free: Vec::new(),
+        }
+    }
+}
+
+impl<V> SlotMap<V> {
+    /// An empty map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many entries the map holds — `m_bots.Count` and the two maps' entry
+    /// counts the fixture's `saved_entries` and `name_entries` verdicts read, and
+    /// which the two outfit bounds read against their caps. Holes do not count.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Whether the map holds no entries.
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// `Dictionary.ContainsKey` — the remove door's permission gate and
+    /// `IsBot` (576–580) read it.
+    pub fn contains_key(&self, key: &Uuid) -> bool {
+        self.index.contains_key(key)
+    }
+
+    /// `Dictionary.TryGetValue` (1659–1660), the save door's lookup and the
+    /// frame's per-bot reads. `None` for a key the map does not hold and for a
+    /// hole the index does not name, the second being an invariant no door can
+    /// reach rather than a state to report.
+    pub fn get(&self, key: &Uuid) -> Option<&V> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot].as_ref().map(|(_, value)| value)
+    }
+
+    /// The entry for mutation, which the frame's navigation and follow doors
+    /// (Q634) and the tag doors take.
+    pub fn get_mut(&mut self, key: &Uuid) -> Option<&mut V> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot].as_mut().map(|(_, value)| value)
+    }
+
+    /// `Dictionary`'s indexer: a key the map already holds has its value replaced
+    /// in place and keeps its slot (1646's re-save, and the fold's last-written
+    /// name), and a new key takes the most recently freed slot or the next free
+    /// one. Answers the value a re-set displaced.
+    pub fn insert(&mut self, key: Uuid, value: V) -> Option<V> {
+        if let Some(slot) = self.index.get(&key).copied() {
+            return self.slots[slot].replace((key, value)).map(|(_, held)| held);
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                self.slots.push(None);
+                self.slots.len() - 1
+            }
+        };
+        self.slots[slot] = Some((key, value));
+        self.index.insert(key, slot);
+        None
+    }
+
+    /// `Dictionary.Remove` (1660, 1662, 570): the slot goes onto the free stack
+    /// and the entries after it keep their indices. Answers the value the entry
+    /// held, which is what `RemoveBot`'s callers and the remove door read.
+    pub fn remove(&mut self, key: &Uuid) -> Option<V> {
+        let slot = self.index.remove(key)?;
+        self.free.push(slot);
+        self.slots[slot].take().map(|(_, value)| value)
+    }
+
+    /// The keys in slot order — `m_bots.Keys.ToList()` (601–605), which
+    /// `GetAllBots()` answers and the empty tag's walk returns, and which
+    /// `bots-list-position-after-removal` records after a `RemoveBot` (558–574)
+    /// freed a slot a later `CreateBot` took.
+    pub fn keys(&self) -> impl Iterator<Item = &Uuid> {
+        self.slots.iter().filter_map(|slot| slot.as_ref()).map(|(key, _)| key)
+    }
+
+    /// The values in slot order — `names.Values.ToList()` (1699), which
+    /// `GetBotOutfitsByOwner` answers and `LSLSystemAPI.cs` 18841 pages by
+    /// position.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.slots.iter().filter_map(|slot| slot.as_ref()).map(|(_, value)| value)
+    }
+}
+
 /// `string.ToLowerInvariant()`, written as a per-code-point simple mapping:
 /// lower one `char` at a time and keep the character when its lowercase is not
 /// exactly one `char`.
@@ -341,14 +604,14 @@ pub struct BotRecord {
     /// `RemoveTagFromBot` (1715–1720) write and `BotHasTag` (1722–1727),
     /// `GetBotTags` (1729–1734), `GetBotsWithTag` (1736–1754) and
     /// `RemoveBotsWithTag` (1756–1776) read. The pin's is a `HashSet<string>`
-    /// under per-record `lock`s (1712, 1719, 1726, 1733, 1746–1748, 1765–1767)
-    /// whose iteration order .NET does not define, so the recordings sort
-    /// ordinal and Ferroan's is a `BTreeSet`, which answers `GetBotTags`' sorted
-    /// list (1733) directly; a tag is held at most once, as the pin's set holds
-    /// it and the duplicate add answers without growth (1712). The two bounds
-    /// the pin reads no cap for — [`BOT_TAG_BYTES`] and [`BOT_TAGS_PER_BOT`] —
-    /// are charged at the add door, under [`BOT_TAG_ROUTE`].
-    pub tags: BTreeSet<String>,
+    /// under per-record `lock`s (1712, 1719, 1726, 1733, 1746–1748, 1765–1767),
+    /// and [`TagSet`] is that set's slot order: the tags come out in the order
+    /// they were added, a removal frees its slot for the next add to take, and a
+    /// tag is held at most once, as the pin's set holds it and the duplicate add
+    /// answers without growth (1712). The two bounds the pin reads no cap for —
+    /// [`BOT_TAG_BYTES`] and [`BOT_TAGS_PER_BOT`] — are charged at the add door,
+    /// under [`BOT_TAG_ROUTE`].
+    pub tags: TagSet,
     /// `BotData.PathEventScripts` (102): the scripts the `bot*` door registered
     /// for `bot_update` (427–429, 1782–1791), each at most once. The event
     /// itself is P5.47b; nothing reads this list until then.
@@ -512,7 +775,7 @@ impl BotRecord {
             bot_id,
             owner,
             script_item,
-            tags: BTreeSet::new(),
+            tags: TagSet::new(),
             path_scripts: Vec::new(),
             nav_points: None,
             nav_modes: Vec::new(),
@@ -609,8 +872,13 @@ pub enum BotOptionValue {
 
 /// The options map, keyed the pin's `int` keys are. A .NET dictionary answers
 /// `TryGetValue` on one key and `ReadFollowOptions` walks every pair writing
-/// distinct fields (1126–1140), so no pair order is observable and Ferroan's
-/// sorted order cannot differ from the pin's undefined one.
+/// distinct fields (1126–1140), so no pair order is observable here: this map's
+/// three readers — `read_nav_options`, `follow_settings` and `wander_settings` —
+/// each pick a key or write a distinct field and none of them enumerates, so
+/// Ferroan's sorted order cannot differ from the pin's slot order in anything a
+/// caller can see. The pin's order is not contractual and is not free either;
+/// [`TagSet`]'s doc measures it, and the sorting here is a choice over a map
+/// nobody walks in order rather than a claim about the pin.
 pub type BotOptions = std::collections::BTreeMap<i32, BotOptionValue>;
 
 /// The door input of `SetBotNavigationPoints` (620–621): the waypoint list,
@@ -754,9 +1022,10 @@ impl FollowSettings {
 
 /// `ReadFollowOptions`' walk (1126–1140): every pair in turn, each key
 /// writing its own field past the type guard, so the sorted walk answers
-/// the same settings as the pin's dictionary order. A free function because
-/// `BotOptions` is the standard map's alias and the orphan rule carries no
-/// inherent impl for it.
+/// the same settings as the pin's dictionary order whatever that order is —
+/// [`BotOptions`] names why no reader of this map can observe one. A free
+/// function because `BotOptions` is the standard map's alias and the orphan
+/// rule carries no inherent impl for it.
 pub(crate) fn follow_settings(options: &BotOptions) -> FollowSettings {
     let mut settings = FollowSettings::defaults();
     for (key, value) in options {
@@ -898,9 +1167,14 @@ pub struct BotCreate {
 #[derive(Clone, Debug, Default)]
 pub struct OutfitStore {
     /// `m_savedOutfits` (145–147): the appearance the save took, by outfit key.
-    appearances: HashMap<Uuid, HashMap<Uuid, NpcAppearance>>,
+    /// The inner map is a [`SlotMap`] for the symmetry with the names map beside
+    /// it and not because anything reads it in order — the listing door (1698–99)
+    /// reads the names map alone — but because the pin's two are the same type
+    /// and the save writes them together (1639–1647).
+    appearances: HashMap<Uuid, SlotMap<NpcAppearance>>,
     /// `m_outfitNames` (149–151): the name the save was given, by outfit key.
-    names: HashMap<Uuid, HashMap<Uuid, String>>,
+    /// The inner map's slot order is the one `GetBotOutfitsByOwner` answers.
+    names: HashMap<Uuid, SlotMap<String>>,
 }
 
 impl OutfitStore {
@@ -919,16 +1193,18 @@ impl OutfitStore {
     }
 
     /// `BotManager.cs` 1693–1702's read: the names saved under this owner, in
-    /// the pin's dictionary order — which .NET does not define, so Ferroan's is
-    /// sorted and the row that lists them (P5.47c) compares against the
-    /// recording, not against an order.
+    /// the order the pin's own dictionary gave them — `names.Values.ToList()`
+    /// (1699) over a `Dictionary<UUID, string>` (150–151), which enumerates in
+    /// slot order as [`TagSet`]'s doc measures. Not sorted: a script pages a
+    /// search result by position (`LSLSystemAPI.cs` 18841–18848), so position
+    /// zero is the answer the viewer sees, and `outfits-list-two-raw`,
+    /// `outfits-list-fold-replace` and `outfits-list-remove-then-add` are the
+    /// three scenarios that record the order the pin gives.
     pub fn names(&self, owner: Uuid) -> Vec<String> {
-        let mut names: Vec<String> = match self.names.get(&owner) {
+        match self.names.get(&owner) {
             Some(entries) => entries.values().cloned().collect(),
             None => Vec::new(),
-        };
-        names.sort();
-        names
+        }
     }
 
     /// `BotManager.cs` 1652–1664's write: `RemoveOutfitFromDatabase` drops the
@@ -1038,8 +1314,8 @@ impl OutfitStore {
     /// Whether the names map holds this owner's entry for the key (Q638) — the
     /// pin's `OutfitMapHas(m_outfitNames, owner, key)` the save door's
     /// `names_has_the_key` verdict and the remove's `names_lost_the_key` read.
-    /// The sorted [`Self::names`] list cannot witness it: the list answers
-    /// values, and the verdict asks about the key, so a port that wrote the
+    /// The [`Self::names`] list cannot witness it: the list answers values in
+    /// slot order, and the verdict asks about the key, so a port that wrote the
     /// name under another key would answer the list and fail here.
     #[cfg(test)]
     pub(crate) fn name_has(&self, owner: Uuid, key: Uuid) -> bool {
@@ -1064,7 +1340,20 @@ pub struct BotSession {
     /// it, because a Ferroan-only cap would refuse a create the pin admits and
     /// dropping the record on the NPC door would change what `IsBot` answers;
     /// `docs/found/Q631.md` and TB342 record it.
-    bots: HashMap<Uuid, BotRecord>,
+    ///
+    /// A [`SlotMap`] rather than a [`HashMap`], because the pin's `m_bots` is a
+    /// `Dictionary<UUID, BotData>` (144) and `GetAllBots()` (601–605) answers
+    /// `Keys.ToList()` in slot order — the order `bots-list-position-after-removal`
+    /// records after a `RemoveBot` (558–574) freed a slot a later `CreateBot`
+    /// took. The index the map keeps beside its slots is what the unbounded count
+    /// above makes necessary: the frame's navigation poll looks a record up by id
+    /// every tick, and a walk of the slots for that would make every tick's cost
+    /// the region's bot count. The slot array does not shrink where a `HashMap`
+    /// would, which is the pin's own behaviour — .NET's `Dictionary` never
+    /// shortens its entries array either — and a `RemoveBot` frees its slot for
+    /// the next create to take, so the array sits at the peak the region reached
+    /// rather than growing with the churn through it.
+    bots: SlotMap<BotRecord>,
     /// The two outfit maps (145–151).
     outfits: OutfitStore,
 }
@@ -1108,7 +1397,8 @@ impl BotSession {
         self.bots.get_mut(&bot)
     }
 
-    /// The ids the session holds, as a snapshot. The pin's nav poll builds its
+    /// The ids the session holds, as a snapshot, in the dictionary's slot order
+    /// — `m_bots.Keys.ToList()` (601–605). The pin's nav poll builds its
     /// in-flight and following lists under the lock (751–757, 810–814) and
     /// works them outside it; the frame is one thread, so the snapshot is the
     /// same list and a bot another bot's pass just changed is answered by its
@@ -1118,24 +1408,26 @@ impl BotSession {
     }
 
     /// `BotManager.cs` 1736–1754's walk: the bots whose record holds this tag, as
-    /// a sorted snapshot. The empty tag is the pin's (1740): `GetAllBots()`,
-    /// every record, sorted for the recording's ordinal order — the comment at
-    /// 1738–1739 gives the reason, and `tag-bots-with-empty-tag` records the
-    /// branch when no record carries "" and when one does. A non-empty tag is the
-    /// literal `Tags.Contains(tag)` (1748), which the empty string also reaches
-    /// when a record does hold it.
+    /// a snapshot in the dictionary's slot order. The walk is 1742–1752's
+    /// `foreach (var kvp in m_bots)`, which enumerates the dictionary and not any
+    /// order over ids, so the answer carries the records in the order they were
+    /// created with a freed slot reused by the next create —
+    /// `bots-list-position-after-removal` records that, and
+    /// `LSLSystemAPI.cs` 19466 hands the list to a script element by element.
+    /// The empty tag is the pin's (1740): `GetAllBots()`, every record — the
+    /// comment at 1738–1739 gives the reason, and `tag-bots-with-empty-tag`
+    /// records the branch when no record carries "" and when one does. A
+    /// non-empty tag is the literal `Tags.Contains(tag)` (1748), which the empty
+    /// string also reaches when a record does hold it.
     pub(crate) fn with_tag(&self, tag: &str) -> Vec<Uuid> {
-        let mut found: Vec<Uuid> = if tag.is_empty() {
-            self.bots.keys().copied().collect()
-        } else {
-            self.bots
-                .iter()
-                .filter(|(_, record)| record.tags.contains(tag))
-                .map(|(bot, _)| *bot)
-                .collect()
-        };
-        found.sort_unstable();
-        found
+        if tag.is_empty() {
+            return self.bots.keys().copied().collect();
+        }
+        self.bots
+            .values()
+            .filter(|record| record.tags.contains(tag))
+            .map(|record| record.bot_id)
+            .collect()
     }
 
     /// `BotManager.cs` 1756–1776's walk: the bots the owner's remove pass takes —
@@ -1143,18 +1435,18 @@ impl BotSession {
     /// hold the literal tag (1767). The empty-tag branch `GetBotsWithTag` runs
     /// (1740) is not here: the remove's literal `Contains` has no "every bot"
     /// form, and `tag-remove-bots-with-empty-tag` records the difference — a
-    /// record holding "" is taken, the others are not. The ids come back sorted;
-    /// the door removes them in that order, each through `RemoveBot` (558–574,
-    /// called at 1774–1775).
+    /// record holding "" is taken, the others are not. The ids come back in the
+    /// dictionary's slot order, for the reason [`Self::with_tag`] gives, and the
+    /// door removes them in that order, each through `RemoveBot` (558–574, called
+    /// at 1774–1775) — the whole list is collected before the first remove runs
+    /// (1758–1772), so no removal frees a slot another removal's position depends
+    /// on.
     pub(crate) fn with_tag_owned(&self, tag: &str, owner: Uuid) -> Vec<Uuid> {
-        let mut found: Vec<Uuid> = self
-            .bots
-            .iter()
-            .filter(|(_, record)| record.owner == owner && record.tags.contains(tag))
-            .map(|(bot, _)| *bot)
-            .collect();
-        found.sort_unstable();
-        found
+        self.bots
+            .values()
+            .filter(|record| record.owner == owner && record.tags.contains(tag))
+            .map(|record| record.bot_id)
+            .collect()
     }
 
     /// The outfit store the create reads (497–504).
@@ -1283,7 +1575,7 @@ pub(crate) fn tag_within_bound(tag: &str, route: &str) -> bool {
 /// never refuses a re-add, as [`OutfitStore::outfit_entries_within_bound`]
 /// never refuses a re-save. The count reported is the tags held, as the entries
 /// bound reports the entries that breached.
-pub(crate) fn tags_within_bound(tags: &BTreeSet<String>, tag: &str, route: &str) -> bool {
+pub(crate) fn tags_within_bound(tags: &TagSet, tag: &str, route: &str) -> bool {
     if !tags.contains(tag) && tags.len() >= BOT_TAGS_PER_BOT {
         ferroan_diag::refuse(
             ferroan_diag::BOT_TAGS_PER_BOT,

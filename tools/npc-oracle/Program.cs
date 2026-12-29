@@ -7319,15 +7319,22 @@ static class NpcOracle
 
     /// <summary>
     /// What `GetBotOutfitsByOwner` (1693-1702) answered: the count and the
-    /// names, ordinal-sorted for the recording. The pin answers
-    /// `names.Values.ToList()` (1699), a dictionary order .NET neither
-    /// defines nor fixes between runs, so the recording sorts and Ferroan's
-    /// door sorts the same way; the sorted values are the membership
-    /// witness and the fixture README says so.
+    /// names, in the order the pin's own dictionary gave them and **not**
+    /// sorted. The pin answers `names.Values.ToList()` (1699) over a
+    /// `Dictionary&lt;UUID, string&gt;` (150-151), and .NET does not promise an
+    /// enumeration order — but over the small collections this row holds the
+    /// order is deterministic and it is not an ordinal one: live entries come
+    /// out in the order they were added, a removal leaves its slot free, and
+    /// the next add reuses the most recently freed slot rather than appending.
+    /// Q638 records the raw sequence for that reason. A script pages a search
+    /// result by position (`LSLSystemAPI.cs` 18841), so position zero is the
+    /// answer the viewer sees, and an ordinal sort of the recording answered a
+    /// question nobody asked while hiding the one that was asked.
+    /// `outfits-list-remove-then-add` is the scenario that separates the
+    /// reuse-from-the-free-slot from the append-at-the-end readings.
     /// </summary>
     static void AppendOutfitListVerdicts(CreateRun run, List<string> names)
     {
-        names.Sort(StringComparer.Ordinal);
         run.Num("outfit_count", names.Count);
         for (int index = 0; index < names.Count; index++)
             run.Set($"outfit{index}", Escape(names[index]));
@@ -7335,36 +7342,54 @@ static class NpcOracle
 
     /// <summary>
     /// What one tag door left on the record's tag set (67), read through
-    /// `GetBotTags` (1729-1734) and ordinal-sorted for the same reason the
-    /// outfit list is: the pin answers `Tags.ToList()`, a hash-set order
-    /// .NET neither defines nor fixes between runs. The count and the
-    /// sorted `tag{i}` values are the whole of the state; the gate's four
-    /// state lines come from `AppendBotGateVerdicts` where the scenario
-    /// records them.
+    /// `GetBotTags` (1729-1734) and **not** sorted: the pin answers
+    /// `data.Tags.ToList()` (1733) over a `HashSet&lt;string&gt;`, which
+    /// enumerates by the same slot order the outfit list's dictionary does —
+    /// insertion order while nothing has been removed, and a freed slot reused
+    /// by the next add once one has. The count and the raw `tag{i}` values are
+    /// the whole of the state; the gate's four state lines come from
+    /// `AppendBotGateVerdicts` where the scenario records them.
+    /// `LSLSystemAPI.cs` 19454 hands the list to a script as it came and the
+    /// script reads index zero, so the order is the observable, and
+    /// `tag-remove-then-add` is the scenario that separates the two readings.
     /// </summary>
     static void AppendBotTagVerdicts(CreateRun run, BotWorld world, UUID botId)
     {
         List<string> tags = world.Bots.GetBotTags(botId);
-        tags.Sort(StringComparer.Ordinal);
         run.Num("tag_count", tags.Count);
         for (int index = 0; index < tags.Count; index++)
             run.Set($"tag{index}", Escape(tags[index]));
     }
 
     /// <summary>
-    /// What `GetBotsWithTag` (1736-1754) answered, per held id: the count
-    /// and a membership flag each. The pin appends matches walking `m_bots`
-    /// (1742-1752) and the empty tag returns `GetAllBots()` (601-605), so
-    /// the answer's order is the dictionary's and undefined; membership is
-    /// the witness, and `count_equals_all_bots` separates the empty-tag
-    /// branch from the filtered walk.
+    /// What `GetBotsWithTag` (1736-1754) answered, per held id: the count, the
+    /// id's **position** in the answer or -1 when the answer does not carry it,
+    /// and the membership flag beside it. The pin appends matches walking
+    /// `m_bots` (1742-1752) and the empty tag returns `GetAllBots()` (601-605),
+    /// which is `m_bots.Keys.ToList()` and so the dictionary's own order —
+    /// insertion order over the small collections this row holds, and a freed
+    /// slot reused by the next add once a `RemoveBot` (570) has run.
+    ///
+    /// The ids are `UUID.Random()` per run, so a position is the only form of
+    /// the order this fixture can record, and it is the form that matters:
+    /// `LSLSystemAPI.cs` 19466 hands the list to a script element by element
+    /// and the script's own list keeps it, so a script paging the answer reads
+    /// position zero. `answer_has_id{i}` is kept beside `answer_position{i}`
+    /// because membership is the older reading and the two must agree — a port
+    /// that answered the right ids in the wrong order fails the positions and
+    /// passes the flags, which is the defect this pair exists to catch.
+    /// `count_equals_all_bots` separates the empty-tag branch from the
+    /// filtered walk.
     /// </summary>
     static void AppendBotsWithTagVerdicts(
         CreateRun run, BotWorld world, UUID[] ids, List<UUID> answer)
     {
         run.Num("answer_count", answer.Count);
         for (int index = 0; index < ids.Length; index++)
+        {
+            run.Num($"answer_position{index}", answer.IndexOf(ids[index]));
             run.Flag($"answer_has_id{index}", answer.Contains(ids[index]));
+        }
         run.Flag("count_equals_all_bots", answer.Count == BotDataCount(world.Bots));
     }
 
@@ -8105,11 +8130,14 @@ static class NpcOracle
             }
         }),
 
-        // Two names, ordinal-sorted for the recording: the pin answers
-        // `names.Values.ToList()` (1699), a dictionary order .NET neither
-        // defines nor fixes between runs, so the fixture sorts and
-        // Ferroan's door sorts the same way.
-        ("outfits-list-two-ordinal", run =>
+        // Two names in the order the pin's dictionary gave them, saved beta
+        // first and alpha second, so the recorded pair is the insertion order
+        // and not an alphabetical one. The pin answers `names.Values.ToList()`
+        // (1699) and .NET promises no enumeration order; over the two entries
+        // this holds it is insertion order, and Q638 records it raw rather
+        // than sorting it, because a script pages a search by position
+        // (`LSLSystemAPI.cs` 18841-18848) and position zero is the answer.
+        ("outfits-list-two-raw", run =>
         {
             var (world, bot, owner, _, _) = BotActionsScene();
             try
@@ -8124,10 +8152,42 @@ static class NpcOracle
             }
         }),
 
+        // A removal and then an insertion, which is the scenario that separates
+        // the three readings of `names.Values.ToList()` (1699). "alpha" frees
+        // the first slot of the owner's name dictionary and the next save takes
+        // that slot rather than the end, so the answer is delta, beta, gamma
+        // where a port that removes and appends answers beta, gamma, delta and
+        // an ordinal sort of either answers beta, delta, gamma. The three
+        // readings differ in all three positions, which is the point of taking
+        // the freed slot out of the front rather than the middle.
+        ("outfits-list-remove-then-add", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SaveBotOutfit(bot, "alpha", owner, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "beta", owner, out _));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "gamma", owner, out _));
+                Probe(() => world.Bots.RemoveOutfitFromDatabase(owner, "alpha"));
+                Probe(() => world.Bots.SaveBotOutfit(bot, "delta", owner, out _));
+                AppendOutfitListVerdicts(run, world.Bots.GetBotOutfitsByOwner(owner));
+                run.Num("saved_entries", OutfitMapEntries(world.Bots, "m_savedOutfits", owner));
+                run.Num("name_entries", OutfitMapEntries(world.Bots, "m_outfitNames", owner));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
         // The fold and the last-written name (1646 overwrites, 326 folds):
-        // "Red", "red" and "Blue" hold two entries, and the list carries
-        // the last name written for the folded key — raw, "red" — beside
-        // "Blue", in ordinal order.
+        // "Red", "red" and "Blue" hold two entries, and the list carries the
+        // last name written for the folded key — raw, "red" — in the slot the
+        // fold took, with "Blue" added after it. The pin's dictionary replaces
+        // an existing key's value in place (1646), so the surviving key keeps
+        // the slot the first add gave it and enumerates before the entry added
+        // later; an ordinal sort of the recording would have put "Blue" first
+        // and read as though the dictionary had sorted anything.
         ("outfits-list-fold-replace", run =>
         {
             var (world, bot, owner, _, _) = BotActionsScene();
@@ -8375,10 +8435,13 @@ static class NpcOracle
             }
         }),
 
-        // Three tags, ordinal-sorted for the recording: the pin answers
-        // `Tags.ToList()` (1733), a hash-set order .NET neither defines nor
-        // fixes between runs, and the insertion order is not it.
-        ("tag-get-sorted", run =>
+        // Three tags in the order the pin's hash set gave them, added quick,
+        // alpha and mid: `Tags.ToList()` (1733) over a `HashSet<string>` (67)
+        // enumerates the live slots in index order, and over the small sets
+        // this holds that is the insertion order. The recording now keeps it
+        // raw, because `LSLSystemAPI.cs` 19454 hands the list to a script and
+        // the script's own list keeps the order it came in.
+        ("tag-get-raw", run =>
         {
             var (world, bot, owner, _, _) = BotActionsScene();
             try
@@ -8386,6 +8449,30 @@ static class NpcOracle
                 Probe(() => world.Bots.AddTagToBot(bot, "quick", owner));
                 Probe(() => world.Bots.AddTagToBot(bot, "alpha", owner));
                 Probe(() => world.Bots.AddTagToBot(bot, "mid", owner));
+                AppendBotTagVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The same removal-then-insertion over the record's tag set (67), and
+        // the same three readings: `RemoveTagFromBot` (1715-1720) frees the
+        // first slot of the `HashSet<string>`, `AddTagToBot` (1708-1713) takes
+        // it again rather than appending, so the answer is delta, beta, gamma.
+        // A `Vec` that removes and pushes answers beta, gamma, delta, and an
+        // ordinal sort answers beta, delta, gamma.
+        ("tag-remove-then-add", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.AddTagToBot(bot, "alpha", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "beta", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "gamma", owner));
+                Probe(() => world.Bots.RemoveTagFromBot(bot, "alpha", owner));
+                Probe(() => world.Bots.AddTagToBot(bot, "delta", owner));
                 AppendBotTagVerdicts(run, world, bot);
             }
             finally
@@ -8451,6 +8538,32 @@ static class NpcOracle
                 Probe(() => world.Bots.AddTagToBot(bot1, "fast", owner));
                 List<UUID> answer = world.Bots.GetBotsWithTag("quick");
                 AppendBotsWithTagVerdicts(run, world, new[] { bot1, bot2 }, answer);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The bot dictionary's own order after a removal and a create, which is
+        // the order `GetAllBots()` (601-605) hands out and so the order the
+        // empty tag's answer carries. `RemoveBot` (558-574) drops the record at
+        // 174's index and the next `CreateBot` takes that index rather than the
+        // end, so the fourth bot answers at position one between the first and
+        // the third and not at position three. The ids are random per run, so
+        // the positions are the only form this can be recorded in, and
+        // `LSLSystemAPI.cs` 19466 is where a script reads them.
+        ("bots-list-position-after-removal", run =>
+        {
+            var (world, bot1, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID bot2 = CreateOne(world, owner);
+                UUID bot3 = CreateOne(world, owner);
+                Probe(() => world.Bots.RemoveBot(bot2, owner));
+                UUID bot4 = CreateOne(world, owner);
+                List<UUID> answer = world.Bots.GetBotsWithTag("");
+                AppendBotsWithTagVerdicts(run, world, new[] { bot1, bot2, bot3, bot4 }, answer);
             }
             finally
             {

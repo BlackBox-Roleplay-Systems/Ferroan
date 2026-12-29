@@ -193,7 +193,7 @@ fn has_tag_door(scene: &mut Scene, bot: Uuid, tag: &str) -> bool {
 }
 
 /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734) through the dispatch
-/// arm, sorted the way the recording orders it.
+/// arm, in the slot order the pin's `HashSet<string>` enumerates in.
 fn tags_door(scene: &mut Scene, bot: Uuid) -> Vec<String> {
     let (reply, done) = pending();
     assert!(answer(
@@ -468,7 +468,8 @@ fn bot_outfits_tags_fixture() -> HashMap<String, HashMap<String, String>> {
         "change-outfit-two-looks",
         "change-outfit-child-presence",
         "outfits-list-empty",
-        "outfits-list-two-ordinal",
+        "outfits-list-two-raw",
+        "outfits-list-remove-then-add",
         "outfits-list-fold-replace",
         "outfits-list-other-owner",
         "tag-add-owner",
@@ -482,10 +483,12 @@ fn bot_outfits_tags_fixture() -> HashMap<String, HashMap<String, String>> {
         "tag-read-takes-no-caller",
         "tag-remove-nil-caller",
         "tag-read-after-remove",
-        "tag-get-sorted",
+        "tag-get-raw",
+        "tag-remove-then-add",
         "tag-bots-with-two-of-three",
         "tag-bots-with-empty-tag",
         "tag-bots-with-unknown-tag",
+        "bots-list-position-after-removal",
         "tag-remove-bots-with-owner",
         "tag-remove-bots-with-empty-tag",
         "tag-remove-bots-with-none",
@@ -558,9 +561,14 @@ fn check_id_gone(
 }
 
 /// What `GetBotOutfitsByOwner` (1693–1702) answered, following
-/// `AppendOutfitListVerdicts`: the count and the sorted names, each row read.
-/// The door answers the sorted list, the recording sorts the pin's undefined
-/// dictionary order, and the two are the same words in the same order.
+/// `AppendOutfitListVerdicts`: the count and the names, each row read **in
+/// position**. The pin answers `names.Values.ToList()` (1699) over a
+/// `Dictionary<UUID, string>` (150–151) and Ferroan's [`crate::bot::SlotMap`]
+/// keeps that collection's slot order, so the two answer the same words in the
+/// same order and the comparison is position by position and not as a set.
+/// `outfits-list-two-raw`, `outfits-list-fold-replace` and
+/// `outfits-list-remove-then-add` are the three that tell the slot order apart
+/// from an alphabetical one and from a remove-and-append one.
 fn check_outfit_list(
     rows: &HashMap<String, HashMap<String, String>>,
     scenario: &str,
@@ -581,9 +589,12 @@ fn check_outfit_list(
 }
 
 /// What `GetBotTags` (1729–1734) answered, following `AppendBotTagVerdicts`:
-/// the count and the sorted tags. The pin's `HashSet.ToList()` has the order
-/// .NET does not define, the recording sorts ordinal, and Ferroan's `BTreeSet`
-/// answers that order directly.
+/// the count and the tags, each row read in position. The pin answers
+/// `data.Tags.ToList()` (1733) over a `HashSet<string>` (67) and Ferroan's
+/// [`crate::bot::TagSet`] keeps that set's slot order, so the tags come back in
+/// the order they were added and a removal frees its slot for the next add to
+/// take. `LSLSystemAPI.cs` 19454 hands the list to a script element by element,
+/// so the position is the observable and not a presentation detail.
 fn check_tag_list(
     rows: &HashMap<String, HashMap<String, String>>,
     scenario: &str,
@@ -601,6 +612,58 @@ fn check_tag_list(
             "{scenario}: tag{index}"
         );
     }
+}
+
+/// What `GetBotsWithTag` (1736–1754) answered, following
+/// `AppendBotsWithTagVerdicts`: the count, each held id's **position** in the
+/// answer or -1 when the answer does not carry it, the membership flag beside
+/// it, and whether the count is every bot's. `all_bots` is the session's record
+/// count, which is what the pin's `BotDataCount` answers.
+///
+/// The position is the half that witnesses the order. Both sides draw their ids
+/// per run, so membership was the only form the older reading could take and it
+/// is what this check asked before Q638; `LSLSystemAPI.cs` 19466 hands the list
+/// to a script element by element and a script paging the answer reads position
+/// zero, so a port that answered the right ids in the wrong order passes on
+/// membership alone. Both lines are asked because the pair is the point: the
+/// flags say which ids came back and the positions say in what order, and
+/// `bots-list-position-after-removal` is the scenario where the two disagree
+/// with an append-at-the-end port.
+fn check_bots_with_tag(
+    rows: &HashMap<String, HashMap<String, String>>,
+    scenario: &str,
+    answer: &[Uuid],
+    ids: &[Uuid],
+    all_bots: usize,
+) {
+    assert_eq!(
+        answer.len() as i64,
+        fixture_number(rows, scenario, "answer_count"),
+        "{scenario}: answer_count"
+    );
+    for (index, id) in ids.iter().enumerate() {
+        // The same cast the count above uses: a position is a length of this
+        // answer and `i64` is wider than `usize` on every target this builds for.
+        let position = match answer.iter().position(|found| found == id) {
+            Some(here) => here as i64,
+            None => -1,
+        };
+        assert_eq!(
+            position,
+            fixture_number(rows, scenario, &format!("answer_position{index}")),
+            "{scenario}: answer_position{index}"
+        );
+        assert_eq!(
+            answer.contains(id),
+            fixture_flag(rows, scenario, &format!("answer_has_id{index}")),
+            "{scenario}: answer_has_id{index}"
+        );
+    }
+    assert_eq!(
+        answer.len() == all_bots,
+        fixture_flag(rows, scenario, "count_equals_all_bots"),
+        "{scenario}: count_equals_all_bots"
+    );
 }
 
 /// What one `SaveBotOutfit` (1628–1651) call decided and what the pin's two
@@ -693,7 +756,7 @@ fn check_save_verdicts(
     // store folds the name with the same [`crate::bot::outfit_key`] the key
     // equality above just tied it to, so the two queries are one query; the
     // names map's is asked by key through [`crate::bot::OutfitStore::name_has`],
-    // the sorted `names` list answering values and not witnessing the key.
+    // the `names` list answering values and not witnessing the key.
     assert_eq!(
         scene.bots.outfits().appearance(owner, name).is_some(),
         fixture_flag(rows, scenario, "saved_has_the_key"),
@@ -1588,15 +1651,44 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
     }
 
     {
-        let scenario = "outfits-list-two-ordinal";
+        let scenario = "outfits-list-two-raw";
         let (mut scene, owner, bot) = outfit_scene();
         save_door(&mut scene, bot, "beta", owner);
         save_door(&mut scene, bot, "alpha", owner);
-        // The pin answers the dictionary's undefined order (1699) and the
-        // recording sorts ordinal; Ferroan's door sorts the same way, and the
-        // two are the same words in the same order.
+        // The pin answers the dictionary's slot order (1699), which over two
+        // entries is the order they were saved in, and the recording now keeps
+        // it raw: an ordinal sort answered a question nobody asked and hid the
+        // one that was, since a script pages a search result by position
+        // (`LSLSystemAPI.cs` 18841–18848).
         let listed = bot_outfit_names(&mut scene, owner);
         check_outfit_list(&rows, scenario, &listed);
+    }
+
+    {
+        let scenario = "outfits-list-remove-then-add";
+        let (mut scene, owner, bot) = outfit_scene();
+        save_door(&mut scene, bot, "alpha", owner);
+        save_door(&mut scene, bot, "beta", owner);
+        save_door(&mut scene, bot, "gamma", owner);
+        remove_outfit_door(&mut scene, owner, "alpha");
+        save_door(&mut scene, bot, "delta", owner);
+        // The removal and then the insertion, which is the scenario that tells
+        // the three readings apart: the pin's dictionary frees "alpha"'s slot and
+        // the next save takes it, so the answer is delta, beta, gamma where a
+        // remove-and-append port answers beta, gamma, delta and an ordinal sort
+        // answers beta, delta, gamma.
+        let listed = bot_outfit_names(&mut scene, owner);
+        check_outfit_list(&rows, scenario, &listed);
+        assert_eq!(
+            scene.bots.outfits().saved_entries(owner) as i64,
+            fixture_number(&rows, scenario, "saved_entries"),
+            "{scenario}: saved_entries"
+        );
+        assert_eq!(
+            scene.bots.outfits().name_entries(owner) as i64,
+            fixture_number(&rows, scenario, "name_entries"),
+            "{scenario}: name_entries"
+        );
     }
 
     {
@@ -1606,7 +1698,10 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         save_door(&mut scene, bot, "red", owner);
         save_door(&mut scene, bot, "Blue", owner);
         // The fold and the last-written name (1646 overwrites, 326 folds): the
-        // list carries the raw "red" beside "Blue", in ordinal order.
+        // list carries the raw "red" in the slot the fold took, with "Blue"
+        // added after it. The re-set replaces the value in place and moves no
+        // entry, which is what makes the raw order "red" first and not the
+        // ordinal "Blue" first.
         let listed = bot_outfit_names(&mut scene, owner);
         check_outfit_list(&rows, scenario, &listed);
         assert_eq!(
@@ -1820,14 +1915,31 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
     }
 
     {
-        let scenario = "tag-get-sorted";
+        let scenario = "tag-get-raw";
         let (mut scene, owner, bot) = outfit_scene();
         add_tag_door(&mut scene, bot, "quick", owner);
         add_tag_door(&mut scene, bot, "alpha", owner);
         add_tag_door(&mut scene, bot, "mid", owner);
-        // Three tags, ordinal-sorted for the recording: the pin answers
-        // `Tags.ToList()` (1733), a hash-set order .NET neither defines nor
-        // fixes between runs, and the insertion order is not it.
+        // Three tags in the order they were added, which is the order the pin's
+        // `HashSet<string>` enumerates and the order `botGetBotTags`
+        // (`LSLSystemAPI.cs` 19454) hands a script. The recording kept an
+        // ordinal sort until Q638; the sorted list is not what any caller sees.
+        let tags = tags_door(&mut scene, bot);
+        check_tag_list(&rows, scenario, &tags);
+    }
+
+    {
+        let scenario = "tag-remove-then-add";
+        let (mut scene, owner, bot) = outfit_scene();
+        add_tag_door(&mut scene, bot, "alpha", owner);
+        add_tag_door(&mut scene, bot, "beta", owner);
+        add_tag_door(&mut scene, bot, "gamma", owner);
+        remove_tag_door(&mut scene, bot, "alpha", owner);
+        add_tag_door(&mut scene, bot, "delta", owner);
+        // The same removal-then-insertion over the record's tag set: "alpha"'s
+        // slot is freed and the next add takes it, so the answer is delta, beta,
+        // gamma where a `Vec` that removes and pushes answers beta, gamma, delta
+        // and an ordinal sort answers beta, delta, gamma.
         let tags = tags_door(&mut scene, bot);
         check_tag_list(&rows, scenario, &tags);
     }
@@ -1845,25 +1957,16 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         add_tag_door(&mut scene, bot2, "fast", owner);
         add_tag_door(&mut scene, bot3, "slow", owner);
         // No gate runs and there is no caller argument at all (1736): the walk
-        // reads every record and answers the two the tag matches.
+        // reads every record and answers the two the tag matches, in the
+        // dictionary's slot order — the two were created in this order and
+        // nothing has been removed, so the positions are 0 and 1.
         let answer = bots_with_tag_door(&mut scene, "fast");
-        let ids = [bot1, bot2, bot3];
-        assert_eq!(
-            answer.len() as i64,
-            fixture_number(&rows, scenario, "answer_count"),
-            "{scenario}: answer_count"
-        );
-        for (index, id) in ids.iter().enumerate() {
-            assert_eq!(
-                answer.contains(id),
-                fixture_flag(&rows, scenario, &format!("answer_has_id{index}")),
-                "{scenario}: answer_has_id{index}"
-            );
-        }
-        assert_eq!(
-            answer.len() as i64 == scene.bots.record_count() as i64,
-            fixture_flag(&rows, scenario, "count_equals_all_bots"),
-            "{scenario}: count_equals_all_bots"
+        check_bots_with_tag(
+            &rows,
+            scenario,
+            &answer,
+            &[bot1, bot2, bot3],
+            scene.bots.record_count(),
         );
     }
 
@@ -1879,23 +1982,12 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         add_tag_door(&mut scene, bot1, "", owner);
         add_tag_door(&mut scene, bot2, "fast", owner);
         let answer = bots_with_tag_door(&mut scene, "");
-        let ids = [bot1, bot2];
-        assert_eq!(
-            answer.len() as i64,
-            fixture_number(&rows, scenario, "answer_count"),
-            "{scenario}: answer_count"
-        );
-        for (index, id) in ids.iter().enumerate() {
-            assert_eq!(
-                answer.contains(id),
-                fixture_flag(&rows, scenario, &format!("answer_has_id{index}")),
-                "{scenario}: answer_has_id{index}"
-            );
-        }
-        assert_eq!(
-            answer.len() as i64 == scene.bots.record_count() as i64,
-            fixture_flag(&rows, scenario, "count_equals_all_bots"),
-            "{scenario}: count_equals_all_bots"
+        check_bots_with_tag(
+            &rows,
+            scenario,
+            &answer,
+            &[bot1, bot2],
+            scene.bots.record_count(),
         );
     }
 
@@ -1909,23 +2001,42 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         // match), and zero is not every bot's answer while the session holds
         // bots.
         let answer = bots_with_tag_door(&mut scene, "quick");
-        let ids = [bot1, bot2];
-        assert_eq!(
-            answer.len() as i64,
-            fixture_number(&rows, scenario, "answer_count"),
-            "{scenario}: answer_count"
+        check_bots_with_tag(
+            &rows,
+            scenario,
+            &answer,
+            &[bot1, bot2],
+            scene.bots.record_count(),
         );
-        for (index, id) in ids.iter().enumerate() {
-            assert_eq!(
-                answer.contains(id),
-                fixture_flag(&rows, scenario, &format!("answer_has_id{index}")),
-                "{scenario}: answer_has_id{index}"
-            );
-        }
-        assert_eq!(
-            answer.len() as i64 == scene.bots.record_count() as i64,
-            fixture_flag(&rows, scenario, "count_equals_all_bots"),
-            "{scenario}: count_equals_all_bots"
+    }
+
+    {
+        let scenario = "bots-list-position-after-removal";
+        let (mut scene, owner, bot1) = outfit_scene();
+        let bot2 = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the second bot");
+        let bot3 =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the third bot");
+        assert!(
+            remove_bot(&mut scene, bot2, owner),
+            "{scenario}: the remove ran"
+        );
+        let bot4 = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the fourth bot");
+        // The dictionary's own order after a removal and a create, which is the
+        // order `GetAllBots()` (601–605) hands out and so the order the empty
+        // tag's answer carries: the fourth bot took the slot `RemoveBot` (558–
+        // 574) freed and answers at position one between the first and the
+        // third, where a port that removes and appends answers it at position
+        // two. The removed id is asked too and answers -1, which is what makes
+        // the position line witness something the membership line cannot.
+        let answer = bots_with_tag_door(&mut scene, "");
+        check_bots_with_tag(
+            &rows,
+            scenario,
+            &answer,
+            &[bot1, bot2, bot3, bot4],
+            scene.bots.record_count(),
         );
     }
 
@@ -1950,11 +2061,15 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         let removed = remove_bots_with_tag_door(&mut scene, "fast", owner);
         // The pin's door is void (1776) and the fixture witnesses the removals
         // through the four id lines below; Ferroan's door answers the ids it
-        // removed, sorted as the walk answers them, and the two readings are the
-        // same two ids.
-        let mut expected = vec![bot1, bot2];
-        expected.sort_unstable();
-        assert_eq!(removed, expected, "{scenario}: the removed ids");
+        // removed, in the order the walk answered them. That order is the
+        // dictionary's slot order and not a sorted one — 1758–1772 collects
+        // `foreach (var kvp in m_bots)` before any remove runs — which
+        // `bots-list-position-after-removal` witnesses for `GetAllBots()` (601–
+        // 605), the same dictionary and the same enumeration. The two bots were
+        // created in this order and nothing has been removed, so the answer is
+        // them in creation order; the sorted list this asserted before Q638 was
+        // the walk's order replaced by an order nobody's dictionary gives.
+        assert_eq!(removed, vec![bot1, bot2], "{scenario}: the removed ids");
         for (index, bot) in [bot1, bot2, bot3, bot4].into_iter().enumerate() {
             check_id_gone(&rows, scenario, &mut scene, index, bot);
         }

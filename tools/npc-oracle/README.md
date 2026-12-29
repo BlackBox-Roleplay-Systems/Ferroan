@@ -134,8 +134,8 @@ doors hand it, in call order, and the doubled `NPCAvatar` is the instance the
 pinned `NPCModule.GetNPC` hands back, so the module's record and the NPC's two
 fields are the pin's own objects and not a Ferroan reading of them.
 
-Q638 adds the tenth fixture, `bot-outfits-tags.txt`: fifty scenarios that run
-the pinned `BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
+Q638 adds the tenth fixture, `bot-outfits-tags.txt`: fifty-three scenarios that
+run the pinned `BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
 `RemoveOutfitFromDatabase` (1652–1664), `ChangeBotOutfit` (1666–1691) and
 `GetBotOutfitsByOwner` (1693–1702) — and its six tagging doors (`AddTagToBot`
 1708–1713, `RemoveTagFromBot` 1715–1720, `BotHasTag` 1722–1727, `GetBotTags`
@@ -147,8 +147,9 @@ it and no branch set it, the returned key against the one `OutfitKey`
 read by reflection because no door shows both — the list door reads the names
 map alone (1698–1699) and the change door the saved map alone (1676–1680) —
 the stored look's tag and copy flag against the seat's, the module chain a
-change hands `SetNPCAppearance` in call order, and the sorted name and tag
-answers. `all-outfits-tags-over-one-bot` puts every door on one bot in one
+change hands `SetNPCAppearance` in call order, and the name, tag and bot-id
+answers in the order the pin's own containers enumerate them.
+`all-outfits-tags-over-one-bot` puts every door on one bot in one
 world, as Q636's and Q637's do for five and four, and ends with the remove:
 the tags die with the record and the store outlives it. Three of the pin's own
 asymmetries are recorded rather than smoothed over. The store key is the
@@ -160,12 +161,38 @@ owner (1634–1635 against 1601–1606), and one scenario carries both halves.
 and a removed presence both answer a null reason with no call run, and
 `RemoveOutfitFromDatabase` takes no caller and runs no gate (1652–1657): the
 owner id is an argument, and every remove scenario runs it with no permission
-context at all. The name and tag answers are ordinal-sorted for the recording —
-the pin answers `names.Values.ToList()` (1699) and `Tags.ToList()` (1733),
-orders .NET neither defines nor fixes between runs — and Ferroan's doors sort
-the same way. The LSL doors are not here: `LSLSystemAPI.cs`'s `NpcSaveOutfit`
-and the two `osNpc*Appearance` forms, the five `bot*Outfit` functions and the
-six `bot*Tag` functions are script-engine code this oracle does not compile.
+context at all. The order of the three lists is recorded raw and matched, not
+sorted. The pin answers `names.Values.ToList()` (1699) over a
+`Dictionary<UUID, string>` (150–151), `data.Tags.ToList()` (1733) over a
+`HashSet<string>` (67), and `foreach (var kvp in m_bots)` (1744, 1761) or
+`GetAllBots()`'s `m_bots.Keys.ToList()` (601–605) over a
+`Dictionary<UUID, BotData>` (144). No contract fixes those orders, but they are
+not free: .NET enumerates both containers by walking the slot array from index
+0 and skipping holes, so an add appends, a removal frees its slot onto a
+last-in-first-out stack the next add pops, a re-set of a held key replaces in
+place, and a growth reorders nothing. [docs/found/Q638.md](../../docs/found/Q638.md)
+carries the measurement — run on the pinned runtime with per-process-randomised
+`string` hashes, repeated across two processes, held to 2048 entries and across
+the growth that follows a free, and ruling out both `Vec::swap_remove` and an
+insertion-ordered map as the answer. Six scenarios carry it.
+`outfits-list-two-raw` saves beta then alpha and answers `[beta, alpha]`.
+`outfits-list-remove-then-add` saves alpha, beta and gamma, removes alpha and
+saves delta, and answers `[delta, beta, gamma]`: delta in the slot alpha freed,
+where neither an ordinal sort nor a swap-remove puts it.
+`outfits-list-fold-replace` re-saves a folded name and answers `[red, Blue]`.
+`tag-get-raw` adds quick, alpha and mid and answers them in that order, which
+is insertion order and not the ordinal one, and `tag-remove-then-add` does for
+the record's tags what `outfits-list-remove-then-add` does for the store's
+names. `bots-list-position-after-removal` carries the third container: three
+bots, the second removed, a fourth created, so `GetBotsWithTag("")` answers
+`[first, fourth, third]` — the fourth in the slot the second freed, at index 1,
+and the third pushed to index 2 — and it records each id's `answer_position`
+beside its `answer_has_id`, because a position is what a deletion followed by
+an insertion moves and a sorted list cannot. Ferroan answers these orders
+through `crate::bot::TagSet` and `crate::bot::SlotMap`. The LSL doors are not
+here: `LSLSystemAPI.cs`'s `NpcSaveOutfit` and the two `osNpc*Appearance` forms,
+the five `bot*Outfit` functions and the six `bot*Tag` functions are
+script-engine code this oracle does not compile.
 
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
