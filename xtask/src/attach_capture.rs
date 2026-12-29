@@ -1696,6 +1696,13 @@ mod tests {
         Uuid::parse_str(crate::live::ESTATE_OWNER).expect("the harness owner parses")
     }
 
+    /// One object a [`Placement`] places inside the window, with its own local id
+    /// and its own part uuid so that it is an object nothing else has named.
+    struct Placed {
+        local: u32,
+        uuid: Uuid,
+    }
+
     /// Every id a synthetic run carries. Each varies with the seed, so two seeds
     /// are two runs of the same scenario and not one run written twice. None is
     /// nil except the group id: [`Tokens::uuid`] leaves a nil id alone, and a nil
@@ -1717,6 +1724,10 @@ mod tests {
         parent: u32,
         avatar: u32,
         other: u32,
+        /// The two objects [`Placement::LaterItem`] places inside the window.
+        later: [Placed; 2],
+        /// The two objects [`Placement::TiedInitial`] places inside the window.
+        tied: [Placed; 2],
         handle: u64,
         dilation: u16,
         crc: u32,
@@ -1745,6 +1756,26 @@ mod tests {
             // A local id no avatar block ever carried, so only the block's p_code
             // reads it as the avatar's.
             other: 0x4400_0000 | seed as u32,
+            later: [
+                Placed {
+                    local: 0x4500_0000 | seed as u32,
+                    uuid: uuid(0x45),
+                },
+                Placed {
+                    local: 0x4600_0000 | seed as u32,
+                    uuid: uuid(0x46),
+                },
+            ],
+            tied: [
+                Placed {
+                    local: 0x4700_0000 | seed as u32,
+                    uuid: uuid(0x47),
+                },
+                Placed {
+                    local: 0x4800_0000 | seed as u32,
+                    uuid: uuid(0x48),
+                },
+            ],
             handle: (1_u64 << 50) | seed as u64,
             dilation: u16::MAX - seed as u16,
             crc: 0x8000_0000 | seed as u32,
@@ -1753,10 +1784,41 @@ mod tests {
         }
     }
 
+    /// Where a run places objects the scenario itself does not put there, which
+    /// is how the review's two constructions reach the comparator: a batcher may
+    /// send a block of an object nothing has named at any point of the window,
+    /// and both constructions are shapes of that.
+    ///
+    /// Every variant is a thing a run may do that the comparison is blind to by
+    /// design, so every variant's two runs must produce one document.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+    enum Placement {
+        /// The window as the pin sent it.
+        #[default]
+        Plain,
+        /// Two objects the window has not named, between the reply to the first
+        /// wear request and the detach that follows it. One carries the item that
+        /// reply named and the other the item a later request names, so the
+        /// second's `AttachItemID` is a uuid no decoded field has announced when
+        /// the survey hashes the block.
+        LaterItem,
+        /// [`Placement::LaterItem`], with the first object's initial block sent a
+        /// second time as a fresh datagram.
+        LaterItemRepeated,
+        /// Two objects the window has not named with the same initial state and
+        /// distinct later states, so the two tie on their first masked block and
+        /// the tie is broken by the second.
+        TiedInitial,
+        /// [`Placement::TiedInitial`], with the second object's initial block sent
+        /// a second time as a fresh datagram — the shape three of the pin's own
+        /// runs carried, recorded at `fixtures/attach/README.md`.
+        TiedInitialRepeated,
+    }
+
     /// What a test changes about a run. `point`, `lose`, `permission` and
-    /// `mutate` are differences the comparison has to see; `resent`, `avatar`
-    /// and `short` are things a run may do that it is blind to by design; and
-    /// `divided` is the one it is blind to by ruling.
+    /// `mutate` are differences the comparison has to see; `resent`, `avatar`,
+    /// `short`, `placement` and `divided` are things a run may do that it is
+    /// blind to by design; and `divided` is the one it is blind to by ruling.
     #[derive(Clone, Copy)]
     struct Knobs {
         /// The attachment point of the 112, which the module decides.
@@ -1779,6 +1841,8 @@ mod tests {
         /// rezzes both inside one handler call, and the comparison reads objects
         /// rather than messages, so the two must produce one document.
         divided: bool,
+        /// The objects the review's two constructions place inside the window.
+        placement: Placement,
     }
 
     impl Default for Knobs {
@@ -1794,6 +1858,7 @@ mod tests {
                 avatar: false,
                 short: false,
                 divided: false,
+                placement: Placement::Plain,
             }
         }
     }
@@ -1856,7 +1921,20 @@ mod tests {
     /// rides in `name_value` **as text**, which is why [`scan`] replaces every id
     /// in both its binary and its hyphenated form.
     fn prim(ids: &Ids, local: u32, full: Uuid, state: u8) -> object_update::ObjectData {
-        object_update::ObjectData {
+        prim_named(ids, local, full, state, ids.item)
+    }
+
+    /// One prim block naming an item other than [`Ids::item`], which is what the
+    /// review's first construction needs: an object whose `AttachItemID` is a uuid
+    /// a later request names.
+    fn prim_named(
+        ids: &Ids,
+        local: u32,
+        full: Uuid,
+        state: u8,
+        item: Uuid,
+    ) -> object_update::ObjectData {
+        let mut block = object_update::ObjectData {
             id: local,
             state,
             full_id: full,
@@ -1865,9 +1943,10 @@ mod tests {
             parent_id: ids.parent,
             owner_id: ids.owner,
             sound: ids.sound,
-            name_value: format!("AttachItemID STRING RW SV {}\0", ids.item).into_bytes(),
             ..Default::default()
-        }
+        };
+        block.name_value = format!("AttachItemID STRING RW SV {item}\0").into_bytes();
+        block
     }
 
     fn update(ids: &Ids, blocks: Vec<object_update::ObjectData>) -> ObjectUpdate {
@@ -1979,6 +2058,66 @@ mod tests {
             },
         });
         tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x50)]));
+
+        // The review's two constructions, placed where a batcher could place
+        // them: inside the window, behind the reply to the first wear request and
+        // ahead of the detach that follows it.
+        match knobs.placement {
+            Placement::Plain => {}
+            Placement::LaterItem | Placement::LaterItemRepeated => {
+                tape.recv(&update(
+                    ids,
+                    vec![
+                        prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item),
+                        prim_named(
+                            &ids,
+                            ids.later[1].local,
+                            ids.later[1].uuid,
+                            0x50,
+                            ids.second_item,
+                        ),
+                    ],
+                ));
+                if knobs.placement == Placement::LaterItemRepeated {
+                    tape.recv(&update(
+                        ids,
+                        vec![prim_named(
+                            &ids,
+                            ids.later[0].local,
+                            ids.later[0].uuid,
+                            0x50,
+                            ids.item,
+                        )],
+                    ));
+                }
+            }
+            Placement::TiedInitial | Placement::TiedInitialRepeated => {
+                tape.recv(&update(
+                    ids,
+                    vec![
+                        prim(&ids, ids.tied[0].local, ids.tied[0].uuid, 0x50),
+                        prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x50),
+                    ],
+                ));
+                if knobs.placement == Placement::TiedInitialRepeated {
+                    // The second object's initial block again, as a fresh
+                    // datagram and not as a retransmission: the shape the pin's
+                    // batcher left behind in three of the runs the fixture's
+                    // README records.
+                    tape.recv(&update(
+                        ids,
+                        vec![prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x50)],
+                    ));
+                }
+                tape.recv(&update(
+                    ids,
+                    vec![
+                        prim(&ids, ids.tied[0].local, ids.tied[0].uuid, 0x60),
+                        prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x03),
+                    ],
+                ));
+            }
+        }
 
         // 113: detach to the ground. The region clears the camera properties,
         // kills what came off and tells the viewer about the new inventory item.
@@ -2216,6 +2355,15 @@ mod tests {
     /// The same document as [`compared`] reads it.
     fn read(value: &Value) -> Value {
         compared(value).expect("a document this comparator wrote reads back")
+    }
+
+    /// One run's document as the comparison reads it and printed, which is the
+    /// form two runs of one scenario have to agree in: [`compared`] leaves
+    /// `counts` out, so a readout of traffic neither server decided does not read
+    /// as a difference.
+    fn read_of(knobs: Knobs, seed: u128) -> String {
+        let records = tape(knobs, seed);
+        serde_json::to_string_pretty(&read(&held(&records))).expect("a compared document prints")
     }
 
     /// The brief's green: a C# run against a second C# run. Every id, the region
@@ -3050,6 +3198,78 @@ mod tests {
             published(&build(true, true)),
             "the same reversal divided over two `12` messages is not a difference either"
         );
+    }
+
+    /// The seeds both review constructions sweep. The review ran twenty-three and
+    /// recorded all twenty-three comparing green once the ranking input carried no
+    /// uuid the window had not named; the same twenty-three are kept here so the
+    /// sweep this repository holds is the sweep the review ran.
+    const SEEDS: u128 = 23;
+
+    /// An item a later request names does not move an object's name.
+    ///
+    /// The review's first construction, over every seed and with one object's
+    /// initial block sent again: two objects the window has not named, placed
+    /// between the reply to the first wear request and the detach that follows it,
+    /// one carrying the item that reply named and the other the item the `396`
+    /// ahead of them names. The second's `AttachItemID` is therefore a uuid no
+    /// decoded field has announced when the survey hashes its block, and a digest
+    /// carrying the raw bytes of that uuid carries bytes drawn per run: the two
+    /// objects sorted to different names and the two runs compared red on the same
+    /// object states in the same arrival order.
+    #[test]
+    fn an_item_a_later_request_names_does_not_move_an_objects_name() {
+        for placement in [Placement::LaterItem, Placement::LaterItemRepeated] {
+            let knobs = Knobs {
+                placement,
+                ..Knobs::default()
+            };
+            let first = read_of(knobs, 1);
+            for seed in 1..=SEEDS {
+                assert_eq!(
+                    read_of(knobs, seed),
+                    first,
+                    "seed {seed} under {placement:?}: two runs of one scenario must compare \
+                     green however an item's uuid was drawn"
+                );
+            }
+        }
+    }
+
+    /// An exact repeat does not reverse the names two objects are given.
+    ///
+    /// The review's second construction, over every seed: two objects the window
+    /// has not named with the same initial state and distinct later states, so
+    /// their first masked blocks tie and the second of them decides which object
+    /// is named which. Sending the second object's initial block again as a fresh
+    /// datagram puts a third digest into the sequence the tie is broken by, while
+    /// the comparison's own exact-repeat rule drops that same block from the
+    /// document at [`compared`] — a rule the names were fixed before it ran. The
+    /// two runs therefore compared red on a repeat the comparison is blind to.
+    #[test]
+    fn an_exact_repeat_does_not_reverse_the_names_two_objects_are_given() {
+        let plain = Knobs {
+            placement: Placement::TiedInitial,
+            ..Knobs::default()
+        };
+        let repeated = Knobs {
+            placement: Placement::TiedInitialRepeated,
+            ..Knobs::default()
+        };
+        // The repeat is a block the comparison drops, so the two tapes are not the
+        // same bytes and the two documents are not the same before it runs.
+        assert_ne!(
+            tape(plain, SEEDS),
+            tape(repeated, SEEDS),
+            "the two synthetic runs are not the same bytes"
+        );
+        for seed in 1..=SEEDS {
+            assert_eq!(
+                read_of(plain, seed),
+                read_of(repeated, seed),
+                "seed {seed}: a repeat the comparison drops must not move a name"
+            );
+        }
     }
 
     /// Two objects with exchanged content stay red, where the window has named
