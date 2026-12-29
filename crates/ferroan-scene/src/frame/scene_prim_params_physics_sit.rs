@@ -725,11 +725,14 @@ impl Scene {
             omega
         };
         // Q889's review FIX 2 (29 December, second round): whether this call
-        // queued a spin the placement has not sent yet. The read below answers
-        // a different figure for the two cases, and only the store can tell them
-        // apart — a gate that skipped queues nothing, and a gate that admitted
-        // and found the body already dynamic queues nothing either, but the
-        // first of the two leaves the actor holding what it held.
+        // queued a spin the placement has not sent yet. The read below answers a
+        // different figure for each of the three shapes this write takes — a gate
+        // that skipped, which queues nothing and leaves the actor the next
+        // placement makes holding zero; a gate that admitted onto a body already
+        // dynamic, which queues nothing and reads the body back; and a gate that
+        // admitted while the placement is pending, which queues and whose actor
+        // will hold what it queued. Only the first, and only while its placement
+        // is pending, reaches the branch below.
         let mut queued = false;
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
