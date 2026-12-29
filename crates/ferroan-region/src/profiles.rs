@@ -1,0 +1,1970 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcRequestManager.cs (47-122,
+//     124-184)
+//   Source/OpenSim.Framework/WebUtil.cs (107, 113, 143-273, 278-285, 511-514,
+//     584-696, 706-743, 869-877)
+//   Source/OpenSim.Framework/ExpiringCacheOS.cs (34-68, 101-144, 168-199,
+//     286-323)
+//   Source/OpenSim.Framework/UserProfiles.cs (70-86, 126-138)
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//     (48, 59, 64, 275-315, 1918-1934)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The JSON writer and reader are the LLSD-JSON layer of
+// `crates/ferroan-services/src/profiles/wire`, measured against
+// `fixtures/profiles/scalars.json` and `fixtures/profiles/members.json`, both
+// recorded by `tools/profiles-oracle` at that revision. Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The region's profile service connector and its profile cache (Q860, row
+//! P5.107): `UserProfileModule`'s `rpc` field and its `m_profilesCache`, as the
+//! client side of the JSON-RPC profiles route the grid already runs
+//! (`crates/ferroan-services/src/profiles`, P1.11a–e).
+//!
+//! The module holds one `JsonRpcRequestManager` (64) and one
+//! `ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)` (59). Both overloads of
+//! `JsonRpcRequest` are here: the model-object overload the notes and the pick
+//! info calls use, and the raw-OSD overload the classifieds and the picks list
+//! calls use. They differ in what they do with the reply and nothing else — the
+//! request envelope, the transport and the three reads after it are the same code
+//! in the pin (`JsonRpcRequestManager.cs` 65-122 and 142-184), and so are they
+//! here.
+//!
+//! `GetUserProfileServerURI` (1918-1934) has two halves. The local one returns
+//! the configured `ProfileServerUri` and `false`; the foreign one asks the user
+//! management module for the avatar's own `ProfileServerURI` and returns `true`.
+//! Ferroan reads the local half only — `IsLocalGridUser` and `GetUserServerURL`
+//! are the user management module's, and that module is not ported for profiles
+//! — so [`ProfilesClient::server_uri`] is the configured endpoint and
+//! [`ProfilesClient::is_local`] is true while the connector is registered.
+//! [docs/found/Q860.md](../../../docs/found/Q860.md) records the split, and the
+//! hypergrid leg of `PickInfoRequest` (1071-1107) is on the far side of it.
+//!
+//! The cache is the pin's, with two bounds the pin does not have.
+//! `ExpiringCacheOS`'s constructor argument is a **purge interval in
+//! milliseconds**, not a capacity (`ExpiringCacheOS.cs` 55-62): 60000 is the
+//! sixty seconds between sweeps, and a sweep drops an entry whose expiry —
+//! `AddOrUpdate(key, value, 300)` at `UserProfileModule.cs` 603, 952 and 1118 —
+//! is strictly before now. The dictionary itself is unbounded, keyed by the
+//! avatar ids that asked. Ferroan keeps the interval and the expiry and caps both
+//! the entries and the text they hold, because a viewer can drive the key count
+//! and every entry's text came from a service reply
+//! ([`PROFILE_CACHE_CAP`] and [`PROFILE_CACHE_TEXT_CAP`]). A refused insert
+//! caches nothing and the reply still goes out, which is the pin's own shape —
+//! its cache never gates a reply either — and the precedent
+//! `ParcelInfoCache` in `crates/ferroan-scene/src/parcels/info.rs` sets.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ferroan_config::Config;
+use ferroan_diag::{self, Kind};
+use ferroan_services::profiles::UserProfilePick;
+use ferroan_services::profiles::wire::{
+    JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, serialize_json_string,
+};
+use uuid::Uuid;
+
+use crate::config::{RegionConfigError, check_uri, value};
+
+/// `PROFILECACHEEXPIRE` (`UserProfileModule.cs` 48): the three hundred seconds
+/// `AddOrUpdate(targetID, uce, PROFILECACHEEXPIRE)` gives an entry, which
+/// `ExpiringCacheOS.AddOrUpdate(key, value, expireSeconds)` (168-177) turns into
+/// milliseconds because the constructor's sweep interval is in milliseconds.
+pub const PROFILE_CACHE_EXPIRE: Duration = Duration::from_secs(300);
+
+/// The purge interval `new ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)`
+/// (59) sets: `MINEXPIRECHECK` is 500 and 60000 is above it, so `m_expire` is
+/// 60000 milliseconds and `CheckTimer` arms a one-shot timer that re-arms itself
+/// every sixty seconds while entries remain (`ExpiringCacheOS.cs` 65-68 and
+/// 101-144).
+pub const PROFILE_CACHE_PURGE: Duration = Duration::from_secs(60);
+
+/// Ferroan's cap on the entries the cache holds. The pin's is unbounded.
+///
+/// One entry is one avatar's classifieds list, picks list and pick records, and
+/// a region can be asked for any avatar's. A thousand covers the avatars one
+/// region holds at once with room for the ones that logged out inside the five
+/// minutes an entry lives; the thousand-and-first is refused with a readout and
+/// caches nothing, so its own reply still goes out and the next request for that
+/// avatar asks the service again.
+pub const PROFILE_CACHE_CAP: usize = 1024;
+
+/// Ferroan's cap on the text the held entries charge, in bytes.
+///
+/// [`PROFILE_CACHE_CAP`] alone bounds the key count and not what each entry
+/// holds: every string came from a service reply, and one reply may carry a
+/// megabyte of it. Sixteen mebibytes is sixteen replies' worth at
+/// [`MAX_PROFILE_REPLY`], so the cache cannot hold more text than sixteen full
+/// answers while the entry cap cannot be reached by text alone; either refusal
+/// caches nothing and reports.
+pub const PROFILE_CACHE_TEXT_CAP: u64 = 16 * 1024 * 1024;
+
+/// The bound on one service reply. `WebUtil.ServiceOSDRequest` (654-664) reads
+/// the whole body through a thirty-second cancellation source and caps nothing;
+/// Ferroan caps it at the service's own request bound, one mebibyte
+/// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), and reports a body
+/// past it.
+pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
+
+/// `JsonRpcRequest`'s `WebUtil.PostToService(uri, request, 10000, true)`
+/// (`JsonRpcRequestManager.cs` 90 and 158): the ten seconds
+/// `GetNewGlobalHttpClient(timeout)` gives the whole call, timeouts included.
+pub const PROFILE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `MaxAutomaticRedirections` on the shared handler `GetNewGlobalHttpClient`
+/// builds (`WebUtil.cs` 213-214), which is the handler `PostToService`'s client
+/// runs on (601 into 278-285) with `AllowAutoRedirect = true`: the pin follows a
+/// service's redirect and stops at the tenth hop. A configured URL that answers a
+/// 307 to the profile route is therefore answered at the route, POST and body and
+/// all, and disabling redirects here — as this did until Q860's review — loses
+/// all four reads for exactly the deployment the redirect exists for. The ceiling
+/// is the pin's and not a bound Ferroan added, and a chain past it is refused and
+/// reported under
+/// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md).
+///
+/// The ceiling is half of the handler's redirect behaviour and the other half is a
+/// rule the runtime applies under it: a hop that leaves HTTPS for a scheme that is
+/// not HTTPS is not followed either. That is
+/// [`region.profile-redirect-scheme`](../../../docs/limits/region.profile-redirect-scheme.md),
+/// and the two are composed by [`profile_redirects`] rather than read off the same
+/// const.
+pub const PROFILE_REDIRECTS: usize = 10;
+
+/// Whether one hop of a profile service's redirect chain is a hop the pin's runtime
+/// refuses: a chain that was secure leaving it for a scheme that is not secure.
+///
+/// The rule is measured and not read out of `WebUtil.cs`. `tools/profiles-oracle
+/// redirects` drives the pin's own `WebUtil.PostToService` into
+/// `ServiceOSDRequest` (`WebUtil.cs` 511-514 into 584-696) against loopback sources
+/// the probe owns, five scheme pairs and two endless chains, and
+/// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json)
+/// records what the caller was handed and what each destination received: a secure
+/// source answering a 307 whose `Location` is cleartext leaves the cleartext
+/// destination with **nothing** — `received_by_destination: 0` with
+/// `destination_failures: 0`, so refused and not unreachable — and hands the caller
+/// the 307 back, while an ordinary hop, an upgrade to HTTPS and a same-scheme hop
+/// are all followed with the POST and its 56-byte body. So the rule is the change of
+/// scheme and not the start of the call, and only downward: an upgrade is followed.
+///
+/// A third scheme is refused by the same rule. The measurement covers HTTP and
+/// HTTPS, which are the two `new OSHTTPURI(ProfileServiceURL, true)` accepts
+/// (`UserProfileModule.cs` 297), and `reqwest` will not follow a `Location` naming
+/// any other either — that is a URL error with no readout, where this rule leaves
+/// the operator the one at
+/// [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md).
+fn leaves_tls(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.scheme() == "https" && to.scheme() != "https"
+}
+
+/// The redirect policy the profile client runs on: the pin's ceiling and the pin's
+/// runtime's rule, both of them, on every hop.
+///
+/// [`Policy::limited`](reqwest::redirect::Policy::limited) alone counts hops the way
+/// `MaxAutomaticRedirections = 10` counts them — `previous` holds the configured URL
+/// and every hop, so ten are followed and the eleventh is refused with
+/// `Error::is_redirect` — and follows whatever scheme the `Location` names, which is
+/// the half the pin's runtime does not do. The two are composed here rather than one
+/// wrapped in the other, because `Policy::custom` does not handle a loop for itself.
+///
+/// The scheme rule is asked first: a chain that both loops and downgrades is
+/// reported at the hop that asked for it, and not at the ceiling. A hop refused here
+/// is **stopped** and not errored, which hands the caller the 3xx exactly as the pin
+/// hands it back (`EnsureSuccessStatusCode`, `WebUtil.cs` 652) and leaves
+/// `Error::is_redirect` false, so this readout and
+/// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md)
+/// cannot both fire on one call.
+fn profile_redirects(attempt: reqwest::redirect::Attempt) -> reqwest::redirect::Action {
+    let Some(from) = attempt.previous().last() else {
+        // Unreachable, and delegating is what an unreachable arm should do here
+        // rather than unwrapping a slice this crate does not build: `reqwest` 0.12.28
+        // `src/redirect.rs` starts `TowerRedirectPolicy` with an empty `urls` and
+        // pushes the URL the 3xx came from *before* it calls the policy (305-318), so
+        // the first call already sees one — the configured URL, which is the URL the
+        // chain was secure at.
+        return reqwest::redirect::Policy::limited(PROFILE_REDIRECTS).redirect(attempt);
+    };
+    if leaves_tls(from, attempt.url()) {
+        ferroan_diag::refuse(
+            ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME,
+            Kind::Hard,
+            attempt.previous().len() as u64,
+            1,
+            "profiles",
+        );
+        return attempt.stop();
+    }
+    reqwest::redirect::Policy::limited(PROFILE_REDIRECTS).redirect(attempt)
+}
+
+/// The client every profile call goes through, composed here and nowhere else so
+/// that a test can hand **this** client a trust anchor and not a copy of it.
+/// `roots` is empty in production, which leaves `webpki-roots` in place; a test
+/// that stands up a secure source of its own passes that source's certificate.
+/// Nothing else differs between the two — the timeout, the redirect policy and the
+/// transport are the ones a real region gets — so the policy composed here is the
+/// one `a_secure_redirect_down_to_cleartext_reaches_nothing` exercises, and a
+/// mutation of it is red there and not only in [`profile_redirects`]'s own unit
+/// test. A root does not replace the built-in store: `reqwest` 0.12.28
+/// `src/async_impl/client.rs` 686-694 empties a store, adds the roots it was
+/// given and then extends it with `webpki-roots`, so a production call with no
+/// roots is untouched.
+fn profile_client(roots: &[reqwest::Certificate]) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(PROFILE_RPC_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(profile_redirects));
+    for root in roots {
+        builder = builder.add_root_certificate(root.clone());
+    }
+    builder.build()
+}
+
+/// `CanonicalizeResults`' two bare-word bodies (`WebUtil.cs` 717-725): the
+/// service may answer the literal text `true` or `false` instead of a JSON map,
+/// and both are compared case-insensitively.
+fn bare_word(body: &str) -> Option<bool> {
+    let lowered = body.trim();
+    if lowered.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if lowered.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Why a JSON-RPC call answered nothing. Every variant is the pin's `false`
+/// return from `JsonRpcRequestManager.JsonRpcRequest`: the caller answers the
+/// same empty reply for all of them, and the variant says which readout to
+/// write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileError {
+    /// The POST failed, or the service answered a non-2xx status
+    /// (`EnsureSuccessStatusCode`, `WebUtil.cs` 652).
+    Transport,
+    /// The reply body is past [`MAX_PROFILE_REPLY`].
+    Body(u64),
+    /// The reply body is not JSON, or is not the map the pin's reads want.
+    Malformed,
+    /// The reply carried an `error` member (`JsonRpcRequestManager.cs` 106-111
+    /// and 174-180).
+    Remote,
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport => formatter.write_str("the profile service call failed"),
+            Self::Body(bytes) => write!(
+                formatter,
+                "the profile service reply is {bytes} bytes, past the {MAX_PROFILE_REPLY} bound"
+            ),
+            Self::Malformed => {
+                formatter.write_str("the profile service reply is not a JSON-RPC result")
+            }
+            Self::Remote => formatter.write_str("the profile service answered an error"),
+        }
+    }
+}
+
+/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138) with
+/// the three fields Q860's part reads. `picksList` and `classifiedsLists` are
+/// C# `Dictionary<UUID, string>`, and the two replies that carry them iterate in
+/// insertion order, so they are held as vectors of pairs. `picks` is the
+/// `Dictionary<UUID, UserProfilePick>` `PickInfoRequest` reads by id. The other
+/// fields — `classifieds`, `props`, `avatarGroups`, `born`, `membershipType`,
+/// `flags` and `ClientsWaitingProps` — belong to `RequestAvatarProperties` and
+/// to the classifieds management path, which are the rest of the row.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileCacheEntry {
+    pub picks_list: Option<Vec<(Uuid, String)>>,
+    pub picks: Option<HashMap<Uuid, UserProfilePick>>,
+    pub classifieds_lists: Option<Vec<(Uuid, String)>>,
+}
+
+/// The text one entry charges, in bytes: the ids' sixteen bytes each and every
+/// string's UTF-8 length. The same measure [`ProfileCache::insert`] commits and
+/// [`ProfileCache::refusal`] tests, so a decision and its commit cannot disagree.
+fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
+    let mut total = 0u64;
+    for rows in [&entry.picks_list, &entry.classifieds_lists]
+        .into_iter()
+        .flatten()
+    {
+        total += rows.len() as u64 * 16;
+        total += rows.iter().map(|(_, name)| name.len() as u64).sum::<u64>();
+    }
+    if let Some(picks) = &entry.picks {
+        total += picks.len() as u64 * 16;
+        total += picks.values().map(pick_charge).sum::<u64>();
+    }
+    total
+}
+
+/// One pick record's text, the seven string fields of `UserProfilePick`
+/// (`UserProfiles.cs` 70-86) plus its id.
+fn pick_charge(pick: &UserProfilePick) -> u64 {
+    16 + pick.name.len() as u64
+        + pick.original_name.len() as u64
+        + pick.desc.len() as u64
+        + pick.parcel_name.len() as u64
+        + pick.sim_name.len() as u64
+        + pick.global_pos.len() as u64
+        + pick.gatekeeper.len() as u64
+}
+
+#[derive(Clone)]
+struct Entry {
+    value: ProfileCacheEntry,
+    expires: Instant,
+}
+
+/// The pin's `m_profilesCache` (`UserProfileModule.cs` 59): an expiring cache of
+/// profile entries, owned by the connector and shared by every request bridge, so
+/// it is behind a mutex and every critical section is a clone out or an insert in
+/// with no `await` inside one.
+///
+/// The sweep is lazy. The pin arms a `System.Threading.Timer` that fires every
+/// sixty seconds; Ferroan has no timer thread for a cache the frame does not own,
+/// so [`ProfileCache::sweep`] runs at the head of every `get` and `insert`
+/// against the same sixty seconds and drops what the pin's `Purge` would have
+/// dropped. A cache nothing touches is never swept and holds what it was given,
+/// which is the one difference a reader can see: an entry past its expiry but
+/// before the sweep still answers, exactly as the pin's does, because
+/// `TryGetValue` never tests the expiry either (`ExpiringCacheOS.cs` 286-294).
+#[derive(Default)]
+pub struct ProfileCache {
+    entries: HashMap<Uuid, Entry>,
+    text_bytes: u64,
+    purge_at: Option<Instant>,
+}
+
+impl ProfileCache {
+    /// `TryGetValue(targetID, out uce)` (`ExpiringCacheOS.cs` 286-294): a present
+    /// key answers a copy and refreshes nothing. The three-argument
+    /// `ContainsKey(key, expireMS)` extends the expiry and this path never uses
+    /// it; the module's three readers all call the two-argument `TryGetValue`.
+    pub fn get(&mut self, id: Uuid, now: Instant) -> Option<ProfileCacheEntry> {
+        self.sweep(now);
+        self.entries.get(&id).map(|entry| entry.value.clone())
+    }
+
+    /// `AddOrUpdate(targetID, uce, PROFILECACHEEXPIRE)` (603, 952, 1118): the
+    /// entry replaces whatever the key held and its expiry is now plus
+    /// [`PROFILE_CACHE_EXPIRE`]. A refused insert caches nothing
+    /// ([`ProfileCache::refusal`]) and the caller's reply still goes out.
+    pub fn insert(&mut self, id: Uuid, value: ProfileCacheEntry, now: Instant) {
+        self.sweep(now);
+        let charge = entry_charge(&value);
+        if let Some((limit, observed)) = self.refusal(&id, charge) {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_CACHE,
+                Kind::Hard,
+                limit,
+                observed,
+                "profiles",
+            );
+            return;
+        }
+        self.text_bytes = self.total_if_inserted(&id, charge);
+        self.entries.insert(
+            id,
+            Entry {
+                value,
+                expires: now + PROFILE_CACHE_EXPIRE,
+            },
+        );
+        if self.purge_at.is_none() {
+            self.purge_at = Some(now + PROFILE_CACHE_PURGE);
+        }
+    }
+
+    /// The write-back `PickInfoRequest` runs (1111-1119): the cached entry's pick
+    /// records with `pick` set under its own id, or a fresh entry holding that
+    /// one record. The pin's `uce.picks ??= new
+    /// Dictionary<UUID, UserProfilePick>();` keeps the lists an earlier request
+    /// cached beside it, and so does this.
+    pub fn merge_pick(&mut self, id: Uuid, pick: UserProfilePick, now: Instant) {
+        let mut entry = self.get(id, now).unwrap_or_default();
+        entry
+            .picks
+            .get_or_insert_with(HashMap::new)
+            .insert(pick.pick_id, pick);
+        self.insert(id, entry, now);
+    }
+
+    /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
+    /// insert lands: the entry cap first — a new key at the cap — then the text
+    /// bound's total.
+    pub fn refusal(&self, id: &Uuid, charge: u64) -> Option<(u64, u64)> {
+        if !self.entries.contains_key(id) && self.entries.len() >= PROFILE_CACHE_CAP {
+            return Some((
+                PROFILE_CACHE_CAP as u64,
+                u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX),
+            ));
+        }
+        let total = self.total_if_inserted(id, charge);
+        if total > PROFILE_CACHE_TEXT_CAP {
+            return Some((PROFILE_CACHE_TEXT_CAP, total));
+        }
+        None
+    }
+
+    fn total_if_inserted(&self, id: &Uuid, charge: u64) -> u64 {
+        match self.entries.get(id) {
+            Some(old) => self
+                .text_bytes
+                .saturating_sub(entry_charge(&old.value))
+                .saturating_add(charge),
+            None => self.text_bytes.saturating_add(charge),
+        }
+    }
+
+    /// `Purge` (`ExpiringCacheOS.cs` 101-144) at the lazy tick: entries whose
+    /// expiry is strictly before `now` go, the timer re-arms sixty seconds later
+    /// while entries remain, and it disposes when the cache empties, to be armed
+    /// again by the next insert.
+    fn sweep(&mut self, now: Instant) {
+        if !self.purge_at.is_some_and(|at| now >= at) {
+            return;
+        }
+        let mut freed = 0u64;
+        self.entries.retain(|_, entry| {
+            if entry.expires >= now {
+                true
+            } else {
+                freed = freed.saturating_add(entry_charge(&entry.value));
+                false
+            }
+        });
+        self.text_bytes = self.text_bytes.saturating_sub(freed);
+        if self.entries.is_empty() {
+            self.purge_at = None;
+        } else {
+            self.purge_at = Some(now + PROFILE_CACHE_PURGE);
+        }
+    }
+
+    /// The entries held, for a test's count and for the connector's own status.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// [`ProfileCache::len`] is zero.
+    pub fn is_empty(&self) -> bool {
+        self.entries.len() == 0
+    }
+}
+
+/// No `Debug`: the endpoint is a configured service address.
+#[derive(Clone, Default)]
+pub struct ProfilesClient {
+    source: Option<Source>,
+    cache: Arc<Mutex<ProfileCache>>,
+}
+
+#[derive(Clone)]
+struct Source {
+    /// `OSHTTPURI.URI` (`GridInfo.cs` 84), the absolute form of the configured
+    /// text, which `UserProfileModule.Initialise` 304 writes back into
+    /// `ProfileServerUri` and `PostToService` posts to.
+    endpoint: String,
+    /// `OSHTTPURI.Host` (`GridInfo.cs` 79), the `DnsSafeHost` of that text in
+    /// lower case: the name 297 resolves and [`ProfilesClient::settle`] asks the
+    /// resolver for.
+    host: String,
+    http: reqwest::Client,
+}
+
+impl ProfilesClient {
+    /// `UserProfileModule.Initialise` (275-315): no `[UserProfiles]` section
+    /// leaves the module off, and so does a section whose `ProfileServiceURL` is
+    /// empty or absent — the pin's two `Enabled = false` returns at 284 and 293.
+    ///
+    /// What follows is the syntax half of `new OSHTTPURI(ProfileServerUri, true)`
+    /// (297, `GridInfo.cs` 57-102): a text `new Uri` throws on (96-101), a text
+    /// whose scheme is neither HTTP nor HTTPS (75-76) and a text with no host all
+    /// leave `IsValidHost` clear, and Ferroan refuses them here for the same
+    /// reason the pin throws at 301 — the region does not start. The DNS half is
+    /// [`Self::settle`], which runs at startup and is the one this method cannot
+    /// carry, because it is synchronous and the region's resolver is not.
+    ///
+    /// `AllowUserProfileWebURLs` (306) gates the web images the module fetches for
+    /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
+    /// it is not read here either.
+    pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
+        Self::build(config, &[])
+    }
+
+    /// [`Self::from_config`]'s whole composition with the trust anchors a test owns.
+    ///
+    /// Production passes none, which leaves `webpki-roots` in place; a test that
+    /// stands up a secure source of its own passes that source's certificate and
+    /// nothing else differs, [`profile_client`] stating why that matters. It is
+    /// `#[cfg(test)]` and private, so no production caller can reach it.
+    #[cfg(test)]
+    fn from_config_with_roots(
+        config: &Config,
+        roots: &[reqwest::Certificate],
+    ) -> Result<Self, RegionConfigError> {
+        Self::build(config, roots)
+    }
+
+    /// The body of [`Self::from_config`], with the trust anchors [`profile_client`]
+    /// is given.
+    fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
+        if !config.section_names().any(|name| name == "UserProfiles") {
+            return Ok(Self::default());
+        }
+        let uri = config
+            .get("UserProfiles", "ProfileServiceURL")
+            .unwrap_or("")
+            .trim();
+        if uri.is_empty() {
+            return Ok(Self::default());
+        }
+        check_uri(uri).map_err(|why| value("UserProfiles", "ProfileServiceURL", why))?;
+        // 302-304: the pin replaces the configured text with `tmp.URI`, the
+        // `AbsoluteUri` at `GridInfo.cs` 84, and posts to that. `reqwest::Url`
+        // canonicalises the same three ways — the host in lower case, the default
+        // port dropped, a path's trailing slash present — which is as close as the
+        // two parsers get; an IDN host is the one text the two do not spell alike,
+        // .NET keeping the Unicode name in `DnsSafeHost` and this keeping the punycode.
+        let parsed = reqwest::Url::parse(uri).map_err(|_| {
+            value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "expected an HTTP service URI",
+            )
+        })?;
+        let Some(host) = parsed.host_str() else {
+            // `check_uri` has already answered for a URI with no host, so this is
+            // the unreachable arm and says so rather than unwrapping.
+            return Err(value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "expected an HTTP service URI",
+            ));
+        };
+        let http = profile_client(roots).map_err(|_| {
+            value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not open HTTP client",
+            )
+        })?;
+        Ok(Self {
+            source: Some(Source {
+                endpoint: parsed.as_str().to_owned(),
+                host: host.to_owned(),
+                http,
+            }),
+            cache: Arc::new(Mutex::new(ProfileCache::default())),
+        })
+    }
+
+    /// The DNS half of `UserProfileModule.Initialise`'s start-up check
+    /// (`UserProfileModule.cs` 294-302): the constructor at 297 resolves the
+    /// configured host inside itself (`GridInfo.cs` 86-94, through
+    /// `Util.GetHostFromDNS` at `Util.cs` 1774-1818), and a host it did not
+    /// resolve throws `UserProfileModule init error` at 301, which leaves the
+    /// region not started. A configured profile service whose host does not
+    /// resolve therefore does not start a region here either.
+    ///
+    /// Only this half can refuse. The pin logs one of two lines at 300 — "Could
+    /// not resolve ProfileServiceURL" when the text parsed and the host did not
+    /// resolve, and "ProfileServiceURL is a invalid host" when the text did not
+    /// parse — and [`Self::from_config`] already answers the second, so the
+    /// reason this carries is the first line's, in the case this crate's config
+    /// refusals use.
+    ///
+    /// The resolver is [`ferroan_services::grid::SystemDns`], which is
+    /// `Util.GetHostFromDNS`, so the answers are the pin's own: an address literal
+    /// is answered from the text without a lookup except `IPAddress.Any` and
+    /// `IPAddress.IPv6Any`, which 1785-1786 refuse, so a configured `0.0.0.0`
+    /// starts no region here either; the first IPv4 of a resolved name wins
+    /// (1804-1812); and a resolver that never answers is bounded at
+    /// [`ferroan_services::grid::DNS_TIMEOUT`] and reported under
+    /// `hypergrid.dns-seconds`, which is the one refusal with no counterpart at
+    /// the pin, because the pin gives `Dns.GetHostEntry` no deadline of its own
+    /// (`Util.cs` 1794). `Ok(None)` and `Err(())` are the pin's `return null` and
+    /// its `catch`, and both leave `IsResolvedHost` clear.
+    pub async fn settle(
+        &self,
+        resolver: &dyn ferroan_services::grid::DnsResolver,
+    ) -> Result<(), RegionConfigError> {
+        let Some(source) = &self.source else {
+            // The module is off, and 284 and 293 resolve nothing.
+            return Ok(());
+        };
+        let resolved = match tokio::time::timeout(
+            ferroan_services::grid::DNS_TIMEOUT,
+            resolver.lookup(&source.host),
+        )
+        .await
+        {
+            Ok(Ok(Some(_))) => true,
+            Ok(Ok(None)) | Ok(Err(())) | Err(_) => false,
+        };
+        if !resolved {
+            return Err(value(
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not resolve ProfileServiceURL",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The module's `Enabled`, which every one of the four handlers tests before
+    /// it reads anything: the four registrations (`UserProfileModule.cs` 433,
+    /// 439, 440 and 445) happen in `OnNewClient`, which the module loader reaches
+    /// only while `Initialise` set `Enabled`.
+    pub fn registered(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// `GetUserProfileServerURI`'s local half (1928-1933): the configured
+    /// endpoint, and "not foreign". An unregistered connector has no endpoint,
+    /// which is the empty string every caller tests with `IsNullOrWhiteSpace`.
+    pub fn server_uri(&self) -> &str {
+        self.source
+            .as_ref()
+            .map_or("", |source| source.endpoint.as_str())
+    }
+
+    /// [`Self::server_uri`]'s companion: the module's answer to "is this avatar
+    /// foreign", true here only in the sense that the question is never asked.
+    pub fn is_local(&self) -> bool {
+        true
+    }
+
+    /// The shared cache, as a handle every request bridge can hold.
+    pub fn cache(&self) -> Arc<Mutex<ProfileCache>> {
+        Arc::clone(&self.cache)
+    }
+
+    /// `JsonRpcRequest(ref OSD data, method, uri, jsonId)`
+    /// (`JsonRpcRequestManager.cs` 142-184) — the raw-OSD overload the
+    /// classifieds and the picks list calls use. `params` goes out as the request's
+    /// `params` member and the answer is the reply's `_Result` map, which is the
+    /// whole JSON-RPC envelope the service answered; the caller then reads `result`
+    /// out of it (`UserProfileModule.cs` 570 and 931).
+    ///
+    /// The `error` branch's `data = osdtmp` (176) is not carried: every caller
+    /// answers its empty reply on the `false` return and never reads `data` again,
+    /// so the assignment is dead in all four.
+    pub async fn request_osd(
+        &self,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
+        let response = self.call(method, params, json_id).await?;
+        if response.contains_key("error") {
+            return Err(ProfileError::Remote);
+        }
+        Ok(response)
+    }
+
+    /// `JsonRpcRequest(ref object parameters, method, uri, jsonId)`
+    /// (`JsonRpcRequestManager.cs` 65-122) — the model-object overload the notes
+    /// and the pick info calls use. `params` is the model's members
+    /// (`OSD.SerializeMembers`), and on success the reply's `result` map is
+    /// applied back over that same instance
+    /// (`OSD.DeserializeMembers(ref parameters, resultmap)`, 120): a member the
+    /// reply does not carry keeps the value the request put there. That is what
+    /// makes the recorded missing-pick answer keep its identifiers — the reply at
+    /// `fixtures/profiles/service.json` 156 carries `GlobalPos` alone, so the pin
+    /// returns the requested pick and creator IDs with the position filled in,
+    /// where reading the map into a fresh instance would return two zero UUIDs.
+    /// A `result` that is not a map is [`ProfileError::Malformed`], as the pin's
+    /// `is not OSDMap resultmap` test makes it.
+    pub async fn request_members<T: OsdMembers + Clone>(
+        &self,
+        method: &str,
+        params: &T,
+        json_id: &str,
+    ) -> Result<T, ProfileError> {
+        let response = self.call(method, &params.to_osd(), json_id).await?;
+        if response.contains_key("error") {
+            return Err(ProfileError::Remote);
+        }
+        let result = response.get("result");
+        if !matches!(result, Osd::Map(_)) {
+            return Err(ProfileError::Malformed);
+        }
+        let mut record = params.clone();
+        record.apply_osd(result);
+        Ok(record)
+    }
+
+    /// The transport, the envelope and the three reads both overloads share:
+    /// `PostToService` (`WebUtil.cs` 511-514) into `ServiceOSDRequest` (584-696),
+    /// `CanonicalizeResults` (706-743), then `_Result` must be a map
+    /// (`JsonRpcRequestManager.cs` 99-104 and 167-172).
+    async fn call(&self, method: &str, params: &Osd, json_id: &str) -> Result<Osd, ProfileError> {
+        let Some(source) = self.source.as_ref() else {
+            return Err(ProfileError::Transport);
+        };
+        let mut request = Osd::map();
+        request.insert("jsonrpc", Osd::String("2.0".to_owned()));
+        request.insert("id", Osd::String(json_id.to_owned()));
+        request.insert("method", Osd::String(method.to_owned()));
+        request.insert("params", params.clone());
+        let body = serialize_json_string(&request).into_bytes();
+        let response = source
+            .http
+            .post(&source.endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json-rpc")
+            .header(reqwest::header::CONNECTION, "close")
+            .header(OPENSIM_REQUEST_ID, request_number().to_string())
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| {
+                // A chain past [`PROFILE_REDIRECTS`] is the one transport failure
+                // that is a bound being hit rather than a service being unreachable,
+                // so it leaves a readout; every other failure is the pin's `false`
+                // out of `PostToService` and answers the same empty reply. A hop
+                // [`profile_redirects`] refused for leaving TLS is not among them:
+                // it is stopped and not errored, so the caller gets the 3xx back as
+                // an `Ok`, `is_redirect` is false here, and the readout that hop
+                // leaves is the one at
+                // [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md).
+                if error.is_redirect() {
+                    ferroan_diag::refuse(
+                        ferroan_diag::REGION_PROFILE_REDIRECTS,
+                        Kind::Hard,
+                        PROFILE_REDIRECTS as u64,
+                        (PROFILE_REDIRECTS + 1) as u64,
+                        "profiles",
+                    );
+                }
+                ProfileError::Transport
+            })?;
+        if !response.status().is_success() {
+            return Err(ProfileError::Transport);
+        }
+        let bytes = read_limited(response).await?;
+        let outer = canonicalize(&bytes)?;
+        match outer.get("_Result") {
+            Osd::Map(map) => Ok(Osd::Map(map.clone())),
+            // `WebUtil.ErrorResponseMap` (869-877) answers a failed transport with
+            // `Success` and `Message` and no `_Result`, which is the pin's
+            // `is not OSDMap response` at 99 and 167.
+            _ => Err(ProfileError::Malformed),
+        }
+    }
+}
+
+/// The reply body, read a chunk at a time and stopped at [`MAX_PROFILE_REPLY`].
+///
+/// `Response::bytes` collects the whole body before any length can be tested, so
+/// testing the length afterwards bounds the decode and not the allocation: a
+/// service that answers a gigabyte would still cost the region a gigabyte, which
+/// is the case [docs/limits/region.profile-reply-bytes.md](../../../docs/limits/region.profile-reply-bytes.md)
+/// says this bound closes. `read_limited` in `crates/ferroan-region/src/inventory.rs`
+/// is the same shape for the same reason, down to the `saturating_add`. The
+/// refusal reports the running total's length, which is the body's length up to
+/// the chunk that crossed the bound and not necessarily its whole length: the read
+/// stops there, so the rest is never taken.
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, ProfileError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ProfileError::Transport)?
+    {
+        let next = bytes.len().saturating_add(chunk.len());
+        if next > MAX_PROFILE_REPLY {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_REPLY_BYTES,
+                Kind::Hard,
+                MAX_PROFILE_REPLY as u64,
+                next as u64,
+                "profiles",
+            );
+            return Err(ProfileError::Body(next as u64));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// `CanonicalizeResults` (`WebUtil.cs` 706-743): the four default members
+/// `Success`, `success`, `_RawResult` and `_Result`, the two bare words, and a
+/// body that parses to a map becoming `_Result`. A body that does not parse is not
+/// an error here — "we're just guessing anyway" (738) — and leaves `_Result` the
+/// empty map, which the caller's `is not OSDMap` test passes and whose missing
+/// `result` then fails. The two bare words both leave it empty, so both reach the
+/// caller as the same malformed answer.
+fn canonicalize(bytes: &[u8]) -> Result<Osd, ProfileError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| ProfileError::Malformed)?;
+    let mut outer = Osd::map();
+    outer.insert("Success", Osd::Boolean(true));
+    outer.insert("success", Osd::Boolean(true));
+    outer.insert("_RawResult", Osd::String(text.to_owned()));
+    outer.insert("_Result", Osd::map());
+    if bare_word(text) == Some(false) {
+        outer.insert("Success", Osd::Boolean(false));
+        outer.insert("success", Osd::Boolean(false));
+        return Ok(outer);
+    }
+    match deserialize_json(bytes, MAX_RPC_DEPTH) {
+        Ok(Osd::Map(map)) => {
+            outer.insert("_Result", Osd::Map(map));
+        }
+        // A reply past the nesting cap is the one failure here that is not a
+        // parse failure to guess past: the decoder returns it distinctly
+        // (`crates/ferroan-services/src/profiles/wire/parse.rs` 312) and a bound
+        // has to leave a readout (`docs/LIMITS.md`). The id is the one the
+        // service's own request side already reports under — the same 128 levels
+        // over the same JSON-RPC document — and the row is
+        // [docs/limits/profiles.rpc-depth.md](../../../docs/limits/profiles.rpc-depth.md).
+        // The refusal leaves `_Result` the empty map, so the caller answers the
+        // same malformed reply a body that does not parse does.
+        Err(JsonError::Depth) => {
+            ferroan_diag::refuse(
+                ferroan_diag::PROFILES_RPC_DEPTH,
+                Kind::Hard,
+                MAX_RPC_DEPTH as u64,
+                (MAX_RPC_DEPTH + 1) as u64,
+                "profiles",
+            );
+        }
+        // A body that parses to something other than a map, and one that does not
+        // parse at all, are the guess `CanonicalizeResults` (738) makes: `_Result`
+        // stays empty and the caller's `is not OSDMap` test fails.
+        Ok(_) | Err(_) => {}
+    }
+    Ok(outer)
+}
+
+/// `UUID.Random().ToString()`, the `jsonId` all four call sites pass
+/// (`UserProfileModule.cs` 563, 924, 1060 and 1419).
+pub fn random_json_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// `WebUtil.OSHeaderRequestID` (`WebUtil.cs` 113 at Pin10), the header
+/// `ServiceOSDRequest` adds to every outgoing service call (649).
+const OPENSIM_REQUEST_ID: &str = "opensim-request-id";
+
+/// `WebUtil.RequestNumber` (107), the process-wide counter `ServiceOSDRequest`
+/// reads before the call (586) and writes back after it, so the region's first
+/// profile call carries `0`. The pin's is a plain `static int` reached from one
+/// thread at a time; every bridge here is a task, so the counter is atomic and
+/// each call carries the value `fetch_add` returned before it.
+static REQUEST_NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// The id the next service call carries.
+fn request_number() -> u64 {
+    REQUEST_NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// What one request reached the stub with.
+    struct Captured {
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// stub below that spawns a listener and throws the handle away leaves it
+    /// serving until its runtime ends. Holding the handle in a guard whose `Drop`
+    /// aborts the task makes the test's own scope the bound on the work it
+    /// started. `currency.rs` 618-635 states the rule at length and `estate.rs`
+    /// 1555-1563 carries the guard under the same name; the three are not
+    /// shared, because a private item of one module's `#[cfg(test)]` block is
+    /// not in another's.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// The envelope [`stub`] answers: one classified, the shape the service's own
+    /// `avatarclassifiedsrequest` answers (`crates/ferroan-services/src/profiles/
+    /// service.rs` 113), whose id the read below reaches as text and not as an
+    /// `Osd::Uuid`.
+    const CANNED: &str = r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#;
+
+    /// A stub of the profiles service's one route: it answers the canned envelope
+    /// and hands the request it was sent back to the test. It is routed on the
+    /// path the real service routes, so a client whose endpoint drifts is answered
+    /// 404 rather than the canned body on a path nothing serves.
+    async fn stub() -> (std::net::SocketAddr, UnboundedReceiver<Captured>, Server) {
+        stub_with(CANNED.to_owned()).await
+    }
+
+    /// The stub with a body the test's own, for the probe that needs a reply past
+    /// [`MAX_PROFILE_REPLY`]. The handler clones the body into the future rather
+    /// than moving it out of the closure, so the closure stays `Fn` and axum's
+    /// `Handler` bound holds; the request body it extracts is `sent`.
+    async fn stub_with(
+        body: String,
+    ) -> (std::net::SocketAddr, UnboundedReceiver<Captured>, Server) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Captured>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move |headers: axum::http::HeaderMap, sent: String| {
+                    let tx = tx.clone();
+                    let body = body.clone();
+                    async move {
+                        let _ = tx.send(Captured {
+                            headers: headers
+                                .iter()
+                                .map(|(name, value)| {
+                                    (
+                                        name.as_str().to_owned(),
+                                        value.to_str().unwrap_or_default().to_owned(),
+                                    )
+                                })
+                                .collect(),
+                            body: sent,
+                        });
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            body,
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        (addr, rx, Server(handle))
+    }
+
+    /// How many times a limit id has refused in this process, read out of
+    /// `ferroan_diag::metrics()`. The shape `crates/ferroan-region/src/groups.rs`
+    /// 5451-5463 gives, which itself names the services groups tests as its other
+    /// source; every probe below reads it as a *delta*, because the tests of one
+    /// binary share the counter and run at the same time.
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One entry holding `rows` classifieds, for the cache probes. The charge is
+    /// [`entry_charge`]'s and nothing else: sixteen bytes an id and the names'
+    /// UTF-8 lengths.
+    fn entry(rows: usize) -> ProfileCacheEntry {
+        ProfileCacheEntry {
+            classifieds_lists: Some(
+                (0..rows as u128)
+                    .map(|index| (Uuid::from_u128(index + 1), format!("ad {index}")))
+                    .collect(),
+            ),
+            ..ProfileCacheEntry::default()
+        }
+    }
+
+    /// The request the pin's `ServiceOSDRequest` (584-696) sends: the four-member
+    /// JSON-RPC envelope, `application/json-rpc`, `Connection: close` and the
+    /// `opensim-request-id` header its `RequestNumber` (107) feeds. The reply is
+    /// read back through the same `canonicalize` every call goes through, so a
+    /// body the stub answered is also a witness that the answer reaches the
+    /// caller's `result`.
+    #[tokio::test]
+    async fn a_call_carries_the_pins_headers_and_envelope() {
+        let (addr, mut rx, _server) = stub().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        assert!(client.registered(), "the section is there");
+        assert_eq!(client.server_uri(), format!("http://{addr}/"));
+
+        let mut params = Osd::map();
+        params.insert("creatorId", Osd::Uuid(Uuid::from_u128(0x02)));
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &params, "fixed-id")
+            .await
+            .expect("the call");
+        assert!(answer.contains_key("result"), "the envelope came back");
+
+        let captured = rx.recv().await.expect("the request");
+        let header = |name: &str| {
+            captured
+                .headers
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(header("content-type"), Some("application/json-rpc"));
+        assert_eq!(header("connection"), Some("close"));
+        let request_id = header(OPENSIM_REQUEST_ID).expect("the request id");
+        assert!(
+            !request_id.is_empty() && request_id.bytes().all(|byte| byte.is_ascii_digit()),
+            "the request id is the pin's counter, and not a UUID: {request_id}"
+        );
+
+        let body = deserialize_json(captured.body.as_bytes(), MAX_RPC_DEPTH).expect("the body");
+        assert_eq!(body.get("jsonrpc").as_string(), "2.0");
+        assert_eq!(body.get("id").as_string(), "fixed-id");
+        assert_eq!(body.get("method").as_string(), "avatarclassifiedsrequest");
+        assert!(
+            matches!(body.get("params"), Osd::Map(members) if members.len() == 1),
+            "the params are the one member the handler builds"
+        );
+    }
+
+    /// A stub of the one route answering a status and a `Location`, for the two
+    /// redirect probes. As [`stub_with`]'s handler it clones what it needs into the
+    /// future rather than moving it out, so the closure stays `Fn` and axum's
+    /// `Handler` bound holds.
+    async fn redirecting_stub(
+        status: axum::http::StatusCode,
+        location: String,
+    ) -> (std::net::SocketAddr, Server) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move || {
+                    let location = location.clone();
+                    async move { (status, [(axum::http::header::LOCATION, location)], "") }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        (addr, Server(handle))
+    }
+
+    /// `WebUtil`'s shared handler follows redirects (`WebUtil.cs` 213-214) and
+    /// `PostToService`'s client runs on it (601 into 278-285), so a configured URL
+    /// that answers a 307 to the profile route is answered at the route. The
+    /// destination is where the POST has to land, and only the body it was sent
+    /// tells a client that followed the redirect with the POST apart from one that
+    /// followed it with a GET: a connector that stopped at the turnstile, or that
+    /// dropped the body, loses all four reads for the deployment the redirect
+    /// exists for.
+    #[tokio::test]
+    async fn a_redirected_profile_call_reaches_the_destination_with_its_post() {
+        let (dest, mut captured, _dest_server) = stub().await;
+        let (turnstile, _turnstile_server) = redirecting_stub(
+            axum::http::StatusCode::TEMPORARY_REDIRECT,
+            format!("http://{dest}/"),
+        )
+        .await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{turnstile}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let mut params = Osd::map();
+        params.insert("creatorId", Osd::Uuid(Uuid::from_u128(0x02)));
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &params, "fixed-id")
+            .await
+            .expect("the redirected call");
+        assert!(
+            answer.contains_key("result"),
+            "the destination's envelope came back through the redirect"
+        );
+
+        let sent = captured.recv().await.expect("the destination's request");
+        let body = deserialize_json(sent.body.as_bytes(), MAX_RPC_DEPTH).expect("the body");
+        assert_eq!(
+            body.get("method").as_string(),
+            "avatarclassifiedsrequest",
+            "the destination was sent the POST's body and not a bodyless follow: {}",
+            sent.body
+        );
+        assert_eq!(
+            sent.headers
+                .iter()
+                .find(|(key, _)| key == "content-type")
+                .map(|(_, value)| value.as_str()),
+            Some("application/json-rpc"),
+            "the follow kept the content type `ServiceOSDRequest` sets (649)"
+        );
+    }
+
+    /// The ceiling is the pin's (`WebUtil.cs` 214, `MaxAutomaticRedirections = 10`)
+    /// and reqwest counts the same way — the visited list holds the configured URL
+    /// and every hop, so ten are followed and the eleventh is refused. A stub that
+    /// redirects to itself is an endless chain, and the call has to answer the pin's
+    /// transport failure and leave the readout
+    /// [docs/limits/region.profile-redirects.md](../../../docs/limits/region.profile-redirects.md)
+    /// names, rather than follow forever.
+    #[tokio::test]
+    async fn an_endless_redirect_chain_stops_at_the_ceiling_and_reports_it() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let here = listener.local_addr().unwrap();
+        let _server = Server(tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move || {
+                    let location = format!("http://{here}/");
+                    async move {
+                        (
+                            axum::http::StatusCode::TEMPORARY_REDIRECT,
+                            [(axum::http::header::LOCATION, location)],
+                            "",
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        }));
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{here}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REDIRECTS);
+        let answer = client
+            .request_osd("avatarpicksrequest", &Osd::map(), "id")
+            .await;
+        assert!(
+            matches!(answer, Err(ProfileError::Transport)),
+            "an endless chain answered {answer:?}, but the ceiling must stop it"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REDIRECTS),
+            before + 1,
+            "the ceiling refused a chain and left no readout"
+        );
+    }
+
+    /// Reads a request head to its blank line, and answers `None` if the peer went
+    /// away first or sent more head than any request carries, so a counter below
+    /// counts a request and not a connection that was opened and abandoned.
+    async fn read_head<T>(mut stream: T) -> Option<()>
+    where
+        T: tokio::io::AsyncRead + Unpin,
+    {
+        use tokio::io::AsyncReadExt;
+        let mut head = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            let read = stream.read(&mut buf).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            head.extend_from_slice(&buf[..read]);
+            if head.windows(4).any(|window| window == b"\r\n\r\n") {
+                return Some(());
+            }
+            if head.len() > 16 * 1024 {
+                return None;
+            }
+        }
+    }
+
+    /// What [`a_secure_redirect_down_to_cleartext_reaches_nothing`] stood up: a
+    /// secure source answering a 307 whose `Location` is a cleartext destination
+    /// the test also owns, the two addresses, the counter each keeps, and the
+    /// certificate the client has to trust to reach the source at all.
+    struct SecureRedirect {
+        source: std::net::SocketAddr,
+        destination: std::net::SocketAddr,
+        source_requests: Arc<AtomicU64>,
+        destination_requests: Arc<AtomicU64>,
+        root: reqwest::Certificate,
+        servers: Vec<Server>,
+    }
+
+    /// The two listeners, the certificate and the two serving tasks.
+    ///
+    /// The certificate is generated here and not committed: the workspace carries
+    /// no certificate generator and no key, and a key committed for one test is a
+    /// key in the repository's history. `rcgen` 0.13's `KeyPair::generate` answers
+    /// an ECDSA P-256 pair in PKCS#8, which is what `rustls`' server config takes
+    /// and what the client verifies the certificate against; the server config is
+    /// the crate's own `rustls` edge, already carried for the outbound mail
+    /// transport, and `tokio-rustls` accepts it.
+    async fn secure_redirect() -> SecureRedirect {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("the key pair and its certificate");
+        let root = reqwest::Certificate::from_pem(certified.cert.pem().as_bytes())
+            .expect("the PEM the generator wrote");
+        let key = rustls::pki_types::PrivateKeyDer::try_from(certified.key_pair.serialize_der())
+            .expect("the PKCS#8 the generator wrote");
+        let tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certified.cert.der().clone()], key)
+            .expect("the server config");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+
+        let source_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the secure listener");
+        let source = source_listener.local_addr().expect("the secure address");
+        let destination_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the cleartext listener");
+        let destination = destination_listener
+            .local_addr()
+            .expect("the cleartext address");
+
+        let source_requests = Arc::new(AtomicU64::new(0));
+        let destination_requests = Arc::new(AtomicU64::new(0));
+        let location = format!("http://{destination}/");
+
+        let source_counts = source_requests.clone();
+        let secure = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            loop {
+                let Ok((stream, _peer)) = source_listener.accept().await else {
+                    break;
+                };
+                let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                if read_head(&mut tls_stream).await.is_none() {
+                    continue;
+                }
+                source_counts.fetch_add(1, Ordering::SeqCst);
+                let response = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\n\
+                     content-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = tls_stream.write_all(response.as_bytes()).await;
+                let _ = tls_stream.flush().await;
+            }
+        });
+
+        let destination_counts = destination_requests.clone();
+        let cleartext = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            loop {
+                let Ok((mut stream, _peer)) = destination_listener.accept().await else {
+                    break;
+                };
+                if read_head(&mut stream).await.is_none() {
+                    continue;
+                }
+                destination_counts.fetch_add(1, Ordering::SeqCst);
+                // The envelope [`stub`] answers, so a client that reached this
+                // destination got a call that succeeded and the probe is red on
+                // four assertions and not on a timeout.
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{CANNED}",
+                    CANNED.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        SecureRedirect {
+            source,
+            destination,
+            source_requests,
+            destination_requests,
+            root,
+            servers: vec![Server(secure), Server(cleartext)],
+        }
+    }
+
+    /// The FIX's ask, and the one witness the recording cannot be: the configured
+    /// client, a secure source, and a cleartext destination that received nothing.
+    ///
+    /// `the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed`
+    /// asks [`leaves_tls`] of each recorded pair and requires the recording's
+    /// `received_by_destination: 0` for the refused one. That is a rule checked
+    /// against a recording, and it stays green if the rule is never reached: put
+    /// `Policy::limited(PROFILE_REDIRECTS)` back at the composition and the
+    /// predicate is still the predicate, the recording still says what the pin
+    /// said, and every assertion in that test still holds. The two integration
+    /// tests above drive the real client through the composed policy but neither
+    /// can reach a secure source, so neither can show a downgrade being stopped.
+    ///
+    /// This one can. [`profile_client`] composes the policy and nothing else about
+    /// the client differs between it and the one `from_config` builds, so the
+    /// policy exercised here is the policy a region runs, and the source is
+    /// `https` on loopback under a certificate generated for the test and handed
+    /// to that same client. Three of the six assertions keep it from passing for
+    /// the wrong reason: the secure source must have been asked exactly once, so a client
+    /// that never completed the handshake is not green; the cleartext destination
+    /// must have received nothing, which is the FIX's ask; and the refusal must
+    /// have left its readout, which is what tells a stopped hop apart from a
+    /// service that was never called. The call itself answers
+    /// [`ProfileError::Transport`], because `profile_redirects` **stops** the hop
+    /// and hands the 307 back rather than erroring, and 307 is not a success.
+    ///
+    /// Under `Policy::limited(PROFILE_REDIRECTS)` the destination answers the
+    /// envelope [`CANNED`] holds and the call succeeds. Measured, the test stops
+    /// at the destination's counter with `left: 1 / right: 0`, and the readout and
+    /// the transport answer behind it would fail too; the source's counter, the
+    /// endpoint and the two liveness assertions stay green, which is what makes the
+    /// failure this test's and not the harness's.
+    #[tokio::test]
+    async fn a_secure_redirect_down_to_cleartext_reaches_nothing() {
+        let stood = secure_redirect().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=https://localhost:{}/\n",
+            stood.source.port()
+        ))
+        .expect("the ini");
+        let client =
+            ProfilesClient::from_config_with_roots(&config, std::slice::from_ref(&stood.root))
+                .expect("the connector");
+        assert_eq!(
+            client.server_uri(),
+            format!("https://localhost:{}/", stood.source.port()),
+            "the endpoint is the configured text and not a rewrite of it"
+        );
+        assert_ne!(
+            stood.source, stood.destination,
+            "the two listeners must be different ports, or the destination's zero is \
+             the source's own count and proves nothing"
+        );
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME);
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &Osd::map(), "fixed-id")
+            .await;
+        assert!(
+            stood.servers.iter().all(|server| !server.0.is_finished()),
+            "a serving task had finished, so what its listener received is not the \
+             policy's answer"
+        );
+        assert_eq!(
+            stood.source_requests.load(Ordering::SeqCst),
+            1,
+            "the secure source was not asked once, so this probe never reached the \
+             hop it is about"
+        );
+        assert_eq!(
+            stood.destination_requests.load(Ordering::SeqCst),
+            0,
+            "a hop out of HTTPS for cleartext still reached its destination, which \
+             is the leak [region.profile-redirect-scheme](../../../docs/limits/\
+             region.profile-redirect-scheme.md) exists to close"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REDIRECT_SCHEME),
+            before + 1,
+            "the refusal left no readout"
+        );
+        assert!(
+            matches!(answer, Err(ProfileError::Transport)),
+            "the 307 the policy stopped on answered {answer:?}"
+        );
+    }
+
+    /// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json):
+    /// what the pin's own handler did to each hop, recorded by
+    /// `tools/profiles-oracle redirects` driving `WebUtil.PostToService` at Pin10 on
+    /// .NET 10.0.15 against loopback sources the probe owns. It is read here and not
+    /// retyped, because which hops the runtime follows is a fact about the runtime and
+    /// the recording is its only witness.
+    fn redirects_recording() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/redirects.json"))
+            .expect("the recording")
+    }
+
+    /// The scheme rule under the ceiling, checked hop by hop against the recording:
+    /// the one pair [`leaves_tls`] refuses is the one pair whose destination the pin
+    /// left with nothing, and the four it follows are the four whose destination
+    /// received the request.
+    ///
+    /// What is asked of the rule is the URL just left and the `Location`, which is
+    /// what [`profile_redirects`] hands it — `previous().last()` is that URL, pushed
+    /// before the policy is called — so a first hop is judged against the configured
+    /// URL, and [`check_uri`] has already answered that is `http` or `https`.
+    ///
+    /// **This is the rule's witness and not the refusal's.** It asks [`leaves_tls`]
+    /// of each recorded pair and requires the recording's own
+    /// `received_by_destination: 0` with `destination_failures: 0` for the refused
+    /// one, which is a fact about the .NET runtime and the only witness there is for
+    /// what the pin does. What no test here can show is that the rule is *reached*:
+    /// the predicate is still the predicate and the recording still says what the pin
+    /// said, so replacing the composed policy at [`profile_client`] with
+    /// `Policy::limited(PROFILE_REDIRECTS)` — the ten hops `WebUtil.cs` 214 allows
+    /// and no scheme rule at all — leaves this test, the redirected-call test and the
+    /// ceiling test green. Measured, it reddens exactly one test in the library, and
+    /// that is `a_secure_redirect_down_to_cleartext_reaches_nothing` below, which
+    /// stands up a secure source of its own and counts what reaches the cleartext
+    /// destination.
+    #[test]
+    fn the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed() {
+        let recording = redirects_recording();
+        let handler = &recording["handler"];
+        assert_eq!(
+            handler["allow_auto_redirect"].as_bool(),
+            Some(true),
+            "the handler the recording measured is not the redirect behaviour this policy replaces"
+        );
+        assert_eq!(
+            handler["max_automatic_redirects"].as_u64(),
+            Some(PROFILE_REDIRECTS as u64),
+            "the ceiling the recording measured is not the one [`profile_redirects`] composes"
+        );
+
+        let mut downgrades = 0;
+        for hop in recording["hops"].as_array().expect("the recorded hops") {
+            let label = hop["label"].as_str().expect("the label");
+            let scheme = |key: &str| {
+                reqwest::Url::parse(&format!(
+                    "{}://127.0.0.1",
+                    hop[key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{label}: no {key}"))
+                ))
+                .expect("the scheme parses")
+            };
+            let followed = hop["followed"].as_bool().expect("followed");
+            assert_eq!(
+                !leaves_tls(&scheme("source"), &scheme("destination")),
+                followed,
+                "{label}: the rule and the recording disagree about which way this hop goes"
+            );
+
+            // A refusal is the destination receiving nothing, and not the destination
+            // being unreachable: the probe counts a handshake or write failure
+            // separately, so zero received with zero failures is a hop the runtime
+            // never made.
+            assert_eq!(
+                hop["destination_failures"]
+                    .as_u64()
+                    .expect("the destination failures"),
+                0,
+                "{label}: the destination failed to serve, so what it received is not the rule"
+            );
+            let received = hop["received_by_destination"].as_u64().expect("received");
+            if !followed {
+                downgrades += 1;
+                assert_eq!(
+                    received, 0,
+                    "{label}: a refused hop still reached its destination, which is the leak \
+                     [region.profile-redirect-scheme](../../../docs/limits/\
+                     region.profile-redirect-scheme.md) exists to close"
+                );
+                assert!(
+                    hop.get("destination_request").is_none(),
+                    "{label}: a refused hop recorded a request the destination never saw"
+                );
+                continue;
+            }
+            assert_eq!(
+                received, 1,
+                "{label}: a followed hop did not reach its destination"
+            );
+
+            // The verb is the recording's and not this crate's, and it is not always
+            // the POST: `tower-http` 0.6.11 `follow_redirect/mod.rs` 273-292 turns a
+            // 301 or a 302 into a GET while the method is a POST (274-282) and a 303
+            // into a GET whatever the method was (283-290), dropping the body and the
+            // four payload headers in each case, and leaves a 307 or a 308 alone
+            // (291) — the pin's runtime does the same, so a 307 keeps the POST and its
+            // 56 bytes and a 302 keeps neither. Both were measured, and both agree.
+            // Any other status is handed back unfollowed (292), which the recording
+            // carries none of.
+            let sent = &hop["destination_request"];
+            let verb = match hop["status"].as_u64().expect("the status") {
+                301..=303 => "GET",
+                307 | 308 => "POST",
+                other => panic!(
+                    "{label}: the recording carries status {other}, which this test does not know"
+                ),
+            };
+            assert_eq!(
+                sent["method"].as_str().expect("the method"),
+                verb,
+                "{label}: the follow did not carry the verb a {verb}-turning hop carries"
+            );
+            let length = sent["body_length"].as_u64().expect("the body length");
+            assert_eq!(
+                length > 0,
+                verb == "POST",
+                "{label}: a {verb} follow carried {length} bytes of body"
+            );
+        }
+        assert_eq!(
+            downgrades, 1,
+            "the recording must carry exactly one downgrade, which is the case [`leaves_tls`] exists for"
+        );
+    }
+
+    /// Both recorded endless chains — cleartext and secure — reach eleven requests to
+    /// the source and hand the caller the 3xx back. That is the ceiling
+    /// [`PROFILE_REDIRECTS`] holds measured at the pin: the configured URL and every
+    /// hop are visited, so ten are followed and the eleventh is refused, and the
+    /// refusal is a *response* and not an error — `ErrorResponseMap`
+    /// (`WebUtil.cs` 869-877) answers a failed call with `Success` as the text
+    /// `false` and a `Message` carrying the status, which
+    /// `JsonRpcRequestManager.cs` 99 turns into the pin's `false`. A success answers
+    /// `Success` as a boolean, so the two are told apart by the JSON type and not by
+    /// the text.
+    ///
+    /// The secure chain is the one worth naming here: a scheme rule that fired before
+    /// the ceiling would report a loop that never downgrades at its first hop instead,
+    /// and this chain — `https` to `https`, eleven requests — is the recording's proof
+    /// that it does not.
+    #[test]
+    fn the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at() {
+        let recording = redirects_recording();
+        let mut chains = 0;
+        for chain in recording["chains"].as_array().expect("the recorded chains") {
+            let label = chain["label"].as_str().expect("the label");
+            assert_eq!(
+                chain["requests_to_source"].as_u64().expect("the requests"),
+                (PROFILE_REDIRECTS + 1) as u64,
+                "{label}: the pin did not stop where [`profile_redirects`] stops"
+            );
+            assert_eq!(
+                chain["source_failures"]
+                    .as_u64()
+                    .expect("the source failures"),
+                0,
+                "{label}: the source failed to serve, so the chain says nothing about the ceiling"
+            );
+            let returned = &chain["returned"];
+            assert_eq!(
+                returned["Success"].as_str().expect("the Success text"),
+                "False",
+                "{label}: the caller was not handed the failed call the pin answers"
+            );
+            let status = chain["status"].as_u64().expect("the status");
+            let message = returned["Message"].as_str().expect("the Message");
+            assert!(
+                message.contains(&format!("[{status}]")),
+                "{label}: the caller was handed {message:?} and not the {status} it was refused"
+            );
+            chains += 1;
+        }
+        assert_eq!(
+            chains, 2,
+            "the recording must carry both chains, cleartext and secure"
+        );
+    }
+
+    /// The counter is the pin's and not a UUID: two calls in one region carry two
+    /// different ids, and a third carries the one after them.
+    #[tokio::test]
+    async fn every_call_carries_the_next_request_number() {
+        let (addr, mut rx, _server) = stub().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        for _ in 0..3 {
+            client
+                .request_osd("avatarpicksrequest", &Osd::map(), "id")
+                .await
+                .expect("the call");
+        }
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let captured = rx.recv().await.expect("the request");
+            ids.push(
+                captured
+                    .headers
+                    .into_iter()
+                    .find(|(key, _)| key == OPENSIM_REQUEST_ID)
+                    .map(|(_, value)| value)
+                    .expect("the request id"),
+            );
+        }
+        let numbers: Vec<u64> = ids
+            .iter()
+            .map(|id| id.parse().expect("a decimal counter"))
+            .collect();
+        assert!(
+            numbers.windows(2).all(|pair| pair[1] > pair[0]),
+            "the counter moves forward: {numbers:?}"
+        );
+    }
+
+    /// `PROFILE_CACHE_CAP` is Ferroan's and not the pin's — `m_profilesCache`
+    /// (`UserProfileModule.cs` 59) is an unbounded `ExpiringCacheOS` — so the
+    /// thousand-and-first *key* must be refused rather than land. Nothing is cached
+    /// for it, the count stays at the cap, the entries already held are untouched,
+    /// and the readout carries the two numbers
+    /// [docs/limits/region.profile-cache.md](../../../docs/limits/region.profile-cache.md)
+    /// states. An existing key is not refused at the cap: `refusal` counts only the
+    /// keys that would be new, which is why the last insert below replaces one.
+    #[test]
+    fn a_cache_at_its_cap_refuses_the_next_avatar_and_caches_nothing() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        for index in 0..PROFILE_CACHE_CAP {
+            cache.insert(Uuid::from_u128(index as u128 + 1), entry(2), now);
+        }
+        assert_eq!(
+            cache.len(),
+            PROFILE_CACHE_CAP,
+            "the cap is reached and not exceeded"
+        );
+
+        let overflow = Uuid::from_u128(PROFILE_CACHE_CAP as u128 + 1);
+        let refused = entry(1);
+        assert_eq!(
+            cache.refusal(&overflow, entry_charge(&refused)),
+            Some((PROFILE_CACHE_CAP as u64, (PROFILE_CACHE_CAP + 1) as u64)),
+            "the pair the readout takes is the cap and one past it"
+        );
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_CACHE);
+        cache.insert(overflow, refused, now);
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_CACHE) > before,
+            "and the readout was written"
+        );
+        assert_eq!(cache.len(), PROFILE_CACHE_CAP);
+        assert!(
+            cache.get(overflow, now).is_none(),
+            "the refused key cached nothing"
+        );
+
+        let last = Uuid::from_u128(PROFILE_CACHE_CAP as u128);
+        assert!(
+            cache.refusal(&last, entry_charge(&entry(3))).is_none(),
+            "a key the cache already holds is not refused at the cap"
+        );
+        cache.insert(last, entry(3), now);
+        assert_eq!(cache.len(), PROFILE_CACHE_CAP);
+        assert_eq!(
+            cache
+                .get(last, now)
+                .and_then(|held| held.classifieds_lists)
+                .map(|rows| rows.len()),
+            Some(3),
+            "and it replaced the entry the key held"
+        );
+    }
+
+    /// [`PROFILE_CACHE_TEXT_CAP`]'s own branch: the entry cap bounds the key count
+    /// and not what each key holds, and one entry carrying more than sixteen
+    /// mebibytes of text is refused on its own, caches nothing and leaves the
+    /// running total at zero. The charge `refusal` tests is the charge `insert`
+    /// commits, so a decision and its commit cannot disagree.
+    #[test]
+    fn one_entry_past_the_text_cap_is_refused_on_its_own() {
+        let mut cache = ProfileCache::default();
+        let huge = ProfileCacheEntry {
+            classifieds_lists: Some(vec![(
+                Uuid::from_u128(1),
+                "x".repeat(PROFILE_CACHE_TEXT_CAP as usize + 1),
+            )]),
+            ..ProfileCacheEntry::default()
+        };
+        assert!(
+            entry_charge(&huge) > PROFILE_CACHE_TEXT_CAP,
+            "the entry is past the bound with the cache empty"
+        );
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_CACHE);
+        cache.insert(Uuid::from_u128(1), huge, Instant::now());
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_CACHE) > before,
+            "and the readout was written"
+        );
+        assert_eq!(cache.len(), 0, "a refused insert caches nothing");
+        assert_eq!(cache.text_bytes, 0, "and charges nothing");
+    }
+
+    /// `Purge` (`ExpiringCacheOS.cs` 101-144) at the lazy tick, on the two intervals
+    /// the pin sets: the sixty seconds `new ExpiringCacheOS<UUID,
+    /// UserProfileCacheEntry>(60000)` (59) arms `CheckTimer` with, and the three
+    /// hundred `PROFILECACHEEXPIRE` (48) gives an entry. The observable difference
+    /// is the charge the held entries make, which is what
+    /// [`PROFILE_CACHE_TEXT_CAP`] tests, and the disposal when the cache empties.
+    #[test]
+    fn a_sweep_at_the_tick_drops_what_expired_and_frees_its_charge() {
+        let mut cache = ProfileCache::default();
+        let start = Instant::now();
+        let key = Uuid::from_u128(7);
+        let held = entry(4);
+        let charge = entry_charge(&held);
+        cache.insert(key, held, start);
+        assert_eq!(cache.text_bytes, charge);
+        assert_eq!(
+            cache.purge_at,
+            Some(start + PROFILE_CACHE_PURGE),
+            "the timer is armed by the first insert"
+        );
+
+        // Forty seconds on, before the tick: the entry is there and nothing ran.
+        let early = start + Duration::from_secs(40);
+        assert!(cache.get(key, early).is_some());
+        assert_eq!(cache.purge_at, Some(start + PROFILE_CACHE_PURGE));
+
+        // Sixty-one and two hundred ninety-nine seconds on: the tick runs twice,
+        // the entry is not yet expired, and the timer re-arms each time.
+        let ticked = start + Duration::from_secs(61);
+        assert!(cache.get(key, ticked).is_some());
+        assert_eq!(
+            cache.purge_at,
+            Some(ticked + PROFILE_CACHE_PURGE),
+            "the timer re-arms while entries remain"
+        );
+        let before_expiry = start + Duration::from_secs(299);
+        assert!(cache.get(key, before_expiry).is_some());
+
+        // Three hundred twenty seconds on: past the expiry, and the sweep does not
+        // run because the timer has not come round. `TryGetValue`
+        // (`ExpiringCacheOS.cs` 286-294) never tests the expiry either, so the entry
+        // answers — the one difference the module doc records, and the pin's too.
+        let past_expiry = start + Duration::from_secs(320);
+        assert!(
+            cache.get(key, past_expiry).is_some(),
+            "an entry a sweep has not reached still answers"
+        );
+        assert_eq!(cache.purge_at, Some(before_expiry + PROFILE_CACHE_PURGE));
+
+        // Three hundred sixty seconds on: the tick runs, the entry is past its
+        // expiry, its charge is freed, and with the cache empty the timer disposes.
+        let swept = start + Duration::from_secs(360);
+        assert!(cache.get(key, swept).is_none());
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.text_bytes, 0, "the freed charge comes off the total");
+        assert!(cache.purge_at.is_none(), "and the timer disposes");
+    }
+
+    /// `region.profile-reply-bytes`: the read stops at the bound and the call
+    /// answers [`ProfileError::Body`], which all four handlers turn into their empty
+    /// reply. The stub answers a body past the bound in one write, so the observed
+    /// count is the running total at the chunk that crossed it — the bound plus
+    /// whatever else had arrived by then — and not necessarily the body's whole
+    /// length, which is what
+    /// [docs/limits/region.profile-reply-bytes.md](../../../docs/limits/region.profile-reply-bytes.md)
+    /// says the figure is.
+    #[tokio::test]
+    async fn a_reply_past_the_bound_is_refused_and_answers_body() {
+        let payload = format!(r#"{{"result":"{}"}}"#, "x".repeat(MAX_PROFILE_REPLY + 4096));
+        let total = payload.len();
+        let (addr, _captured, _server) = stub_with(payload).await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let before = limit_hits(ferroan_diag::REGION_PROFILE_REPLY_BYTES);
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &Osd::map(), "id")
+            .await;
+        let observed = match answer {
+            Err(ProfileError::Body(bytes)) => bytes,
+            Err(other) => panic!("a body past the bound answered {other}"),
+            Ok(_) => panic!("a body past the bound was answered"),
+        };
+        assert!(
+            observed > MAX_PROFILE_REPLY as u64,
+            "the bound was crossed, at {observed}"
+        );
+        assert!(
+            observed <= total as u64,
+            "the observed count is the running total at the chunk that crossed the \
+             bound and not the body's whole length: {observed} of {total}"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_PROFILE_REPLY_BYTES) > before,
+            "and the readout was written"
+        );
+    }
+
+    /// The resolver the start-up gate asks, answering every host but the one these
+    /// cases name and recording the names it was asked for. `Ok(None)` is the
+    /// pin's `return null` out of `Util.GetHostFromDNS` (`Util.cs` 1817) for a
+    /// name with no record, and `Err(())` its `catch`; the gate takes both, so one
+    /// arm drives the refusal and the other is here because the resolver answers
+    /// it. The record is per resolver and not a static, because the tests run in
+    /// one process and a shared list would let one case read another's names.
+    struct StartUpDns {
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl StartUpDns {
+        fn new() -> Self {
+            Self {
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The names asked for, in order. The gate is the one place that reads
+        /// `Source.host`, and a test that cannot see the name cannot tell the
+        /// canonicalised host from the configured text.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(
+                &mut *self
+                    .asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()),
+            )
+        }
+    }
+
+    impl ferroan_services::grid::DnsResolver for StartUpDns {
+        fn lookup<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                self.asked
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(host.to_owned());
+                if host.eq_ignore_ascii_case("unresolved.invalid") {
+                    Ok(None)
+                } else {
+                    Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+                }
+            })
+        }
+    }
+
+    /// Q860: a configured profile service whose host resolves leaves the region
+    /// starting, and the name asked for is `OSHTTPURI.Host` — the `DnsSafeHost`
+    /// of the configured text in lower case (`GridInfo.cs` 79) — and not the text
+    /// itself. `HTTP://LOCALHOST:8001` is the face the `uri` array of
+    /// `fixtures/profiles/reads.json` measured: the pin's `new Uri` lower-cases
+    /// the host and 302-304 write the absolute form back into
+    /// `ProfileServerUri`, so the resolver is asked for `localhost` and the POST
+    /// goes to `http://localhost:8001/`.
+    #[tokio::test]
+    async fn a_configured_profile_service_is_resolved_by_its_canonical_host() {
+        let config = Config::parse("[UserProfiles]\nProfileServiceURL=HTTP://LOCALHOST:8001\n")
+            .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        assert_eq!(
+            client.source.as_ref().expect("the source").endpoint,
+            "http://localhost:8001/",
+            "302-304 replace the configured text with `tmp.URI`"
+        );
+
+        let dns = StartUpDns::new();
+        client.settle(&dns).await.expect("the host resolved");
+        assert_eq!(
+            dns.asked(),
+            vec!["localhost".to_owned()],
+            "the resolver is asked for the canonical host and not for the text"
+        );
+    }
+
+    /// Q860: a mistyped service host stops the start. `UserProfileModule.cs`
+    /// 297 resolves inside `new OSHTTPURI(ProfileServiceURL, true)`, 300 logs
+    /// "Could not resolve ProfileServiceURL" — the arm of that ternary for a URI
+    /// whose host is valid and has no record; the other arm, "ProfileServiceURL
+    /// is a invalid host", is a URI `from_config` refuses at `check_uri` before
+    /// `Initialise` is reached at all — and 301 throws `UserProfileModule init
+    /// error`, which the loader reaches outside the catch around `CreateInstance`
+    /// (`RegionModulesControllerPlugin.cs` 173-184), so the region is not
+    /// started. A region that started anyway would serve four reads that cannot
+    /// answer, which is what this did until Q860's review.
+    ///
+    /// What this asserts is the crate's own refusal and not the pin's sentence: a
+    /// `RegionConfigError::Value` reads `[{section}] {key}: {reason}`, every other
+    /// reason in the crate is lowercase, and what the pin makes observable is that
+    /// `Initialise` throws and the start ends — the case of a log line no viewer
+    /// reads is not a behaviour to reproduce.
+    #[tokio::test]
+    async fn a_profile_service_host_that_does_not_resolve_stops_the_start() {
+        let config =
+            Config::parse("[UserProfiles]\nProfileServiceURL=http://unresolved.invalid/profiles\n")
+                .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+
+        let dns = StartUpDns::new();
+        let error = client
+            .settle(&dns)
+            .await
+            .expect_err("a host with no record cannot be posted to");
+        let RegionConfigError::Value {
+            section,
+            key,
+            reason,
+        } = &error
+        else {
+            panic!("the refusal names a configured value, not {error:?}");
+        };
+        assert_eq!(
+            (section.as_str(), *key, *reason),
+            (
+                "UserProfiles",
+                "ProfileServiceURL",
+                "could not resolve ProfileServiceURL"
+            ),
+            "and it names the section, the key and the line 300 reports"
+        );
+        assert_eq!(
+            dns.asked(),
+            vec!["unresolved.invalid".to_owned()],
+            "and the name asked for is the configured host, not the whole URI"
+        );
+    }
+
+    /// Q860: a region with no profile service resolves nothing. The two
+    /// `Enabled = false` returns at `UserProfileModule.cs` 284 and 293 — no
+    /// `[UserProfiles]` section, and a section whose `ProfileServiceURL` is empty
+    /// or absent — leave the module off, and an off module's `Initialise` has no
+    /// host to resolve.
+    #[tokio::test]
+    async fn a_region_with_no_profile_service_resolves_nothing() {
+        for ini in [
+            "[Network]\nbind_ip_address=127.0.0.1\n",
+            "[UserProfiles]\n",
+            "[UserProfiles]\nProfileServiceURL=\n",
+        ] {
+            let config = Config::parse(ini).expect("the ini");
+            let client = ProfilesClient::from_config(&config).expect("the connector");
+            assert!(
+                !client.registered(),
+                "{ini:?} leaves the module off, so nothing is resolved"
+            );
+            let dns = StartUpDns::new();
+            client.settle(&dns).await.expect("nothing to resolve");
+            assert!(
+                dns.asked().is_empty(),
+                "{ini:?} asked for {:?}",
+                dns.asked()
+            );
+        }
+    }
+}

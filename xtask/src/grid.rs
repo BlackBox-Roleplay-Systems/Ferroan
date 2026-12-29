@@ -101,6 +101,12 @@ mod bakes_capture;
 mod child_capture;
 #[path = "child_teleport_capture.rs"]
 mod child_teleport_capture;
+/// The two-server motion comparator over Q830's course (Q834): `cargo xtask
+/// live compare-course` reads the two pose-samples recordings one course run
+/// writes and judges position, collision plane and the moment of each contact
+/// against Q153d's envelope table.
+#[path = "course_compare.rs"]
+pub(crate) mod course_compare;
 #[path = "edit_linkset.rs"]
 mod edit_linkset;
 #[path = "edit_transform.rs"]

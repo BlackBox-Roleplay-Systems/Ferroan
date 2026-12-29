@@ -27,14 +27,29 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
 //     (MoveInventoryItem 1685-1700 — the one MoveItems call 1691, the warning
 //      its bool is spent on 1692, and the per-block GetItem loop 1694-1699
-//      with the null skip 1696-1698 this worker runs)
+//      with the null skip 1696-1698 this worker runs; and Q855's
+//      RemoveInventoryItem 1855-1863 and RemoveInventoryFolder 1871-1875, the
+//      one DeleteItems or DeleteFolders call each with the circuit's agent as
+//      its principal, which perform_remove runs)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (HandleMoveInventoryItem 10525-10545, which raises the event the scene's
 //      method answers, and SendBulkUpdateInventory 2843-2853 with
-//      SendBulkUpdateInventoryItem 2855-2859, the element give_copy carries)
+//      SendBulkUpdateInventoryItem 2855-2859, the element give_copy carries;
+//      and Q855's HandleRemoveInventoryItem 10547-10559,
+//      HandleRemoveInventoryFolder 10561-10573 and
+//      HandleRemoveInventoryObjects 10575-10590, the three that raise the
+//      removal events, the last of them raising both folders first and items
+//      after and reusing one list between the two)
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
 //     (MoveItems 487-514 and GetItem 536-561 — the two calls, the two parallel
-//      lists MoveItems sends, and the null an outage answers with)
+//      lists MoveItems sends, and the null an outage answers with; and Q855's
+//      DeleteFolders 375-378 over 385-404, whose two-argument form sends no
+//      ONLYIFTRASH, and DeleteItems 516-534)
+//   Source/OpenSim.Services.InventoryService/XInventoryService.cs
+//     (Q855's DeleteFolders 598-617 — the m_AllowDelete refusal 600-601, the
+//      trash walk's skip 608-609 and the log line commented out at 610, the
+//      three perform_remove's nil-folder rule stands in for — and DeleteItems
+//      724-753, which has no id guard on either of its two roads)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
 //     (SendBulkUpdateInventoryItem 466-516, the element's twenty fields)
 //   Source/OpenSim.Framework/InventoryItemBase.cs
@@ -44,9 +59,10 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's inventory-operations worker for the viewer's own inventory
-//! moves (Q854, P5.101): one task drains the queue the frame's
-//! [`TerrainFrame::inventory_move_items`] admits, because the frame thread does
-//! no I/O (D39) and a move is two service calls per block.
+//! moves and removals (Q854, P5.101, and Q855, P5.102): one task drains the
+//! queue the frame's [`TerrainFrame::inventory_move_items`] and
+//! [`TerrainFrame::inventory_remove_items`] admit onto, because the frame thread
+//! does no I/O (D39) and a move is two service calls per block.
 //!
 //! The order and the calls are `Scene.MoveInventoryItem`
 //! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1685-1700 at
@@ -94,11 +110,51 @@
 //! 1691 with no read-back and nothing sent, and Ferroan's client answers `Err`
 //! for that same transport failure, so the worker ends the job there. Both log
 //! lines name the item and the error.
+//!
+//! The removal half is `Scene.RemoveInventoryItem`
+//! (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 1855-1863) and
+//! `Scene.RemoveInventoryFolder` (1871-1875) at the same revision, and it is
+//! one service call each and nothing sent back. `HandleRemoveInventoryItem`
+//! (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs`
+//! 10547-10559), `HandleRemoveInventoryFolder` (10561-10573) and
+//! `HandleRemoveInventoryObjects` (10575-10590) read their blocks into
+//! `List<UUID>`s and raise the matching event; 284 raises both from one packet,
+//! folders first and items after and one list reused between the two at 10586,
+//! which is the order [`perform_remove`] deletes in. Each scene method passes
+//! `remoteClient.AgentId` — the circuit's own agent, never an id off the packet
+//! — as the principal, and discards the answer.
+//!
+//! Two things the removals do differently, both recorded in
+//! [docs/found/Q855.md](../../../docs/found/Q855.md):
+//!
+//! * A nil folder id is dropped and reported before the delete. The pin has no
+//!   such check: a nil id reaches `DeleteFolders`
+//!   (`Source/OpenSim.Services.InventoryService/XInventoryService.cs`
+//!   598-617), whose `ParentIsTrashOrLost` finds no row for the zero UUID and
+//!   skips it at 608-609, silently — the loop's one log line at 610 is
+//!   commented out. Ferroan filters the nil ids out, reports them under
+//!   `inventory.remove-nil-folder` once for the packet, and deletes the rest,
+//!   so the same nothing is deleted and a readout says so.
+//! * An idless removal still spends its request. Which calls a job makes is
+//!   decided by the packet's own id and not by the lengths of its lists, so a
+//!   folder list the filter leaves empty still sends `DELETEFOLDERS` with
+//!   `METHOD` and `PRINCIPAL` and no `FOLDERS` key — `ServerUtils.BuildQueryString`
+//!   (`Source/OpenSim.Server.Base/ServerUtils.cs` 355-414, its `List<string>` arm
+//!   365-376) appends one `KEY[]=` term per list item at 373 and nothing for an
+//!   empty one, which is what `build_query_string`
+//!   (`crates/ferroan-http/src/query.rs` 312-348) writes. What the pinned service
+//!   answers for such a request is `False` and not `True`:
+//!   `XInventoryInConnector.HandleDeleteFolders`
+//!   (`Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs`
+//!   485-511) indexes the missing key at 489 and throws, the dispatch catches at
+//!   175-178 and returns `FailureResult()` at 180, which is `BoolResult(false)`
+//!   at 202-205. That is the refusal arm and not the failure one, so the job
+//!   carries on to the items.
 
 use std::sync::Arc;
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::inventory_ops::MoveJob;
+use ferroan_scene::inventory_ops::{MoveJob, OpJob, RemoveJob};
 use ferroan_scene::inventory_transfer::GiveCopy;
 use uuid::Uuid;
 
@@ -111,7 +167,7 @@ use crate::inventory::{InvItem, InventoryClient};
 /// left it running kept both alive for the life of the runtime.
 pub fn spawn(
     frame: Arc<TerrainFrame>,
-    inbox: tokio::sync::mpsc::Receiver<MoveJob>,
+    inbox: tokio::sync::mpsc::Receiver<OpJob>,
     inventory: InventoryClient,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -121,11 +177,14 @@ pub fn spawn(
 
 async fn run(
     frame: Arc<TerrainFrame>,
-    mut inbox: tokio::sync::mpsc::Receiver<MoveJob>,
+    mut inbox: tokio::sync::mpsc::Receiver<OpJob>,
     inventory: InventoryClient,
 ) {
     while let Some(job) = inbox.recv().await {
-        move_job(job, &frame, &inventory).await;
+        match job {
+            OpJob::Move(job) => move_job(job, &frame, &inventory).await,
+            OpJob::Remove(job) => remove_job(job, &inventory).await,
+        }
     }
 }
 
@@ -272,6 +331,126 @@ fn give_copy(item: &InvItem) -> GiveCopy {
     }
 }
 
+/// One admitted removal: the two deletes, then the job's place given back.
+/// There is no answer to post — neither scene method sends the viewer anything,
+/// so the frame has no delivery to apply and no end-of-job request to buy — and
+/// the worker frees the place itself when the job drops, as a move whose
+/// read-backs found no row does ([`MoveJob`]'s own empty-delivery arm).
+async fn remove_job(job: RemoveJob, inventory: &InventoryClient) {
+    perform_remove(&job, inventory).await;
+    // The slot's `Drop` is the free, and the job is the only holder.
+    drop(job.slot);
+}
+
+/// The service half of one removal: the folder delete and then the item delete,
+/// in the order `HandleRemoveInventoryObjects` raises the two events
+/// (`LLClientView.cs` 10575-10590) and the pin's handler thread runs them in.
+/// Split from [`remove_job`] the way [`perform_move`] is split from [`move_job`],
+/// so a test drives the calls without a frame.
+async fn perform_remove(job: &RemoveJob, inventory: &InventoryClient) {
+    // The nil folder ids, before the delete. The pin has no check here: a nil
+    // id reaches `DeleteFolders` (`XInventoryService.cs` 598-617), whose walk
+    // skips an id `ParentIsTrashOrLost` refuses and the zero UUID has no row,
+    // so it is refused at 608-609 and neither purged nor deleted, silently.
+    // Ferroan drops them and reports once for the packet, under the rule
+    // convention `parcel.divide-walk` records: none is admissible, and the
+    // observed value is the count that broke it.
+    let nil = job.folders.iter().filter(|id| id.is_nil()).count();
+    let folders: Vec<Uuid> = job
+        .folders
+        .iter()
+        .copied()
+        .filter(|id| !id.is_nil())
+        .collect();
+    if nil > 0 {
+        ferroan_diag::refuse(
+            ferroan_diag::INVENTORY_REMOVE_NIL_FOLDER,
+            ferroan_diag::Kind::Hard,
+            0,
+            nil as u64,
+            "inventory removals",
+        );
+    }
+    // 1874: `InventoryService.DeleteFolders(remoteClient.AgentId, folderIDs)`,
+    // one call for the whole list and the circuit's agent as its principal, and
+    // the answer discarded. The call is made on `folder_event` and not on
+    // `folders` being non-empty, because the event this method answers is raised
+    // by the packet's handler whatever the list holds: 10581-10583 build the
+    // list, 10584 raises `OnRemoveInventoryFolder` with it — the empty one
+    // included, no line between 10577 and 10589 testing a list — and only then
+    // 10589 raises the item event. An idless `DELETEFOLDERS` therefore still goes
+    // out, and the pinned service answers `false` for it rather than `true`: an
+    // empty list appends no `FOLDERS` key (`ServerUtils.cs` 368), the remote
+    // handler indexes that key at `XInventoryInConnector.cs` 489 and throws, the
+    // dispatch catches at 175 and answers `false` at 180 through 204. That `false`
+    // is the arm below's and not the `Err` one, so a packet whose folder list the
+    // nil filter emptied still reaches its items — which is the whole of what
+    // this bit buys, since the pin's 10589 is reached only when 10584 did not
+    // throw (Q855's independent review).
+    if job.folder_event {
+        match inventory.delete_folders(job.actor, &folders).await {
+            // 1873-1874: the pin logs the count and discards the answer, so a
+            // refusal deletes whatever the walk admits and nothing is told to
+            // the remover. A list the nil filter emptied lands here and nowhere
+            // else: the service answers `false` for the idless request and the
+            // job goes on to the items, as `CheckReturn` (131-134) answers
+            // `false` for an empty map and 1874 discards it.
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(
+                "ferroan-region: the inventory service refused the delete of {} inventory folders for {}",
+                folders.len(),
+                job.actor
+            ),
+            // The request never reached the service, or reached it and answered
+            // a document the reader cannot parse: the connector's
+            // `DeleteFolders` (375-404) catches nothing and `MakePostDicRequest`
+            // rethrows at 847, so both leave `Scene.RemoveInventoryFolder` at
+            // 1874 with the answer discarded, and at the pin the throw escapes
+            // `HandleRemoveInventoryObjects` before it raises the item event at
+            // 10589 — so the items behind this list are not attempted here
+            // either.
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the delete of {} inventory folders for {} failed: {error}; the pin's connector rethrows here and the job ends before the items behind it",
+                    folders.len(),
+                    job.actor
+                );
+                return;
+            }
+        }
+    }
+    // 1862: `InventoryService.DeleteItems(remoteClient.AgentId, itemIDs)`, the
+    // same one call and the same discarded answer, and made on `item_event` for
+    // the same reason: 10589 raises the event with whatever list 10587-10588
+    // built, and the recording's `remove-no-ids` case runs both pinned scene
+    // methods over two empty lists and records `calls: ["deleteFolders",
+    // "deleteItems"]` with `removed: []`. Nothing follows this call, so an idless
+    // one costs the pin a request and deletes nothing either way; the bit is
+    // carried so that the replay compares the calls the pin made and not which
+    // of them looked worth making. No nil check sits on these ids:
+    // `DeleteItems` (`XInventoryService.cs` 724-753) has no guard on an id
+    // — its one branch is `m_AllowDelete`, which narrows what is deleted and not
+    // which id — and a nil item id matches no row, in the pin's store and in
+    // Ferroan's alike.
+    if job.item_event {
+        match inventory.delete_items(job.actor, &job.items).await {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(
+                "ferroan-region: the inventory service refused the delete of {} inventory items for {}",
+                job.items.len(),
+                job.actor
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the delete of {} inventory items for {} failed: {error}; the pin's connector rethrows here and the job ends",
+                    job.items.len(),
+                    job.actor
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -281,11 +460,11 @@ mod tests {
     // is built; the chunked half builds its `Response` by hand instead, because a
     // body of unknown length is not a tuple.
     use axum::response::IntoResponse;
-    use ferroan_scene::inventory_ops::{MoveItem, MoveJob, MoveSlot};
+    use ferroan_scene::inventory_ops::{MoveItem, MoveJob, MoveSlot, RemoveJob};
     use ferroan_scene::inventory_transfer::GiveCopy;
     use uuid::Uuid;
 
-    use super::{InventoryClient, perform_move};
+    use super::{InventoryClient, perform_move, perform_remove};
 
     /// The rig's mover, `tools/give-oracle/Program.cs` 52: the agent
     /// `Scene.MoveInventoryItem` 1686 reads off `remoteClient.AgentId` and hands
@@ -349,8 +528,33 @@ mod tests {
         /// answer before serving that id's row, so a test can watch the mover
         /// while a later read-back is outstanding.
         hold: Arc<Mutex<Option<Hold>>>,
+        /// Q855's two deletes. The status `DELETEFOLDERS` and `DELETEITEMS`
+        /// each carry, and the answer `DELETEFOLDERS` gives. The pin discards
+        /// both answers (1862, 1874), so the answer knob turns a served delete
+        /// into the refusal and nothing else moves; the two statuses are
+        /// separate because the test that drives the folders leg's failure has
+        /// to leave the items leg servable, to prove it was never reached.
+        folder_status: Arc<Mutex<u16>>,
+        item_delete_status: Arc<Mutex<u16>>,
+        folder_answer: Arc<Mutex<bool>>,
+        /// The literal body the `DELETEFOLDERS` test injected, which replaces
+        /// [`result_reply`] under the same status, for the reason [`move_body`]
+        /// gives: the two knobs above reach the transport road and the served
+        /// answer, and neither reaches the third road this leg's decode is
+        /// strict for, a status 200 carrying a document the reader cannot
+        /// parse. [`MALFORMED_MOVE_REPLY`] is the body, and the pin's answer to
+        /// it is recorded at `MoveItems` and not at `DeleteFolders`.
+        folder_body: Arc<Mutex<Option<String>>>,
+        /// The same for the `DELETEFOLDERS` reply, and for the same reason
+        /// [`move_chunked`] gives: one body under two framings is two answers at
+        /// the pin, because `MakePostDicRequest` tests `Content-Length` at 838
+        /// before it hands the body to either reader. The folders leg is the one
+        /// whose answer can stop the job, so it is the one whose framing Q855's
+        /// review posts a chunked reply at.
+        folder_chunked: Arc<Mutex<bool>>,
         /// Everything that happened, in order: `METHOD=MOVEITEMS` and
-        /// `METHOD=GETITEM:<id>` as the mock serves them, and
+        /// `METHOD=GETITEM:<id>` as the mock serves them, `METHOD=DELETEFOLDERS`
+        /// and `METHOD=DELETEITEMS` for Q855's two deletes, and
         /// `bulkUpdate:<id>` as the worker delivers a row to the mover.
         timeline: Arc<Mutex<Vec<String>>>,
         recorded: Arc<Mutex<Vec<String>>>,
@@ -367,6 +571,11 @@ mod tests {
                 move_chunked: Arc::new(Mutex::new(false)),
                 item_chunked: Arc::new(Mutex::new(false)),
                 hold: Arc::new(Mutex::new(None)),
+                folder_status: Arc::new(Mutex::new(200)),
+                item_delete_status: Arc::new(Mutex::new(200)),
+                folder_answer: Arc::new(Mutex::new(true)),
+                folder_body: Arc::new(Mutex::new(None)),
+                folder_chunked: Arc::new(Mutex::new(false)),
                 timeline: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
@@ -421,6 +630,33 @@ mod tests {
                             .cloned()
                             .unwrap_or_else(|| result_reply(false));
                         (status, reply, *lock(&mock.item_chunked))
+                    } else if body.contains("METHOD=DELETEFOLDERS") {
+                        // Q855's `DELETEFOLDERS` (1874): the answer the pin
+                        // discards, turned into a refusal by the `folder_answer`
+                        // knob, into the transport failure the connector rethrows
+                        // by the `folder_status` one, into a document the reader
+                        // cannot parse by the `folder_body` one, and into a body
+                        // the pin never reads at all by the `folder_chunked` one.
+                        lock(&mock.timeline).push("METHOD=DELETEFOLDERS".to_owned());
+                        let status = axum::http::StatusCode::from_u16(*lock(&mock.folder_status))
+                            .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                        let answer = *lock(&mock.folder_answer);
+                        let injected = lock(&mock.folder_body).clone();
+                        (
+                            status,
+                            injected.unwrap_or_else(|| result_reply(answer)),
+                            *lock(&mock.folder_chunked),
+                        )
+                    } else if body.contains("METHOD=DELETEITEMS") {
+                        // Q855's `DELETEITEMS` (1862), the same two roads. The
+                        // answer is always `True` here: nothing reads it, and
+                        // the refusal road is the folders leg's, which is the
+                        // one whose answer can stop the job.
+                        lock(&mock.timeline).push("METHOD=DELETEITEMS".to_owned());
+                        let status =
+                            axum::http::StatusCode::from_u16(*lock(&mock.item_delete_status))
+                                .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                        (status, result_reply(true), false)
                     } else {
                         // MOVEITEMS and anything else: the answer the pin
                         // discards, which the `move_answer` knob turns into the
@@ -1810,5 +2046,773 @@ mod tests {
         );
         worker.abort();
         let _ = worker.await;
+    }
+
+    /// Q855's remover: the circuit's authenticated agent, which
+    /// `Scene.RemoveInventoryItem` (1862) and `Scene.RemoveInventoryFolder`
+    /// (1874) each hand the service as the principal off `remoteClient.AgentId`.
+    /// Distinct from `MOVER` and from every id a removal job below carries, so a
+    /// principal read off a list, or off the move rig's constant, fails.
+    fn remover() -> Uuid {
+        Uuid::parse_str("00000000-0000-4000-8000-000000000002").expect("the test's own uuid")
+    }
+
+    /// One admitted removal, built outside the frame's admission and so holding
+    /// no place in the bound: [`MoveSlot::none`] frees nothing when it drops.
+    /// The two event bits are the packet's own and not read off the lists, so
+    /// every job below says which of the three packets it models; the three
+    /// wrappers under it name them.
+    fn removal(
+        folders: &[Uuid],
+        items: &[Uuid],
+        folder_event: bool,
+        item_event: bool,
+    ) -> RemoveJob {
+        RemoveJob {
+            actor: remover(),
+            folders: folders.to_vec(),
+            items: items.to_vec(),
+            folder_event,
+            item_event,
+            slot: MoveSlot::none(),
+        }
+    }
+
+    /// `RemoveInventoryItem` (270): `HandleRemoveInventoryItem` (10547-10559)
+    /// raises the item event alone, so no folder request is spent whatever
+    /// `folders` holds.
+    fn removal_item(folders: &[Uuid], items: &[Uuid]) -> RemoveJob {
+        removal(folders, items, false, true)
+    }
+
+    /// `RemoveInventoryFolder` (276): `HandleRemoveInventoryFolder`
+    /// (10561-10573) raises the folder event alone and builds no item list.
+    fn removal_folder(folders: &[Uuid]) -> RemoveJob {
+        removal(folders, &[], true, false)
+    }
+
+    /// `RemoveInventoryObjects` (284): `HandleRemoveInventoryObjects`
+    /// (10575-10590) raises both events, folders first at 10584 and items at
+    /// 10589.
+    fn removal_objects(folders: &[Uuid], items: &[Uuid]) -> RemoveJob {
+        removal(folders, items, true, true)
+    }
+
+    /// The `ferroan_limit_hits_total` count for `inventory.remove-nil-folder`
+    /// under the refuse action.
+    fn nil_folder_hits() -> u64 {
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::INVENTORY_REMOVE_NIL_FOLDER
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The probes that move that counter serialise on this, because the
+    /// diagnostics counters are process-global and `cargo test` runs its tests in
+    /// parallel threads by default.
+    static NIL_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 1862 and 1874, in 10575-10590's order: one `DeleteFolders` for the whole
+    /// folder list and then one `DeleteItems` for the whole item list, each with
+    /// the circuit's agent as its principal and the packet's ids in packet order.
+    /// The pin sends the viewer nothing from either method, so the served
+    /// requests and their bodies are the whole of the answer.
+    #[tokio::test]
+    async fn a_removal_deletes_the_folders_and_then_the_items() {
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        let folder_ids = [
+            Uuid::from_u128(0x855_0010),
+            Uuid::from_u128(0x855_0011),
+            Uuid::from_u128(0x855_0012),
+        ];
+        let item_ids = [
+            Uuid::from_u128(0x855_0040),
+            Uuid::from_u128(0x855_0041),
+            Uuid::from_u128(0x855_0042),
+        ];
+        perform_remove(&removal_objects(&folder_ids, &item_ids), &client).await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "folders first and items after, the order 10584 and 10589 raise the two events in"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(bodies.len(), 2, "one call per list and not one per id");
+        let folders = form_fields(&bodies[0]);
+        assert!(
+            bodies[0].starts_with("METHOD=DELETEFOLDERS"),
+            "the first call is the folder delete: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            values(&folders, "PRINCIPAL"),
+            [remover().to_string()],
+            "the circuit's agent and not any id the packet carried"
+        );
+        assert_eq!(
+            values(&folders, "FOLDERS[]"),
+            folder_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "every folder id, in packet order"
+        );
+        let items = form_fields(&bodies[1]);
+        assert!(
+            bodies[1].starts_with("METHOD=DELETEITEMS"),
+            "the second call is the item delete: {}",
+            bodies[1]
+        );
+        assert_eq!(
+            values(&items, "PRINCIPAL"),
+            [remover().to_string()],
+            "the same agent as the folder delete's"
+        );
+        assert_eq!(
+            values(&items, "ITEMS[]"),
+            item_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "every item id, in packet order"
+        );
+    }
+
+    /// The nil folder ids, checked before the delete and reported once for the
+    /// packet. The pin has no such check: a nil id reaches `DeleteFolders`
+    /// (`XInventoryService.cs` 598-617), whose walk skips an id
+    /// `ParentIsTrashOrLost` refuses and the zero UUID has no row, so it is
+    /// refused at 608-609 and neither purged nor deleted, silently — the loop's
+    /// one log line at 610 is commented out. Ferroan deletes the same nothing and
+    /// leaves a readout saying so.
+    #[tokio::test]
+    async fn a_nil_folder_id_is_dropped_reported_and_never_deleted() {
+        let _serial = NIL_SERIAL.lock().await;
+        let before = nil_folder_hits();
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        let real = Uuid::from_u128(0x855_0010);
+        // An admissible packet moves the counter not at all, which is what makes
+        // the count below a measurement and not a constant.
+        perform_remove(
+            &removal_objects(&[real], &[Uuid::from_u128(0x855_0040)]),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            nil_folder_hits(),
+            before,
+            "a packet with no nil folder id reports nothing"
+        );
+        perform_remove(
+            &removal_objects(
+                &[Uuid::nil(), real, Uuid::nil(), Uuid::nil()],
+                &[Uuid::from_u128(0x855_0041)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            nil_folder_hits(),
+            before + 1,
+            "one report for the packet and not one per nil id, which would be three"
+        );
+        let served = mock
+            .timeline()
+            .iter()
+            .filter(|call| call.starts_with("METHOD=DELETE"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            served,
+            [
+                "METHOD=DELETEFOLDERS".to_owned(),
+                "METHOD=DELETEITEMS".to_owned(),
+                "METHOD=DELETEFOLDERS".to_owned(),
+                "METHOD=DELETEITEMS".to_owned()
+            ],
+            "both packets delete, and the second one's nil ids cost it no extra call"
+        );
+        let second = mock.bodies()[2].clone();
+        assert!(
+            !second.contains(&Uuid::nil().to_string()),
+            "the nil id reached the service: {second}"
+        );
+        assert_eq!(
+            form_fields(&second)
+                .iter()
+                .filter(|(name, _)| name == "FOLDERS[]")
+                .count(),
+            1,
+            "the one folder id that was not nil, and in its packet place"
+        );
+    }
+
+    /// A folder list the nil filter emptied still spends the folder request,
+    /// because the packet raises `OnRemoveInventoryFolder` at 10584 with whatever
+    /// list it carried and not with one its length decides (Q855's independent
+    /// review). The request Ferroan spends for it is the pin's own down to the
+    /// bytes: `ServerUtils.BuildQueryString`
+    /// (`Source/OpenSim.Server.Base/ServerUtils.cs` 355-414, its `List<string>`
+    /// arm 365-376) appends one `KEY[]=` term per list item at 373 and so appends
+    /// nothing for an empty list, which is what `build_query_string`
+    /// (`crates/ferroan-http/src/query.rs` 312-348) writes, so the body carries
+    /// `METHOD` and `PRINCIPAL` and no `FOLDERS` key at all. The pinned service
+    /// answers `false` for such a request rather than `true` — its handler
+    /// (`Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs`)
+    /// indexes the key at 489 and throws, the dispatch catches at 175 and answers
+    /// `false` at 180 through `FailureResult` at 204 — and that answer is the
+    /// refusal arm and not the failure one, so the items behind it still delete.
+    #[tokio::test]
+    async fn a_folder_list_the_nil_filter_emptied_still_spends_the_folder_request() {
+        let _serial = NIL_SERIAL.lock().await;
+        let before = nil_folder_hits();
+        let mock = MockMove::new();
+        // What the pinned service answers for a request with no `FOLDERS` key.
+        *lock(&mock.folder_answer) = false;
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal_objects(&[Uuid::nil(), Uuid::nil()], &[Uuid::from_u128(0x855_0040)]),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            nil_folder_hits(),
+            before + 1,
+            "the report is made before the filter empties the list"
+        );
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "the idless folder request is spent, 10584 raised the event with the empty list, and a refusal does not stop the items"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one request per event raised, and not one per id"
+        );
+        assert!(
+            bodies[0].starts_with("METHOD=DELETEFOLDERS"),
+            "the folder delete goes first, as 10584 precedes 10589: {}",
+            bodies[0]
+        );
+        let folder = form_fields(&bodies[0]);
+        assert_eq!(
+            values(&folder, "PRINCIPAL"),
+            [remover().to_string()],
+            "the circuit's agent and not an id the packet carried"
+        );
+        assert!(
+            values(&folder, "FOLDERS[]").is_empty(),
+            "an empty list writes no term, which is `ServerUtils.cs` 368's loop not running: {}",
+            bodies[0]
+        );
+    }
+
+    /// Q855's independent review's own scenario, and the reason the two event
+    /// bits exist: a 284 whose `FolderData` holds nothing but a nil placeholder
+    /// and whose `ItemData` holds one item, against a service that refuses the
+    /// folder delete and would accept the item one. At the pin 10584 raises the
+    /// folder event, `DeleteFolders` throws out of the connector
+    /// (`XInventoryServicesConnector.cs` 385-404 catches nothing), the throw
+    /// escapes the handler before 10589 raises the item event, and the item is
+    /// never sent for deletion. A worker that skipped the folder request because
+    /// the nil filter had emptied the list went straight to `DELETEITEMS` and
+    /// deleted what the pin preserved.
+    #[tokio::test]
+    async fn a_single_item_behind_a_nil_folder_survives_a_failed_folder_delete() {
+        let _serial = NIL_SERIAL.lock().await;
+        let before = nil_folder_hits();
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        // The items leg is left servable, so the only thing that stops it is the
+        // folder request's own failure.
+        *lock(&mock.folder_status) = 503;
+        perform_remove(
+            &removal_objects(&[Uuid::nil()], &[Uuid::from_u128(0x855_0040)]),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS"],
+            "the item behind the nil placeholder is not deleted: the pin's throw escapes 10584 before 10589"
+        );
+        assert_eq!(
+            nil_folder_hits(),
+            before + 1,
+            "the nil diagnostic is kept, and the request is still made for the nil id's folder"
+        );
+    }
+
+    /// A packet that carried no ids at all still spends the requests for the
+    /// events it raises, because each handler builds its list outside its
+    /// `foreach` and raises whatever it built. The recording is the reference:
+    /// `fixtures/give/cases.json`'s `remove-no-ids` case runs both pinned scene
+    /// methods over two empty lists and records `calls: ["deleteFolders",
+    /// "deleteItems"]` with `removed: []`. The three packets differ only in which
+    /// of the two events they raise, so each spends exactly its own here, and
+    /// none of the three idless requests carries a list term.
+    #[tokio::test]
+    async fn a_removal_with_no_ids_spends_the_requests_its_events_raise() {
+        let _serial = NIL_SERIAL.lock().await;
+        let before = nil_folder_hits();
+        let packets: [(RemoveJob, Vec<String>); 3] = [
+            (
+                removal_objects(&[], &[]),
+                vec![
+                    "METHOD=DELETEFOLDERS".to_owned(),
+                    "METHOD=DELETEITEMS".to_owned(),
+                ],
+            ),
+            (
+                removal_item(&[], &[]),
+                vec!["METHOD=DELETEITEMS".to_owned()],
+            ),
+            (removal_folder(&[]), vec!["METHOD=DELETEFOLDERS".to_owned()]),
+        ];
+        for (job, expected) in packets {
+            let mock = MockMove::new();
+            let client = mock_service(mock.clone()).await;
+            perform_remove(&job, &client).await;
+            assert_eq!(
+                mock.timeline(),
+                expected,
+                "the requests the events this packet raises make, and no others"
+            );
+            assert!(
+                mock.bodies().iter().all(|body| !body.contains("[]=")),
+                "no idless request carries a list term"
+            );
+        }
+        assert_eq!(
+            nil_folder_hits(),
+            before,
+            "an empty list carries no nil id, so there is nothing to report"
+        );
+    }
+
+    /// Q855's third road, the folders leg's: the connector's `DeleteFolders`
+    /// (375-404) catches nothing and `MakePostDicRequest` rethrows at 847, so at
+    /// the pin the throw escapes `HandleRemoveInventoryObjects` before it raises
+    /// the item event at 10589 and the items behind the folders are never
+    /// attempted. A worker that logged and fell through deleted items for a
+    /// packet whose folders never reached the service.
+    #[tokio::test]
+    async fn a_folder_delete_that_fails_ends_the_job_before_the_items() {
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        // The items leg is left servable, so the only thing that stops it is the
+        // folders call's own failure.
+        *lock(&mock.folder_status) = 503;
+        perform_remove(
+            &removal_objects(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS"],
+            "the job ends where the pin's throw escapes"
+        );
+    }
+
+    /// A refusal the service *answers* is the other road, and it is not the one
+    /// above. At the pin `XInventoryService.DeleteFolders` (598-617) answers
+    /// false on one condition only, `!m_AllowDelete`, and answers true for every
+    /// id the walk admits however many it skips; `Scene.RemoveInventoryFolder`
+    /// (1874) discards the answer either way, so a refusal tells no one and
+    /// stops nothing. The items behind a refused folder delete are therefore
+    /// still attempted, which is what `folder_answer` injects and what a worker
+    /// that returned on `Ok(false)` would skip.
+    #[tokio::test]
+    async fn a_folder_delete_the_service_refuses_still_reaches_the_items() {
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        *lock(&mock.folder_answer) = false;
+        perform_remove(
+            &removal_objects(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "the refusal deletes what the walk admits and is told to no one, and the job carries on to the items"
+        );
+    }
+
+    /// The third road, and the one this leg's decode is strict for. A status 200
+    /// carrying a document the reader cannot parse is neither the transport
+    /// failure above nor the served refusal: `delete_folders` reads the reply
+    /// through `post_raw_stream`, so the body leaves it an `Err` and the job ends
+    /// before the items, as it does at the pin, where `DeleteFolders` (385-404)
+    /// calls `MakeRequest` (697), which calls `MakePostDicRequest` (791), whose
+    /// `catch` (844) logs at 846 and rethrows at 847 over the parse at 841. A leg
+    /// that took `post_raw` instead would swallow the body into an
+    /// empty map, answer `Ok(false)` — the served refusal — and carry on to the
+    /// items, which is the one thing this test says did not happen. The bytes are
+    /// [`MALFORMED_MOVE_REPLY`]'s, which `fixtures/inventory-move-reply` recorded
+    /// against the pin's own connector at `MoveItems` and not at `DeleteFolders`:
+    /// what this test pins is Ferroan's strict decode and its consequence for the
+    /// job, and not the pin's recorded answer to these bytes at this call site,
+    /// which nothing records. The framing is named and not left to the knob's
+    /// default: the reply declares a length, which is the one case the gate at
+    /// 838 lets through to the reader at 841, and
+    /// [`a_chunked_folder_reply_is_a_refusal_and_still_reaches_the_items`] holds
+    /// the same bytes under the other framing.
+    #[tokio::test]
+    async fn a_folder_reply_the_reader_cannot_parse_ends_the_job_before_the_items() {
+        let mock = MockMove::new();
+        // The items leg is left servable, so the only thing that stops it is the
+        // folders call's own undecodable reply at a healthy status.
+        *lock(&mock.folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.folder_chunked) = false;
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal_objects(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS"],
+            "the job ends where the pin's rethrow escapes, before the items"
+        );
+    }
+
+    /// Q855's review, its second finding, at the folders leg and with the pin's
+    /// own recorded bytes. `MakePostDicRequest` tests `Content-Length` at 838
+    /// before it hands a body to either `ParseXmlResponse` overload and answers
+    /// the empty dictionary at 862 when the header is absent, so a chunked reply
+    /// is never read and cannot throw: `CheckReturn` (131-146) reads the empty
+    /// map as false, `Scene.RemoveInventoryFolder` (1874) discards the false, and
+    /// `HandleRemoveInventoryObjects` goes on to raise the item event at 10589.
+    /// The items behind it are therefore deleted.
+    ///
+    /// Ferroan read the body whatever the header said and put it through the
+    /// decode its call site picked, so the same bytes answered the pin's
+    /// exception under a length and its refusal chunked, and Ferroan's folders
+    /// leg answered the exception both ways — ending the job at the `Err` arm and
+    /// skipping an item delete the pin performs. The gate now sits in `post`
+    /// where the pin's sits, and the pair below differs only in the framing the
+    /// responder writes, so a framing that stopped reaching the wire reddens one
+    /// half or the other rather than passing quietly.
+    ///
+    /// The bytes are `fixtures/inventory-move-reply`'s `move-truncated-chunked`,
+    /// which is `move-truncated`'s own twenty-four and the framing that suite
+    /// recorded beside it; they were recorded against the pin's connector at
+    /// `MoveItems` and not at `DeleteFolders`, and what this test holds is the
+    /// gate's answer for a reply that names no length, which is the same
+    /// dictionary at 862 for either call. The pin's answer to these bytes at
+    /// `DeleteFolders` under a declared length nothing records, and the test
+    /// above is Ferroan's strict decode rather than a recorded fact.
+    #[tokio::test]
+    async fn a_chunked_folder_reply_is_a_refusal_and_still_reaches_the_items() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-truncated-chunked"),
+            MALFORMED_MOVE_REPLY,
+            "the chunked case carries `move-truncated`'s own body, so the two \
+             framings differ in the header and not in the bytes"
+        );
+        let mock = MockMove::new();
+        *lock(&mock.folder_body) = Some(MALFORMED_MOVE_REPLY.to_owned());
+        *lock(&mock.folder_chunked) = true;
+        // The items leg is left servable, so the only thing that could stop it is
+        // the folders call's own reply.
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal_objects(
+                &[Uuid::from_u128(0x855_0010)],
+                &[Uuid::from_u128(0x855_0040)],
+            ),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.timeline(),
+            ["METHOD=DELETEFOLDERS", "METHOD=DELETEITEMS"],
+            "838 finds no header, 862 answers the empty dictionary, 131-146 reads \
+             it as a refusal and 1874 discards it, so 10589 still runs"
+        );
+        let bodies = mock.bodies();
+        assert_eq!(bodies.len(), 2, "one request per leg, and no third");
+        assert!(
+            bodies[0].contains("METHOD=DELETEFOLDERS"),
+            "the folders leg was the one served: {}",
+            bodies[0]
+        );
+        assert!(
+            bodies[1].contains("METHOD=DELETEITEMS"),
+            "and the items leg went out after it: {}",
+            bodies[1]
+        );
+    }
+
+    /// No nil check sits on the item ids, and this is where that is held:
+    /// `DeleteItems` (`XInventoryService.cs` 724-753) has no guard on an id —
+    /// its one branch is `m_AllowDelete`, which narrows what is deleted and not
+    /// which id — so a nil item id goes to the service as the packet carried it
+    /// and matches no row, in the pin's store and in Ferroan's alike.
+    #[tokio::test]
+    async fn a_nil_item_id_is_carried_to_the_delete_unchanged() {
+        let _serial = NIL_SERIAL.lock().await;
+        let before = nil_folder_hits();
+        let mock = MockMove::new();
+        let client = mock_service(mock.clone()).await;
+        perform_remove(
+            &removal_item(&[], &[Uuid::nil(), Uuid::from_u128(0x855_0040)]),
+            &client,
+        )
+        .await;
+        let bodies = mock.bodies();
+        assert_eq!(bodies.len(), 1, "only the item delete is served");
+        assert!(
+            bodies[0].contains(&Uuid::nil().to_string()),
+            "the nil item id was dropped on the way: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            nil_folder_hits(),
+            before,
+            "and nothing is reported for it, which is the rule's own edge"
+        );
+    }
+
+    /// Every recorded removal, in the order the oracle wrote them.
+    fn every_recorded_removal() -> Vec<serde_json::Value> {
+        fixture()["removals"]
+            .as_array()
+            .expect("the fixture carries a removals array")
+            .clone()
+    }
+
+    /// One `verb:<principal>:<id>` line of a recorded removal, split. The verb is
+    /// which of the two deletes the id came from, which is what `Deleted`'s
+    /// `principal:id` shape cannot say and what the rig's own list is for
+    /// (`tools/give-oracle/Program.cs`'s `Rig.Removed`).
+    fn recorded_removed_line(line: &str) -> (String, Uuid, Uuid) {
+        let mut parts = line.split(':');
+        let verb = parts
+            .next()
+            .unwrap_or_else(|| panic!("a removed line names a call"))
+            .to_owned();
+        let principal = fixture_uuid(parts.next().expect("a removed line names a principal"));
+        let id = fixture_uuid(parts.next().expect("a removed line names an id"));
+        assert!(parts.next().is_none(), "a removed line has three terms");
+        (verb, principal, id)
+    }
+
+    /// Q855 (P5.102): every recorded removal replayed against the recording's own
+    /// facts — what the pinned `Scene.RemoveInventoryItem` (1855-1863) and
+    /// `Scene.RemoveInventoryFolder` (1871-1875) asked the inventory service for,
+    /// id by id — and the one divergence `docs/found/Q855.md` records asserted
+    /// rather than passed over.
+    ///
+    /// The pin makes a call for every event the packet raises, empty lists
+    /// included, and carries every id it was given; Ferroan makes a call for
+    /// every event its job's two bits say the packet raised — which is the same
+    /// set, because the recording's own `raiseFolder` and `raiseItem` inputs are
+    /// what each case's `calls` were recorded from — and drops the nil folder ids
+    /// the pin's trash walk passes over silently. Everything else — the principal,
+    /// which calls are made at all, the order of the two, the ids and their packet
+    /// order — is the recording's own and compared as such.
+    ///
+    /// The packet's decode is `crates/ferroan-client/src/circuit_tests.rs`'s, the
+    /// frame's admission and bound are `crates/ferroan-scene/src/frame.rs`'s and
+    /// the recording's own shape is `every_recorded_removal_replays` in
+    /// `crates/ferroan-scene/src/inventory_transfer.rs`.
+    #[tokio::test]
+    async fn every_recorded_removal_replays() {
+        // The replay carries the nil-folder case, so it reports the same
+        // process-global counter as the tests above, which read it before and
+        // after their own call under this lock. The replay takes the lock in
+        // turn with them, or one of those reads can land between a `before` and
+        // an `after` and take this replay's increment for its own.
+        let _serial = NIL_SERIAL.lock().await;
+        let cases = every_recorded_removal();
+        // The recording's exact case set and not a floor, for the reason the
+        // scene's move replay states: a dropped or renamed case must redden the
+        // replay instead of silently dropping its comparison.
+        let mut names: Vec<String> = cases.iter().map(name).collect();
+        let mut expected = [
+            "remove-two-folders-and-two-items",
+            "remove-items-only",
+            "remove-folders-only",
+            "remove-a-nil-folder-id",
+            "remove-no-ids",
+        ];
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected, "the fixture's removal cases");
+
+        for case in &cases {
+            let name = name(case);
+            let ids = |key: &str| -> Vec<Uuid> {
+                case["input"][key]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: the case carries no {key} list"))
+                    .iter()
+                    .map(|id| fixture_uuid(id.as_str().expect("an id is text")))
+                    .collect()
+            };
+            let folders = ids("folders");
+            let items = ids("items");
+            let lines: Vec<(String, Uuid, Uuid)> = case["expected"]["removed"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: the case carries no removed lines"))
+                .iter()
+                .map(|line| recorded_removed_line(line.as_str().expect("a removed line is text")))
+                .collect();
+            let pin_calls: Vec<&str> = case["expected"]["calls"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: the case carries no calls"))
+                .iter()
+                .map(|call| call.as_str().expect("a call is text"))
+                .collect();
+
+            // The recording's own inputs: which of the two events this case
+            // raised. `ObserveRemove` (`tools/give-oracle/Program.cs` 1179-1222)
+            // reflects the two pinned scene methods for exactly these two flags,
+            // and `expected.calls` is what those methods asked the recording rig
+            // for, so the two halves of the fixture have to agree before either
+            // can be compared with Ferroan.
+            let raised = |key: &str| -> bool {
+                case["input"][key]
+                    .as_bool()
+                    .unwrap_or_else(|| panic!("{name}: the case carries no {key}"))
+            };
+            let raise_folder = raised("raiseFolder");
+            let raise_item = raised("raiseItem");
+
+            // 10575-10590: folders first and items after, so the recording's own
+            // call order is the order Ferroan's worker keeps, and a call is made
+            // for an event that was raised whatever the list held — the pin's
+            // scene methods look at no list, and the recording says so for the
+            // empty one in `remove-no-ids`.
+            let nils = folders.iter().filter(|id| id.is_nil()).count();
+            let raised_calls: Vec<&str> = [raise_folder, raise_item]
+                .into_iter()
+                .zip(["deleteFolders", "deleteItems"])
+                .filter_map(|(raised, call)| raised.then_some(call))
+                .collect();
+            assert_eq!(
+                raised_calls, pin_calls,
+                "{name}: the events this case raised are the calls the pin made for them, empty lists included"
+            );
+            let served: Vec<String> = raised_calls
+                .iter()
+                .map(|call| {
+                    let method = if *call == "deleteFolders" {
+                        "DELETEFOLDERS"
+                    } else {
+                        "DELETEITEMS"
+                    };
+                    format!("METHOD={method}")
+                })
+                .collect();
+
+            let mock = MockMove::new();
+            let client = mock_service(mock.clone()).await;
+            // The recording's own principal, which is `remoteClient.AgentId`
+            // (1862, 1874) and the circuit's agent and not one the packet named.
+            // A case with no ids leaves no line to read one from, and makes no
+            // call for Ferroan to read it off either, so this crate's own name
+            // for the agent stands in — and the assertion binds it to the
+            // recording on every case that has a line, so the stand-in is the
+            // recorded agent and not a second one.
+            let actor = lines
+                .first()
+                .map(|(_, principal, _)| *principal)
+                .unwrap_or_else(|| fixture_uuid(MOVER));
+            if !lines.is_empty() {
+                assert_eq!(
+                    actor,
+                    fixture_uuid(MOVER),
+                    "{name}: the rig's agent and the circuit's are one agent"
+                );
+            }
+            perform_remove(
+                &RemoveJob {
+                    actor,
+                    folders: folders.clone(),
+                    items: items.clone(),
+                    folder_event: raise_folder,
+                    item_event: raise_item,
+                    slot: MoveSlot::none(),
+                },
+                &client,
+            )
+            .await;
+
+            assert_eq!(
+                mock.timeline(),
+                served,
+                "{name}: Ferroan's calls are the ones this packet's events raise, in the order they are raised in"
+            );
+
+            let bodies = mock.bodies();
+            assert_eq!(
+                bodies.len(),
+                served.len(),
+                "{name}: one request body per call"
+            );
+            for (body, call) in bodies.iter().zip(&served) {
+                let fields = form_fields(body);
+                let (verb, key) = if call == "METHOD=DELETEFOLDERS" {
+                    ("deleteFolders", "FOLDERS[]")
+                } else {
+                    ("deleteItems", "ITEMS[]")
+                };
+                assert_eq!(
+                    values(&fields, "PRINCIPAL"),
+                    [actor.to_string()],
+                    "{name}: the circuit's agent and not an id the packet carried"
+                );
+                // The recording's lines for this call, in order, and — for the
+                // folders only — without the nil ids Ferroan filters out and the
+                // pin passes over at `XInventoryService.cs` 608-609.
+                let recorded = lines
+                    .iter()
+                    .filter(|(line_verb, _, _)| line_verb == verb)
+                    .filter(|(_, _, id)| verb != "deleteFolders" || !id.is_nil())
+                    .map(|(_, _, id)| id.to_string())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    values(&fields, key),
+                    recorded,
+                    "{name}: the ids the service was asked for, in packet order"
+                );
+            }
+
+            // The second divergence, counted rather than described: the pin's
+            // recording carries every nil folder id the packet sent and Ferroan's
+            // request carries none of them, on any case.
+            let pin_nils = lines
+                .iter()
+                .filter(|(line_verb, _, id)| line_verb == "deleteFolders" && id.is_nil())
+                .count();
+            assert_eq!(
+                pin_nils, nils,
+                "{name}: the pin's recording carries every nil folder id"
+            );
+            let ferroan_nils = bodies
+                .iter()
+                .filter(|body| body.contains(&Uuid::nil().to_string()))
+                .count();
+            assert_eq!(
+                ferroan_nils, 0,
+                "{name}: and Ferroan's requests carry none of them"
+            );
+        }
     }
 }

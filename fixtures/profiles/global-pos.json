@@ -1,0 +1,815 @@
+{
+  "culture": {
+    "name": "en-US",
+    "display_name": "English (United States)",
+    "native_name": "English (United States)",
+    "decimal_separator": ".",
+    "group_separator": ",",
+    "positive_sign": "\u002B",
+    "negative_sign": "-",
+    "float_style": "Float",
+    "allow_hex": false,
+    "allow_thousands": false
+  },
+  "doubles": [
+    {
+      "text": " 1 ",
+      "ok": true,
+      "bits": "3ff0000000000000"
+    },
+    {
+      "text": "\t1\t",
+      "ok": true,
+      "bits": "3ff0000000000000"
+    },
+    {
+      "text": "\u002B1",
+      "ok": true,
+      "bits": "3ff0000000000000"
+    },
+    {
+      "text": "-1",
+      "ok": true,
+      "bits": "bff0000000000000"
+    },
+    {
+      "text": ".5",
+      "ok": true,
+      "bits": "3fe0000000000000"
+    },
+    {
+      "text": "5.",
+      "ok": true,
+      "bits": "4014000000000000"
+    },
+    {
+      "text": "000",
+      "ok": true,
+      "bits": "0000000000000000"
+    },
+    {
+      "text": "1.0e5",
+      "ok": true,
+      "bits": "40f86a0000000000"
+    },
+    {
+      "text": "1e3",
+      "ok": true,
+      "bits": "408f400000000000"
+    },
+    {
+      "text": "1E-1",
+      "ok": true,
+      "bits": "3fb999999999999a"
+    },
+    {
+      "text": "1e-3",
+      "ok": true,
+      "bits": "3f50624dd2f1a9fc"
+    },
+    {
+      "text": "0.0000000001",
+      "ok": true,
+      "bits": "3ddb7cdfd9d7bdbb"
+    },
+    {
+      "text": "1.7976931348623157e308",
+      "ok": true,
+      "bits": "7fefffffffffffff"
+    },
+    {
+      "text": "1e400",
+      "ok": true,
+      "bits": "7ff0000000000000"
+    },
+    {
+      "text": "-1e400",
+      "ok": true,
+      "bits": "fff0000000000000"
+    },
+    {
+      "text": "NaN",
+      "ok": true,
+      "bits": "fff8000000000000"
+    },
+    {
+      "text": "nan",
+      "ok": true,
+      "bits": "fff8000000000000"
+    },
+    {
+      "text": "NAN",
+      "ok": true,
+      "bits": "fff8000000000000"
+    },
+    {
+      "text": "\u002BNaN",
+      "ok": true,
+      "bits": "fff8000000000000"
+    },
+    {
+      "text": "-NaN",
+      "ok": true,
+      "bits": "fff8000000000000"
+    },
+    {
+      "text": "Infinity",
+      "ok": false
+    },
+    {
+      "text": "infinity",
+      "ok": false
+    },
+    {
+      "text": "INFINITY",
+      "ok": false
+    },
+    {
+      "text": "iNfInItY",
+      "ok": false
+    },
+    {
+      "text": "inf",
+      "ok": false
+    },
+    {
+      "text": "INF",
+      "ok": false
+    },
+    {
+      "text": "\u002Binf",
+      "ok": false
+    },
+    {
+      "text": "-inf",
+      "ok": false
+    },
+    {
+      "text": "\u002BInfinity",
+      "ok": false
+    },
+    {
+      "text": "-Infinity",
+      "ok": false
+    },
+    {
+      "text": "Infinity ",
+      "ok": false
+    },
+    {
+      "text": "  Infinity",
+      "ok": false
+    },
+    {
+      "text": "1d",
+      "ok": false
+    },
+    {
+      "text": "1D",
+      "ok": false
+    },
+    {
+      "text": "1f",
+      "ok": false
+    },
+    {
+      "text": "1F",
+      "ok": false
+    },
+    {
+      "text": "1m",
+      "ok": false
+    },
+    {
+      "text": "0x10",
+      "ok": false
+    },
+    {
+      "text": "0x1p3",
+      "ok": false
+    },
+    {
+      "text": "1_0",
+      "ok": false
+    },
+    {
+      "text": "1,000",
+      "ok": false
+    },
+    {
+      "text": "1e",
+      "ok": false
+    },
+    {
+      "text": "-",
+      "ok": false
+    },
+    {
+      "text": "\u002B",
+      "ok": false
+    },
+    {
+      "text": ".",
+      "ok": false
+    },
+    {
+      "text": "e5",
+      "ok": false
+    },
+    {
+      "text": "1.2.3",
+      "ok": false
+    },
+    {
+      "text": "",
+      "ok": false
+    },
+    {
+      "text": "\u0661",
+      "ok": false
+    },
+    {
+      "text": "\uFF11",
+      "ok": false
+    },
+    {
+      "text": "\u00A01",
+      "ok": false
+    }
+  ],
+  "rows": [
+    {
+      "text": "\u003C0,0,0\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": true,
+      "x": "0000000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C4,5,6\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": true,
+      "x": "4010000000000000",
+      "y": "4014000000000000",
+      "z": "4018000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C256.5,257.25,-258\u003E",
+      "units": 19,
+      "runes": 19,
+      "ok": true,
+      "x": "4070080000000000",
+      "y": "4070140000000000",
+      "z": "c070200000000000"
+    },
+    {
+      "text": "\u003C1e3,2E-1,3.5\u003E",
+      "units": 14,
+      "runes": 14,
+      "ok": true,
+      "x": "408f400000000000",
+      "y": "3fc999999999999a",
+      "z": "400c000000000000"
+    },
+    {
+      "text": "\u003C1,000,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C\u002B1,-2,\u002B3\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "c000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C.5,.5,.5\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "3fe0000000000000",
+      "y": "3fe0000000000000",
+      "z": "3fe0000000000000"
+    },
+    {
+      "text": "\u003C5.,5,5\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": true,
+      "x": "4014000000000000",
+      "y": "4014000000000000",
+      "z": "4014000000000000"
+    },
+    {
+      "text": "\u003C000,000,000\u003E",
+      "units": 13,
+      "runes": 13,
+      "ok": true,
+      "x": "0000000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C0.0000000001,0,0\u003E",
+      "units": 18,
+      "runes": 18,
+      "ok": true,
+      "x": "3ddb7cdfd9d7bdbb",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C1.7976931348623157e308,0,0\u003E",
+      "units": 28,
+      "runes": 28,
+      "ok": true,
+      "x": "7fefffffffffffff",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C 1 , 2 , 3 \u003E",
+      "units": 13,
+      "runes": 13,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C\t1,\t2,\t3\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003E ",
+      "units": 8,
+      "runes": 8,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": " \u003C1,2,3\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003E \u003E ",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003Eextra",
+      "units": 12,
+      "runes": 12,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "extra\u003C1,2,3\u003E",
+      "units": 12,
+      "runes": 12,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "x\u003C1,2,3\u003Ey\u003C4,5,6\u003Ez",
+      "units": 17,
+      "runes": 17,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003E\u003E\u003C4,5,6\u003E",
+      "units": 15,
+      "runes": 15,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C1,2,3\u003E,\u003C4,5,6\u003E",
+      "units": 15,
+      "runes": 15,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003CNaN,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": true,
+      "x": "fff8000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003Cnan,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": true,
+      "x": "fff8000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C\u002BNaN,0,0\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "fff8000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C-NaN,0,0\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "fff8000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C1e400,0,0\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": true,
+      "x": "7ff0000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C-1e400,0,0\u003E",
+      "units": 12,
+      "runes": 12,
+      "ok": true,
+      "x": "fff0000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003C-0,-0,-0\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": true,
+      "x": "8000000000000000",
+      "y": "8000000000000000",
+      "z": "8000000000000000"
+    },
+    {
+      "text": "\u003C1e-324,0,0\u003E",
+      "units": 12,
+      "runes": 12,
+      "ok": true,
+      "x": "0000000000000000",
+      "y": "0000000000000000",
+      "z": "0000000000000000"
+    },
+    {
+      "text": "\u003Cinfinity,0,0\u003E",
+      "units": 14,
+      "runes": 14,
+      "ok": false
+    },
+    {
+      "text": "\u003CInfinity,0,0\u003E",
+      "units": 14,
+      "runes": 14,
+      "ok": false
+    },
+    {
+      "text": "\u003CINFINITY,0,0\u003E",
+      "units": 14,
+      "runes": 14,
+      "ok": false
+    },
+    {
+      "text": "\u003CiNfInItY,0,0\u003E",
+      "units": 14,
+      "runes": 14,
+      "ok": false
+    },
+    {
+      "text": "\u003Cinf,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": false
+    },
+    {
+      "text": "\u003CINf,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": false
+    },
+    {
+      "text": "\u003C\u002BInfinity,0,0\u003E",
+      "units": 15,
+      "runes": 15,
+      "ok": false
+    },
+    {
+      "text": "\u003C-inf,0,0\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": false
+    },
+    {
+      "text": "\u003C  Infinity ,0,0\u003E",
+      "units": 17,
+      "runes": 17,
+      "ok": false
+    },
+    {
+      "text": "",
+      "units": 0,
+      "runes": 0,
+      "ok": false
+    },
+    {
+      "text": " ",
+      "units": 1,
+      "runes": 1,
+      "ok": false
+    },
+    {
+      "text": "0,0,0",
+      "units": 5,
+      "runes": 5,
+      "ok": false
+    },
+    {
+      "text": "\u003C0,0\u003E",
+      "units": 5,
+      "runes": 5,
+      "ok": false
+    },
+    {
+      "text": "\u003C1,2,\u003E",
+      "units": 6,
+      "runes": 6,
+      "ok": false
+    },
+    {
+      "text": "\u003C,1,2\u003E",
+      "units": 6,
+      "runes": 6,
+      "ok": false
+    },
+    {
+      "text": "\u003C1,,\u003E",
+      "units": 5,
+      "runes": 5,
+      "ok": false
+    },
+    {
+      "text": "\u003C1,2,3",
+      "units": 6,
+      "runes": 6,
+      "ok": false
+    },
+    {
+      "text": "1,2,3\u003E",
+      "units": 6,
+      "runes": 6,
+      "ok": false
+    },
+    {
+      "text": "\u003C\u003E",
+      "units": 2,
+      "runes": 2,
+      "ok": false
+    },
+    {
+      "text": "\u003C \u003E",
+      "units": 3,
+      "runes": 3,
+      "ok": false
+    },
+    {
+      "text": "\u003C,,\u003E",
+      "units": 4,
+      "runes": 4,
+      "ok": false
+    },
+    {
+      "text": "\u003C,\u003E",
+      "units": 3,
+      "runes": 3,
+      "ok": false
+    },
+    {
+      "text": "\u003C.\u003E",
+      "units": 3,
+      "runes": 3,
+      "ok": false
+    },
+    {
+      "text": "\u003C-.\u003E",
+      "units": 4,
+      "runes": 4,
+      "ok": false
+    },
+    {
+      "text": "[0,0,0]",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "null",
+      "units": 4,
+      "runes": 4,
+      "ok": false
+    },
+    {
+      "text": "abc",
+      "units": 3,
+      "runes": 3,
+      "ok": false
+    },
+    {
+      "text": "\u003C1;2;3\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C1|2|3\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C1 2 3\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C , , \u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C\u002B,-,\u002B\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003Ca,b,c\u003E",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C.e5,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": false
+    },
+    {
+      "text": "\u003C1.2.3,0,0\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": false
+    },
+    {
+      "text": "\u003C1e,0,0\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": false
+    },
+    {
+      "text": "\u003C--1,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": false
+    },
+    {
+      "text": "\u003C1d,0,0\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": false
+    },
+    {
+      "text": "\u003C1f,0,0\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": false
+    },
+    {
+      "text": "\u003C1F,0,0\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": false
+    },
+    {
+      "text": "\u003C1m,0,0\u003E",
+      "units": 8,
+      "runes": 8,
+      "ok": false
+    },
+    {
+      "text": "\u003C0x10,0,0\u003E",
+      "units": 10,
+      "runes": 10,
+      "ok": false
+    },
+    {
+      "text": "\u003C0x1p3,0,0\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": false
+    },
+    {
+      "text": "\u003C1_000,0,0\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": false
+    },
+    {
+      "text": "\u003C1,2,3 ",
+      "units": 7,
+      "runes": 7,
+      "ok": false
+    },
+    {
+      "text": "\u003C\u003C\u003C1,2,3\u003E\u003E\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": false
+    },
+    {
+      "text": "\u003C0,0,0,0\u003E",
+      "units": 9,
+      "runes": 9,
+      "ok": false
+    },
+    {
+      "text": "\u003C1,2,3,4,5\u003E",
+      "units": 11,
+      "runes": 11,
+      "ok": false
+    },
+    {
+      "text": "\uD83D\uDE00\u003C1,2,3\u003E",
+      "units": 9,
+      "runes": 8,
+      "ok": true,
+      "x": "3ff0000000000000",
+      "y": "4000000000000000",
+      "z": "4008000000000000"
+    },
+    {
+      "text": "\u003C\uD83D\uDE00,1,2\u003E",
+      "units": 8,
+      "runes": 7,
+      "ok": false
+    }
+  ]
+}

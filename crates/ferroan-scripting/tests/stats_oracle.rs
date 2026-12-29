@@ -382,22 +382,24 @@ fn the_conversion_forms_match_the_net_probe() {
 
 /// The conversion's magnitude boundaries on the side the row can see. The
 /// pin's `Convert.ToDouble` gives Infinity past the double's range and zero
-/// below the half-subnormal; the shim's two short-circuits return those same
-/// two values without the exact work (`ndigits - 1 + scale >= 309` and
-/// `ndigits + scale <= -325`, `executor.cpp`), and the `e >= 1024` arm of
-/// `stat_exact::to_bits` returns the Infinity for a value above
-/// `2^1024`. The row casts once at the push, so the float's own range is what
+/// below the half-subnormal; the element converts through the shared
+/// `Convert.ToDouble` body the prim rules read — `ferroan_list_stat_convert`,
+/// whose digit arm hands the mantissa to Rust's correctly rounded `f64` parse
+/// — and that parse answers the infinity on overflow and zero on underflow:
+/// the same two values the shim's short-circuits and its exact conversion
+/// returned before Q877's review round took them, and without the work behind
+/// them. The row casts once at the push, so the float's own range is what
 /// shows: "3.4e38" is finite and "3.5e38" is Infinity through the cast, and
 /// "1e-45" is the smallest float subnormal rather than zero. The probe in
 /// docs/found/Q358.md measured every form below on the installed runtime
 /// under the harness culture, and also the ones the cast hides — every
 /// magnitude from 1e39 to 1e400 is Infinity and every one from 1e-320 to
 /// 1e-400 is zero — so a threshold moved inside that band cannot be seen from
-/// a statistics call at all. What these cases pin is the arms' own values
+/// a statistics call at all. What these cases pin is the two answers themselves
 /// (Infinity and zero, not the NaN the old conversion gave for a zero
-/// mantissa, and counted rather than dropped) and the two thresholds at the
-/// edge the cast does show: a short-circuit that fired at 30 would zero
-/// "3.4e38", and one that fired at -30 would zero "1e-45". Operation 6 is
+/// mantissa, and counted rather than dropped) and the edge of the band the cast
+/// does show: a conversion that saturated the magnitude at 30 would zero
+/// "3.4e38", and one that floored it at -30 would zero "1e-45". Operation 6 is
 /// LIST_STAT_SUM and 8 is LIST_STAT_NUM_COUNT (DefaultConstants.cs 583 and
 /// 585); the `llcompat` call covers the second table on an overflowing form.
 #[test]
@@ -590,15 +592,18 @@ fn refuse_count(metrics: &str, id: &str) -> u64 {
     0
 }
 
-/// The digit budget of the exact conversion, `script.stat-digits`
-/// (kStatDigitBudget in executor.cpp, docs/LIMITS.md). The accumulation is
-/// quadratic in the collected digit count, so an element past the budget is
-/// refused before the work and reported; an element at the budget still
+/// The digit budget of the statistics element, `script.stat-digits`
+/// (kStatDigitBudget in executor.cpp, docs/LIMITS.md). Q358 wrote the budget
+/// against its own exact conversion, whose accumulation was quadratic in the
+/// collected digit count and so was refused before the work ran; the element
+/// converts through the shared `Convert.ToDouble` body now, whose parse is
+/// linear, and the budget stays where it was — on the shim's side of the
+/// boundary, with the reporter the Rust wrappers install — so an element past
+/// it is still refused and reported while an element at the budget still
 /// converts. The two elements below sit either side of 4,096 digits and carry
 /// the same exponent, so the only difference the port can see is the budget.
-/// The exponent -4065 is inside the scale window both magnitude short-circuits
-/// leave at 4,096 digits (scale -4420 through -3787) and puts the value at
-/// about 2×10^30, inside the row's single float cast (LSLSystemAPI.cs 16436):
+/// The exponent -4065 reads the 4,096-digit mantissa down to a finite double
+/// of about 2×10^30, inside the row's single float cast (LSLSystemAPI.cs 16436):
 /// the at-budget element converts to a finite ~2e30 (SUM over 1e29 and under
 /// 1e31, NUM_COUNT 2), the over-budget one is dropped the way an unparsable
 /// string is (SUM stays 2, NUM_COUNT 1) — an inf or a second magnitude would

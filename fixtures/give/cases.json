@@ -8053,6 +8053,116 @@
       }
     }
   ],
+  "removals": [
+    {
+      "input": {
+        "name": "remove-two-folders-and-two-items",
+        "folders": [
+          "00000000-0000-4000-8000-0000000000b0",
+          "00000000-0000-4000-8000-0000000000b1"
+        ],
+        "items": [
+          "00000000-0000-4000-8000-0000000000b2",
+          "00000000-0000-4000-8000-0000000000b3"
+        ],
+        "raiseFolder": true,
+        "raiseItem": true
+      },
+      "expected": {
+        "calls": [
+          "deleteFolders",
+          "deleteItems"
+        ],
+        "removed": [
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b0",
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b1",
+          "deleteItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b2",
+          "deleteItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b3"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "remove-items-only",
+        "folders": [],
+        "items": [
+          "00000000-0000-4000-8000-0000000000b2",
+          "00000000-0000-4000-8000-0000000000b3"
+        ],
+        "raiseFolder": false,
+        "raiseItem": true
+      },
+      "expected": {
+        "calls": [
+          "deleteItems"
+        ],
+        "removed": [
+          "deleteItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b2",
+          "deleteItems:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b3"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "remove-folders-only",
+        "folders": [
+          "00000000-0000-4000-8000-0000000000b0",
+          "00000000-0000-4000-8000-0000000000b1"
+        ],
+        "items": [],
+        "raiseFolder": true,
+        "raiseItem": false
+      },
+      "expected": {
+        "calls": [
+          "deleteFolders"
+        ],
+        "removed": [
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b0",
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b1"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "remove-a-nil-folder-id",
+        "folders": [
+          "00000000-0000-4000-8000-0000000000b0",
+          "00000000-0000-0000-0000-000000000000",
+          "00000000-0000-4000-8000-0000000000b1"
+        ],
+        "items": [],
+        "raiseFolder": true,
+        "raiseItem": false
+      },
+      "expected": {
+        "calls": [
+          "deleteFolders"
+        ],
+        "removed": [
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b0",
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-0000-0000-000000000000",
+          "deleteFolders:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000b1"
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "remove-no-ids",
+        "folders": [],
+        "items": [],
+        "raiseFolder": true,
+        "raiseItem": true
+      },
+      "expected": {
+        "calls": [
+          "deleteFolders",
+          "deleteItems"
+        ],
+        "removed": []
+      }
+    }
+  ],
   "inventorySubscriptions": [
     "OnCopyInventoryItem",
     "OnCreateNewInventoryFolder",
