@@ -1933,9 +1933,12 @@ pub enum SceneReply {
     PickInfo(ScenePickInfo),
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
     /// text the region raised and whether it is modal. Q861's four profile
-    /// writes raise one on the service's `false` return and no packet at all
-    /// when the call lands, so this is the whole of three of their answers and
-    /// the first half of the fourth's. It carries the text and not a packet,
+    /// writes raise one from two sources and no packet at all when the call
+    /// lands — the service's `false` return (`UserProfileModule.cs`
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and, for the note write alone,
+    /// the root-NPC guard at 1445-1450, whose alert at 1448 is not on a `false`
+    /// return — so this is the whole of three of their answers and the first
+    /// half of the fourth's. It carries the text and not a packet,
     /// because the "/" a non-modal message gets, the receiving viewer's agent id
     /// and the 255-byte field are all the client stack's
     /// ([`crate::entity_feed::agent_alert`]), and the region holds none of the
@@ -2179,11 +2182,12 @@ enum ProfileRequest {
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
     /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
-    /// raises on the service's `false` return (`UserProfileModule.cs` 1466, 846,
-    /// 1364 and 1504) and, for the note write alone, from the root-NPC guard at
-    /// 1448. The text is the pin's own and the region holds none of the client
-    /// stack's rules — the "/" a non-modal message gets, the receiving viewer's
-    /// agent id, the 255-byte field — so those stay here.
+    /// raises on the service's `false` return (`UserProfileModule.cs`
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and, for the note write alone,
+    /// from the root-NPC guard at 1445-1450, whose alert at 1448 is not on a
+    /// `false` return. The text is the pin's own and the region holds none of
+    /// the client stack's rules — the "/" a non-modal message gets, the
+    /// receiving viewer's agent id, the 255-byte field — so those stay here.
     Alert { message: String, modal: bool },
 }
 
@@ -6312,7 +6316,9 @@ impl State {
             // `Utils.BytesToString`, which keeps an embedded NUL and drops one
             // trailing one ([`message_str`]) and cuts nothing. The pin's handler
             // raises no alert of its own; the module's `NotesUpdate` (1440-1470)
-            // does, on the service's `false`.
+            // does, from two sources — the service's `false` at 1466-1467 and,
+            // for a root NPC and on no `false` at all, the guard at 1445-1450
+            // whose alert is 1448.
             if let Ok(request) = packet.decode::<AvatarNotesUpdate>() {
                 self.request_profile_write(SceneCall::AvatarNotesUpdate(SceneAvatarNotes {
                     target: request.data.target_id,

@@ -564,8 +564,10 @@ impl State {
     }
 
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): the alert the profile
-    /// writes raise on the service's `false` return. Every one of the four
-    /// passes `modal` false, so each of them takes the "/" branch (3237-3238)
+    /// writes raise, on the service's `false` return and — the note write
+    /// alone, and not on a `false` return — on the root-NPC guard at
+    /// `UserProfileModule.cs` 1445-1450, whose alert is 1448. Every one of the
+    /// four passes `modal` false, so each takes the "/" branch (3237-3238)
     /// and the whole rule lives in [`agent_alert`], which the rez path already
     /// reads; this only puts the receiving viewer's own id on it and queues the
     /// packet. The text is the pin's and is not cut here a second time — the
