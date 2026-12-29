@@ -352,6 +352,17 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         self.linker.is_some()
     }
 
+    /// `m_HypergridLinker` (`GridService.cs` 51 and 140), for the console
+    /// commands `HypergridLinker.cs` 116–131 registers: the pin's handlers are
+    /// methods of the linker, so [`super::hypergrid_console::HypergridConsole`]
+    /// is built over the linker and the store this service holds, and
+    /// `ferroan-robust` registers it only where [`has_linker`](Self::has_linker)
+    /// is true, as the constructor's early return at 67–72 leaves the pin's five
+    /// registrations unmade.
+    pub fn linker(&self) -> Option<&Arc<super::hypergrid_linker::HypergridLinker<D>>> {
+        self.linker.as_ref()
+    }
+
     pub fn store(&self) -> &Arc<D> {
         &self.store
     }

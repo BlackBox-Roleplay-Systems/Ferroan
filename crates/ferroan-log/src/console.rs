@@ -64,23 +64,46 @@ type CommandHandler = Arc<dyn Fn(&[&str]) -> String + Send + Sync>;
 /// A handler that also asks the session a question, so it is handed the
 /// [`ConsoleHandle`] to ask with.
 type AskingCommandHandler = Arc<dyn Fn(&[&str], &ConsoleHandle) -> String + Send + Sync>;
+/// A handler that answers several output records, each becoming its own
+/// scrollback entry.
+type RecordsCommandHandler = Arc<dyn Fn(&[&str]) -> Vec<String> + Send + Sync>;
 
-/// A registered command's handler, in the two forms `Guard` accepts. `Plain` is
-/// the form every command on main uses; `Asking` is the one a command that puts
-/// a question to the session uses (Q804).
+/// What a handler answered, and how the dispatcher writes it.
+///
+/// `RemoteConsole.cs` `Output` (223–250) pre-increments `m_lineNumber` and pushes
+/// one `ScrollbackEntry` per call, so a handler that calls `Output` four times
+/// writes four entries and the numbers run 1, 2, 3, 4 across them. The two arms
+/// below are that rule kept: `One` is one call, `Many` is one call per record, and
+/// neither arm folds a record's own newlines into the next one, because a record's
+/// internal newlines are part of that record and not a separator between records
+/// (`HypergridLinker.cs` 530 and 535 write a three-line header and one line per
+/// region, each with newlines inside it).
+pub(crate) enum CommandAnswer {
+    /// One record, the shape every handler written before Q37a2b's four uses.
+    One(String),
+    /// One record per element, in order.
+    Many(Vec<String>),
+}
+
+/// A registered command's handler, in the three forms `Guard` accepts. `Plain` is
+/// the form most commands use; `Asking` is the one a command that puts a question
+/// to the session uses (Q804); `Records` is the one a command whose pin handler
+/// calls `Output` more than once uses (Q37a2b).
 #[derive(Clone)]
 pub(crate) enum CommandRun {
     Plain(CommandHandler),
     Asking(AskingCommandHandler),
+    Records(RecordsCommandHandler),
 }
 
 impl CommandRun {
-    /// Dispatches the handler. `Plain` ignores the console handle: every command
-    /// registered without asking a question is a `Plain`.
-    fn run(&self, args: &[&str], handle: &ConsoleHandle) -> String {
+    /// Dispatches the handler. `Plain` and `Records` ignore the console handle:
+    /// every command registered without asking a question is one of those two.
+    fn run(&self, args: &[&str], handle: &ConsoleHandle) -> CommandAnswer {
         match self {
-            CommandRun::Plain(run) => run(args),
-            CommandRun::Asking(run) => run(args, handle),
+            CommandRun::Plain(run) => CommandAnswer::One(run(args)),
+            CommandRun::Asking(run) => CommandAnswer::One(run(args, handle)),
+            CommandRun::Records(run) => CommandAnswer::Many(run(args)),
         }
     }
 }
@@ -913,7 +936,7 @@ async fn run_command(state: &Arc<ConsoleState>, command: &str, session: Uuid) {
                 .map(|cmd| (cmd.words.len(), cmd.run.clone()));
             if let Some((prefix, run)) = handler {
                 let owning = Arc::clone(state);
-                let output = tokio::task::spawn_blocking(move || {
+                let answered = tokio::task::spawn_blocking(move || {
                     let args: Vec<_> = parts[prefix..].iter().map(String::as_str).collect();
                     // The handle carries the session the command came from, so a
                     // question this handler asks is released if that session
@@ -925,7 +948,7 @@ async fn run_command(state: &Arc<ConsoleState>, command: &str, session: Uuid) {
                     run.run(&args, &handle)
                 })
                 .await
-                .unwrap_or_else(|_| "Command failed".into());
+                .unwrap_or_else(|_| CommandAnswer::One("Command failed".into()));
                 // An empty answer writes no line. The pin's console handlers are
                 // free to call `Output` or not, and the estate setters
                 // (`EstateManagementCommands.cs` 89-243, Q727) never do: they
@@ -933,8 +956,24 @@ async fn run_command(state: &Arc<ConsoleState>, command: &str, session: Uuid) {
                 // only console text in that file is `ShowEstatesCommand`'s report.
                 // A blank scrollback row for each of the four would be text the pin
                 // does not write, so "no answer" is "no line" and not an empty one.
-                if !output.is_empty() {
-                    state.push_plain("Info", &output);
+                // The `Many` arm applies the same rule per record, and the pin's own
+                // `Output` has no empty-record case to contradict it: the four
+                // handlers that answer records (`HypergridLinker.cs` 516–545,
+                // 600–676, 692–737) write usage lines, one answer line and a header
+                // plus one line per row, and none of those is empty.
+                match answered {
+                    CommandAnswer::One(output) => {
+                        if !output.is_empty() {
+                            state.push_plain("Info", &output);
+                        }
+                    }
+                    CommandAnswer::Many(records) => {
+                        for record in records {
+                            if !record.is_empty() {
+                                state.push_plain("Info", &record);
+                            }
+                        }
+                    }
                 }
             } else {
                 state.push_plain("Info", "Invalid command");
@@ -1162,6 +1201,87 @@ mod tests {
         assert!(
             lines.contains(">driven on a blocking thread</Line>"),
             "{lines}"
+        );
+    }
+
+    /// The records form, and the boundary the plain form loses: four records go in
+    /// and four scrollback entries come out, numbered one after another as
+    /// `RemoteConsole.cs` `Output` (223–250) numbers them, with the fourth
+    /// record's own trailing newline still inside it and not folded into a fifth
+    /// entry. The pin's `HandleShow` (`HypergridLinker.cs` 516–545) writes exactly
+    /// this shape — a three-line header and one `Output` per region, each carrying
+    /// embedded newlines — and Q37a2b's finding 3 was the dispatcher joining those
+    /// records into the one entry.
+    #[tokio::test]
+    async fn a_records_command_writes_one_entry_per_record_with_its_own_number() {
+        let state = console();
+        state.service_commands.lock().unwrap().push(ServiceCommand {
+            words: &["show", "fixture"],
+            help_xml: r#"<Level Name="show"><Level Name="fixture"/></Level>"#,
+            run: CommandRun::Records(Arc::new(|_args| {
+                vec![
+                    "Region Name".to_owned(),
+                    "Location                         Region UUID".to_owned(),
+                    "---".to_owned(),
+                    "Fixture\n0,0 (0,0) 00000000-0000-0000-0000-000000000000\n".to_owned(),
+                ]
+            })),
+        });
+        let id = Uuid::new_v4();
+        assert!(state.try_open(id));
+        let form = format!("ID={id}&COMMAND=show fixture");
+        assert_eq!(
+            session_command(State(Arc::clone(&state)), form)
+                .await
+                .status(),
+            HttpStatus::OK
+        );
+        let (_, lines, _) = text(read_responses(State(state), Path(id.to_string())).await).await;
+        let numbers: Vec<&str> = lines
+            .split("<Line Number=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().expect("a number follows"))
+            .collect();
+        assert_eq!(
+            numbers,
+            ["1", "2", "3", "4"],
+            "one entry per record, numbered in order: {lines}"
+        );
+        assert!(
+            lines.contains(">Fixture\n0,0 (0,0) 00000000-0000-0000-0000-000000000000\n</Line>"),
+            "the record's own newlines stay inside its entry: {lines}"
+        );
+    }
+
+    /// The same dispatcher with an empty record: no entry, as the plain form's
+    /// empty answer writes none, and the numbers of the records around it stay
+    /// consecutive because a skipped record consumes no number.
+    #[tokio::test]
+    async fn a_records_command_writes_no_entry_for_an_empty_record() {
+        let state = console();
+        state.service_commands.lock().unwrap().push(ServiceCommand {
+            words: &["show", "fixture"],
+            help_xml: r#"<Level Name="show"><Level Name="fixture"/></Level>"#,
+            run: CommandRun::Records(Arc::new(|_args| {
+                vec!["first".to_owned(), String::new(), "third".to_owned()]
+            })),
+        });
+        let id = Uuid::new_v4();
+        assert!(state.try_open(id));
+        let form = format!("ID={id}&COMMAND=show fixture");
+        assert_eq!(
+            session_command(State(Arc::clone(&state)), form)
+                .await
+                .status(),
+            HttpStatus::OK
+        );
+        let (_, lines, _) = text(read_responses(State(state), Path(id.to_string())).await).await;
+        assert!(lines.contains(">first</Line>"), "{lines}");
+        assert!(lines.contains(">third</Line>"), "{lines}");
+        assert_eq!(lines.matches("<Line Number=").count(), 2, "{lines}");
+        assert!(
+            !lines.contains("></Line>"),
+            "an empty record writes no blank entry: {lines}"
         );
     }
 

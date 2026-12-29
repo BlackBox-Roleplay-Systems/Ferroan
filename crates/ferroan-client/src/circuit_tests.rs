@@ -1229,6 +1229,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
+            | SceneCall::EstateExperienceDelta(..)
             | SceneCall::BakeTerrain
             | SceneCall::RequestTerrain(_)
             | SceneCall::UploadTerrain(_)
@@ -5519,10 +5520,15 @@ fn captured_config() -> HandshakeConfig {
     config
 }
 
+/// One of this file's circuits: the agent handed in, one session and one
+/// generation beside it (Q720). The generation is not a nil, because a replayed
+/// admission keeps the session and moves the circuit and the test that reads the
+/// posted pair apart needs both halves to be something a nil could stand for.
 fn identity(agent_id: Uuid) -> CircuitExpect {
     CircuitExpect {
         agent_id,
         session_id: Uuid::from_u128(2),
+        generation: Uuid::from_u128(3),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -5630,6 +5636,7 @@ fn relogin(agent: u128, session: u128, code: u32) -> CircuitExpect {
     CircuitExpect {
         agent_id: Uuid::from_u128(agent),
         session_id: Uuid::from_u128(session),
+        generation: Uuid::nil(),
         circuit_code: code,
         region_id: captured_config().region_id,
     }
@@ -7712,6 +7719,7 @@ fn fill_expect() -> CircuitExpect {
     CircuitExpect {
         agent_id: ORACLE_FILL_UUID,
         session_id: ORACLE_FILL_UUID,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -7836,6 +7844,7 @@ fn distinct_expect() -> CircuitExpect {
     CircuitExpect {
         agent_id: DISTINCT_AGENT,
         session_id: DISTINCT_SESSION,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -11976,6 +11985,149 @@ async fn estate_owner_message_estate_access_delta_posts_converted_values() {
     );
 }
 
+/// The 260 `estateexperiencedelta` packet posts the three values the case reads
+/// (`LLClientView.cs` 11156–11164, Q720): the invoice rides along, parameter 1
+/// is `Convert.ToInt16` and parameter 2 the `UUID(string)` constructor - the
+/// same two calls the access case at 11148–11152 makes, over the bits the
+/// fixture's `experience` rows record (`bits=5`, `owner-fanout-adds-key`, the
+/// key add beside the do-other-estates modifier). The two cases share one
+/// switch and one gate, so the access packet posted beside this one must post
+/// the access call and not this one, and a packet whose AgentData does not name
+/// this circuit is dropped before either handler (the pin's `NeedValidateIDs`
+/// check). Fewer than three blocks post nothing: the case indexes
+/// `ParamList[1]` and `ParamList[2]` and the pin throws
+/// `IndexOutOfRangeException` into the job queue.
+#[tokio::test]
+async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.method_data.invoice = Uuid::from_u128(7);
+    for parameter in ["ignored", "5", "00000000-0000-0000-0000-00000000002d"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The neighbouring case's name posts the access call and not this one, so
+    // the pair cannot be confused for each other on one switch.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let before = {
+        let posted = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateAccessDelta(_))),
+            "the access packet posted the access call"
+        );
+        assert!(
+            !posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateExperienceDelta(..))),
+            "the access packet posted nothing on this case's arm"
+        );
+        posted.len()
+    };
+    // Fewer than three blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The third block goes back and the packet posts the converted values.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-00000000002d".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), before + 1, "the short list posted nothing");
+    let SceneCall::EstateExperienceDelta(delta, circuit) = &seen[seen.len() - 1] else {
+        panic!("not an EstateExperienceDelta post");
+    };
+    // The circuit's own session and generation ride beside the packet's three
+    // fields, as the pin's request carries its `remote_client` beside them
+    // (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`). The packet's
+    // own `AgentData` names the same session — `NeedValidateIDs` refuses a
+    // packet whose two ids are not this circuit's — so what this witnesses is
+    // that the call carries the circuit at all and not a nil, which is the pair
+    // the region's dequeue liveness test, the owed reply's key and its flush's
+    // reply are read against. Both halves are named because they move apart: a
+    // replayed admission keeps the session id and replaces the circuit.
+    assert_eq!(circuit.session, expect.session_id, "this circuit's session");
+    assert_eq!(
+        circuit.generation, expect.generation,
+        "this circuit's generation"
+    );
+    assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
+    assert_eq!(delta.access_type, 5, "`Convert.ToInt16` of parameter 1");
+    assert_eq!(
+        delta.experience,
+        Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+        "the `UUID(string)` constructor of parameter 2"
+    );
+}
+
 /// The 260 `estatechangeinfo` packet posts the invoice and the two converted
 /// words (Q716). `HandleEstateOwnerMessage`'s case (`LLClientView.cs`
 /// 11264–11271) gates on `CanIssueEstateCommand` — the region's, where the
@@ -12206,6 +12358,7 @@ async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12267,6 +12420,7 @@ async fn the_pinned_object_grab_datagram_posts_its_first_surface() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12334,6 +12488,7 @@ async fn the_pinned_object_grab_update_datagram_posts_the_grab_position() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12402,6 +12557,7 @@ async fn the_pinned_object_de_grab_datagram_posts_its_first_surface() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12466,6 +12622,7 @@ async fn the_pinned_object_spin_start_datagram_posts_the_object_uuid() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12520,6 +12677,7 @@ async fn the_pinned_object_spin_update_datagram_posts_the_rotation() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12577,6 +12735,7 @@ async fn the_pinned_object_spin_stop_datagram_posts_the_object_uuid() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12628,6 +12787,7 @@ async fn a_spin_packet_from_another_session_posts_nothing() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: Uuid::from_u128(99),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12682,6 +12842,7 @@ async fn a_grab_packet_from_another_session_posts_nothing() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: Uuid::from_u128(99),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12855,6 +13016,7 @@ async fn the_pinned_object_buy_datagram_posts_its_blocks() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -18900,6 +19062,7 @@ async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
     let expect = CircuitExpect {
         agent_id: decoded.agent_data.agent_id,
         session_id: decoded.agent_data.session_id,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -19046,6 +19209,7 @@ async fn a_distinct_offset_in_the_captured_sit_request_reaches_the_scene_by_axis
     let expect = CircuitExpect {
         agent_id: decoded.agent_data.agent_id,
         session_id: decoded.agent_data.session_id,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -21209,6 +21373,7 @@ async fn the_pinned_script_answer_yes_datagram_posts_the_circuits_agent() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -22733,6 +22898,7 @@ async fn the_three_script_control_packets_post_the_circuits_agent() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -22978,6 +23144,7 @@ async fn the_pinned_script_control_datagrams_post_the_ids_they_record() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23488,6 +23655,7 @@ async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str(fixture["env"]["agent"].as_str().unwrap()).unwrap(),
         session_id: Uuid::parse_str(fixture["env"]["session"].as_str().unwrap()).unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23593,6 +23761,7 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000862").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000863").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23769,6 +23938,7 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23948,6 +24118,7 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };

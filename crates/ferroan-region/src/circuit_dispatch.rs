@@ -274,6 +274,49 @@ pub(super) async fn dispatch_circuits(
         // region stop would leave the UDP socket bound. `circuit` itself moves
         // into the dispatch context below.
         let scene_addresses = circuit.viewer_addresses();
+        // Q720: the region's door over one queued estate Experience request,
+        // installed before the closure below can post one. This task is the
+        // region's one accept loop and not one per circuit — `stage_circuits`
+        // spawns it once per region start and `serve_agent` is the per-circuit
+        // half — so the door and the counter inside it are built once per
+        // region, which is what makes `estate.experience-inflight` the
+        // per-region bound its own limit file states, and what keeps the door
+        // the closure below posts through and the one the frame's arm settles
+        // through one counter and not two. A later start builds a later frame
+        // (`load_terrain`) and installs its own door on it, and `run_starts`
+        // runs the starts one after another, so no frame holds two.
+        //
+        // The pin's worker asks the client's liveness and the requester's
+        // rights at dequeue (`EstateManagementModule.cs` 1359-1360 and
+        // 1376-1382) because its queue is a queue of its own, and this frame's
+        // request channel is one
+        // for the same reason — the frame loop runs on its own thread (D6) and
+        // the circuit is free to accept the next packet the moment it posts — so
+        // the door carries both answers across to the arm that consumes the
+        // request, and the place a posted request holds under
+        // `estate.experience-inflight` is given back through it. The install
+        // rides the same channel as the deltas it governs, so it lands in the
+        // queue's order and no delta is consumed before it.
+        let experience_door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            staff.clone(),
+            simulation.clone(),
+        );
+        let installed =
+            Arc::clone(&experience_door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        match frame.set_experience_door(Some(installed)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                );
+            }
+        }
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -507,6 +550,37 @@ pub(super) async fn dispatch_circuits(
                     agent,
                     delta,
                     estate_fanout.as_ref(),
+                );
+            }
+            // Q720: `estateexperiencedelta` (LLClientView.cs 11156–11164), the
+            // pin's second estate delta worker. The outer gate at 11157 is the
+            // same call 11148 makes for the delta above, so the arm sits beside
+            // it and asks the same gate; the six bits mean something else to
+            // this worker than they do to that one, and the gate answers them
+            // with the three lists' branch instructions. There is no owner drop
+            // (1281–1299 has no counterpart of 816–817) and no identities
+            // commit, so unlike the arm above this is not the posted form.
+            //
+            // The call's second field is the circuit's own identity — the
+            // session id and the generation, which the packet does not carry:
+            // the pin's request holds `public IClientAPI remote_client;` beside
+            // its three converted fields (`EstateManagementModule.cs`
+            // 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test
+            // (1359–1360) and its flush's reply (1344–1345) reach the
+            // connection the request arrived on. Both are carried down as that
+            // circuit and not as the agent alone, which is what lets a
+            // replacement leave the old request's work behind instead of
+            // inheriting it — the generation included, because a replayed
+            // admission can keep the session id and still replace the circuit.
+            if let SceneCall::EstateExperienceDelta(delta, circuit) = call {
+                return estate_experience_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    circuit,
+                    delta,
+                    estate_fanout.as_ref(),
+                    &experience_door,
                 );
             }
             // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
