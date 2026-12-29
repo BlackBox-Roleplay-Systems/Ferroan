@@ -107,6 +107,14 @@ mod presence_bridge;
 mod scene_call;
 mod startup;
 
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -2122,7 +2130,7 @@ fn estate_access_delta(
                 Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
                     ferroan_region::estate_fanout::admit_fanout(
                         sender,
-                        ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                        ferroan_region::estate_fanout::EstateFanOutJob::Access { pending },
                     );
                 }
                 Ok(_) => {}
@@ -2135,6 +2143,105 @@ fn estate_access_delta(
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         },
     )
+}
+
+/// The (260) `estateexperiencedelta` Experience lists delta (Q720): the outer
+/// gate and the loop recheck are [`StaffGate::estate_experience_delta`]'s, and
+/// the recheck's alert and the `setexperience` reply go to the frame, which
+/// queues them on the requesting viewer's feed and runs the three lists against
+/// the live estate model. There is no owner drop and no identities commit here,
+/// unlike [`estate_access_delta`]: the pin's second worker
+/// (`EstateManagementModule.cs` 1281–1299) has no counterpart of 816–817 and no
+/// manager list, so this gate answers the question and the frame does the
+/// work, and the posted form's ordering has nothing to order. A stopped frame
+/// warns and drops the delta; the circuit still gets its `Applied`, because the
+/// (260) message has no error reply in the pin and the connection lives.
+///
+/// The fan-out parameter is Q719's and Q720's: when the gate's send carries the
+/// `doOtherEstates` facts (1369), the frame's pending verdict joins the region's
+/// fan-out queue here and the region's worker walks the owner's other estates
+/// (1384–1405 and the six per-estate loops). `None` — no estate store to walk —
+/// leaves the delta to this estate alone, and a full queue drops the walk with
+/// the readout ([`ferroan_region::estate_fanout::admit_fanout`]); either way
+/// this estate is committed and answered. Only a delta the gate gave facts for
+/// takes a queue slot, for the reason [`estate_access_delta`] gives.
+///
+/// The door is Q720's ingress bound and the frame's release. The request channel
+/// it posts into is unbounded and the circuit is free to accept the next packet
+/// the moment it posts, so a permitted viewer can grow the backlog while the
+/// frame is busy; [`ExperienceDoor::admit`] is taken **before** the post, so a
+/// refusal never reaches the channel and no further request is pending behind
+/// it, and the place is given back by the frame's arm through the same door on
+/// every path out — the two dequeue-time discards included — or here, when the
+/// frame refused the post and queued nothing.
+///
+/// `circuit` is the circuit the request arrived on — its session id **and** its
+/// generation — and neither is part of the packet. The pin's request carries
+/// the connection it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test (1359–1360)
+/// and its flush's reply (1344–1345) are both answered against **that
+/// connection** and not against the agent; carrying the circuit here is what
+/// lets a viewer who logs out and back in inside the idle interval leave the
+/// queued edit's work behind instead of handing it to the replacement, and the
+/// generation is what lets a replayed admission that kept the session id do the
+/// same. Nothing is asked of it at ingress — the pin adds to its collection
+/// unconditionally (1283–1289) and asks only at dequeue — so it travels to the
+/// frame and is spent there.
+fn estate_experience_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    circuit: ferroan_scene::EstateExperienceCircuit,
+    delta: ferroan_client::EstateExperienceDeltaMessage,
+    estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    door: &ferroan_region::estate_experience_door::ExperienceDoor,
+) -> SceneAnswer {
+    let send =
+        staff.estate_experience_delta(agent, delta.invoice, delta.access_type, delta.experience);
+    if send.is_drop() {
+        // The pin's drop: the outer gate (11157), or no bit of the six this
+        // region routes. No alert, no list, no change. The recheck's alert is
+        // not a drop — it is a send carrying the alert and nothing else, and
+        // the frame queues it and writes nothing.
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The bound, taken before the post and not after it. The pin bounds nothing
+    // here — its `BlockingCollection` (`EstateManagementModule.cs` 1279 at Pin10
+    // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit — so the
+    // refusal is Ferroan's own and the readout is the only place a viewer's
+    // delta was dropped; the viewer still gets its `Applied`, for the reason
+    // this function's own drop gives.
+    if !door.admit() {
+        ferroan_diag::drop_bound(
+            ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT,
+            ferroan_diag::Kind::Hard,
+            ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT as u64,
+            (ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT + 1) as u64,
+            "estate experience",
+        );
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The gate's facts for the walk (1369, `doOtherEstates`), read before
+    // `send` moves into the frame call.
+    let want_fanout = send.fan_out.is_some();
+    match frame.estate_experience_delta(agent, circuit, send) {
+        Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
+            ferroan_region::estate_fanout::admit_fanout(
+                sender,
+                ferroan_region::estate_fanout::EstateFanOutJob::Experience { pending },
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            // Nothing was queued, so nothing will settle it: the place goes back
+            // here and not to the frame's arm, or a stopped frame would leave
+            // the bound spent for the life of the region.
+            door.settle();
+            tracing::warn!("ferroan-region: the estate experience delta was not queued: {error}");
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -2463,6 +2570,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // session is missing, and `take_avatar_packets` stamps it.
                 ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
+                }
+                // The frame already built the whole `setexperience` reply from
+                // the estate's three Experience lists (Q720); only the circuit's
+                // own session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateExperienceList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateExperienceList(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -4035,6 +4148,288 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, PickInfoReply,
+        generic_message::ParamList,
+    };
+
+    /// The profile service the production route talks to: one route answering
+    /// all four methods, and every answer built out of the ids the request
+    /// carried and not out of a table the stub chose. A reply that comes back
+    /// therefore names the avatar the (261) asked about, which is what separates
+    /// this from the client's canned-reply tests. `calls` records the method
+    /// names in the order the service saw them, so a leg answered from another's
+    /// cache entry, or from nothing at all, is red rather than merely quiet.
+    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
+    /// test that opens a service to leave no task behind.
+    async fn profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The four shapes are
+    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// records: a `result` array of rows for the two lists and a `result` map
+    /// for the notes and the pick record. Every id is echoed back and every text
+    /// is built from the avatar it belongs to — the target's last two hex digits
+    /// in the names, its number in the position — so a reply carrying another
+    /// avatar's text, or one a table had chosen, fails here.
+    fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        calls.lock().expect("the calls").push(method.clone());
+        let params = &request["params"];
+        let id = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+                .unwrap_or(Uuid::nil())
+        };
+        let last_two = |target: Uuid| target.to_string()[34..].to_owned();
+        match method.as_str() {
+            "avatarclassifiedsrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({
+                    "result": [{"classifieduuid": target.to_string(), "name": format!("ad-{tag}")}]
+                })
+                .to_string()
+            }
+            "avatarnotesrequest" => {
+                let target = id("TargetId");
+                let tag = last_two(target);
+                json!({"result": {"TargetId": target.to_string(), "Notes": format!("notes-{tag}")}})
+                    .to_string()
+            }
+            "avatarpicksrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
+                    .to_string()
+            }
+            "pickinforequest" => {
+                let pick = id("PickId");
+                let creator = id("CreatorId");
+                let tag = last_two(creator);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "PickId": pick.to_string(),
+                        "CreatorId": creator.to_string(),
+                        "Name": format!("name-{tag}"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (261) with the method name and the parameters a viewer writes, each
+    /// field NUL-terminated the way `Utils.StringToBytes` leaves it, and the
+    /// asking viewer's own id and session the circuit's packet check matches.
+    fn profile_packet(expect: &CircuitExpect, method: &str, args: &[Uuid]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for arg in args {
+            let mut field = arg.to_string().into_bytes();
+            field.push(0);
+            message.param_list.push(ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The first packet of `id` on `socket` and nothing else: the arrival left
+    /// other datagrams on the wire and the circuit resends a reliable packet
+    /// this socket never acks, so a leg reads forward to the one its method
+    /// names rather than taking whatever comes next. A datagram that will not
+    /// parse is not the one being waited for either, so the read passes it by
+    /// and carries on; the wait itself ends with a message naming what never
+    /// came.
+    async fn only_packet<M: Msg>(socket: &tokio::net::UdpSocket, id: MsgId) -> M {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == id {
+                    return packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the reply the method names leaves the region")
+    }
+
+    /// The four profile methods on the production route, end to end: a (261)
+    /// datagram on a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
+    /// arguments, the service `[UserProfiles] ProfileServiceURL` names, and the
+    /// packet each method's answer names coming back with the text the service
+    /// answered for the avatar that request named.
+    ///
+    /// Nothing else in the repository covers that chain. The client's test
+    /// installs canned replies and never reads the request arguments, and the
+    /// bridge's tests enter the bridge directly, so an arm that passed an empty
+    /// argument list would leave both green while every production handler
+    /// answered `SceneReply::Missing` and sent nothing. This sends four requests
+    /// for four different avatars and requires each reply's text to be the one
+    /// built from that avatar's id, so the arguments have to have travelled from
+    /// the packet into the service call and the answer back into the packet; the
+    /// service's own call log is asserted beside them, which is what says the
+    /// configured connector was reached and not a bridge that answered itself.
+    ///
+    /// The mappings are the pin's. `SendAvatarClassifiedReply`
+    /// (`LLClientView.cs` 4411-4435) carries the asking viewer at 4418 and the
+    /// avatar asked about at 4419 with one `Data` block per row (4425-4432); the
+    /// (176)'s target is the one the service deserialized and not the one the
+    /// request named (`UserProfileModule.cs` 1424-1425); `SendAvatarPicksReply`
+    /// (4374-4409) sorts, cuts and widens what the module read; and
+    /// `SendPickInfoReply` (4520-4544) takes thirteen arguments in its own order
+    /// with both call sites passing `ParcelName` as the eighth
+    /// (`UserProfileModule.cs` 1041-1043 and 1122-1124), so the (184)'s `User`
+    /// field carries the parcel's name. The request side is the module's:
+    /// `creatorId` is `OSD.FromUUID(targetID)` (559 and 921), the two list
+    /// method strings are 563 and 924, the notes carry the asker's own id
+    /// (1409) and the pick record two arguments (1026-1030).
+    #[tokio::test]
+    async fn a_261_profile_packet_travels_the_production_route_to_the_service_and_back() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        // One avatar per method, so no leg can be answered from another's cache
+        // entry and the text each reply carries names the leg it belongs to.
+        let classifieds = Uuid::from_u128(0xa1);
+        let notes = Uuid::from_u128(0xb2);
+        let picks = Uuid::from_u128(0xc3);
+        let creator = Uuid::from_u128(0xd4);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (42), the four in the table's own name order.
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarclassifiedsrequest", &[classifieds]),
+            3,
+        )
+        .await;
+        let reply: AvatarClassifiedReply = only_packet(&socket, AvatarClassifiedReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "LLClientView.cs 4418"
+        );
+        assert_eq!(reply.agent_data.target_id, classifieds, "4419");
+        assert_eq!(reply.data.len(), 1, "4425-4432, one block per row");
+        assert_eq!(reply.data[0].classified_id, classifieds);
+        assert_eq!(field_str(&reply.data[0].name), "ad-a1");
+
+        // The (176).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarnotesrequest", &[notes]),
+            4,
+        )
+        .await;
+        let reply: AvatarNotesReply = only_packet(&socket, AvatarNotesReply::ID).await;
+        assert_eq!(
+            reply.data.target_id, notes,
+            "UserProfileModule.cs 1424-1425"
+        );
+        assert_eq!(field_str(&reply.data.notes), "notes-b2");
+
+        // The (178).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarpicksrequest", &[picks]),
+            5,
+        )
+        .await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "4418's own sender"
+        );
+        assert_eq!(reply.agent_data.target_id, picks);
+        assert_eq!(reply.data.len(), 1);
+        assert_eq!(reply.data[0].pick_id, picks);
+        assert_eq!(field_str(&reply.data[0].pick_name), "pick-c3");
+
+        // The (184): two arguments, and the eighth carrying the parcel's name.
+        send(
+            &socket,
+            &profile_packet(&owner, "pickinforequest", &[creator, pick]),
+            6,
+        )
+        .await;
+        let reply: PickInfoReply = only_packet(&socket, PickInfoReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id);
+        assert_eq!(reply.data.pick_id, pick);
+        assert_eq!(reply.data.creator_id, creator);
+        assert_eq!(field_str(&reply.data.name), "name-d4");
+        assert_eq!(field_str(&reply.data.user), "parcel-d4", "1041-1043");
+        assert_eq!(
+            reply.data.pos_global.to_array(),
+            [212.0, 212.0, 212.0],
+            "the position the service answered"
+        );
+
+        let seen: Vec<String> = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            seen,
+            vec![
+                "avatarclassifiedsrequest".to_owned(),
+                "avatarnotesrequest".to_owned(),
+                "avatarpicksrequest".to_owned(),
+                "pickinforequest".to_owned(),
+            ],
+            "the service saw one call per method, in the order the packets went"
+        );
+        serve.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// Seat a viewer in `harness` and hand back its circuit identity and the
     /// socket the region serves it on, arrived: the login this repository's own
     /// admission fixture writes, the circuit code opened over UDP, and the
@@ -4351,6 +4746,314 @@ mod tests {
         drop(group_chat);
         drop(groups);
         scratch.assert_removed();
+    }
+
+    /// A region whose estate owner is `owner`, in the permissions world the
+    /// shipped configuration reads: `DefaultPermissionsModule` loaded and
+    /// `serverside_object_permissions` at its default true, so
+    /// [`StaffPermissions::Enforce`] and an owner who is an estate manager of
+    /// its own estate — which is what makes the delta below route instead of
+    /// dropping at the outer gate.
+    fn experience_config(owner: Uuid) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .expect("the fixture server config parses");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config reads")
+    }
+
+    /// A session id and a generation for the two bound tests below, which post
+    /// a delta and read the frame's answer to it. Neither seats an agent, so
+    /// the frame's dequeue liveness test (1359–1360) discards both requests and
+    /// the place comes back through the door — the path this test reads is the
+    /// bound's, not the branch's.
+    const EXPERIENCE_SESSION: Uuid = Uuid::from_u128(0x721);
+    const EXPERIENCE_GENERATION: Uuid = Uuid::from_u128(0x722);
+    const EXPERIENCE_CIRCUIT: ferroan_scene::EstateExperienceCircuit =
+        ferroan_scene::EstateExperienceCircuit {
+            session: EXPERIENCE_SESSION,
+            generation: EXPERIENCE_GENERATION,
+        };
+
+    /// One estate Experience delta naming `experience` as a key add — bit 4,
+    /// `EXPERIENCE_KEY_ADD` (`staff.rs`), with neither fan-out bit and the
+    /// 1024 no-reply bit clear, so the gate routes it and owes a reply.
+    fn experience_key_add(
+        invoice: Uuid,
+        experience: Uuid,
+    ) -> ferroan_client::EstateExperienceDeltaMessage {
+        ferroan_client::EstateExperienceDeltaMessage {
+            invoice,
+            access_type: 4,
+            experience,
+        }
+    }
+
+    /// The bound on the estate Experience requests one region may have posted
+    /// to the frame and not yet had consumed (Q720), read at the function the
+    /// login-scene closure's arm calls, and the reason `ExperienceDoor::admit`
+    /// sits **before** the post rather than after it: the fan-out limit it
+    /// replaced applied only to a delta the frame had already accepted, and an
+    /// ordinary local edit bypassed it entirely, so a permitted viewer could
+    /// grow the backlog while the frame was busy.
+    ///
+    /// The sixteenth place is spent here by admissions that posted nothing, the
+    /// next request is refused with its own readout, and the frame's request
+    /// channel is provably empty of it. That last clause is the drain at the
+    /// end and not a cleanup: the channel is FIFO and unbounded, so a request
+    /// the frame answers proves every request queued ahead of it has been
+    /// consumed, and a bound applied after the post would have put this one
+    /// there. The same drain then gives back the place a **posted** request
+    /// takes, which is the release the bound depends on and the half a refusal
+    /// count cannot show — the frame discards it for a session that never
+    /// seated, and giving its place back on that path is the case the pin's own
+    /// `continue` at 1359–1360 leaves behind an unfreed place.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_estate_experience_request_past_the_ingress_bound_is_refused_and_reports_it() {
+        let owner = Uuid::from_u128(0x720);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(installed))
+            .expect("the door posts")
+            .wait()
+            .await
+            .expect("the door installs");
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+        for place in 1..=max {
+            assert!(door.admit(), "place {place} of {max} is inside the bound");
+        }
+        assert_eq!(door.in_flight(), max);
+
+        // The refusal and its readout, under the serial the crate's other
+        // counter tests take: the guard is held only across synchronous
+        // statements, so every await below sits outside it.
+        let (refused, spent) = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x11), Uuid::from_u128(0x22)),
+                None,
+                &door,
+            );
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "the request past the bound answers as applied, as the pin's dropped packet does"
+            );
+            (
+                limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before,
+                door.in_flight(),
+            )
+        };
+        assert_eq!(
+            refused,
+            1,
+            "exactly one request of the {} was refused, so each of the first {max} took a place",
+            max + 1
+        );
+        assert_eq!(spent, max, "the refusal spent nothing and queued nothing");
+
+        // The drain: the frame answers this install, so everything ahead of it
+        // in the channel has been consumed by now. `None` rather than a second
+        // copy of the door, because the point is the channel's order and not
+        // the door's state.
+        frame
+            .set_experience_door(None)
+            .expect("the drain request posts")
+            .wait()
+            .await
+            .expect("the frame answered the drain");
+        assert_eq!(
+            door.in_flight(),
+            max,
+            "nothing was queued ahead of the drain, so no place came back"
+        );
+
+        // One place released, and the next request is posted and consumed. The
+        // door goes back on first: the drain above took it off, and a frame
+        // with no door settles nothing.
+        door.settle();
+        let reinstated: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(reinstated))
+            .expect("the door posts again")
+            .wait()
+            .await
+            .expect("the door reinstalls");
+        // The count inside the block is not read: the frame thread is live and
+        // may have consumed the request before the read lands, so the only
+        // sound reading of a posted request's place is the one after the drain.
+        let refused_again = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x12), Uuid::from_u128(0x23)),
+                None,
+                &door,
+            );
+            assert!(matches!(
+                answer,
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            ));
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(refused_again, 0, "a request after a release finds a place");
+        frame
+            .set_experience_door(None)
+            .expect("the second drain posts")
+            .wait()
+            .await
+            .expect("the frame answered the second drain");
+        assert_eq!(
+            door.in_flight(),
+            max - 1,
+            "the frame gave the posted request's place back through the door"
+        );
+    }
+
+    /// The release the bound depends on when the frame **refused the post** - the
+    /// `Err` arm of `estate_experience_delta`, which the test above never reaches
+    /// because it keeps its frame alive - and with it the answer to the question
+    /// Q720's review round raised from the other end: what becomes of the bound
+    /// when the install at `circuit_dispatch.rs` 267 fails, which is the one way a
+    /// region ends up posting deltas to a frame that holds no door.
+    ///
+    /// The install cannot fail while the frame is still serving. `set_experience_door`
+    /// posts through [`TerrainFrame::request`], which fails only once the run loop
+    /// has returned and dropped its receiver (`frame.rs` 12148–12150), and the
+    /// deltas post through that same channel - so once the install failed, the post
+    /// fails too, and the place is given back at the call site instead of by the
+    /// frame's arm. This test walks exactly that state: the frame stopped, the
+    /// install refused with [`TerrainError::Stopped`], and then twenty deltas
+    /// posted - four past the bound of sixteen - each one answered `Applied`, none
+    /// reported under `estate.experience-inflight`, and the count back at zero
+    /// after every one of them.
+    ///
+    /// The test is not vacuous on the path it names: drop the `door.settle()` from
+    /// that arm and it reddens on its **first** delta, because the count then
+    /// climbs toward sixteen and the `in_flight` read below reads one. The delta
+    /// the gate routes is the sibling test's own - `experience_key_add` over
+    /// `EXPERIENCE_CIRCUIT`, which that test shows reaching `admit` - so a gate
+    /// that dropped this delta here could not hide a missing settle either.
+    ///
+    /// The expectation is Ferroan's and not the pin's, for the reason the bound
+    /// itself gives (`main.rs` 2201–2206): the pin's `BlockingCollection`
+    /// (`EstateManagementModule.cs` 1279 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit, so it has
+    /// no refusal to witness. What the pin does fix is that a worker which is gone
+    /// takes no request at all, and nothing queues behind the refusal - the clause
+    /// a count at zero asserts here and a refusal count alone could not.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopped_frame_gives_back_every_place_the_ingress_bound_took() {
+        let owner = Uuid::from_u128(0x721);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+
+        // Stop the frame, then wait for its worker to be **gone** rather than
+        // draining: a probe that still posts has a live receiver, and only a
+        // refused one says the loop returned and took it with it. The wait is a
+        // bound on tries and not a sleep, so a loaded host is not a failure.
+        frame.stop();
+        let mut gone = false;
+        for _ in 0..400 {
+            if frame.set_experience_door(None).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(gone, "the frame's worker never left its run loop");
+
+        // The install's own failure - the arm `circuit_dispatch.rs` 275–279 warns
+        // on - asked with the door it would have installed, and refused with the
+        // one error that channel produces.
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            matches!(
+                frame.set_experience_door(Some(installed)),
+                Err(ferroan_scene::TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the install with Stopped, and with nothing else"
+        );
+
+        // Twenty deltas, four past the bound. Each takes a place, posts into a
+        // channel that refuses it, and gives the place back at the call site, so
+        // the count never approaches the bound and nothing is ever reported under
+        // it. The count is read inside the loop and not only at the end: a settle
+        // that ran once late would still leave the final read at zero.
+        let reported = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            for attempt in 1..=(max + 4) {
+                let answer = estate_experience_delta(
+                    &frame,
+                    staff.clone(),
+                    owner,
+                    EXPERIENCE_CIRCUIT,
+                    experience_key_add(
+                        Uuid::from_u128(0x100 + attempt as u128),
+                        Uuid::from_u128(0x200 + attempt as u128),
+                    ),
+                    None,
+                    &door,
+                );
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "delta {attempt} answers as applied, as the pin's dropped packet does"
+                );
+                assert_eq!(
+                    door.in_flight(),
+                    0,
+                    "delta {attempt} gave its place back at the call site"
+                );
+            }
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(
+            reported, 0,
+            "no delta was refused by the bound: the frame refused every post and \
+             every place came back, so the count never reached {max}"
+        );
     }
 
     /// The real offline-IM service on a temporary copy of the fixture schema,
@@ -8179,7 +8882,7 @@ mod tests {
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
         assert!(
-            matches!(inbox.try_recv(), Ok(EstateFanOutJob { .. })),
+            matches!(inbox.try_recv(), Ok(EstateFanOutJob::Access { .. })),
             "a delta carrying the facts takes the slot"
         );
 
@@ -13114,7 +13817,7 @@ mod tests {
         DisableSimulator, KickUser, LogoutReply, LogoutRequest, RegionHandshake, SetAlwaysRun,
         StartPingCheck, UseCircuitCode,
     };
-    use ferroan_protocol::{Msg, MsgId, build_packet, parse_packet};
+    use ferroan_protocol::{Msg, MsgId, build_packet, field_str, parse_packet};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -15183,6 +15886,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15234,6 +15938,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15281,6 +15986,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15333,6 +16039,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -16259,6 +16966,179 @@ mod tests {
             !lifts.contains(&agent.to_string()),
             "nor an appearance lift for an avatar the frame no longer holds: {lifts}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q855's closing check, and the one the review's mutation reddens: a valid
+    /// packet 284 over a real circuit, through the dispatch `circuit_dispatch`
+    /// installs and the frame's own admission, is spent by a **running** inventory
+    /// worker as the two requests the pin's handler raises.
+    ///
+    /// Every other removal check stops short of one of the legs this walks, and
+    /// Q855's independent review showed what that costs. Changing only
+    /// `inventory_ops_drive.rs`'s `run` — the `OpJob::Remove` arm that discards
+    /// the removal future — left every test of the worker module green, the
+    /// five-case replay among them, `cargo test -p ferroan-region --lib
+    /// inventory_ops_drive` reading 24 passed and 0 failed with the mutation in
+    /// and this test alone reddening at its 20 s deadline. `circuit_tests.rs`'s
+    /// `the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids`
+    /// replaces the login scene, so it witnesses the post and not the dispatch;
+    /// `scene_call.rs`'s arm test takes the job out of the queue itself; and
+    /// `inventory_ops_drive.rs`'s `every_recorded_removal_replays` calls
+    /// `perform_remove` directly. This one holds the whole chain at once: the
+    /// circuit's own id gate, the production `scene_call`, the frame's bound and
+    /// its one receiver, and the worker `ferroan_region::startup` spawns from the
+    /// config's inventory URI.
+    ///
+    /// What it witnesses is the pin's order and the pin's principal. A 284 with
+    /// two folders and two items produces `DELETEFOLDERS` and then `DELETEITEMS`
+    /// — `HandleRemoveInventoryObjects` raises `OnRemoveInventoryFolder` at
+    /// `LLClientView.cs` 10584 and `OnRemoveInventoryItem` at 10589, and
+    /// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1874) and
+    /// `Scene.RemoveInventoryItem` (1862) make the one call each, folders first —
+    /// each naming the circuit's agent and not any id the packet carried, and
+    /// each carrying the packet's own ids in packet order as one `KEY[]=` term
+    /// per item (`ServerUtils.BuildQueryString`'s `List<string>` arm,
+    /// `Source/OpenSim.Server.Base/ServerUtils.cs` 365-376, the append at 373).
+    /// The service answers `True` to both, which the pin discards
+    /// (`Scene.Inventory.cs` 1862, 1874), so the second request is made whatever
+    /// the first said. The answer is the pinned fake's own
+    /// (`tools/give-oracle/Program.cs` 1257-1264, 1274-1282), and the two bodies
+    /// are compared term for term against what that encoding writes rather than
+    /// against a Ferroan round trip.
+    #[tokio::test]
+    async fn a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the `RESULT True` the pin's own recording fake answers, so
+        // neither request is stopped and the order witnessed is the packet's and
+        // not a refusal's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs.
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let first_folder = Uuid::from_u128(0x855_0020);
+        let second_folder = Uuid::from_u128(0x855_0021);
+        let first_item = Uuid::from_u128(0x855_0030);
+        let second_item = Uuid::from_u128(0x855_0031);
+        let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.folder_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: first_folder,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: second_folder,
+            },
+        ];
+        packet.item_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: first_item,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: second_item,
+            },
+        ];
+        send(&socket, &packet, 3).await;
+
+        // A deadline and not a bare wait, so a worker that drops the job leaves
+        // an assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent both of packet 284's requests within 20 s");
+        // A settle, because the worker is done when the second body is on the
+        // wire and a third request would be a bug this test has to name rather
+        // than miss by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one folder request and one item request, and no third: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=DELETEFOLDERS&PRINCIPAL={}&FOLDERS[]={}&FOLDERS[]={}",
+                expect.agent_id, first_folder, second_folder
+            ),
+            "folders first, as 10584 raises them before 10589, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            format!(
+                "METHOD=DELETEITEMS&PRINCIPAL={}&ITEMS[]={}&ITEMS[]={}",
+                expect.agent_id, first_item, second_item
+            ),
+            "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
         harness.finish().await.unwrap();
     }
 

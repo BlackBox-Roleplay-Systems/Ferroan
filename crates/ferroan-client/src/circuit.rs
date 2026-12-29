@@ -125,8 +125,9 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
@@ -167,6 +168,20 @@ mod circuit_groups;
 // arm are the whole of this file's edit.
 #[path = "circuit_presence.rs"]
 mod circuit_presence;
+
+// Q860's profiles bridge (row P5.107): the four generic-message methods
+// `UserProfileModule` registers, the spawns that take them off this loop and the
+// four reply packets their answers become. New methods of this row land there and
+// not in this file, by the same rule the comment above gives for Q758's.
+#[path = "circuit_profiles.rs"]
+mod circuit_profiles;
+
+// The order Q860's (178) gives the stored picks before the cut at 4389 takes its
+// twenty: the culture order the pin's runtime answered, recorded, and the
+// comparator that reads it. It is a table and one function rather than a bridge,
+// so it sits beside the two and not inside either.
+#[path = "pick_order.rs"]
+mod pick_order;
 
 const RESEND_AFTER: Duration = Duration::from_millis(1000);
 const RESEND_INTERVAL: Duration = Duration::from_millis(100);
@@ -252,6 +267,61 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
 /// are Q745's and stay as they are, so this is its own bound under its own id.
 const MAX_GROUP_REQUESTS: usize = 8;
+/// The profile requests one circuit may have out at once (Q860): the
+/// (261) `avatarclassifiedsrequest`, `avatarnotesrequest`, `avatarpicksrequest`
+/// and `pickinforequest`. C# registers all four as generic-message handlers
+/// (`UserProfileModule.cs` 433, 439, 440 and 445) and registers the *packet*
+/// async: `PacketType.GenericMessage` sits in `m_staticHandlers` as
+/// `new(HandleGenericMessage, true)` (`LLClientView.cs` 8536), so
+/// `ProcessPacketMethod` (777-791) queues `HandleGenericMessage` onto the
+/// client's `m_asyncPacketProcess` job engine at 786 and the packet thread goes
+/// on with pings, ACKs, movement and `AgentUpdate`s. That engine is
+/// `new JobEngine(name, name, 5000)` (555), whose third argument is the idle
+/// timeout and which leaves `m_concurrency` at its default of 1 (`JobEngine.cs`
+/// 71, 75-81), so the pin runs **one** generic message at a time per client: a
+/// handler's JSON-RPC call holds that single worker for up to the ten seconds
+/// `JsonRpcRequestManager.cs` 90 allows and every later message waits behind it,
+/// and past the engine's `BlockingCollection<Job>` of 5000 (66) `QueueJob`
+/// (182-215) refuses with a warning the caller discards. The four group requests
+/// are registered `true` on that same engine too (8534 and 8680-8682), and so is
+/// the (386) (8568), so a flood of generic messages starves group handling for
+/// that client there.
+/// Ferroan has no job engine for a circuit, so it gives one instead: a worker
+/// task and a bounded queue, which runs the requests one at a time as the pin's
+/// engine does and holds every one off the frame thread. One at a time is the
+/// point and not a cost: the second request is not issued until the first has
+/// answered, so two reads of one avatar on one circuit cannot overlap and an older
+/// service response cannot land after a newer one to leave the region's cache
+/// holding the stale list. This is how many the circuit may have admitted and
+/// not yet finished, the worker's one place among them, and every one holds an
+/// HTTP call with a ten-second timeout and a one-mebibyte reply bound. The count
+/// is Ferroan's own and not the pin's, whose queue is 5000, and it is not added
+/// to the groups' two. It is not added to [`MAX_GENERIC_REQUESTS`] either, which
+/// counts the pin's other half of the same dictionary: since Q860's fix the two
+/// rows share one queue and one worker, because that is what the pin's one engine
+/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. The bound and its
+/// readout are `client.profile-requests`
+/// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md));
+/// the answers this row's jobs finish come back on the one channel [`ASYNC_QUEUE`]
+/// sizes, and that channel's own bound is `client.async-answers`.
+const MAX_PROFILE_REQUESTS: usize = 8;
+/// The depth of **both** halves of the circuit's one generic-message engine
+/// (Q860): the queue the two bridges post jobs on, and the channel their finished
+/// answers come back on. [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`]
+/// each cap the jobs of their own row that a circuit may have admitted and not
+/// finished, and the two added is what one channel has to carry, so the **job**
+/// queue's `try_send` past its end cannot happen: an admitted job occupies a slot
+/// of the same depth until the worker finishes it, and the count is raised before
+/// the send and lowered after it.
+///
+/// The **answer** channel's can, and that is the bound the review's fix had to
+/// give an id of its own rather than report under the two rows above. The worker
+/// lowers a row's count when it sends an answer and not when the serve loop drains
+/// it, so a loop that is slow or stopped lets finished answers pile up while the
+/// counts fall back, and a later job's answer then finds the channel full. Both
+/// arms that report stay: a cap that moves without its queue must leave a readout
+/// behind rather than turn a refusal into a silent drop.
+const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
 /// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
@@ -265,12 +335,16 @@ const MAX_GROUP_NAMES: usize = 64;
 /// every method on the client's `m_asyncPacketProcess` job queue, bounded at
 /// 5000 jobs per client and dropped past that (`JobEngine.cs` 66, 182-216). One
 /// worker task per circuit drains them and carries each finished answer back
-/// (`GenericRequests`, `circuit_presence::start_generic_worker`), running one to
-/// completion before it takes the next, and the one job this row admits today
-/// holds a presence-service `getagents` call with a 30 s timeout and a 1 MiB
-/// reply bound, so the per-circuit cap is much tighter and it counts its own
+/// (`AsyncEngine`, [`spawn_async_engine`]), running one to completion before it
+/// takes the next, and the one job this row admits today holds a
+/// presence-service `getagents` call with a 30 s timeout and a 1 MiB reply
+/// bound, so the per-circuit cap is much tighter and it counts its own
 /// queue: `client.group-requests` and `client.group-updates` are Q758's and
-/// Q745's and the three are never added together.
+/// Q745's and the three are never added together. `client.profile-requests` is
+/// Q860's, and Q860's fix puts it on this same queue and this same worker,
+/// because the pin's one engine carries both halves of the one dictionary and a
+/// later presence request must not overtake an earlier profile read; the two
+/// counts stay their own and are never added together.
 const MAX_GENERIC_REQUESTS: usize = 8;
 /// The 351's quiet window, `LLClientView.cs` 11889: a request for the group the
 /// last one asked for, inside this long of its stamp, answers nothing.
@@ -359,6 +433,15 @@ impl CircuitTiming {
 pub struct CircuitExpect {
     pub agent_id: Uuid,
     pub session_id: Uuid,
+    /// The generation the region's admission made for this circuit, which is
+    /// what tells two circuits of one session apart: a replayed admission can
+    /// preserve the Presence session id while replacing the circuit. The estate
+    /// Experience delta carries this beside the session, so the region's
+    /// dequeue-time liveness test and its flush's reply name the circuit the
+    /// request arrived on and not merely its session
+    /// (`EstateManagementModule.cs` 1271–1277, 1359–1360 and 1344–1345 at
+    /// Pin10 `7dbaf74dd6`).
+    pub generation: Uuid,
     pub circuit_code: u32,
     pub region_id: Uuid,
 }
@@ -606,6 +689,17 @@ pub enum SceneCall {
     /// (`Scene.Inventory.cs` 1685-1700) gives to `MoveItems` and to every
     /// `GetItem` read-back — and no block carries an agent id of its own.
     InventoryMove(ferroan_scene::inventory_ops::MoveItems),
+    /// One of the three removal packets (Q855): `RemoveInventoryItem` (270),
+    /// `RemoveInventoryFolder` (276) or `RemoveInventoryObjects` (284) — the
+    /// folder and item ids the viewer asked to delete, each list in packet
+    /// order and nil among it. One post, no answer: none of the pin's three
+    /// handlers sends the viewer anything, and `Scene.RemoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1855-1863) and `Scene.RemoveInventoryFolder`
+    /// (1871-1875) make one `DeleteItems` or `DeleteFolders` call each. The
+    /// remover is the `agent` the circuit posts with — the circuit's own
+    /// authenticated agent, which is what both scene methods pass as the
+    /// principal, and no id in the post names an agent.
+    InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -1042,6 +1136,21 @@ pub enum SceneCall {
     /// group for packet 387; a frame without the groups module answers
     /// [`SceneReply::Missing`] and the circuit sends nothing.
     AgentDataUpdateRequest,
+    /// `GenericMessage` (261), the method name the packet's `MethodData.Method`
+    /// carries read through [`ferroan_protocol::field_to_string`] and then
+    /// `ToLower().Trim()` as `LLClientView.HandleGenericMessage`
+    /// (`LLClientView.cs` 8990) reads it, and the packet's `ParamList`
+    /// parameters in packet order, each read the same way (8997-9001).
+    ///
+    /// The region's dispatch is the handler table the pin's client builds, and
+    /// Q860's four entries are the profile methods; a method the table does not
+    /// hold posts nothing, as a dictionary lookup that misses does. The parameter
+    /// count needs no bound of its own here: `ParamList` is a `Variable` block
+    /// list inside a datagram `MAX_DATAGRAM` bounds, each parameter is a
+    /// `Variable 1` field the packet's own length byte bounds to 255 bytes, and
+    /// the pin's `foreach` (8997) allocates a list of the same length from the
+    /// same packet.
+    GenericMessage { method: String, args: Vec<String> },
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -1189,6 +1298,35 @@ pub enum SceneCall {
     /// with the alert or the `setaccess` reply the pin sends; a refused post
     /// waits on nothing.
     EstateAccessDelta(crate::estate_owner_message::EstateAccessDeltaMessage),
+    /// `EstateOwnerMessage` with the method `estateexperiencedelta`, the
+    /// invoice, access type and experience converted at the circuit
+    /// (LLClientView.cs 11156–11164, Q720). One post, no answer. The region
+    /// runs the same outer gate as [`SceneCall::EstateAccessDelta`] and the
+    /// estate module's own worker's recheck behind it, has **no owner drop** —
+    /// `HandleEstateAccessDeltaRequest`'s owner return (EstateManagementModule.cs
+    /// 816–817) has no counterpart in `handleEstateExperienceDeltaRequest`
+    /// (1283–1299) — and answers the requesting client with the alert or the
+    /// `setexperience` reply the pin sends; a refused post waits on nothing.
+    ///
+    /// The second field is **not** part of the packet: it is this circuit's own
+    /// identity — the session id and the generation, in a
+    /// [`ferroan_scene::EstateExperienceCircuit`] — which the packet never
+    /// carries and which the pin's request holds beside it instead:
+    /// `EstateExperienceDeltaRequest` carries `public IClientAPI remote_client;`
+    /// (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`), so its
+    /// dequeue liveness test (1359–1360) and its flush's reply (1344–1345) both
+    /// reach the connection the request arrived on and not merely the agent.
+    /// Carrying the circuit keeps that: a viewer who logs out and back in while
+    /// one of its edits is queued meets a replacement session at consumption,
+    /// and the pin discards the old request there rather than applying it and
+    /// answering the new connection under the old invoice. The generation rides
+    /// beside the session because a replayed admission can preserve the session
+    /// id and still replace the circuit, and a session-only answer would let
+    /// the retired circuit's queued edit through onto its replacement.
+    EstateExperienceDelta(
+        crate::estate_owner_message::EstateExperienceDeltaMessage,
+        ferroan_scene::EstateExperienceCircuit,
+    ),
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
     /// terrain tool asks for the bake. The case carries no field beyond the
@@ -1679,6 +1817,30 @@ pub struct ScenePresenceNotifications {
     pub offline: Vec<Uuid>,
 }
 
+/// One pick record as `UserProfileModule.PickInfoRequest` (`UserProfileModule.cs`
+/// 1122-1124 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) hands
+/// `LLClientView.SendPickInfoReply` (4520-4544): the thirteen arguments in the
+/// order the pin passes them. `global_pos` is the parsed `Vector3d` of the
+/// record's `GlobalPos` text, which [`crate::global_pos::parse_global_pos`] reads
+/// with the pinned grammar and which the handler refuses the request on when it
+/// does not parse (1068-1069), so it never reaches here unparsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenePickInfo {
+    pub pick_id: Uuid,
+    pub creator_id: Uuid,
+    pub top_pick: bool,
+    pub parcel_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub snapshot_id: Uuid,
+    pub user: String,
+    pub original_name: String,
+    pub sim_name: String,
+    pub global_pos: [f64; 3],
+    pub sort_order: i32,
+    pub enabled: bool,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -1713,6 +1875,47 @@ pub enum SceneReply {
     /// `IPresenceService` reaching `HandleGenericMessage`'s catch and sending
     /// nothing.
     PresenceNotifications(ScenePresenceNotifications),
+    /// `UserProfileModule.ClassifiedsRequest` (`UserProfileModule.cs` 500-607)
+    /// answered: the avatar the request asked about and its classifieds in the
+    /// dictionary's own insertion order, which is the order the (42) blocks go
+    /// out in (`LLClientView.cs` 4411-4435 walks `classifieds` with `foreach`).
+    /// An unparseable or zero argument answers [`SceneReply::Missing`] and sends
+    /// nothing (507-508); every failure past that — the module's own
+    /// `m_MrOpenSimID` and NPC tests, a blank service URI, a call that answered
+    /// `false`, a `result` that is not an array — answers an **empty** list, which
+    /// is the pin's `SendAvatarClassifiedReply(targetID, classifieds)` on the
+    /// dictionary it built and never filled.
+    Classifieds {
+        target: Uuid,
+        classifieds: Vec<(Uuid, String)>,
+    },
+    /// `UserProfileModule.PicksRequest` (876-956) answered, on the same shape as
+    /// [`SceneReply::Classifieds`] and with the same three ways to reach it. The
+    /// rows are in the dictionary's insertion order and **not** sorted: the sort,
+    /// the twenty-pick cut and the per-pick name width are
+    /// `LLClientView.SendAvatarPicksReply`'s own (4374-4409), which is the client
+    /// stack's and not the module's, so the circuit does them.
+    Picks {
+        target: Uuid,
+        picks: Vec<(Uuid, String)>,
+    },
+    /// `UserProfileModule.NotesRequest` (1399-1426) answered: the avatar the
+    /// request asked about and its notes. `None` is the pin's null `Notes`, which
+    /// `Utils.StringToBytes(null, 1022)` writes as no bytes at all, and every
+    /// failure past an unparseable argument — a blank service URI and a call that
+    /// answered `false` — carries the `None` the model was built with, so the
+    /// (176) still goes out with an empty notes field.
+    Notes {
+        target: Uuid,
+        notes: Option<String>,
+    },
+    /// `UserProfileModule.PickInfoRequest` (1021-1125) answered. An unparseable
+    /// argument, a blank service URI and a position that does not parse all
+    /// answer [`SceneReply::Missing`] and send nothing; only a call that
+    /// answered `false` differs from the three list methods, and it raises an
+    /// alert rather than a reply (1061), which this answer cannot carry —
+    /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
+    PickInfo(ScenePickInfo),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -1811,24 +2014,67 @@ enum GroupRequest {
     },
 }
 
-/// One circuit's `GenericMessage` bridges (Q862): the methods a viewer posts
-/// through packet 261, counting against [`MAX_GENERIC_REQUESTS`] rather than
-/// [`MAX_GROUP_REQUESTS`]. Created with the login scene in the serve loop.
+/// One circuit's `m_asyncPacketProcess` engine (Q862's bridge, Q860's fix): the
+/// one bounded queue every generic-message method goes on, the one worker task
+/// that drains it, and each row's own count of the jobs it has admitted and not
+/// yet finished. Created with the login scene in the serve loop.
 ///
-/// `jobs` is a queue and not a task per request. The pin queues each method
-/// (`LLClientView.cs` 786, `m_asyncPacketProcess.QueueJob`) onto the client's
-/// own `JobEngine` (555), which is built with the single-worker default
-/// (`JobEngine.cs` 71 and 75) and runs one action to completion (246) before it
-/// takes the next, so two requests for the same agent finish in the order they
-/// arrived and a slow first lookup cannot land after a newer one. One worker
-/// task per circuit drains this channel and carries each finished answer to the
-/// serve loop's channel arm, which `circuit_presence::start_generic_worker`
-/// hands back; `inflight` counts the jobs admitted and not yet finished against
-/// the bound.
+/// C# has one engine per client and not one per module. `PacketType.GenericMessage`
+/// sits in the static table as `new(HandleGenericMessage, true)`
+/// (`LLClientView.cs` 8536), so `ProcessPacketMethod` (777-791) queues the whole
+/// handler onto `m_asyncPacketProcess` (786), and that engine is
+/// `new JobEngine(name, name, 5000)` (555) with `m_concurrency` left at its
+/// default of 1 (`JobEngine.cs` 71, 75-81) over a `BlockingCollection<Job>` of
+/// 5000 (66), running one action to completion (246) before it takes the next.
+/// `HandleGenericMessage` (8983-9014) looks the method up in the one dictionary
+/// every module fills (380, 765-770) and invokes the handler it found inline at
+/// 9006, so `PresenceModule`'s `requestonlinenotification` (`PresenceModule.cs`
+/// 113, whose lookup at 124 asks the presence service) and `UserProfileModule`'s
+/// four reads (`UserProfileModule.cs` 433, 439, 440 and 445, whose classifieds
+/// call is at 563) are **one** queue and **one** worker at the pin: while a
+/// classifieds call is pending at 563 a later presence lookup cannot start at
+/// 124. Two workers here — the shape the two rows had before this fix — let the
+/// later one overtake the earlier one and let its reply reach the viewer first,
+/// so both halves go on this one queue and one task drains it, and the answers
+/// come back on one channel so the serve loop queues their packets in the order
+/// the jobs ran.
+///
+/// Each row keeps its own count and its own readout, and the queue is sized to
+/// hold both caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue is
+/// one bound and Ferroan publishes two. The four group requests are registered
+/// `true` on the pin's same engine (8534 and 8680-8682) and [`GroupRequests`]
+/// still spawns a task per request as Q758 wrote them, which is not this row's to
+/// change; a flood of generic messages therefore cannot starve group handling for
+/// a client here and can starve it there.
 #[derive(Clone)]
-struct GenericRequests {
-    jobs: mpsc::Sender<GenericJob>,
-    inflight: Arc<AtomicUsize>,
+struct AsyncEngine {
+    /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
+    /// bridge: both reach it by cloning the engine, so a job is on the queue
+    /// whether Q862's method or Q860's read raised it. The worker holds the
+    /// receiver and the answer sender, and the serve loop holds the answer receiver
+    /// and, inside [`State`], the engine's only job sender — which is what ends the
+    /// worker when the circuit does.
+    jobs: mpsc::Sender<AsyncJob>,
+    /// Q862's presence jobs admitted and not finished, against
+    /// [`MAX_GENERIC_REQUESTS`] and `client.generic-requests`.
+    presence: Arc<AtomicUsize>,
+    /// Q860's profile jobs admitted and not finished, against
+    /// [`MAX_PROFILE_REQUESTS`] and `client.profile-requests`.
+    profile: Arc<AtomicUsize>,
+}
+
+/// One generic-message job on the circuit's one queue, and which row raised it:
+/// the worker lowers that row's count as its last instruction and reports a
+/// refusal of that row's queue under that row's id.
+/// The presence job is boxed and not inlined: `SceneCall` is the region's whole
+/// call union and makes the variant 312 bytes against the profile row's 48, and a
+/// queue of [`ASYNC_QUEUE`] of them would carry 312 bytes per admitted job to hold
+/// a 48-byte one.
+enum AsyncJob {
+    /// Q862's presence method (`circuit_presence.rs`).
+    Presence(Box<GenericJob>),
+    /// Q860's four profile reads (`circuit_profiles.rs`).
+    Profile(ProfileJob),
 }
 
 /// One queued presence lookup (Q862): the call the worker makes and the way its
@@ -1840,13 +2086,165 @@ struct GenericJob {
     answer: Box<dyn FnOnce(SceneResult) -> Option<GenericAnswer> + Send>,
 }
 
-/// One finished `GenericMessage` method's answer, on the channel the serve loop
-/// reads. A method with nothing to send never reaches it: the bridge drops the
-/// answer instead, as the pin's handlers do when both of their lists are empty.
+/// One finished `GenericMessage` method's answer, carried inside [`AsyncAnswer`].
+/// A method with nothing to send never reaches it: the bridge drops the answer
+/// instead, as the pin's handlers do when both of their lists are empty.
 #[derive(Clone, Debug)]
 enum GenericAnswer {
     /// `PresenceModule.OnRequestOnlineNotification` (116-146).
     PresenceNotifications(ScenePresenceNotifications),
+}
+
+/// One finished generic-message job's answer, on the one channel the serve loop
+/// reads (Q860's fix). One channel and not one per row is what keeps the two
+/// rows' packets in the order the jobs ran: the pin invokes each handler inline
+/// inside its one job (`LLClientView.cs` 9006) and each send goes onto the one
+/// outbox, so a (42) the classifieds handler wrote before a later presence job
+/// ran leaves before the (322) that job writes. Two channels here would hand the
+/// serve loop a `select!` with both arms ready and let it take either, which is a
+/// wire order the pin never produces.
+#[derive(Clone, Debug)]
+enum AsyncAnswer {
+    /// Q862's presence method answered.
+    Presence(GenericAnswer),
+    /// Q860's four profile reads answered.
+    Profile(ProfileRequest),
+}
+
+/// One (261) generic message the worker has to take to the region: the method name
+/// and its arguments, both already through the pin's `ToLower().Trim()` and
+/// `Util.FieldToString` in `State::request_profile_message` (`circuit_profiles.rs`),
+/// which the decode arm calls.
+struct ProfileJob {
+    method: String,
+    args: Vec<String>,
+}
+
+/// One finished profile request's answer, on the channel the serve loop reads.
+/// The target rides [`ProfileRequest::Classifieds`], [`ProfileRequest::Picks`]
+/// and [`ProfileRequest::Notes`] because the reply packet's `TargetID` is the
+/// avatar the request asked about and not the one that asked, so the serve loop
+/// needs no per-request state beside this; a pick's thirteen fields all ride the
+/// record.
+#[derive(Clone, Debug)]
+enum ProfileRequest {
+    /// `avatarclassifiedsrequest`: the asked-about avatar and its classifieds.
+    Classifieds {
+        target: Uuid,
+        classifieds: Vec<(Uuid, String)>,
+    },
+    /// `avatarnotesrequest`: the asked-about avatar and its notes.
+    Notes { target: Uuid, notes: Option<String> },
+    /// `avatarpicksrequest`: the asked-about avatar and its picks, unsorted.
+    Picks {
+        target: Uuid,
+        picks: Vec<(Uuid, String)>,
+    },
+    /// `pickinforequest`: one pick record, position already parsed.
+    PickInfo(ScenePickInfo),
+}
+
+/// Start one circuit's `m_asyncPacketProcess` engine and hand back its queue's
+/// sender side and the channel its finished answers arrive on, for the serve
+/// loop's select arm.
+///
+/// One worker and not a task per request, and **one** queue for both rows rather
+/// than a queue each: the pin's engine is built per client (`LLClientView.cs`
+/// 555), leaves its concurrency at 1 (`JobEngine.cs` 71 and 75-81) and runs each
+/// action to completion (246) before it takes the next, and `HandleGenericMessage`
+/// invokes whichever handler the one dictionary named (9006) inside that job. So
+/// the order the viewer posted is the order the lookups finish in, across Q862's
+/// presence method and Q860's four reads alike, and an older answer cannot land
+/// after a newer one — nor can a later presence notification reach the viewer
+/// ahead of a classifieds reply that was asked for first.
+///
+/// The worker leaves with the circuit. The engine's only job sender rides in
+/// [`State`], which the serve loop owns, so when the loop returns that sender goes
+/// with it, the worker's `recv` ends and the task ends too; a circuit that has gone
+/// is not answered for, and one whose serve loop has stopped draining the answers
+/// is reported and left to the readout.
+fn spawn_async_engine(
+    scene: LoginScene,
+    agent: Uuid,
+) -> (AsyncEngine, mpsc::Receiver<AsyncAnswer>) {
+    let (answers, answers_rx) = mpsc::channel(ASYNC_QUEUE);
+    let (jobs, mut queue) = mpsc::channel::<AsyncJob>(ASYNC_QUEUE);
+    let presence = Arc::new(AtomicUsize::new(0));
+    let profile = Arc::new(AtomicUsize::new(0));
+    let engine = AsyncEngine {
+        jobs: jobs.clone(),
+        presence: Arc::clone(&presence),
+        profile: Arc::clone(&profile),
+    };
+    tokio::spawn(async move {
+        while let Some(job) = queue.recv().await {
+            // Which row raised this job, so the count it raised is the count this
+            // loop lowers as its last instruction and a refusal of its queue is
+            // reported under its own id.
+            let raised_presence = matches!(job, AsyncJob::Presence(_));
+            // A closed answer channel means the serve loop has gone and with it
+            // the circuit, so nothing is asked and nothing is answered; the count
+            // is still lowered, and the loop ends when the queue's own senders
+            // have gone with it.
+            let answer = if answers.is_closed() {
+                None
+            } else {
+                match job {
+                    // The box is opened here and not in the pattern: a struct
+                    // pattern does not deref through `Box` on its own.
+                    AsyncJob::Presence(job) => {
+                        let GenericJob {
+                            agent,
+                            call,
+                            answer,
+                        } = *job;
+                        (answer)(scene(agent, call).reply().await).map(AsyncAnswer::Presence)
+                    }
+                    AsyncJob::Profile(ProfileJob { method, args }) => {
+                        circuit_profiles::answer_profile(
+                            scene(agent, SceneCall::GenericMessage { method, args })
+                                .reply()
+                                .await,
+                        )
+                        .map(AsyncAnswer::Profile)
+                    }
+                }
+            };
+            if let Some(answer) = answer
+                && let Err(error) = answers.try_send(answer)
+            {
+                match error {
+                    mpsc::error::TrySendError::Full(_) => {
+                        // Reachable, and the reason this channel carries an id of
+                        // its own instead of reporting under the two rows: the
+                        // worker lowers a count when it **sends** an answer and not
+                        // when the serve loop **drains** it, so a loop that is slow
+                        // or stopped lets finished answers pile up while the counts
+                        // fall back, and a later job's answer then finds the channel
+                        // full. The bridges' own full arms are unreachable by
+                        // contrast, an admitted job occupying a slot of the same
+                        // depth until the worker finishes it. The bound named here
+                        // is this channel's and not a row's, since one channel
+                        // carries both rows and its depth is the two added.
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_ASYNC_ANSWERS,
+                            Kind::Hard,
+                            ASYNC_QUEUE as u64,
+                            ASYNC_QUEUE as u64 + 1,
+                            "answers",
+                        );
+                    }
+                    mpsc::error::TrySendError::Closed(_) => {}
+                }
+            }
+            if raised_presence {
+                presence.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                profile.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    });
+    (engine, answers_rx)
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -2222,11 +2620,15 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
-    /// The circuit's `GenericMessage` (261) bridges (Q862): the methods a viewer
-    /// posts and the packets their answers become. Created with the login scene
-    /// in the serve loop, beside [`Self::group_requests`], and absent in the unit
+    /// The circuit's `m_asyncPacketProcess` engine (Q860, over Q862's bridge):
+    /// the one queue every generic-message method goes on, with the one worker
+    /// that drains it started beside it when the login scene arms the circuit.
+    /// Q862's presence method and Q860's four reads are one queue here as they
+    /// are one dictionary and one engine at the pin, so a later presence request
+    /// cannot overtake an earlier profile read. Created with the login scene in
+    /// the serve loop, beside [`Self::group_requests`], and absent in the unit
     /// tests that do not drive them.
-    generic_requests: Option<GenericRequests>,
+    async_engine: Option<AsyncEngine>,
     /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
     /// (11878-11879), the pair behind the 351's ten-second rule. The pin
     /// initialises both when the client view is built — the id to `UUID.Zero`
@@ -2405,7 +2807,7 @@ impl State {
             caps: None,
             group: None,
             group_requests: None,
-            generic_requests: None,
+            async_engine: None,
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
@@ -2691,6 +3093,17 @@ impl State {
                 // own session, which the frame does not hold; the frame built
                 // the packet for the viewer whose circuit is open.
                 AvatarPacket::EstateAccessList(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
+                // `SendEstateExperiences` (Q720) ends the same way
+                // (`LLClientView.cs` 6617–6618: `Header.Reliable = true` and
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`), and sets
+                // `AgentData.SessionID = SessionId` at 6572 as `SendEstateList`
+                // does at 6519, so the two arms stamp the same field. The reply
+                // is one packet and not a chunk of one (6580–6587).
+                AvatarPacket::EstateExperienceList(packet) => {
                     let mut stamped = (**packet).clone();
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
@@ -4993,6 +5406,111 @@ impl State {
                     }),
                 );
             }
+        } else if packet.id == RemoveInventoryItem::ID {
+            // `HandleRemoveInventoryItem` (LLClientView.cs 10547-10559) reads
+            // every `InventoryData.ItemID` into a `List<UUID>` and raises
+            // `OnRemoveInventoryItem` once for the whole list; `Scene`
+            // subscribes it (`Scene.cs` 3670-3690) and
+            // `Scene.RemoveInventoryItem` (`Scene.Inventory.cs` 1855-1863)
+            // makes the one `DeleteItems` call with `remoteClient.AgentId` as
+            // its principal (Q855). `NeedValidateIDs` already compared the
+            // packet's two `AgentData` ids with this circuit's, so the agent
+            // below is `expect.agent_id` and no block carries an agent id of
+            // its own.
+            //
+            // Nothing tests an id: a nil `ItemID` reaches `DeleteItems` and
+            // matches no row there, so the post carries it as it came.
+            // `InventoryData` is a variable block list whose count is one byte
+            // (`Reader::block_count`), so a packet holds at most 255 of them
+            // and this count needs no bound of its own.
+            //
+            // `folder_event` is `false` and not merely empty: 10549-10558 raise
+            // the item event alone and never touch `OnRemoveInventoryFolder`, so
+            // the worker makes no folder request for this packet whatever the
+            // lists hold.
+            if let Ok(request) = packet.decode::<RemoveInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: Vec::new(),
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        folder_event: false,
+                        item_event: true,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryFolder::ID {
+            // `HandleRemoveInventoryFolder` (10561-10573) is the same shape over
+            // `FolderData.FolderID` and `OnRemoveInventoryFolder`, and
+            // `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1871-1875)
+            // makes the one `DeleteFolders` call. The pin's own comment there
+            // records what the packet is for: a right-click on a folder already
+            // in trash, choosing purge.
+            if let Ok(request) = packet.decode::<RemoveInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: Vec::new(),
+                        // 10562-10572 raise the folder event alone, and raise it
+                        // with the list the `foreach` built — empty when the
+                        // packet carried no `FolderData` block — so the worker
+                        // spends the folder request on this bit and not on the
+                        // list's length. The item leg is not raised at all: this
+                        // handler builds no item list and never touches
+                        // `OnRemoveInventoryItem`.
+                        folder_event: true,
+                        item_event: false,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryObjects::ID {
+            // `HandleRemoveInventoryObjects` (10575-10590) is the one packet
+            // that raises both events, folders first and then items, reusing one
+            // list between the two (10586 clears it). The pin runs the two scene
+            // calls in that order on the packet's own handler thread, so the
+            // post keeps the two lists separate and in their packet order and
+            // the worker deletes folders before items.
+            if let Ok(request) = packet.decode::<RemoveInventoryObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: request
+                            .item_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        // Both events, so both legs run whatever their lists hold.
+                        // 10581-10583 build the folder list before either event is
+                        // raised, 10584 raises `OnRemoveInventoryFolder` with that
+                        // list — the empty one included, since no line between
+                        // 10577 and 10589 tests a list — then 10586 clears it,
+                        // 10587-10588 build the item list and 10589 raises
+                        // `OnRemoveInventoryItem` with it. The pin's connector
+                        // catches nothing (`XInventoryServicesConnector.cs`
+                        // 385-404), so a failed `DeleteFolders` throws out of
+                        // 10584 and 10589 never runs: a worker that read the two
+                        // lists instead of these bits deleted items behind a folder
+                        // delete the pin attempted first and that may have failed
+                        // (Q855's independent review).
+                        folder_event: true,
+                        item_event: true,
+                    }),
+                );
+            }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectName>() {
@@ -5722,8 +6240,17 @@ impl State {
             // return; [`State::request_generic`] posts nothing for either.
             // `AgentData` carries both ids, so the check above ran as it does
             // for every message C# `Packet.ValidIDs` covers.
+            //
+            // The pin runs that lookup once, over the one dictionary every module
+            // fills, and Ferroan holds two parts of it: Q862's presence method
+            // and Q860's four `UserProfileModule` methods (Q860, row P5.107).
+            // They are asked for in turn and hold no name in common, so a
+            // message reaches at most one of them, and a name in neither is the
+            // pin's dictionary miss and posts nothing — `autopilot`, registered
+            // at 8759, is one such method here and not in Ferroan at all.
             if let Ok(message) = packet.decode::<GenericMessage>() {
                 self.request_generic(expect, &message)?;
+                self.request_profile_message(&message)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -5804,6 +6331,33 @@ impl State {
                 }
                 if let Some(delta) = crate::estate_owner_message::estate_access_delta(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
+                }
+                // Q720: `estateexperiencedelta` (11156–11164) is the estate
+                // delta case the pin puts next, and reads the same three fields
+                // of the same packet under the same outer gate (11157). Its
+                // post has the same shape as the one above: the pin raises the
+                // delegate directly and it returns void, so the viewer's answer
+                // is the `setexperience` packet the region's own worker queues
+                // and there is no future for `post_scene` to drop.
+                if let Some(delta) = crate::estate_owner_message::estate_experience_delta(&message)
+                {
+                    // The circuit's own identity rides beside the packet's three
+                    // fields, as the pin's request carries its `remote_client`
+                    // beside them (1271–1277): the region's dequeue liveness test
+                    // and its flush's reply both reach this connection and not
+                    // merely this agent, and the generation is what tells this
+                    // circuit apart from a replayed admission that kept its
+                    // session id.
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::EstateExperienceDelta(
+                            delta,
+                            ferroan_scene::EstateExperienceCircuit {
+                                session: expect.session_id,
+                                generation: expect.generation,
+                            },
+                        ),
+                    );
                 }
                 // Q664: `simulatormessage` (11165–11174) and `instantmessage`
                 // (11175–11201) are the two blue-box cases that follow the
@@ -9504,14 +10058,20 @@ async fn serve_socket_reporting(
         });
         group_request_rx = Some(rx);
     }
-    // Q862's `GenericMessage` methods bridge the same way, on a third channel
-    // and a third in-flight count: 261 is registered async at `LLClientView.cs`
-    // 8536, and its bound is its own id rather than Q758's. One worker drains
-    // the queue rather than a task per request, as the pin's client job engine
-    // does (`JobEngine.cs` 71, 75 and 246).
-    let mut generic_rx = None;
+    // Q862's `GenericMessage` methods and Q860's four profile reads bridge
+    // together, on one queue and one worker: 261 is registered async at
+    // `LLClientView.cs` 8536 and `ProcessPacketMethod` (786) puts the whole
+    // handler on the client's `m_asyncPacketProcess` engine (555), whose
+    // concurrency is 1 (`JobEngine.cs` 71, 75 and 246). That one engine carries
+    // both halves of the one dictionary the two modules fill, so one task per
+    // circuit drains one queue for them and a later presence request cannot
+    // overtake an earlier profile read; each row keeps its own count and its own
+    // bound, `client.generic-requests` and `client.profile-requests`.
+    let mut async_rx = None;
     if let Some(scene) = state.login_scene.clone() {
-        generic_rx = circuit_presence::start_generic_worker(&mut state, scene);
+        let (engine, rx) = spawn_async_engine(scene, expect.agent_id);
+        state.async_engine = Some(engine);
+        async_rx = Some(rx);
     }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
@@ -9720,17 +10280,40 @@ async fn serve_socket_reporting(
                 }
                 continue;
             }
-            generic_answer = async {
-                match generic_rx.as_mut() {
+            async_answer = async {
+                match async_rx.as_mut() {
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
-            }, if generic_rx.is_some() => {
-                match generic_answer {
-                    Some(GenericAnswer::PresenceNotifications(notices)) => {
+            }, if async_rx.is_some() => {
+                // One arm for both rows, as the pin's one engine gives one: the
+                // answers come back in the order the jobs ran and every send here
+                // goes onto the one outbox, so a (42) the classifieds handler
+                // wrote (`LLClientView.cs` 4411-4435) leaves before a (322) a
+                // later presence job wrote (3446-3462), and not after it as two
+                // ready arms of a `select!` would.
+                match async_answer {
+                    Some(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(
+                        notices,
+                    ))) => {
                         state.apply_generic_answer(notices)?;
                     }
-                    None => generic_rx = None,
+                    Some(AsyncAnswer::Profile(ProfileRequest::Classifieds {
+                        target,
+                        classifieds,
+                    })) => {
+                        state.send_classifieds_reply(&expect, target, classifieds)?;
+                    }
+                    Some(AsyncAnswer::Profile(ProfileRequest::Notes { target, notes })) => {
+                        state.send_notes_reply(&expect, target, notes)?;
+                    }
+                    Some(AsyncAnswer::Profile(ProfileRequest::Picks { target, picks })) => {
+                        state.send_picks_reply(&expect, target, picks)?;
+                    }
+                    Some(AsyncAnswer::Profile(ProfileRequest::PickInfo(info))) => {
+                        state.send_pick_info_reply(&expect, info)?;
+                    }
+                    None => async_rx = None,
                 }
                 continue;
             }
@@ -10166,6 +10749,7 @@ impl SeatedSend {
                 CircuitExpect {
                     agent_id: viewer,
                     session_id: Uuid::nil(),
+                    generation: Uuid::nil(),
                     circuit_code: 1,
                     region_id: Uuid::nil(),
                 },
@@ -10254,6 +10838,7 @@ mod tests {
         CircuitExpect {
             agent_id: Uuid::from_u128(1),
             session_id: Uuid::from_u128(2),
+            generation: Uuid::nil(),
             circuit_code: 42,
             region_id: Uuid::from_u128(9),
         }
@@ -10329,6 +10914,7 @@ mod tests {
         let second = CircuitExpect {
             agent_id: Uuid::from_u128(3),
             session_id: Uuid::from_u128(4),
+            generation: Uuid::nil(),
             circuit_code: 43,
             region_id: first.region_id,
         };
@@ -10501,6 +11087,7 @@ mod tests {
                 | SceneCall::InventoryOffer(_)
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
+                | SceneCall::InventoryRemove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)
@@ -10582,6 +11169,7 @@ mod tests {
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
+                | SceneCall::EstateExperienceDelta(..)
                 | SceneCall::BakeTerrain
                 | SceneCall::RequestTerrain(_)
                 | SceneCall::UploadTerrain(_)
@@ -10628,6 +11216,10 @@ mod tests {
                 | SceneCall::GroupAccountTransactions { .. }
                 | SceneCall::GroupActiveProposals { .. }
                 | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
+                // Q860's (261) generic messages are answered by the profiles
+                // module, not by a scene, so this pose stub answers them the way
+                // the region's bridge answers with the connector unregistered.
+                SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
@@ -10678,6 +11270,7 @@ mod tests {
         let listener = CircuitExpect {
             agent_id: Uuid::from_u128(3),
             session_id: Uuid::from_u128(4),
+            generation: Uuid::nil(),
             circuit_code: 43,
             region_id: speaker.region_id,
         };

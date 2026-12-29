@@ -193,6 +193,9 @@ use crate::dialog::{
 };
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+// The region's door over one queued estate Experience request (Q720), asked at
+// consumption and not at the post.
+use crate::estate::EstateExperienceDoor;
 use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
 use crate::god_mode::GodController;
@@ -492,6 +495,13 @@ mod scene_estate_access;
 // 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
 // bits, the group pair running between the allow pair and the ban pair.
 mod scene_estate_groups;
+// Q720: the estate Experience lists' frame half, beside the three for the same
+// rule and a different worker's: the pin runs these six branches
+// (1407–1567) on `execExpDeltaRequests` (1312–1571), not the access worker, so
+// they share the three lists' cap constant and `sentAllowedFull` flag but
+// nothing else. One delta can carry any of the six bits, and the three arms run
+// in the pin's worker's order.
+mod scene_estate_experiences;
 // Q703's own module, beside the join's as the same rule asks: the `land clear`
 // door and the frame's reset behind it, while this file is being split
 // (Q795c); the map the reset leaves is `parcels::clear` and the commands are
@@ -694,6 +704,13 @@ mod scene_bot_actions;
 // five `Request` variants, the five dispatch arms and the five doors below are
 // the only edits it carries.
 mod scene_bot_give_anim_profile;
+// Q638's outfit and tag row (P5.47c): the nine scene bodies — the pin's
+// `BotManager` outfit save, remove and change doors (1628–1691) and the six
+// tag doors (1708–1776). New methods of this row land in
+// `scene_bot_outfits_tags.rs` and not in this file; the declaration, the nine
+// `Request` variants, the nine dispatch arms, the nine doors below and the
+// replay test's module line are the only edits it carries.
+mod scene_bot_outfits_tags;
 // Q480c's follow-cam row: the two scene calls, the parameter walk with the
 // pin's code-9 mix-up kept and the one-viewer send. New methods of this row
 // land in `scene_camera_params.rs` and not in this file; the declaration and
@@ -3098,6 +3115,19 @@ pub(crate) enum Request {
         accounts: Option<Arc<dyn AccountNames>>,
         reply: oneshot::Sender<()>,
     },
+    /// `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713, Q638): the gate,
+    /// then the record's tag set takes the tag — at most once, as the pin's
+    /// `HashSet` holds it. The answer is whether the door ran and not whether
+    /// the set grew, the pin's method answering void. The tag's bytes are
+    /// charged on the caller's thread (`region.bot-tag-bytes` under
+    /// `bot.tag`); the count is charged in the body
+    /// (`region.bot-tags-per-bot`), and a re-add never refuses.
+    AddBotTag {
+        bot: Uuid,
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -3364,8 +3394,18 @@ pub(crate) enum Request {
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::BotGiveVerdict>,
     },
+    /// `BotManager.BotHasTag` (`BotManager.cs` 1722–1727, Q638): the record's
+    /// tag set, for any caller in the region — 1724 reads `GetBot` (267–274)
+    /// and not the gate the write doors run, as Q637's profile read does. The
+    /// answer is false for an id the session does not hold (1725).
+    BotHasTag {
+        bot: Uuid,
+        tag: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// The outfit names saved under one owner from the session's reverse map
-    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
+    /// (`BotManager.cs` 149–151, read at 1693–1702), in the slot order the
+    /// pin's dictionary enumerates in (Q638).
     BotOutfits {
         owner: Uuid,
         reply: oneshot::Sender<Vec<String>>,
@@ -3378,6 +3418,16 @@ pub(crate) enum Request {
         bot: Uuid,
         reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
     },
+    /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
+    /// tag set as a list — 1731 reads `GetBot` and not the gate. The order is
+    /// the pin's `HashSet<string>` slot order, which [`crate::bot::TagSet`]
+    /// keeps: the tags come back in the order they were added and a removal
+    /// frees its slot for the next add to take. The answer is empty for an id
+    /// the session does not hold (1732).
+    BotTags {
+        bot: Uuid,
+        reply: oneshot::Sender<Vec<String>>,
+    },
     /// `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493, Q636): the gate,
     /// then `NPCModule.Touch` (383–392) with no scene lookup, then
     /// `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194). The answer is
@@ -3389,6 +3439,15 @@ pub(crate) enum Request {
         object: Uuid,
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::NpcTouchVerdict>,
+    },
+    /// `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754, Q638): the walk
+    /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
+    /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
+    /// every record and the door has no caller argument at all. The answer is
+    /// the id list in the dictionary's slot order.
+    BotsWithTag {
+        tag: String,
+        reply: oneshot::Sender<Vec<Uuid>>,
     },
     /// Every `(root, value)` pair the `llSetBuoyancy` handler (Q466a)
     /// forwarded to the worker's buoyancy seam, in call order. Test-only,
@@ -3433,6 +3492,17 @@ pub(crate) enum Request {
     CameraState {
         agent: Uuid,
         reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
+    },
+    /// `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691, Q638): the
+    /// gate, then the saved map's entry under the **caller's** owner argument
+    /// (1672–1680), then `SetNPCAppearance` (1688–1690), whose bool the pin
+    /// drops at 1690. The answer is [`crate::npc::BotChangeOutfitVerdict`],
+    /// which carries the module's dropped refusal as `Applied`.
+    ChangeBotOutfit {
+        bot: Uuid,
+        outfit_name: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::BotChangeOutfitVerdict>,
     },
     /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
     /// the frame reads the region's two stored terraforming limits and runs the
@@ -3744,6 +3814,44 @@ pub(crate) enum Request {
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
     },
+    /// One estate Experience delta's frame half (Q720): the six branches the
+    /// pin's **second** estate delta worker runs — `execExpDeltaRequests`
+    /// (`EstateManagementModule.cs` 1312–1571, the three lists' add and remove
+    /// pairs at 1407, 1440, 1460, 1493, 1516, 1549) — against the live estate
+    /// model, the recheck's alert and the `setexperience` reply
+    /// (`LLClientView.cs` 6567–6619) queued on the requesting viewer's feed in
+    /// the flush's order. The region decides — the outer gate (11157) and the
+    /// recheck (1376–1382) are `StaffGate`'s — and this carries the decision to
+    /// the viewer. The reply carries the verdict: the fan-out facts and the six
+    /// branches' flags, with this estate's id and owner, for the region's
+    /// fan-out worker to apply to the owner's other estates (1384–1405). There
+    /// is no owner drop, unlike [`Request::EstateAccessDelta`]: the pin's
+    /// handler (1281–1299) has no counterpart of 816–817.
+    EstateExperienceDelta {
+        agent: Uuid,
+        /// The circuit the request arrived on, which the packet does not carry
+        /// (Q720). The pin's request holds the connection beside its three
+        /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
+        /// `7dbaf74dd6`), so both of its dequeue-time answers are about that
+        /// connection: the `IsActive` skip at 1359–1360 and the reply the flush
+        /// sends at 1344–1345. Both are asked of the door with this circuit —
+        /// the session **and** the generation, because a replayed admission can
+        /// preserve the session and still replace the circuit — and not with the
+        /// agent alone, which is what keeps a replacement circuit from
+        /// inheriting the retired one's edit and its invoice.
+        circuit: crate::estate::EstateExperienceCircuit,
+        send: crate::estate::EstateExperienceDeltaSend,
+        reply: oneshot::Sender<crate::estate::EstateExperienceVerdict>,
+    },
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720), or remove it with `None`. It rides the same channel as the
+    /// request it governs, so the install lands in the queue's order rather than
+    /// racing it: the region installs it once, before it serves a login, and
+    /// every delta queued behind it is read against it at consumption.
+    EstateExperienceDoor {
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
     /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
@@ -3790,6 +3898,16 @@ pub(crate) enum Request {
     /// `update_estate` reloads the row.
     EstateStoreBase {
         row: Option<crate::estate_store::StoredEstate>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests run the estate Experience batch's idle flush so a drain can read
+    /// what one flush sent. It rides the same channel as the delta it follows, so
+    /// the flush lands after every request posted before it and before any posted
+    /// after. The pin's worker reaches its flush on a timeout and not on demand
+    /// (`EstateManagementModule.cs` 1329 at Pin10), which is why this is
+    /// test-only and [`TerrainFrame::experience_flush`] says so.
+    #[cfg(test)]
+    ExperienceFlush {
         reply: oneshot::Sender<()>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
@@ -4664,6 +4782,43 @@ pub(crate) enum Request {
         caller: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
+    /// Q638): the two sibling removals under the owner's entry, no gate and no
+    /// reason, the pin's method answering void. The name is folded and hashed
+    /// and kept nowhere, and the pin reads no cap on it, so nothing in the body
+    /// charges a bound. The byte bound runs on the caller's thread at the thin
+    /// door (`TerrainFrame::remove_bot_outfit`) before the post copies the name:
+    /// `region.bot-outfit-name-bytes` under `bot.remove-outfit`, and a
+    /// past-bound name answers the `()` this door answers.
+    RemoveBotOutfit {
+        owner: Uuid,
+        outfit_name: String,
+        reply: oneshot::Sender<()>,
+    },
+    /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
+    /// gate, then the record's tag set drops the tag. The answer is whether the
+    /// door ran, for the reason Q637's animation doors answer it: the pin
+    /// answers void. Nothing grows, and the pin reads no cap on the tag either,
+    /// so nothing in the body charges a bound. The tag's bytes run on the
+    /// caller's thread at the thin door (`TerrainFrame::remove_bot_tag`) before
+    /// the post copies them: `region.bot-tag-bytes` under `bot.tag`, and a
+    /// past-bound tag answers the false a miss answers.
+    RemoveBotTag {
+        bot: Uuid,
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776, Q638): the
+    /// owner-filtered walk with the literal `Contains` (1763, 1767) — **no**
+    /// empty-tag branch, unlike `GetBotsWithTag` (1740) — then `RemoveBot` per
+    /// id (1774–1775). The answer is the ids the pass removed, in removal
+    /// order; the pin's method answers void.
+    RemoveBotsWithTag {
+        tag: String,
+        owner: Uuid,
+        reply: oneshot::Sender<Vec<Uuid>>,
+    },
     /// `AvatarAppearance.RemoveAttachment(point, item)`
     /// (`AvatarAppearance.cs` 747–768) as one row of an arrival walk's
     /// appearance (Q571e1): `RezAttachments` 505 and 511 lift the row of an
@@ -4816,6 +4971,21 @@ pub(crate) enum Request {
     #[cfg(test)]
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the bot's
+    /// own appearance into the owner's entry of the two outfit maps — the name
+    /// test (1631), the gate (1632–1633), the presence read (1634–1635, no
+    /// child test), the seat's look copied (1638), both maps written under the
+    /// **caller's** owner argument's entry (1636, 1639–1647). The answer is
+    /// [`crate::npc::BotSaveOutfitVerdict`], the pin's `UUID` return with its
+    /// `out reason` as one value. The name is charged on the caller's thread
+    /// (`region.bot-outfit-name-bytes` under `bot.save-outfit`); the entries
+    /// and the look's bytes are charged in the body, under the same route.
+    SaveBotOutfit {
+        bot: Uuid,
+        outfit_name: String,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::npc::BotSaveOutfitVerdict>,
     },
     /// One script-driven `RegionSettings.Save()` admitted on the frame thread
     /// (Q803). The job rides the frame's own bounded queue to the region's
@@ -6292,17 +6462,20 @@ pub struct TerrainFrame {
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Inventory operations the viewer sent and the region's inventory worker
     /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
-    /// packet's worth of moves. Handed out once by [`Self::inventory_op_inbox`],
-    /// as `response_rx` above is.
-    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
-    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
-    /// Moves the frame has admitted and the region has not answered yet — the
-    /// `region.inventory-op-jobs` count (Q854). A [`MoveSlot`]
-    /// (`crate::inventory_ops::MoveSlot`) is reserved here before the job is
-    /// built and freed when the frame applies the job's last delivery, so the
-    /// count holds the jobs the worker has taken as well as the ones still in
-    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
-    /// completions piling up behind it.
+    /// packet's worth of work: a move's blocks (Q854) or a removal's two id
+    /// lists (Q855). Handed out once by [`Self::inventory_op_inbox`], as
+    /// `response_rx` above is.
+    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::OpJob>,
+    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>>>,
+    /// Operations the frame has admitted and the region has not answered yet —
+    /// the `region.inventory-op-jobs` count (Q854, extended by Q855). A
+    /// [`MoveSlot`] (`crate::inventory_ops::MoveSlot`) is reserved here before
+    /// the job is built and freed when the frame applies the job's last
+    /// delivery, or by the worker itself where the job answers nothing and so
+    /// has no delivery to wait for — a removal, and a move whose read-backs
+    /// found no row. The count holds the jobs the worker has taken as well as
+    /// the ones still in `inventory_op_tx`, and a slow frame holds capacity
+    /// instead of the completions piling up behind it.
     inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
@@ -7545,6 +7718,96 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One estate Experience delta's frame half (Q720): the three Experience
+    /// list branches the pin's second estate delta worker runs against the live
+    /// model, the recheck's alert and the flush's `setexperience` reply queued
+    /// on the requesting viewer's feed, in the pin's order. The region has
+    /// already decided — the outer gate (`LLClientView.cs` 11157), the loop
+    /// recheck (`EstateManagementModule.cs` 1376–1382) and the fan-out facts
+    /// (1369, 1384–1405) — and the reply answers once the frame thread has
+    /// queued both, carrying the verdict the region's fan-out worker applies to
+    /// the owner's other estates. Unlike
+    /// [`TerrainFrame::estate_access_delta`], there is no owner drop and no
+    /// parcel mirror: no parcel edit reads an Experience list, and the pin's
+    /// handler (1281–1299) has no counterpart of 816–817.
+    ///
+    /// The request is **consumed** out of a queue of its own, so the pin's two
+    /// dequeue-time questions are asked again here and not only where the region
+    /// answered them at ingress: [`EstateExperienceDoor::circuit_current`] is the
+    /// `remote_client.IsActive` skip (1359–1360) and
+    /// [`EstateExperienceDoor::lost_rights_alert`] the recheck whose alert the
+    /// pin sends before the same `continue` (1376–1382). Both are asked of the
+    /// door [`TerrainFrame::set_experience_door`] installed and both discard
+    /// silently where there is none, which is the pre-Q720 shape and what a
+    /// frame with no region runs. The place the request holds under the region's
+    /// ingress bound is given back on every path out, the two discards included.
+    ///
+    /// `circuit` is the connection the request arrived on and not part of the
+    /// packet: the pin's request carries its `remote_client` beside the three
+    /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
+    /// `7dbaf74dd6`), so the liveness test and the flush's reply are both about
+    /// that connection. It is asked again at the flush, where a replacement
+    /// circuit gets no reply to the old one's invoice, and it carries the
+    /// generation beside the session because a replayed admission can preserve
+    /// the session and still replace the circuit (Q720's review).
+    pub fn estate_experience_delta(
+        &self,
+        agent: Uuid,
+        circuit: crate::estate::EstateExperienceCircuit,
+        send: crate::estate::EstateExperienceDeltaSend,
+    ) -> Result<Pending<crate::estate::EstateExperienceVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDelta {
+            agent,
+            circuit,
+            send,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720): the session-liveness and rights questions the pin's worker asks
+    /// at dequeue (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the release of the place
+    /// a posted request holds under the region's ingress bound. `None` removes
+    /// it, and every delta then reads as active and entitled with no place
+    /// bounded — the shape this row started from.
+    ///
+    /// The region installs one before it serves a login, through
+    /// `crates/ferroan-region/src/estate_experience_door.rs`; the install rides
+    /// the frame's own request channel so it cannot race a delta behind it. A
+    /// stopped frame refuses it, as it refuses every request.
+    pub fn set_experience_door(
+        &self,
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Run the estate Experience batch's idle flush now (Q720), answering once
+    /// the flush has run and its sends are on the feeds.
+    ///
+    /// Test-only, and the reason is the reference rather than the taste: the
+    /// pin's worker reaches its flush on a 500 ms `TryTake` timeout
+    /// (`EstateManagementModule.cs` 1329, 1334–1356 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and never on demand, so a
+    /// frame offering this as production surface would offer a behaviour the
+    /// reference does not have and a caller could spend it to answer a viewer
+    /// early. Production reaches
+    /// [`Scene::experience_flush_due`] through the frame's tick. `#[cfg(test)]`
+    /// for the same reason `xfer_clock_shift` below is, and the recorded-row
+    /// replay is the caller: 35 rows through one frame, each read after its own
+    /// flush, cannot each wait out an interval.
+    #[cfg(test)]
+    pub fn experience_flush(&self) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceFlush { reply })?;
+        Ok(answer)
+    }
+
     /// One remote-admin edit of the estate allow list (P5.77b, Q698):
     /// [`Scene::estate_access_edit`], the pin's three direct assignments of
     /// `EstateSettings.EstateAccess` (1991, 2038, 2087) with the estate
@@ -8657,19 +8920,77 @@ impl TerrainFrame {
         let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
             return Ok(());
         };
-        self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
-            actor: agent,
-            items: packet.items,
-            slot,
-        });
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Move(
+            crate::inventory_ops::MoveJob {
+                actor: agent,
+                items: packet.items,
+                slot,
+            },
+        ));
+        Ok(())
+    }
+
+    /// A viewer's removal packet (Q855), as the circuit decoded it:
+    /// `RemoveInventoryItem` (id 270), `RemoveInventoryFolder` (276) or
+    /// `RemoveInventoryObjects` (284). `agent` is the remover — the circuit's
+    /// authenticated agent — and is the principal both service calls carry;
+    /// nothing in `packet` names an agent.
+    ///
+    /// `LLClientView.HandleRemoveInventoryItem` (10547-10559),
+    /// `HandleRemoveInventoryFolder` (10561-10573) and
+    /// `HandleRemoveInventoryObjects` (10575-10590) read their blocks into
+    /// `List<UUID>`s and raise the matching `IClientAPI` events, and
+    /// `Scene.RemoveInventoryItem` (`Scene.Inventory.cs` 1855-1863) and
+    /// `Scene.RemoveInventoryFolder` (1871-1875) make one `DeleteItems` or
+    /// `DeleteFolders` call for the list. 284 raises both events from one packet
+    /// and the pin runs both calls in that order on the packet's own handler
+    /// thread, so the three packets are one job kind and the order lives in one
+    /// place.
+    ///
+    /// Which of the two events a packet raises is the packet's id's and not what
+    /// its two lists hold — 10547-10559 raises the item event alone,
+    /// 10561-10573 the folder event alone, 10575-10590 both — so
+    /// [`RemoveItems`](crate::inventory_ops::RemoveItems)'s two event bits travel
+    /// with the lists into the job and the worker makes each delete on its own
+    /// bit. Reading `folders` instead would skip the request for a 284 whose
+    /// `FolderData` carried nothing, and the pin raises that event with the empty
+    /// list and deletes the items only if the folder call did not throw.
+    ///
+    /// None of the handlers or scene methods tests an id, and none of them
+    /// sends the viewer anything: the answer is the deletion and silence. The
+    /// nil folder ids are the region's to check before the delete, which the
+    /// pin does not do, and the place in the bound is freed by the worker and
+    /// not by a delivery, because there is no delivery.
+    pub fn inventory_remove_items(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::RemoveItems,
+    ) -> Result<(), TerrainError> {
+        // The same reservation as the move's, above: before the job is built, so
+        // a refused packet allocates nothing, and freed by the worker when it
+        // has made both deletes, since no delivery comes back to free it.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::OpJob::Remove(
+            crate::inventory_ops::RemoveJob {
+                actor: agent,
+                folders: packet.folders,
+                items: packet.items,
+                folder_event: packet.folder_event,
+                item_event: packet.item_event,
+                slot,
+            },
+        ));
         Ok(())
     }
 
     /// Hand one admitted inventory operation to the region's inventory worker.
     /// A closed queue, with no worker, drops it with a log line; either way
-    /// nothing moves and nobody is told, and the job's place in the bound goes
-    /// with it. The pin has no queue to fill or close, and a move the inventory
-    /// service refuses still answers with its read-backs (1691-1692).
+    /// nothing moves or is deleted and nobody is told, and the job's place in
+    /// the bound goes with it. The pin has no queue to fill or close, and a move
+    /// the inventory service refuses still answers with its read-backs
+    /// (1691-1692).
     ///
     /// The full arm is the transport's and not the bound's:
     /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot) has already counted
@@ -8677,22 +8998,30 @@ impl TerrainFrame {
     /// the channel, so a channel of the same capacity cannot be full here. The
     /// arm stays as the shape the other workers' sends carry, and reports
     /// nothing, because the bound's one readout is the slot's.
-    fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
-        // Read off before the send moves the job, and the send's own error hands
-        // it back for the closed arm's line.
-        let (actor, blocks) = (job.actor, job.items.len());
+    fn enqueue_inventory_op(&self, job: crate::inventory_ops::OpJob) {
+        // Read off before the send moves the job. A removal is counted in the
+        // ids it carries and not in the one job it is, which is what the two
+        // lines have always counted for a move.
+        let (actor, verb, ids) = match &job {
+            crate::inventory_ops::OpJob::Move(move_job) => {
+                (move_job.actor, "moves", move_job.items.len())
+            }
+            crate::inventory_ops::OpJob::Remove(remove_job) => (
+                remove_job.actor,
+                "removals",
+                remove_job.folders.len() + remove_job.items.len(),
+            ),
+        };
         match self.inventory_op_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                 tracing::warn!(
-                    "ferroan-scene: the inventory queue is full past its bound; the {blocks} inventory moves of {actor} were not made"
+                    "ferroan-scene: the inventory queue is full past its bound; the {ids} inventory {verb} of {actor} were not made"
                 );
             }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!(
-                    "ferroan-scene: no inventory worker; the {} inventory moves of {} were not made",
-                    job.items.len(),
-                    job.actor
+                    "ferroan-scene: no inventory worker; the {ids} inventory {verb} of {actor} were not made"
                 );
             }
         }
@@ -8701,7 +9030,7 @@ impl TerrainFrame {
     /// The region's inventory worker takes this once.
     pub fn inventory_op_inbox(
         &self,
-    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>> {
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::OpJob>> {
         self.inventory_op_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -10054,13 +10383,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// The outfit names saved under one owner (Q631), sorted:
-    /// `BotManager.GetBotOutfitsByOwner` (1693–1702) answers the reverse map's
-    /// values, which .NET does not order, so Ferroan sorts them and the row
-    /// that lists outfits (P5.47c) compares against the recording. Q631 ported
-    /// the maps and the create's read of them; Q515's two `os*SaveAppearance`
-    /// doors are the first production caller that writes, so this is no longer
-    /// empty on its own and a region that ran a save script answers names here.
+    /// The outfit names saved under one owner (Q631), in the slot order the
+    /// pin's dictionary enumerates in: `BotManager.GetBotOutfitsByOwner`
+    /// (1693–1702) answers `names.Values.ToList()` (1699) over a
+    /// `Dictionary<UUID, string>` (150–151), and [`crate::bot::SlotMap`] keeps
+    /// that collection's slot order, so a script paging the answer by position
+    /// (`LSLSystemAPI.cs` 18841–18848) reads the same first name on both sides.
+    /// Q631 ported the maps and the create's read of them; Q515's two
+    /// `os*SaveAppearance` doors are the first production caller that writes, so
+    /// this is no longer empty on its own and a region that ran a save script
+    /// answers names here.
     pub fn bot_outfit_names(&self, owner: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BotOutfits { owner, reply })?;
@@ -10564,6 +10896,245 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::npc::BotProfileRead>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::GetBotProfile { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the outfit
+    /// save. The name is charged here, on the caller's thread, before the frame
+    /// runs — `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_SAVE_OUTFIT_ROUTE`] — and a past-bound name refuses
+    /// the whole door with [`crate::npc::BotSaveOutfitVerdict::PastBound`], the
+    /// zero key and no pin reason, the pin reading no cap. The entries cap and
+    /// the look's bytes are charged in the body, under the same route. The name
+    /// is folded to the key by the body (1637, Q631's fold), and the caller's
+    /// `owner` argument keys both stores (1636) — it is not the record's owner.
+    pub fn save_bot_outfit(
+        &self,
+        bot: Uuid,
+        outfit_name: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::BotSaveOutfitVerdict>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_SAVE_OUTFIT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::BotSaveOutfitVerdict::PastBound);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::SaveBotOutfit {
+            bot,
+            outfit_name: outfit_name.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
+    /// Q638): the two sibling removals under the owner's entry, one lock, no
+    /// gate and no reason — the pin's method answers void, so this does too.
+    /// The name is folded and hashed and kept nowhere, and the pin reads no cap
+    /// on it, so the bound runs here on the caller's thread before the post
+    /// copies it: `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_REMOVE_OUTFIT_ROUTE`], and a past-bound name refuses the
+    /// door with the answer's `()` and no pin counterpart, the shape
+    /// [`crate::npc::BotSaveOutfitVerdict::PastBound`] takes at the save door.
+    pub fn remove_bot_outfit(
+        &self,
+        owner: Uuid,
+        outfit_name: &str,
+    ) -> Result<Pending<()>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_REMOVE_OUTFIT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(());
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotOutfit {
+            owner,
+            outfit_name: outfit_name.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691, Q638): the
+    /// gate, then the saved map's entry under the caller's owner argument
+    /// (1672–1680), then `SetNPCAppearance` (1688–1690) — whose bool the pin
+    /// drops at 1690, so the answer is [`crate::npc::BotChangeOutfitVerdict`],
+    /// never a failure past the gate and the lookup. The name is looked up and
+    /// kept nowhere except the miss reply's copy at 1684, and the pin reads no
+    /// cap on it, so the bound runs here on the caller's thread before the post
+    /// copies it: `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_CHANGE_OUTFIT_ROUTE`], and a past-bound name refuses the
+    /// door with [`crate::npc::BotChangeOutfitVerdict::PastBound`]. The bound is
+    /// what makes the miss reply's own copy of the name bounded, since a
+    /// past-bound name never reaches the body that builds it.
+    pub fn change_bot_outfit(
+        &self,
+        bot: Uuid,
+        outfit_name: &str,
+        owner: Uuid,
+    ) -> Result<Pending<crate::npc::BotChangeOutfitVerdict>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_CHANGE_OUTFIT_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::BotChangeOutfitVerdict::PastBound);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::ChangeBotOutfit {
+            bot,
+            outfit_name: outfit_name.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713, Q638): the gate,
+    /// then the record's tag set takes the tag — at most once, as the pin's
+    /// `HashSet` holds it. The answer is whether the door ran and not whether
+    /// the set grew, the pin's method answering void, the shape Q637's
+    /// animation doors set.
+    ///
+    /// The tag's bytes are charged here, on the caller's thread —
+    /// `region.bot-tag-bytes` under [`crate::bot::BOT_TAG_ROUTE`] — and a
+    /// past-bound tag refuses the door with false, the pin reading no cap; the
+    /// set's count is charged in the body under `region.bot-tags-per-bot`.
+    pub fn add_bot_tag(
+        &self,
+        bot: Uuid,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::AddBotTag {
+            bot,
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
+    /// gate, then the record's tag set drops the tag if it holds it. The answer
+    /// is whether the door ran, for the reason the add door answers it; nothing
+    /// grows, and the pin reads no cap, so the tag's bytes are charged here on
+    /// the caller's thread before the post copies them —
+    /// `region.bot-tag-bytes` under [`crate::bot::BOT_TAG_ROUTE`] — and a
+    /// past-bound tag refuses the door with the answer's false, the same answer
+    /// the add door gives and the same shape the pin's own `Contains` miss takes.
+    pub fn remove_bot_tag(
+        &self,
+        bot: Uuid,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotTag {
+            bot,
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.BotHasTag` (`BotManager.cs` 1722–1727, Q638): the record's
+    /// tag set, for any caller in the region — 1724 reads `GetBot` (267–274)
+    /// and not the gate the write doors run, as Q637's profile read does. The
+    /// answer is false for an id the session does not hold (1725). The tag's
+    /// bytes are charged here for the reason the removal door's are, and a
+    /// past-bound tag answers the same false a miss answers, the readout naming
+    /// the bound.
+    pub fn bot_has_tag(&self, bot: Uuid, tag: &str) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::BotHasTag {
+            bot,
+            tag: tag.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.GetBotTags` (`BotManager.cs` 1729–1734, Q638): the record's
+    /// tag set as a list — 1731 reads `GetBot` and not the gate. The order is
+    /// the pin's `HashSet<string>` slot order, which [`crate::bot::TagSet`]
+    /// keeps: the tags come back in the order they were added and a removal
+    /// frees its slot for the next add to take, which is the order
+    /// `botGetBotTags` (`LSLSystemAPI.cs` 19454) hands a script. The answer is
+    /// empty for an id the session does not hold (1732).
+    pub fn bot_tags(&self, bot: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotTags { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754, Q638): the walk
+    /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
+    /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
+    /// every record and the door has no caller argument at all. The answer is
+    /// the id list in the dictionary's slot order, which
+    /// [`crate::bot::SlotMap::keys`] keeps and which `botGetBotsWithTag`
+    /// (`LSLSystemAPI.cs` 19466) hands a script element by element. The tag's
+    /// bytes are charged here for the reason the removal door's are — the walk
+    /// compares the queued copy against every record's set, so an unbounded tag
+    /// is the widest of the six — and a past-bound tag answers the empty list,
+    /// which is what a tag no record holds answers and what the empty-tag branch
+    /// never reaches.
+    pub fn bots_with_tag(&self, tag: &str) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Vec::new());
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::BotsWithTag {
+            tag: tag.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776, Q638): the
+    /// owner-filtered walk with the literal `Contains` (1763, 1767) — **no**
+    /// empty-tag branch, unlike the read beside it (1740) — then `RemoveBot`
+    /// (558–574) per doomed id (1774–1775). The answer is the ids the pass
+    /// removed, in removal order; the pin's method answers void. The tag's bytes
+    /// are charged here for the reason the read beside it's are, and a
+    /// past-bound tag answers the empty list, so the pass removes nothing rather
+    /// than comparing an unbounded tag against every record.
+    pub fn remove_bots_with_tag(
+        &self,
+        tag: &str,
+        owner: Uuid,
+    ) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Vec::new());
+            return Ok(Pending(rx));
+        }
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBotsWithTag {
+            tag: tag.to_owned(),
+            owner,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -12378,6 +12949,17 @@ fn answer(
             scene.account_names = accounts;
             let _ = reply.send(());
         }
+        Request::AddBotTag {
+            bot,
+            tag,
+            owner,
+            reply,
+        } => {
+            // `BotManager.AddTagToBot` (`BotManager.cs` 1708–1713) (Q638): the
+            // gate, then the record's tag set under the count bound.
+            let answer = scene.add_bot_tag(bot, &tag, owner);
+            let _ = reply.send(answer);
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -12752,14 +13334,27 @@ fn answer(
             let answer = scene.bot_give_money(bot, target, amount, owner);
             let _ = reply.send(answer);
         }
+        Request::BotHasTag { bot, tag, reply } => {
+            // `BotManager.BotHasTag` (`BotManager.cs` 1722–1727) (Q638): no
+            // gate — 1724 reads `GetBot`, as Q637's profile read does.
+            let answer = scene.bot_has_tag(bot, &tag);
+            let _ = reply.send(answer);
+        }
         Request::BotOutfits { owner, reply } => {
-            // The reverse map's names for one owner (Q631), sorted.
+            // The reverse map's names for one owner (Q631), in the slot order
+            // the pin's dictionary enumerates in (Q638).
             let answer = scene.bot_outfit_names(owner);
             let _ = reply.send(answer);
         }
         Request::BotState { bot, reply } => {
             // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
             let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BotTags { bot, reply } => {
+            // `BotManager.GetBotTags` (`BotManager.cs` 1729–1734) (Q638): no
+            // gate, and the set answers in its own slot order.
+            let answer = scene.bot_tags(bot);
             let _ = reply.send(answer);
         }
         Request::BotTouchObject {
@@ -12771,6 +13366,12 @@ fn answer(
             // `BotManager.BotTouchObject` (`BotManager.cs` 1488–1493) over
             // `NPCAvatar.Touch` (168–194) (Q636).
             let answer = scene.bot_touch_object(bot, object, owner);
+            let _ = reply.send(answer);
+        }
+        Request::BotsWithTag { tag, reply } => {
+            // `BotManager.GetBotsWithTag` (`BotManager.cs` 1736–1754) (Q638):
+            // the walk — the empty tag is every record (1740).
+            let answer = scene.bots_with_tag(&tag);
             let _ = reply.send(answer);
         }
         #[cfg(test)]
@@ -12821,6 +13422,17 @@ fn answer(
                 }
             });
             let _ = reply.send(state);
+        }
+        Request::ChangeBotOutfit {
+            bot,
+            outfit_name,
+            owner,
+            reply,
+        } => {
+            // `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691) (Q638),
+            // the module's dropped bool and all.
+            let answer = scene.change_bot_outfit(bot, &outfit_name, owner);
+            let _ = reply.send(answer);
         }
         Request::ChangeWaterHeight { height, reply } => {
             // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
@@ -13272,7 +13884,10 @@ fn answer(
             // so moving the admission past them changes no byte a viewer sees
             // and the store is off this thread either way.
             if estate_changed {
-                scene.admit_estate_write();
+                // No raiser on the job: this is the access delta's flush, whose
+                // pin raiser at `EstateManagementModule.cs` 873 belongs to
+                // Q719's row and not to Q720's.
+                scene.admit_estate_write(false);
             }
             let _ = reply.send(verdict);
         }
@@ -13292,6 +13907,45 @@ fn answer(
                 location: scene.script_clock.location,
                 estate: scene.region_info.estate.clone(),
             });
+        }
+        Request::EstateExperienceDelta {
+            agent,
+            circuit,
+            send,
+            reply,
+        } => {
+            // The arm's body is [`Scene::estate_experience_delta`] in
+            // `scene_estate_experiences.rs` and not inline here: the row binds
+            // this file to declarations and call sites, and the recorded-row
+            // replay in `frame/tests/estate_experiences.rs` runs that method and
+            // not a copy of it, so the replay cannot drift from the dispatch.
+            // The order inside it is the pin's worker's — the three list
+            // branches at 1407, 1440, 1460, 1493, 1516 and 1549, the recheck's
+            // alert at 1380, the flush's one `setexperience` at 1344–1345 and
+            // the store of the changed settings at 1339.
+            //
+            // Ahead of it sits the pin's worker's own dequeue gate
+            // (`estate_experience_gate`, Q720): the request has been in this
+            // channel long enough that both of the pin's dequeue-time questions
+            // can have moved, so both are asked of the region's door here and a
+            // request that fails either is discarded before any branch runs.
+            let verdict = match scene.estate_experience_gate(agent, circuit, &send) {
+                Some(discarded) => discarded,
+                None => scene.estate_experience_delta(agent, circuit, &send),
+            };
+            // The place this request held under the region's ingress bound goes
+            // back on every path out, the two discards included: a place spent by
+            // a request the pin throws away is a place the next viewer's edit
+            // waits for. A frame with no door bounded nothing and gives nothing
+            // back.
+            if let Some(door) = scene.experience_door.as_ref() {
+                door.request_settled();
+            }
+            let _ = reply.send(verdict);
+        }
+        Request::EstateExperienceDoor { door, reply } => {
+            scene.experience_door = door;
+            let _ = reply.send(());
         }
         Request::EstateFlagWrite { input, reply } => {
             let _ = reply.send(scene.estate_flag_write(input));
@@ -13315,6 +13969,18 @@ fn answer(
             // half and must not leave the base behind it, or the next write
             // would store the pre-reload experience lists and sun columns.
             scene.estate_base = row;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ExperienceFlush { reply } => {
+            // Past the batch's own deadline whatever the last posted request set,
+            // so the flush runs here and now and not at the first tick the frame's
+            // clock reaches: the tests read what one flush sends, and the pin's
+            // worker reaches it on its `TryTake` timeout (1329) and not on a
+            // schedule a test can wait for cheaply.
+            scene.experience_flush_due(
+                Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
+            );
             let _ = reply.send(());
         }
         #[cfg(test)]
@@ -14224,6 +14890,32 @@ fn answer(
             let answer = scene.remove_bot(bot, caller);
             let _ = reply.send(answer);
         }
+        Request::RemoveBotOutfit {
+            owner,
+            outfit_name,
+            reply,
+        } => {
+            // `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664)
+            // (Q638): the two sibling guards under one lock, no gate.
+            scene.remove_bot_outfit(owner, &outfit_name);
+            let _ = reply.send(());
+        }
+        Request::RemoveBotTag {
+            bot,
+            tag,
+            owner,
+            reply,
+        } => {
+            // `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720) (Q638).
+            let answer = scene.remove_bot_tag(bot, &tag, owner);
+            let _ = reply.send(answer);
+        }
+        Request::RemoveBotsWithTag { tag, owner, reply } => {
+            // `BotManager.RemoveBotsWithTag` (`BotManager.cs` 1756–1776) (Q638):
+            // the walk, then `RemoveBot` (558–574) per doomed record.
+            let answer = scene.remove_bots_with_tag(&tag, owner);
+            let _ = reply.send(answer);
+        }
         Request::RemoveStoredAttachment {
             agent,
             point,
@@ -14360,6 +15052,17 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        Request::SaveBotOutfit {
+            bot,
+            outfit_name,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650) (Q638):
+            // the caller's owner argument keys both stores (1636–1637).
+            let answer = scene.save_bot_outfit(bot, &outfit_name, owner);
+            let _ = reply.send(answer);
         }
         Request::SaveRegionSettings {
             use_estate_sun,
@@ -41596,6 +42299,7 @@ mod tests {
     mod bot_actions_replay;
     mod bot_create_remove_identity_replay;
     mod bot_give_anim_profile_replay;
+    mod bot_outfits_tags_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
@@ -41611,6 +42315,7 @@ mod tests {
     mod colour_replay;
     mod controls_replay;
     mod controls_state;
+    mod convert_numbers_replay;
 
     mod creation_replay;
     mod crossing_attachments;
@@ -41629,6 +42334,7 @@ mod tests {
     mod environment_replay;
     mod estate_access;
     mod estate_bans;
+    mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
     mod forced_link_refusals;
@@ -41975,6 +42681,8 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -55060,7 +55768,7 @@ mod tests {
     }
 
     /// The reverse map's names for one owner (`GetBotOutfitsByOwner`
-    /// 1693–1702), sorted.
+    /// 1693–1702), in the pin's dictionary slot order.
     fn bot_outfit_names(scene: &mut Scene, owner: Uuid) -> Vec<String> {
         let (reply, done) = pending();
         assert!(answer(
@@ -55135,6 +55843,8 @@ mod tests {
             [3] => "spring-look".to_owned(),
             [4] => "first-look".to_owned(),
             [5] => "second-look".to_owned(),
+            [6] => "bot-look".to_owned(),
+            [7] => "other-look".to_owned(),
             [] => "<untagged>".to_owned(),
             other => panic!("the seat's look carries the untagged marker {other:?}"),
         }
@@ -56029,10 +56739,17 @@ mod tests {
                     .outfits_mut()
                     .store_outfit(owner, "Summer", marked(3))
             );
+            // The two saves in the order they ran, which is the order
+            // `GetBotOutfitsByOwner` (1693–1702) answers: `names.Values.ToList()`
+            // (1699) over a `Dictionary<UUID, string>` (150–151) enumerates the
+            // slots in index order and the two saves took them in this order.
+            // `fixtures/npc/bot-outfits-tags.txt`'s `outfits-list-two-raw` is the
+            // witness for that order over the pinned manager, and it is not an
+            // alphabetical one — the list this asserted before Q638 was.
             assert_eq!(
                 bot_outfit_names(&mut scene, owner),
-                vec!["Summer".to_owned(), "Winter".to_owned()],
-                "the listing is sorted"
+                vec!["Winter".to_owned(), "Summer".to_owned()],
+                "the listing is in the order the saves ran"
             );
             assert_eq!(
                 scene.bots.outfits().names(Uuid::from_u128(63126)),
@@ -64998,6 +65715,10 @@ mod tests {
                 // delta request, never on an arrival, like the Q616a region
                 // info packet.
                 | AvatarPacket::EstateAccessList(_)
+                // The estate experience lists reply (Q720) falls on the
+                // manager's own `estateexperiencedelta` request, never on an
+                // arrival, like the estate access list above.
+                | AvatarPacket::EstateExperienceList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
@@ -67122,6 +67843,8 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -87297,6 +88020,13 @@ mod tests {
         );
     }
 
+    /// The `region.inventory-op-jobs` refusal counter is process-global, and the
+    /// move's bound test and the removal's below both read it before and after
+    /// their own call, so both take this one lock in turn. A static inside
+    /// either test would be a lock nobody else holds — two function-local
+    /// statics are two locks, and the counter would race between them.
+    static INVENTORY_OP_JOBS_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
     /// admitted onto the region's inventory worker as one job carrying the
     /// circuit's agent, the worker's read-backs seated on the mover's own queue
@@ -87318,10 +88048,7 @@ mod tests {
     /// agent id alone and the sink is the whole of the witness.
     #[test]
     fn an_inventory_move_travels_from_the_queue_to_the_movers_viewer() {
-        // The refusal counter is process-global, so this test takes the lock in
-        // turn, as the script-rez queue bound test does.
-        static MOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = MOVE_METRICS.lock().unwrap();
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
 
         let mover = Uuid::from_u128(0x854_0001);
         let stranger = Uuid::from_u128(0x854_0002);
@@ -87379,6 +88106,12 @@ mod tests {
         frame.inventory_move_items(mover, blocks()).unwrap();
         let mut inbox = frame.inventory_op_inbox().expect("the inbox");
         let job = inbox.try_recv().expect("the admitted move is queued");
+        // Q855 put both kinds of job on this one queue under one bound, so the
+        // test says which kind it admitted rather than reading fields off the
+        // enum.
+        let crate::inventory_ops::OpJob::Move(job) = job else {
+            panic!("a move packet queues a move job");
+        };
         assert_eq!(job.actor, mover, "the circuit's authenticated agent");
         assert_ne!(job.actor, stranger, "and not some other agent");
         assert_eq!(
@@ -87570,6 +88303,137 @@ mod tests {
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before,
             "a closed queue is not the bound and reports nothing"
+        );
+    }
+
+    /// Q855: the frame half of a removal. `inventory_remove_items` reserves a
+    /// place in `region.inventory-op-jobs` before it builds the job, queues one
+    /// `OpJob::Remove` on the same channel a move travels, carries the circuit's
+    /// agent and both lists unchanged — the nil folder id is the worker's rule
+    /// and not the frame's, so it arrives here — and answers the viewer with
+    /// nothing, since neither scene method sends an event.
+    ///
+    /// The bound is the one Q854's move shares and not a second one: the filling
+    /// loop below alternates the two packets, so a removal that had its own bound
+    /// would let thirty-two operations through instead of sixteen. What frees a
+    /// removal's place is the job's own `Drop` and not a delivery, which is why
+    /// the last part drops the held job and admits again rather than posting
+    /// rows the way the move's test does — a removal has no rows to post, and
+    /// `move_job_done` is unreachable for it.
+    ///
+    /// The decode from the wire packet is
+    /// `crates/ferroan-client/src/circuit_tests.rs`'s and the worker's calls,
+    /// the nil rule and the ordering are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s. Neither reaches this
+    /// wiring — `SceneCall::InventoryRemove`'s arm in `scene_call.rs`,
+    /// `inventory_remove_items` and `MoveSlot::take` — so this is the test that
+    /// reddens when any of them is deleted.
+    #[test]
+    fn an_inventory_removal_travels_from_the_queue_under_the_moves_bound() {
+        let _guard = INVENTORY_OP_JOBS_METRICS.lock().unwrap();
+
+        let remover = Uuid::from_u128(0x855_0001);
+        let stranger = Uuid::from_u128(0x855_0002);
+        let first_folder = Uuid::from_u128(0x855_0010);
+        let second_folder = Uuid::from_u128(0x855_0011);
+        let first_item = Uuid::from_u128(0x855_0040);
+        let second_item = Uuid::from_u128(0x855_0041);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(remover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+
+        // 10575-10590: both lists off one packet, each in packet order and the
+        // nil among them, with the circuit's agent as the remover. Both event
+        // bits are this packet's id's and travel with the lists.
+        let removal = || crate::inventory_ops::RemoveItems {
+            folders: vec![first_folder, Uuid::nil(), second_folder],
+            items: vec![first_item, second_item],
+            folder_event: true,
+            item_event: true,
+        };
+        let moves = || crate::inventory_ops::MoveItems {
+            items: vec![crate::inventory_ops::MoveItem {
+                id: first_item,
+                folder: first_folder,
+                name: String::new(),
+            }],
+        };
+        frame.inventory_remove_items(remover, removal()).unwrap();
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = inbox.try_recv().expect("the admitted removal is queued");
+        let crate::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("a removal packet queues a removal job");
+        };
+        assert_eq!(job.actor, remover, "the circuit's authenticated agent");
+        assert_ne!(job.actor, stranger, "and not some other agent");
+        assert_eq!(
+            job.folders,
+            vec![first_folder, Uuid::nil(), second_folder],
+            "the folder ids unchanged and in packet order: the frame does not filter"
+        );
+        assert_eq!(
+            job.items,
+            vec![first_item, second_item],
+            "and the item ids after them"
+        );
+        assert!(
+            job.folder_event && job.item_event,
+            "both of 10584's and 10589's events, carried unchanged: the frame does not read the lists to decide either"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one packet is one job and not one per id"
+        );
+        assert!(
+            frame.inventory_op_inbox().is_none(),
+            "the region's worker takes the inbox once"
+        );
+
+        // Sixteen jobs admitted and not yet answered, moves and removals alike,
+        // and the seventeenth refused and reported. The held job's place is
+        // still held and the fifteen the channel took are held too, so nothing
+        // has been freed yet.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        for index in 0..INVENTORY_OP_JOBS - 1 {
+            let admitted = if index % 2 == 0 {
+                frame.inventory_move_items(stranger, moves())
+            } else {
+                frame.inventory_remove_items(stranger, removal())
+            };
+            admitted.unwrap();
+        }
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once for the seventeenth"
+        );
+
+        // The job's own `Drop` is a removal's free. One place comes back and one
+        // more admission takes it; the next is refused, which is one report and
+        // not two — a slot whose `Drop` forgot the counter would leave sixteen
+        // held here and refuse the admission instead.
+        drop(job);
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        frame.inventory_remove_items(stranger, removal()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the dropped job's place is free, and the bound reports once more"
         );
     }
 
