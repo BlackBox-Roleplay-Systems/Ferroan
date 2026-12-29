@@ -11129,6 +11129,385 @@ async fn one_map_request_delivers_every_reply_in_order() {
     );
 }
 
+/// Give the land bucket back one datagram of room, the way a viewer does.
+///
+/// `land_room` reads the bucket and the window together, so a drain moves
+/// datagrams between the two and gives nothing back: the acknowledgement of one
+/// sequence is the only thing that frees a slot, and it is taken one at a time
+/// here because the steps below read the hold after each one. The sequences come
+/// off the wire the drain wrote, which is the only place they are recorded.
+async fn free_one_land_slot(
+    state: &mut State,
+    io: &FakeIo,
+    from: &mut usize,
+    queued: &mut VecDeque<u32>,
+) {
+    for _ in 0..200 {
+        if state.land_room() > 0 {
+            return;
+        }
+        if queued.is_empty() {
+            state.advance_throttle(std::time::Duration::from_millis(200));
+            state
+                .drain_land(io, peer())
+                .await
+                .expect("the land drain writes");
+            let sequences: Vec<u32> = {
+                let log = io.sent.lock().unwrap();
+                log[*from..]
+                    .iter()
+                    .map(|bytes| {
+                        parse_packet(bytes)
+                            .expect("the circuit writes packets")
+                            .sequence
+                    })
+                    .collect()
+            };
+            *from = io.sent.lock().unwrap().len();
+            queued.extend(sequences);
+            continue;
+        }
+        let Some(sequence) = queued.pop_front() else {
+            continue;
+        };
+        state.unacked.acknowledge(std::iter::once(sequence));
+    }
+    panic!("the bucket never gave a datagram of room back, so nothing below is a hold");
+}
+
+/// Two requests' reply sets leave in the order the worker answered them, and a
+/// search's own alert leaves after its set's last reply and not with the first
+/// reply that fitted (Q884).
+///
+/// [[the_land_bucket_holds_a_map_block_reply_past_the_window]] holds one set and
+/// [[one_map_request_delivers_every_reply_in_order]] answers one request, so
+/// neither ever has a held set with another set behind it. The two guarantees
+/// that makes would stay green if either were dropped — the pass taking a second
+/// set past a held one, which overwrites the hold and loses the first request's
+/// replies with it, and the alerts being admitted beside the first reply that
+/// fitted rather than after the set's last — so this test puts both in one
+/// circuit and frees the bucket one datagram at a time to read the hold between
+/// each.
+///
+/// The order is the pin's and not Ferroan's: `GetAndSendBlocksInternal` writes
+/// one request's batches in the order `GetRegionRange` returned them
+/// (`WorldMapModule.cs` 1056-1108, the 260 calls of ten and the 261st), and
+/// `OnMapNameRequestHandler` writes the blocks and then the alert
+/// (MapSearchModule.cs 129-160, the closing block at 146-147 and the alert at
+/// 159). The cells come from [`CellsInRectangle`], the fake grid service, which
+/// enumerates the rectangle x outer and y inner and counts every `range` call,
+/// so the counter is the witness that the worker ran the second request; nothing
+/// here decodes a reply to build an expectation. The alert's text and modality
+/// are the pin's own; its bytes against the recording belong to
+/// [[the_search_alerts_ride_the_task_queue_as_the_pin_wrote_them]] and
+/// `fixtures/world-map/search.json`'s `empty-flags2` case, and are not repeated.
+/// The bucket is filled and freed by the real writers — the hop's `SendMapBlock`
+/// to fill it, `drain_land` and a viewer's acknowledgement to free it — because a
+/// hold that never leaves is a refusal with an extra step.
+#[tokio::test(start_paused = true)]
+async fn two_map_reply_sets_leave_in_the_order_the_worker_answered_them() {
+    use ferroan_protocol::msgs::{AgentAlertMessage, MapNameRequest};
+
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+    let io = FakeIo::default();
+
+    // The bucket full, filled by the hop's writer one datagram a command, and
+    // the window empty behind it: room zero with the bucket at the window is
+    // also the proof that nothing else has been sent on this circuit.
+    while state.land_room() > 0 {
+        let (done, answer) = oneshot::channel();
+        state
+            .apply_hop(
+                &io,
+                HopCommand::Map {
+                    message: crate::source_hop::offline_map_block(Uuid::from_u128(7), 1_000),
+                    done,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            answer.await.unwrap(),
+            "the hop writer refused a block while the bucket still had room"
+        );
+    }
+    assert_eq!(state.land_room(), 0);
+    assert_eq!(state.pending_land.len(), MAX_UNACKED);
+    assert!(state.unacked.is_empty());
+    assert!(io.sent.lock().unwrap().is_empty());
+
+    // Set one, the search: `flags == 2` over a grid that answers nothing, so the
+    // set carries the closing block and the `NoMatches` alert
+    // (MapSearchModule.cs 130-159). It is the set that waits and the only one of
+    // the two that can carry an alert at all — the block path answers
+    // `alerts: Vec::new()` (`world_map.rs` 1094) — so the alert clause is only
+    // testable through a search.
+    let mut search = MapNameRequest::default();
+    search.agent_data.agent_id = expect.agent_id;
+    search.agent_data.session_id = expect.session_id;
+    search.agent_data.flags = 2;
+    search.name_data.name = b"Nobody\0".to_vec();
+    let before = limit_hits(UDP_MAP_HOLD, "delay");
+    handle_packet(&mut state, &io, &expect, &wire(&search, 1, &[])).await;
+    let mut held = 0;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        held = state
+            .held_map
+            .as_ref()
+            .map_or(0, |held_map| held_map.messages.len());
+        if held != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        held, 1,
+        "the worker never answered the search, so nothing below is a hold"
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        MAX_UNACKED,
+        "the bucket took the closing block with no room for it"
+    );
+    assert!(
+        state.pending_task.is_empty(),
+        "the search's alert reached the task outbox while its reply was still \
+         held, so the alerts do not wait with the replies they follow"
+    );
+    assert!(
+        limit_hits(UDP_MAP_HOLD, "delay") > before,
+        "the hold reported udp.map-hold rather than waiting in silence"
+    );
+
+    // Set two, the rectangle: twenty-five cells, which `replies_for` writes as
+    // three replies of ten, ten and five (`BLOCKS_PER_REPLY`, the pin's ten
+    // regions to a `SendMapBlock` call, WorldMapModule.cs 1095). Issued after
+    // the search, so its set is the one waiting behind the hold.
+    let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 16;
+    request.position_data.max_x = 20;
+    request.position_data.min_y = 16;
+    request.position_data.max_y = 20;
+    let queries = source.0.load(Ordering::SeqCst);
+    handle_packet(&mut state, &io, &expect, &wire(&request, 2, &[])).await;
+    let mut queried = false;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        if source.0.load(Ordering::SeqCst) > queries {
+            queried = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        queried,
+        "the worker never ran the second request, so no set is waiting behind the hold"
+    );
+    // The guard's own witness. Ten more frames give the worker the pass to write
+    // the set into the channel, and the hold must still carry the search's
+    // closing block and not the rectangle's cells.
+    for _ in 0..10 {
+        state.drain_map_blocks().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let held_name = state
+        .held_map
+        .as_ref()
+        .and_then(|held_map| held_map.messages.front())
+        .and_then(|reply| reply.data.first())
+        .map(|block| block.name.clone());
+    // The closing block carries the searched name with its terminator,
+    // `Util.osUTF8Getbytes(md.Name, data, pos + 1, 255, true)`
+    // (LLClientView.cs 2167-2170, the `NAME_FIELD` world_map.rs 131 names), and
+    // `a_map_name_request_is_answered_by_the_region_worker` pins that shape
+    // against the recording's `dot-flags2` case. The field the viewer wrote is
+    // the field that comes back, so the expected bytes are the request's own.
+    assert_eq!(
+        held_name,
+        Some(b"Nobody\0".to_vec()),
+        "the set behind was taken past the held one and overwrote it, so a \
+         request's replies were passed by another's and the search's reply and \
+         its alert went with it"
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        0,
+        "the alert left while its own reply was still held"
+    );
+    assert_eq!(
+        state.land_room(),
+        0,
+        "the bucket grew past the window while the second set was waiting"
+    );
+
+    // One datagram of room at a time, and the hold read after each. The first
+    // step carries the search's closing block out, then its alert, and only then
+    // takes the rectangle's set; the next three empty that set one reply at a
+    // time. A pass that took the second set earlier, or that admitted the alert
+    // beside the first reply that fitted, fails one of these four.
+    let mut from = io.sent.lock().unwrap().len();
+    let mut queued: VecDeque<u32> = VecDeque::new();
+    let mut admitted = 0usize;
+    for expected in [Some(3usize), Some(2), Some(1), None] {
+        free_one_land_slot(&mut state, &io, &mut from, &mut queued).await;
+        let before = state.pending_land.len();
+        state.drain_map_blocks().await.unwrap();
+        let moved = state.pending_land.len().saturating_sub(before);
+        admitted += moved;
+        assert_eq!(
+            moved, 1,
+            "a step that freed one datagram admitted {moved} replies, so the room \
+             the hold is admitted against is not the room `land_room` reads"
+        );
+        assert_eq!(
+            state
+                .held_map
+                .as_ref()
+                .map(|held_map| held_map.messages.len()),
+            expected,
+            "the hold did not empty one reply at a time in the order the sets \
+             were answered"
+        );
+        assert_eq!(
+            state.pending_task.len(),
+            1,
+            "the search's alert is not in the task outbox after its set's last \
+             reply left"
+        );
+        assert_eq!(
+            state.land_room(),
+            0,
+            "the bucket grew past the window while the two sets were leaving"
+        );
+    }
+    assert_eq!(
+        admitted, 4,
+        "the four replies of the two sets: the search's closing block and the \
+         rectangle's three"
+    );
+
+    // The wire, in the order the bucket carried them. `drain_land` takes from
+    // the front and the pass appended the admitted replies behind the hop
+    // blocks, so this agent's own replies arrive in the order they were
+    // admitted; the hop's blocks carry another agent and are not what this asks.
+    let mut delivered: Vec<Vec<(u16, u16)>> = Vec::new();
+    for _ in 0..600 {
+        state.drain_map_blocks().await.unwrap();
+        state.advance_throttle(std::time::Duration::from_millis(200));
+        state.drain_land(&io, peer()).await.unwrap();
+        let mut acked = Vec::new();
+        {
+            let log = io.sent.lock().unwrap();
+            for bytes in &log[from..] {
+                let packet = parse_packet(bytes).expect("the circuit writes packets");
+                acked.push(packet.sequence);
+                if packet.id != ferroan_protocol::msgs::MapBlockReply::ID {
+                    continue;
+                }
+                let reply = ferroan_protocol::msgs::MapBlockReply::decode(&packet.body)
+                    .expect("a map block reply decodes");
+                if reply.agent_data.agent_id != expect.agent_id {
+                    continue;
+                }
+                delivered.push(reply.data.iter().map(|block| (block.x, block.y)).collect());
+            }
+            from = log.len();
+        }
+        state.unacked.acknowledge(acked);
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "the bound went past the window while the two sets were leaving"
+        );
+        if delivered.len() == 4 && state.held_map.is_none() && state.pending_land.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        delivered,
+        vec![
+            vec![(0, 0)],
+            vec![
+                (16, 16),
+                (16, 17),
+                (16, 18),
+                (16, 19),
+                (16, 20),
+                (17, 16),
+                (17, 17),
+                (17, 18),
+                (17, 19),
+                (17, 20),
+            ],
+            vec![
+                (18, 16),
+                (18, 17),
+                (18, 18),
+                (18, 19),
+                (18, 20),
+                (19, 16),
+                (19, 17),
+                (19, 18),
+                (19, 19),
+                (19, 20),
+            ],
+            vec![(20, 16), (20, 17), (20, 18), (20, 19), (20, 20)],
+        ],
+        "the two sets left in the order the worker answered them: the search's \
+         closing block first and the rectangle's twenty-five cells behind it, x \
+         outer and y inner as the grid service wrote them"
+    );
+    assert!(
+        state.held_map.is_none(),
+        "a reply set is still held after both left, so what the bound retained \
+         did not leave again"
+    );
+
+    // The alert the search's set carried, decoded the way the sibling case
+    // decodes it: the viewer's own, modal, with the pin's text
+    // (MapSearchModule.cs 159).
+    let alert = {
+        let mut head = Vec::new();
+        AgentAlertMessage::ID.encode(&mut head);
+        let payload = state
+            .pending_task
+            .front()
+            .expect("the search's alert is queued");
+        AgentAlertMessage::decode(
+            payload
+                .bytes
+                .get(head.len()..)
+                .expect("the alert carries its message number"),
+        )
+        .expect("the queued alert decodes")
+    };
+    assert_eq!(
+        alert.agent_data.agent_id, expect.agent_id,
+        "the alert went to another viewer"
+    );
+    assert!(
+        alert.alert_data.modal,
+        "the empty search's alert is modal, as the pin's is"
+    );
+    assert_eq!(
+        ferroan_protocol::field_str(&alert.alert_data.message),
+        "No regions found with that name."
+    );
+}
+
 /// The splitter stops at the window's worth of datagrams instead of allocating
 /// the excess (Q884).
 ///
