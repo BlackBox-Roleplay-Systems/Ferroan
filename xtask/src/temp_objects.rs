@@ -70,8 +70,11 @@ const SWEEP_CITATION: &str = "Scene.cs:391 and 1857 Frame % m_update_temp_cleani
 /// or an object outside these two arrays and refuses a repeated pair, so a
 /// recording holds at most `VIEWERS.len() * KEYS.len()` rows and a fifth cannot
 /// arrive at all. No separate row count is therefore catalogued. A bound of
-/// eight placed there could never fire on four pairs, and would refuse a
-/// legitimate recording the day a third viewer was added to either array.
+/// eight placed there could never fire on four pairs either, and would not
+/// have misfired at a third viewer, which is six: the check it would have been,
+/// `rows.len() == 8`, refuses the *ninth* distinct pair, so the day it would
+/// have refused a legitimate recording is a fifth viewer or three viewers over
+/// three keys.
 const VIEWERS: [&str; 2] = ["owner", "chat"];
 const KEYS: [&str; 2] = ["a", "b"];
 
@@ -831,8 +834,10 @@ mod tests {
     /// set. A fifth row cannot name a viewer or an object outside `VIEWERS` and
     /// `KEYS`, and a repeat of one of the four pairs is refused where it
     /// arrives, so the map never grows past four entries. A count bound placed
-    /// above that could never fire, and would refuse a legitimate recording the
-    /// day a third viewer was added.
+    /// above that could never fire here, and the eight that had been catalogued
+    /// would not have misfired at a third viewer's six pairs: `rows.len() == 8`
+    /// refuses the ninth distinct pair, a fifth viewer or three viewers over
+    /// three keys.
     #[test]
     fn the_row_count_is_closed_by_the_key_set() {
         let repeated = parse_recording(&recording(&[
