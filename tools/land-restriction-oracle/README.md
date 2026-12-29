@@ -140,10 +140,11 @@ Run it with `cargo xtask land-restriction generate` (writes
 land-restriction verify` (rebuilds, re-runs all twenty-six cases and requires the
 same file, byte for byte after a CRLF normalisation; the header names the pin
 revision, so a pin move fails the gate until someone re-runs and confirms the
-figures). The gate is in the live workflow's `scenarios_parcel` job beside
-`cargo xtask local-teleport verify` (`.github/workflows/live.yml` 284), and the
-job's timeout comment (214-232) names it as the fourth unmeasured addition that
-job carries. The build needs `FERROAN_REF`
+figures). The gate is in the live workflow's `scenarios_scene` job beside
+`cargo xtask local-teleport verify`, the half of Q901's split that took this
+command out of the parcel job; Q901 measured it at 64 to 118 s on the CI logs
+that ran it, so that job's `timeout-minutes` comes from a measurement and not
+from an estimate of an unmeasured addition. The build needs `FERROAN_REF`
 at the reference checkouts root and compiles the pin's `OpenSim.Framework`,
 `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`,
 `OpenSim.Region.CoreModules` and `OpenSim.Tests.Common` - no source is copied
