@@ -177,7 +177,7 @@ mod tests {
     }
     fn wire<M: Msg>(message: &M) -> Vec<u8> {
         let mut bytes = Vec::new();
-        build_packet(message, 1, false, false, &[], &mut bytes);
+        build_packet(message, 1, false, false, &[], &mut bytes).unwrap();
         bytes
     }
     async fn receive(socket: &UdpSocket) -> Vec<u8> {

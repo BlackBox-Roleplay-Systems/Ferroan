@@ -769,7 +769,7 @@ fn dh_compare(what: &str, got: &[(i32, Vec<u8>)], want: &[(i32, Vec<u8>)]) {
 /// carries, and no zone key — this row reads no clock.
 fn dh_config() -> Config {
     Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .expect("the region ini parses")
 }
