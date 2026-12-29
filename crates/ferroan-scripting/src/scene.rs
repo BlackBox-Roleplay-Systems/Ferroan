@@ -567,6 +567,34 @@ pub trait SceneBridge: Send + Sync {
     /// back without spending them, as the pin's walk over `MiscAttributes` removes
     /// nothing and a second start retakes the same three.
     fn retake_controls(&self, _owner: SceneOwner, _item: Option<Uuid>) {}
+
+    /// Writes one script item's stored Running flag at an act that moves the
+    /// script's running state (Q878, P4.G12.12a1), and answers when the write
+    /// has landed.
+    ///
+    /// The pin's door is `PhloxEngine.SetItemRunningFlag`
+    /// (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`), which the item's
+    /// row takes: the flag is the word the viewer's checkbox and
+    /// `llSetScriptState` persist, and the region database never stores it
+    /// (`PhloxExecutionScheduler.cs` 485-489), so a script's three acts write
+    /// it here or not at all. The three acts are `TerminateWithError`'s kill
+    /// (3463, off), `ResetNow`'s crashed arm (866, on) and the restore of a
+    /// stopped row (488, off, to push the checkbox back to where the saved
+    /// engine choice says it is). `llSetScriptState` reaches the same door
+    /// (`LSLSystemAPI.cs` 2959) and is P4.G12.12b (Q509a), which is why this
+    /// is a method of its own and not a scene call: no LSL function reaches it
+    /// on any of the three acts.
+    ///
+    /// `local` is the part's local id the session carries from its start, which
+    /// the pin reads as `script.HostLocalId` and the door as
+    /// `GetSceneObjectPart(localId)` (1002); `None` is a session with no part —
+    /// a restore the restart carried no routing for — and writes nothing, as
+    /// the pin's null part does. The frame answers on the thread that owns the
+    /// row (D39) while the script thread waits, so the write is a fact by the
+    /// time the act returns and a save taken behind it reads the flag the act
+    /// wrote. The default is the no-op: a bridge with no frame behind it holds
+    /// no row.
+    fn set_item_running(&self, _local: Option<u32>, _item: Uuid, _running: bool) {}
 }
 
 /// Decodes one list argument's flat array into the value tree. `tops` is the

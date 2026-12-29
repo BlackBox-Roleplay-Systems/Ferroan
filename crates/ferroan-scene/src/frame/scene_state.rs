@@ -1710,6 +1710,10 @@ impl SceneBridge for FrameBridge {
     fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
         self.deliver_controls_retake(owner, item);
     }
+
+    fn set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        self.deliver_set_item_running(local, item, running);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1854,6 +1858,36 @@ impl FrameBridge {
             .send(Request::ControlsRetake {
                 owner,
                 item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One running-flag write on the frame's request channel, blocked until it
+    /// has landed (Q878). Everything above applies and for the same reason: the
+    /// item's row is scene state the frame thread owns alone (D39), and the
+    /// wait is also what makes the act's own ordering a fact — a save the act
+    /// raises behind it (`StateManager.ScriptChanged`, which the pin calls at
+    /// `PhloxExecutionScheduler.cs` 3469 after the write at 3463) reads the
+    /// flag the act wrote and not the one it is about to write.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states. A closed channel or a dropped
+    /// reply means the frame has stopped and the region is closing, so this
+    /// returns nothing and reports nothing, as [`Self::deliver_release`] does;
+    /// the pin's `SetItemRunningFlag` answers void too (1000-1008).
+    pub(super) fn deliver_set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::SetItemRunningFlag {
+                local,
+                item,
+                running,
                 reply: reply_tx,
             })
             .is_err()

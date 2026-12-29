@@ -682,12 +682,14 @@ pub struct RegionStart {
     /// non-zero `change`) and the state has `changed()`. A region start's
     /// change is `CHANGED_REGION_START`; a rez's is 0 (`ArrivalChange`'s
     /// default for a rez's state source), so a rez posts no changed even
-    /// when the state has the handler.
+    /// when the state has the handler. A held load posts none either
+    /// (Q878): the pin's load branch returns at 405 before the arrival post.
     pub queued_changed: bool,
     /// The load posted `on_rez` (Q450b): the request's `PostOnRez`, which
     /// the pin posts whether or not the state has the handler
     /// (`PhloxExecutionScheduler.cs` 542-549 at Pin10). A region start
-    /// never posts one.
+    /// never posts one, and a held load posts none whatever it asked for
+    /// (Q878, the 405 return before 542-549).
     pub queued_on_rez: bool,
     /// `state_entry` ran to completion.
     pub ran_state_entry: bool,
@@ -1131,14 +1133,17 @@ pub(crate) fn run_snapshot_script(
 /// number; a post past it is dropped and reported as `script.url-events`.
 pub(crate) const URL_EVENTS: u64 = 64;
 
-/// The region's URL module as the engine's four URL calls reach it
-/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
-/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
-/// 4397-4428). The pin's calls are inline: every entry runs on the script
-/// thread inside one call, and the module's `http_request` post rides the
-/// engine's event queue, not the service lane (P4.21 is not a dependency).
-/// A missing module is a missing bridge — the calls answer the pin's
-/// no-module returns without reaching the host.
+/// The region's URL module as the engine's URL calls reach it: the four of
+/// P4.F3.9 (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+/// `llReleaseURL` — `LSLSystemAPI.cs` 15393-15422, the inline shims of
+/// `SyscallShim.cs` 4397-4428) and the three of P4.33b that answer and read a
+/// request (`llHTTPResponse`, `llGetHTTPHeader`, `llSetContentType` with
+/// `osSetContentType` beside them — 15337-15374 and 12681-12686). The pin's
+/// calls are inline: every entry runs on the script thread inside one call,
+/// and the module's `http_request` post rides the engine's event queue, not
+/// the service lane (P4.21 is not a dependency). A missing module is a
+/// missing bridge — the calls answer the pin's no-module returns without
+/// reaching the host.
 pub trait UrlHost: Send + Sync {
     /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
     /// 286-352): the module draws the key, registers it or denies, and the
@@ -1153,6 +1158,26 @@ pub trait UrlHost: Send + Sync {
     /// for the call. A bound refusal is the module's own no-op with its
     /// readout, not an error.
     fn release(&self, url: &str);
+    /// `llHTTPResponse` (Q844b): the module stores the answer against the
+    /// request (`UrlModule.HttpResponse`, `UrlModule.cs` 393-434) — the code,
+    /// the body under the stored content type's wrapping rule, and the
+    /// `responseSent` flag a second call reads to refuse itself. The pin's
+    /// body is void and so is this: a request the map does not hold, and one
+    /// whose body is past the module's bound, both leave the script with
+    /// nothing to see and the module's own readout with the refusal.
+    fn respond(&self, request: Uuid, status: i32, body: &str);
+    /// `llGetHTTPHeader` (Q844b): one header of the request under the name's
+    /// lowercase form (`UrlModule.GetHttpHeader`, `UrlModule.cs` 436-451).
+    /// The empty text is both the pin's miss and its `?? string.Empty`, and a
+    /// name past the module's bound answers it too.
+    fn header(&self, request: Uuid, name: &str) -> String;
+    /// `llSetContentType` and `osSetContentType` (Q844b): the mime string the
+    /// module stores against the request (`UrlModule.HttpContentType`,
+    /// `UrlModule.cs` 378-391). The call carries no mapping of its own — the
+    /// constant table and the HTML override are the callers' — and a type past
+    /// the module's bound leaves nothing stored, as a request the map does not
+    /// hold does.
+    fn content_type(&self, request: Uuid, type_name: &str);
 }
 
 /// One request's answer: the key the call returns, and the status word and
@@ -2052,6 +2077,18 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
 /// start passes false and 0. `run` false is the parcel-paused start: the
 /// source is compiled and the queued events reported, and nothing runs.
+/// `held_fresh` is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+/// stored Running flag was off, and the pin's load branch returns at
+/// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the
+/// attach post (556-560) and the arrival changed (563-583) — so the script is
+/// owed its `state_entry` alone, which the held-fresh arm posts when the owner
+/// ticks the box (2051-2056). A true `held_fresh` keeps `start_parameter`,
+/// `change` and `post_on_rez` on the session as the load's own facts and
+/// clears the two arrival debts, so [`RegionStart::queued_changed`] and
+/// [`RegionStart::queued_on_rez`] leave false and the first drive after the
+/// tick reports no work left behind the `state_entry`. A parcel-paused start
+/// (`run` false, `held_fresh` false) keeps every post, as the pin posts all of
+/// them before it evaluates the parcel rule (594).
 /// `url` is the region's URL module for the session's four URL calls
 /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer the
 /// pin's no-module returns (`LSLSystemAPI.cs` 15393-15422). The script thread
@@ -2072,6 +2109,7 @@ pub(crate) fn region_open(
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
@@ -2083,6 +2121,7 @@ pub(crate) fn region_open(
         post_on_rez,
         start_parameter,
         run,
+        held_fresh,
         clock,
         url,
     );
@@ -2090,12 +2129,14 @@ pub(crate) fn region_open(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn region_open_inner(
     source: &[u8],
     change: i32,
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
@@ -2192,6 +2233,7 @@ fn region_open_inner(
             start_parameter,
             c_int::from(post_on_rez),
             c_int::from(run),
+            c_int::from(held_fresh),
             clock.sim_fps,
             clock.time_dilation,
             says.as_mut_ptr(),
@@ -6397,6 +6439,7 @@ unsafe extern "C" {
         start_parameter: i32,
         post_on_rez: c_int,
         run: c_int,
+        held_fresh: c_int,
         sim_fps: f32,
         time_dilation: f32,
         says: *mut u8,

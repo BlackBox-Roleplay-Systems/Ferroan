@@ -1739,6 +1739,16 @@ fn the_gate_section_stops_with_the_pin_s_text() {
 /// the first kill. A port that ran such a test there would refuse this second
 /// run with the gate section's own text, and both the outcome below and the
 /// second run's two says would fail.
+///
+/// The row the two runs leave behind is part of the sequence and not a detail
+/// of it: the pin's kill writes the item's Running flag off
+/// (`PhloxExecutionScheduler.cs` 3463) and its reset writes it back on (866, in
+/// `ResetNow`'s `wasCrashed` arm, over the write 3463 took), so the second run
+/// finds a running row and a running row is what 397 reads. Ferroan's
+/// stand-in for the reset is a start, and a start reads the flag, so the
+/// section carries 866's write itself — `reset_held`'s crashed arm is the same
+/// write and cannot reach here, a kill in the load's first slice inserting no
+/// session for it to reset (`docs/found/Q878.md`).
 #[test]
 fn the_gate_reset_section_returns_at_the_throttle_after_the_kill() {
     let recording = ossl_terrain_recording();
@@ -1796,6 +1806,38 @@ fn the_gate_reset_section_returns_at_the_throttle_after_the_kill() {
     }
     let split = gate.reset_at.expect("the parser read the reset line");
     assert_terrain_says("the reset section's first run", &says, &gate.says[..split]);
+
+    // The reset's own write, the pair the two runs stand for: the kill took the
+    // item's flag off at 3463 and `ResetNow`'s crashed arm puts it back on at
+    // 866 before the engine resumes the script. Ferroan's `reset_held` makes
+    // that write and needs a session to make it on, which a first-slice kill
+    // does not leave (`docs/found/Q878.md`), so the replay's stand-in for the
+    // reset carries it here, through the store's own door and with the local id
+    // the frame's resolves. Without it the start below reads the flag 3463 left
+    // off and answers `Stopped` from the pin's held branch (397).
+    let item = Uuid::from_u128(OSSL_TERRAIN_ITEM_GATE_RESET);
+    let local = frame
+        .local_id_of_uuid(Uuid::from_u128(OSSL_TERRAIN_PART))
+        .expect("the frame holds the part the section runs in");
+    let killed_flag = frame
+        .objects
+        .view(local)
+        .expect("the store holds the part")
+        .part
+        .items
+        .iter()
+        .find(|row| row.item_id == item)
+        .expect("the part holds the section's item")
+        .running;
+    assert!(
+        !killed_flag,
+        "the first run's kill left the item's flag on, so this section no \
+         longer runs the pair 3463 and 866 stand for"
+    );
+    frame
+        .objects
+        .set_item_running(local, item, true)
+        .expect("the reset's write lands on the flag the kill took off");
 
     // The second run, inside the minute the first run's stamp opened: the
     // throttle answers it and the script runs to the end of its state_entry.

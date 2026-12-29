@@ -102,6 +102,17 @@ impl UrlHost for RecordingUrlHost {
     }
 
     fn release(&self, _url: &str) {}
+
+    // The three of Q844b answer and read a request the stub never holds, so
+    // they record nothing here: this run reads the seats and the codes, and
+    // the response side has its own replay.
+    fn respond(&self, _request: Uuid, _status: i32, _body: &str) {}
+
+    fn header(&self, _request: Uuid, _name: &str) -> String {
+        String::new()
+    }
+
+    fn content_type(&self, _request: Uuid, _type_name: &str) {}
 }
 
 /// A frame holding one linkset: the root and one member, the item stored in the

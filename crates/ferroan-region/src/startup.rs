@@ -102,11 +102,11 @@ pub(super) async fn serve(
     // answered by the next one, exactly as the restart's is.
     let end = ferroan_region::region_lifecycle::arm();
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
-    // Q445: the fifth element is the services holder — the strong `Arc` the
+    // Q445: the fourth element is the services holder — the strong `Arc` the
     // installed doors' weak references upgrade. Holding it to the end of the
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
-    // missing-store returns (D240). The sixth is Q370b's outbound mail worker's
+    // missing-store returns (D240). The fifth is Q370b's outbound mail worker's
     // end, held for the same reason: it is dropped after `stage_shutdown` has run
     // the region's close, and its drop is what ends that one worker.
     // Q847: the instant-message route's seat. `stage_environment` fills it when
@@ -120,22 +120,16 @@ pub(super) async fn serve(
     // the script walk starts an item; the shutdown stage takes it from here and
     // ends both. Held by this local for the run.
     let mut script_outbound: Option<ferroan_region::script_outbound::ScriptOutboundDoors> = None;
-    let (
-        scripts_disabled,
-        mut start_chat,
-        mut object_backup,
-        environment_module,
-        _services,
-        _email_egress,
-    ) = stage_environment(
-        &mut config,
-        &terrain,
-        &region_settings,
-        store,
-        &mut instant_message,
-        &mut script_outbound,
-    )
-    .await?;
+    let (mut start_chat, mut object_backup, environment_module, _services, _email_egress) =
+        stage_environment(
+            &mut config,
+            &terrain,
+            &region_settings,
+            store,
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -193,7 +187,6 @@ pub(super) async fn serve(
         &config,
         &terrain,
         &region_settings,
-        scripts_disabled,
         &start_chat,
         environment_module,
         &circuit,
@@ -542,13 +535,13 @@ fn warn_url_module_off(config: &ferroan_region::lsl_http::UrlConfig) {
 }
 
 /// The region's environment: the simulator geometry and grid, the
-/// script walk's answer, the chat route, the backup worker, the
+/// chat route, the backup worker, the
 /// environment module and the control plane.
 ///
 /// `instant_message` is the Q847 route's slot, filled when the door installs
 /// and left `None` when it does not. It is an out parameter and not an element
 /// of the tuple below because the driver's wiring test pins that tuple's shape
-/// — the fifth element is the services holder the driver holds for the run —
+/// — the fourth element is the services holder the driver holds for the run —
 /// and this row may not edit the driver. `script_outbound` is Q843's seat for
 /// the same reason and in the same shape.
 #[allow(clippy::needless_borrow)]
@@ -561,7 +554,6 @@ async fn stage_environment(
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
 ) -> Result<
     (
-        bool,
         Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
         Option<LiveBackup>,
         ferroan_scene::EnvironmentModule,
@@ -755,9 +747,12 @@ async fn stage_environment(
     // open while the region runs, for the says of their later drives, and
     // is closed on shutdown; on an early return its drop closes it.
     // The stored `DisableScripts` answer, read once: the region-start walk
-    // gates on it, and so does the rez worker, whose rezzed object's scripts
-    // the pin's `CreateScriptInstance` refuses under the same setting
-    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    // gates on it, and that walk runs before the region's listeners bind, so
+    // the stored row is the right one there. The rez workers take no copy of
+    // it: the pin tests the flag per script instance
+    // (`SceneObjectPartInventory.cs` 494, Q450b/Q450e), so both rez walks
+    // read the frame's live one at each script's admission and an estate
+    // write that lands while the region runs governs the scripts after it.
     let scripts_disabled = region_settings
         .as_deref()
         .is_some_and(|settings| settings.disable_scripts);
@@ -843,7 +838,6 @@ async fn stage_environment(
     let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     Ok((
-        scripts_disabled,
         start_chat,
         object_backup,
         environment_module,
@@ -1313,7 +1307,6 @@ async fn stage_workers(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
-    scripts_disabled: bool,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     environment_module: ferroan_scene::EnvironmentModule,
     circuit: &CircuitServer,
@@ -1782,12 +1775,15 @@ async fn stage_workers(
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
                         let bypass = config.staff_permissions != StaffPermissions::Enforce;
-                        // The script facts (Q450b): the region's engine
-                        // layout, the stored `DisableScripts` answer read
-                        // once above, and the chat route the region-start
-                        // walk opened — shared under the mutex, so a rezzed
+                        // The script facts (Q450b/Q450e): the region's engine
+                        // layout and the chat route the region-start walk
+                        // opened — shared under the mutex, so a rezzed
                         // object's `on_rez` says ride the same delivery
-                        // thread. A region that reached this block has a
+                        // thread. The stored `DisableScripts` answer is not
+                        // among them: the pin tests it per script instance
+                        // (`SceneObjectPartInventory.cs` 494), so the walk
+                        // reads the frame's live flag at each script's
+                        // admission. A region that reached this block has a
                         // frame, and a frame opened the route, so the clone
                         // is always `Some`; `None` would start the scripts
                         // with a sink that drops their notes.
@@ -1801,7 +1797,6 @@ async fn stage_workers(
                             bypass,
                             config.name.clone(),
                             config.script_engines.clone(),
-                            scripts_disabled,
                             start_chat.clone(),
                         ));
                     }
@@ -1821,6 +1816,18 @@ async fn stage_workers(
         // the bound: the frame logs its own warning and answers the same
         // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
         // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        //
+        // Q450e gave it a second job: after the frame answers, the worker also
+        // starts the scripts of whatever the placement rezzed, through the same
+        // door and the same walk the rez worker above runs. So it takes the same
+        // two script facts — the engine layout and the chat route, shared under
+        // the region's mutex exactly as it is there, because a rezzed object's
+        // `on_rez` says ride the same delivery thread as its owner's. Neither
+        // door carries the stored `DisableScripts` flag: the pin tests it per
+        // script instance (`SceneObjectPartInventory.cs` 494), so the walk both
+        // workers run reads the frame's live flag at each script's admission.
+        // An estate write that moves it while the region runs governs the
+        // scripts after it.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1834,6 +1841,8 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.script_engines.clone(),
+                            start_chat.clone(),
                         ));
                     }
                     None => tracing::warn!(
@@ -2822,6 +2831,48 @@ async fn stage_http(
             None,
         );
         ferroan_region::estate_console::register_estate_console_commands(&log_guard, console);
+    }
+    // Q703: the land console's two commands, which
+    // `LandManagementModule.RegisterCommands` (`LandManagementModule.cs`
+    // 2698-2716 at Pin10 `7dbaf74dd6`) registers from `AddRegion` (181) on the
+    // scene the land module was added to. The same window that leaves the estate
+    // words answering `Invalid command` leaves these two, because `AddRegion`
+    // runs only once a scene exists. `land clear` reaches the frame through a
+    // door and blocks for the answer, so it prints the pin's line only after the
+    // reset has run and both of its queues have been offered; `land show` reads
+    // the map the frame holds.
+    if let Some(frame) = terrain.as_ref() {
+        // The two owner cells 2791-2796 and 2822-2829 print come off the region's
+        // own two services — `m_groupManager` and `m_userManager`, both resolved
+        // by `AddRegion` (186-188) — so the console installs the same reach the
+        // frame's text-box path is built from above, from the same four
+        // configuration values, and both legs stay gated inside
+        // `OwnerNameReach::new`: a region with neither service installs no seam
+        // and answers the pin's miss text for every parcel, as it did before.
+        //
+        // The handle is this server's own runtime, which the console's blocking
+        // thread drives each lookup to completion on; see
+        // `land_console::name_seams` for what one report spends, for the two ids
+        // `UserManagementModule.Init` (1346-1347) seeds permanently and which the
+        // reach answers ahead of both services, and for the expiring cache the
+        // reach does not hold.
+        let names = ferroan_region::owner_name_drive::OwnerNameReach::new(
+            Some(&config.groups),
+            Some(&config.user_account_server_uri),
+            &config.grid_user_server_uri,
+            &config.grid_home,
+        );
+        let (owner_names, group_names) = ferroan_region::land_console::name_seams(
+            names,
+            config.scope_id,
+            &tokio::runtime::Handle::current(),
+        );
+        ferroan_region::land_console::register_land_commands(
+            &log_guard,
+            ferroan_region::land_console::LandConsole::new(Arc::clone(frame), &config.name)
+                .with_owner_names(owner_names)
+                .with_group_names(group_names),
+        );
     }
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
@@ -4787,17 +4838,16 @@ mod tests {
         );
         let mut instant_message = None;
         let mut script_outbound = None;
-        let (_scripts_disabled, _start_chat, _backup, _environment, _services, _email_egress) =
-            stage_environment(
-                &mut config,
-                &Some(Arc::clone(&frame)),
-                &None,
-                Arc::new(ferroan_scene::script_store::ScriptStore::new()),
-                &mut instant_message,
-                &mut script_outbound,
-            )
-            .await
-            .expect("the stage runs to its end over a shipped region's configuration");
+        let (_start_chat, _backup, _environment, _services, _email_egress) = stage_environment(
+            &mut config,
+            &Some(Arc::clone(&frame)),
+            &None,
+            Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await
+        .expect("the stage runs to its end over a shipped region's configuration");
 
         let mut doors = script_outbound.take().expect(
             "the region's entry point installed no outbound doors, so llHTTPRequest \
@@ -4894,6 +4944,94 @@ mod tests {
              `[RegionInfo] RegionID`, so a create whose grid answers no default \
              region homes the account in a region other than the one that asked \
              for it"
+        );
+    }
+
+    /// Q703: `stage_http`'s land-console registration hands the console the
+    /// region's own resident and group legs, and not `None`.
+    ///
+    /// A source-structure witness, in the shape
+    /// `stage_listeners_hands_the_authentication_client_over` uses above for the
+    /// same reason: the registration is a local of a stage that binds the
+    /// region's whole HTTP surface, so neither it nor `serve` is reachable from
+    /// this crate's tests, and the owner-cell tests in
+    /// `crates/ferroan-region/src/land_console.rs` build their own reach over
+    /// seeded legs. Every one of those stays green with this block replaced by
+    /// the bare `LandConsole::new`, which is the defect the review named: the
+    /// constructor leaves both lookups `None`, the formatter then always takes
+    /// the missing-record path, and a running region prints `UnknownUMM2 <uuid>`
+    /// for a resident the grid holds and `Unknown Group` for a group it holds a
+    /// record of (`LandManagementModule.cs` 2791-2796 and 2822-2829). The
+    /// mutation this reddens is the block's own.
+    ///
+    /// Three needles, each read off the block's own text and each carrying a
+    /// `config.` field name so a comment naming the service cannot satisfy one:
+    /// the reach built from the four configuration values, the seams built from
+    /// that reach and this runtime, and the two builders each handed one half of
+    /// the pair. A reach built from another set of values reddens the first and
+    /// leaves the other two green; `None` in either builder reddens the third
+    /// alone; a seam built from a second reach reddens the second. The first two
+    /// stop short of their call's closing parenthesis, which Rust lets carry a
+    /// trailing comma, and so read the same however the block is laid out.
+    #[test]
+    fn stage_http_hands_the_land_console_the_regions_own_legs() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_http(")
+            .expect("stage_http");
+        let seams = below
+            .find("land_console::name_seams(")
+            .expect("the registration builds the console's two seams");
+        // The reach the seams are built from: the construction immediately above
+        // them, and the one in `stage_workers` is above the stage this test cut
+        // at, so the last one before the seams is this block's.
+        let reach_at = below[..seams]
+            .rfind("OwnerNameReach::new(")
+            .expect("the reach the seams are built from");
+        // Whitespace-insensitive, as the two above are: each assertion is a
+        // substring of one squashed run, so a reflow of the block cannot move it.
+        let reach: String = below[reach_at..seams]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let registered = below[seams..]
+            .find("register_land_commands(")
+            .map(|offset| seams + offset)
+            .expect("the registration");
+        let end = below[registered..]
+            .find(");\n")
+            .map(|offset| registered + offset + 3)
+            .expect("the registration's close");
+        let installed: String = below[seams..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            reach.contains(
+                "OwnerNameReach::new(Some(&config.groups),Some(&config.user_account_server_uri),\
+                 &config.grid_user_server_uri,&config.grid_home"
+            ),
+            "the console's reach is not built from `[Groups]`'s connector, \
+             `[UserAccountService] UserAccountServerURI`, `[GridUserService]`'s uri and \
+             `[GridHome]`, so the two owner cells 2791-2796 and 2822-2829 print are not \
+             the names the region's own services hold — the reach the frame's \
+             text-box path is built from at `stage_workers` reads the same four"
+        );
+        assert!(
+            installed.contains(
+                "land_console::name_seams(names,config.scope_id,&tokio::runtime::Handle::current()"
+            ),
+            "the two seams are not built from the reach this block constructed, over \
+             `[RegionInfo] ScopeID` and this server's runtime handle, so either the \
+             account leg is asked under a scope the configuration does not name or a \
+             blocking lookup is driven from a thread that is not the console's own"
+        );
+        assert!(
+            installed.contains(".with_owner_names(owner_names).with_group_names(group_names)"),
+            "the registration does not hand both halves of the pair to the console, so \
+             the bare constructor's `None` reaches the formatter and every parcel of a \
+             running region prints the pin's miss text"
         );
     }
 
