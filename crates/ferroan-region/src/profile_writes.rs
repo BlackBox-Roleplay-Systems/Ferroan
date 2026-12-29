@@ -635,12 +635,12 @@ mod tests {
         Services::new(profiles, String::new(), Uuid::nil(), empty_frame())
     }
 
-    /// A frame holding one **root** NPC, the only presence 1445-1450's guard
-    /// refuses: `create_npc` seats it through `Scene.AddNewAgent(npcAvatar,
-    /// PresenceType.Npc)` (`NPCModule.cs` 228) and a created NPC is not a child
-    /// agent, so `FindPresence` (1957-1964) hands it back.
-    async fn npc_frame(npc: Uuid) -> Arc<TerrainFrame> {
-        let frame = empty_frame();
+    /// Seat one NPC on a frame that is already running, as
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)` (`NPCModule.cs` 228)
+    /// does. A created NPC is made root by the arrival `CompleteMovement` runs
+    /// (234), so its row is not a child agent and `FindPresence` (1957-1964)
+    /// hands it back.
+    async fn seat_npc(frame: &TerrainFrame, npc: Uuid) {
         frame
             .create_npc(ferroan_scene::npc::NpcCreate {
                 agent_id: Some(npc),
@@ -663,6 +663,13 @@ mod tests {
             .await
             .expect("the frame answered")
             .expect("the create landed");
+    }
+
+    /// A frame holding one **root** NPC, the only presence 1445-1450's guard
+    /// refuses.
+    async fn npc_frame(npc: Uuid) -> Arc<TerrainFrame> {
+        let frame = empty_frame();
+        seat_npc(&frame, npc).await;
         frame
     }
 
@@ -961,6 +968,115 @@ mod tests {
             calls.lock().expect("the calls").is_empty(),
             "1449 returns before the model at 1452 and the service at 1464"
         );
+    }
+
+    /// 1445-1450's three filters read against the three rows each of them must
+    /// **not** refuse, all of them seated in one frame. A root NPC is refused,
+    /// which the sibling test above witnesses and this one re-asserts against the
+    /// other rows; a **child** NPC is not, because `FindPresence` (1957-1964)
+    /// answers null for a child agent and `!row.child` is that leg; a
+    /// **non-NPC** presence is not, because the guard's third leg is `IsNPC`; and
+    /// an id the frame holds no row for is not, because the first leg names the
+    /// target.
+    ///
+    /// One frame is the point rather than three. The sibling test seats an NPC and
+    /// then makes that same NPC its own target, so a guard that dropped
+    /// `row.uuid == target`, or `!row.child`, or the `PresenceType::Npc` arm would
+    /// refuse every note in the region for as long as any NPC was present and
+    /// stay green on every test in the module. Here the root NPC sits in the frame
+    /// while the other three notes go out, so each of the three landings reddens
+    /// on the one filter it reads and the recorded bodies name the target each was
+    /// asked for rather than only counting three calls.
+    #[tokio::test]
+    async fn the_npc_guard_refuses_the_root_npc_and_no_row_beside_it() {
+        let (addr, calls, _server) = stub(SUCCESS).await;
+        let root = Uuid::from_u128(4);
+        let child = Uuid::from_u128(5);
+        let viewer = Uuid::from_u128(6);
+        let stranger = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(1);
+
+        let frame = empty_frame();
+        seat_npc(&frame, root).await;
+        seat_npc(&frame, child).await;
+        // `MakeChildAgent` (`ScenePresence.cs` 1787-1790), the door that turns the
+        // second NPC's root row into the child `FindPresence` answers null from:
+        // the same kind and the same owner, `child` true and the actor gone.
+        frame
+            .make_child(child)
+            .expect("a running frame takes the make-child")
+            .wait()
+            .await
+            .expect("the frame answered");
+        // An arrival with no viewer circuit behind it, seated the way
+        // `environment_caps.rs` 1553-1559 seats one: `Avatar::new` gives the row
+        // `PresenceType::default()`, which is `User`, so `IsNPC` is false for it.
+        frame
+            .arrive(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [1.0, 0.0, 0.0],
+            )
+            .expect("a running frame takes the arrival")
+            .wait()
+            .await
+            .expect("the arrival seated");
+
+        let services = Services::new(registered(addr), String::new(), Uuid::nil(), frame);
+        let note = |target: Uuid| SceneAvatarNotes {
+            target,
+            notes: "a note".to_owned(),
+        };
+
+        let refused = avatar_notes_update(services.clone(), agent, note(root));
+        assert!(
+            matches!(refused.reply().await,
+                Ok(SceneReply::Alert { message, modal: false })
+                    if message == "Notes for NPCs not available"),
+            "1448 raises the module's own text for the root NPC while a child NPC \
+             and a viewer sit in the same frame"
+        );
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "1449 returns before the model at 1452 and the service at 1464, so the \
+             refusal is the only thing the frame has produced so far"
+        );
+
+        let asked = [child, viewer, stranger];
+        for target in asked {
+            let landed = avatar_notes_update(services.clone(), agent, note(target));
+            assert!(
+                matches!(landed.reply().await, Ok(SceneReply::Missing)),
+                "1470: the note for {target} is not a root NPC's, so it lands and \
+                 the pin sends nothing"
+            );
+        }
+
+        let bodies: Vec<Value> = calls
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        assert_eq!(
+            bodies.len(),
+            asked.len(),
+            "the three rows the guard does not refuse each reached the service"
+        );
+        for (body, target) in bodies.iter().zip(asked) {
+            assert_eq!(
+                body["params"]["TargetId"],
+                Value::String(target.to_string()),
+                "1452-1457: the call carries the target that was asked for and not \
+                 the NPC's"
+            );
+        }
     }
 
     /// What each of the four puts on the wire, member for member. This is the
