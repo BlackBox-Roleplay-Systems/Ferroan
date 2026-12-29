@@ -523,10 +523,12 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const NPC_CHAT_BYTES: &str = "region.npc-chat-bytes";
 /// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
 /// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
-/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// key (326) and the writes `SaveOutfitToDatabase` (1594-1625) and
+/// `SaveBotOutfit` (1628-1650) keep it as a map key. 255 is the class
 /// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
-/// kept, under the route `bot.create`.
+/// kept, under the route `bot.create` and, from Q638's save door, under
+/// `bot.save-outfit`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// Outfit entries one owner may hold in the region's bot session (Q515). The
 /// name bound above bounds each entry's text and not their number, and the pin
@@ -536,18 +538,40 @@ pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
 /// avatar's wardrobe. An owner already holding the key is replacing an entry and
 /// is never refused. Charged before the write, under the route `bot.create` by
-/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+/// the store, `bot.save-appearance` by the two `os*SaveAppearance` doors and
+/// `bot.save-outfit` by the save door Q638 adds.
 pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
 /// Bytes one stored outfit entry's copied look may carry at the two
-/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
-/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
-/// and 1611-1622 keeps every copy — and the entry bound above counts entries
-/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
-/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
-/// keeps, the same the avatar service puts on stored appearance rows
-/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
-/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+/// `os*SaveAppearance` doors (Q515) and the save door Q638 adds. Every entry
+/// owns a copy of the source's look — `BotManager.cs` 1610 copies the whole
+/// `AvatarAppearance` per entry, 1638 copies the bot's seat appearance, and
+/// 1611-1622 and 1639-1647 keep every copy — and the entry bound above counts
+/// entries and not their bytes, while the pin reads no cap on any of it.
+/// 1 MiB is the measurement and the value the NPC create door's
+/// `region.npc-appearance-bytes` keeps, the same the avatar service puts on
+/// stored appearance rows (`avatar.row-bytes`). Charged on the copied look's
+/// visual-parameter and baked-texture bytes before the write, under the route
+/// `bot.save-appearance` and, from Q638's save door, `bot.save-outfit`.
 pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
+/// Bytes one bot tag may carry at the tag doors (Q638). The pin reads no cap:
+/// `BotManager.cs` 1708-1713 stores the tag the door was given in the record's
+/// `HashSet<string>` (67) and nothing bounds its length, so a script that varies
+/// the tag grows the set's text with every distinct one, and the two walks
+/// (`GetBotsWithTag` 1736-1754, `RemoveBotsWithTag` 1756-1776) read every tag
+/// every record holds. 255 is the class `region.bot-outfit-name-bytes` keeps and
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the set keeps the tag, under the
+/// route `bot.tag`.
+pub const BOT_TAG_BYTES: &str = "region.bot-tag-bytes";
+/// Tags one bot may hold in the region's bot session (Q638). The byte bound
+/// above bounds each tag's text and not their number, and the pin reads no count
+/// cap either: every distinct tag `AddTagToBot` (1708-1713) is given grows the
+/// record's set, and a re-add of a tag the set holds answers without growth, as
+/// `HashSet.Add` does. 1024 is the class `region.bot-outfit-entries` keeps and
+/// is far past any avatar's wardrobe; it bounds the set at a number the pin's
+/// own listing (`GetBotTags` 1729-1734) would still carry whole. Charged before
+/// the add grows the set, under the route `bot.tag`; a re-add is never refused.
+pub const BOT_TAGS_PER_BOT: &str = "region.bot-tags-per-bot";
 /// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
 /// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
 /// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
