@@ -133,9 +133,20 @@ pub trait Subscriber: Send + Sync + 'static {
     /// the pin's subscription edits it in place: 158-159 clears `offline` and
     /// 162-163 fills a zero `timestamp`.
     ///
-    /// A subscription that panics takes the process with it, which is what the
-    /// pin's catch at 2136-2140 keeps from happening, so nothing here may panic
-    /// on a message from outside.
+    /// A subscription that panics takes the rest of the list with it. The loop at
+    /// [`Dispatch::trigger`] carries no `catch_unwind`, so the panic leaves the
+    /// raise whole: the subscriptions behind it are not invoked and the handler
+    /// unwinds before it builds a reply. The pin does not do that —
+    /// `EventManager.cs` 2136-2140 catches, logs and walks on to the next
+    /// delegate — and the divergence is recorded in
+    /// `crates/ferroan-region/entries/grid-instant-message-q868.md` rather than
+    /// left to be found.
+    ///
+    /// So nothing in a `receive` may panic on a message from outside, and that is
+    /// the subscription's contract and Q907's two inherit it. The workspace's
+    /// denial of `panic`, `unwrap_used` and `expect` at `Cargo.toml` 38-44 holds
+    /// the hand-written ones and not an overflow or an index, so the lint is a
+    /// backstop and not the proof.
     fn receive(&self, message: &mut GridInstantMessage) -> Outcome;
 }
 
@@ -180,7 +191,9 @@ impl Dispatch {
 
     /// `EventManager.TriggerIncomingInstantMessage` (`EventManager.cs`
     /// 2125-2144) for one message: every subscription in turn, in the order it
-    /// was subscribed, and whether any took it.
+    /// was subscribed, and whether any took it. The subscription list and its
+    /// order are the pin's; the catch at 2136-2140 is not reproduced, and
+    /// [`Subscriber::receive`] records why.
     ///
     /// The raise happens whether or not anything is subscribed. The pin raises
     /// on the scene's event manager and the list may be empty, and the caller's
