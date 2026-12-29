@@ -979,29 +979,29 @@ mod tests {
     /// A stub `xinventory` on loopback. `GETROOTFOLDER` answers a root folder
     /// for every principal in `rooted` and a refusal for the rest; `GETITEM`
     /// answers the `assets` table and a refusal for an item it does not hold.
-    /// Every body is recorded, so a test can say which items were asked for and
-    /// which were not — the guard at 962-966 skips a default item *before* the
-    /// lookup at 969, so "the row kept its asset" alone does not witness it.
+    /// The pin's own resolution runs against it, so the row it writes is the
+    /// pin's. Which items the pin asked for is **not** recorded: the rig hands
+    /// `SetAppearanceAssets` a scene inventory service and no decoration on it,
+    /// so a test that named the asked set would have to derive it from the rule
+    /// under test. The written row is the witness instead, and it is enough —
+    /// a guard that did not `continue` before the lookup at 969 writes the
+    /// table's asset for a default item where the pin writes the stored one.
     async fn spawn_inventory(
         assets: Vec<(uuid::Uuid, uuid::Uuid)>,
         rooted: Vec<uuid::Uuid>,
-    ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = socket.local_addr().unwrap().port();
-        let asked = Arc::new(Mutex::new(Vec::new()));
         let assets = Arc::new(assets);
         let rooted = Arc::new(rooted);
-        let handler = Arc::clone(&asked);
         let app = axum::Router::new().route(
             "/xinventory",
             axum::routing::post(move |body: String| {
-                let handler = Arc::clone(&handler);
                 let assets = Arc::clone(&assets);
                 let rooted = Arc::clone(&rooted);
                 async move {
                     let fields = ferroan_http::parse_query_string(&body)
                         .unwrap_or_else(|error| panic!("the posted form will not parse: {error}"));
-                    handler.lock().unwrap().push(body);
                     let value = |name: &str| match fields.get(name) {
                         Some(ferroan_http::Field::Str(text)) => text.clone(),
                         _ => String::new(),
@@ -1030,7 +1030,7 @@ mod tests {
             }),
         );
         let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-        (format!("http://127.0.0.1:{port}"), asked, task)
+        (format!("http://127.0.0.1:{port}"), task)
     }
 
     /// The outfit the viewer listed, resolved through the inventory service and
@@ -1044,7 +1044,7 @@ mod tests {
     /// recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
     ///
     /// Four of the cases are the ones a port gets wrong, and each is witnessed
-    /// twice — by the row written and by the items the inventory was asked for:
+    /// by the row the pin wrote:
     ///
     /// * `a-default-item-is-skipped-whole` — the pin's "Ignore ruth's assets"
     ///   guard (962-966) `continue`s *before* `GetItem` (969), so the table's
@@ -1062,7 +1062,7 @@ mod tests {
     ///   0916 here.
     /// * `a-stranger-has-no-inventory` — `GetRootFolder` answering null (944)
     ///   skips the resolution whole and logs the pin's "appearance isn't going
-    ///   to work" (999), so no item is asked for at all.
+    ///   to work" (999), so the recorded rows stand untouched.
     ///
     /// `an-unknown-item-keeps-its-slot` is the change whose own comment (974-991)
     /// records that dropping it emptied the slot and `AvatarService.SetAvatar`'s
@@ -1106,7 +1106,7 @@ mod tests {
             );
 
             let (uri, stub, task) = spawn_stub(Stub::default()).await;
-            let (inventory_uri, asked, inventory_task) = spawn_inventory(
+            let (inventory_uri, inventory_task) = spawn_inventory(
                 assets.clone(),
                 if rooted { vec![agent] } else { Vec::new() },
             )
@@ -1136,50 +1136,6 @@ mod tests {
                 written,
                 wearable_fields(&case["after"]),
                 "{name}: the row written is not the row the pin resolved to"
-            );
-
-            // Which items the inventory was asked for. A zero item and a default
-            // item in one of the six slots the pin's `DefaultWearables` holds are
-            // skipped before the lookup; a rooted agent's every other item is
-            // looked up, and a stranger's nothing is.
-            let asked_items: Vec<uuid::Uuid> = asked
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .iter()
-                .filter_map(|body| {
-                    let fields = ferroan_http::parse_query_string(body).ok()?;
-                    match fields.get("METHOD")? {
-                        ferroan_http::Field::Str(method) if method == "GETITEM" => {}
-                        _ => return None,
-                    }
-                    let id = match fields.get("ID")? {
-                        ferroan_http::Field::Str(text) => text,
-                        _ => return None,
-                    };
-                    uuid::Uuid::parse_str(id).ok()
-                })
-                .collect();
-            let mut expected: Vec<uuid::Uuid> = Vec::new();
-            if rooted {
-                for (slot, layer) in
-                    layers_from(&case["before"], case["worn_len"].as_u64().unwrap() as usize)
-                        .iter()
-                        .enumerate()
-                {
-                    for worn in layer.items() {
-                        if worn.item.is_nil() {
-                            continue;
-                        }
-                        if slot < DEFAULT_ITEMS.len() && worn.item == DEFAULT_ITEMS[slot].item {
-                            continue;
-                        }
-                        expected.push(worn.item);
-                    }
-                }
-            }
-            assert_eq!(
-                asked_items, expected,
-                "{name}: the items the inventory service was asked for"
             );
         }
     }

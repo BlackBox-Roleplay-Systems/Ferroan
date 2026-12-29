@@ -246,10 +246,12 @@ pub fn apply_size(size: [f32; 3]) -> ([f32; 3], f32) {
 ///
 /// `wearables` is the outfit the presence holds when the job was queued
 /// (Q917): the stored rows the region seeded, folded with every
-/// `AgentIsNowWearing` the viewer sent since. The worker resolves each item id
-/// that carries no asset against the inventory (`SetAppearanceAssets`, 940)
-/// before writing the rows, so an item the viewer has just put on is stored
-/// with the asset the inventory names for it.
+/// `AgentIsNowWearing` the viewer sent since. The worker resolves every item id
+/// in it against the inventory (`SetAppearanceAssets`, 940) before writing the
+/// rows — a zero id and one of the six default items excepted — and takes the
+/// asset the inventory names, so an item the viewer has just put on is stored
+/// with the asset the inventory holds for it, and an item the inventory cannot
+/// name keeps the asset the fold carried over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
