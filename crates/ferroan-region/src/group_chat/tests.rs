@@ -39,6 +39,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,15 +49,20 @@ use ferroan_client::{
     DIALOG_SESSION_SEND, GroupChatPacket,
 };
 use ferroan_config::Config;
-use ferroan_scene::instant_message::OutboundMessage;
+use ferroan_scene::{
+    AvatarLook, AvatarPacket, DeleteRights, ViewerLink, instant_message::OutboundMessage,
+    terse::ViewerFeed,
+};
 use ferroan_services::groups::{ALL_POWERS, JOIN_CHAT};
 use serde_json::Value;
+use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use super::{
-    Delivery, DeliveryError, EstateAsk, FrameEstate, Gate, GroupChat, Identity, MAX_FANOUT,
-    MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome,
-    PRESENCE_CACHE_SECONDS, Presence, agent_list_updates, start_reply, unix_seconds,
+    Delivery, DeliveryBudget, DeliveryError, EstateAsk, FrameDelivery, FrameEstate, Gate,
+    GroupChat, Identity, MAX_FANOUT, MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS, MAX_SESSIONS,
+    MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS, Presence, agent_list_updates,
+    start_reply, unix_seconds,
 };
 
 use crate::grid::PresenceRow;
@@ -358,7 +364,7 @@ impl Seams {
 /// One limit's hit count, read the way the crate's other counter tests read
 /// theirs — `main.rs` 22171-22177 — as the metrics text's one line per
 /// (limit, action) pair. No serial lock is taken, and the reason holds per id
-/// rather than globally: each of the three the fan-out reports is driven by
+/// rather than globally: each of the four this file reports is driven by
 /// exactly one test in this file, so no counter can move under a test running
 /// alongside it. `region.group-chat-bucket`'s truncate is
 /// `a_group_name_past_the_cut_delivers_the_bytes_the_oracle_recorded`, the one
@@ -368,8 +374,14 @@ impl Seams {
 /// `a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only`, and
 /// `region.group-chat-presence-cache`'s refuse is
 /// `the_online_cache_holds_its_bound_and_asks_again_past_it`; neither renames a
-/// group, so neither trips the bucket's bound either. The count is read before
-/// and after that one test's line and the difference is the witness.
+/// group, so neither trips the bucket's bound either.
+/// `region.group-chat-deliveries`'s refuse is
+/// `a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused`,
+/// and it is the only test here that posts with every place held: the other one
+/// that reaches [`FrameDelivery`], `a_closed_frame_gives_its_place_back`, posts
+/// a single delivery into a budget of one and is accepted, and the fan-out rows
+/// drive [`NoSeams`], which posts nothing at all. The count is read before and
+/// after that one test's line and the difference is the witness.
 fn limit_hits(limit: &str, action: &str) -> u64 {
     let needle = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
@@ -2382,7 +2394,7 @@ async fn the_delivered_message_carries_the_thirteen_fields() {
 /// have. `GETGROUPMEMBERS` carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), so the only bound above the
 /// fan-out is the store's `groups.store-rows` — 100,000 rows in one read — and
-/// the frame's request channel is unbounded (`frame.rs` 11962-11964). One
+/// the frame's request channel is unbounded (`frame.rs` 11978-11980). One
 /// viewer's `SessionSend` must not become 100,000 packets.
 ///
 /// The cut is reported with `drop_bound`, whose action is `drop`, and the count
@@ -3564,5 +3576,254 @@ fn the_member_narrows_a_stored_identifier_the_way_the_pin_narrows_it() {
         super::member_avatar(&format!("{head};https://away.example/; ")),
         Some(avatar),
         "3989-4005"
+    );
+}
+
+/// One line's packet, for the two tests below that post through
+/// [`FrameDelivery`] rather than through the fan-out.
+fn delivery_message() -> OutboundMessage {
+    OutboundMessage {
+        from_agent_id: member(),
+        from_agent_name: String::new(),
+        to_agent_id: owner(),
+        dialog: DIALOG_SESSION_SEND,
+        from_group: true,
+        message: String::new(),
+        im_session_id: east(),
+        offline: 0,
+        position: [0.0; 3],
+        binary_bucket: Vec::new(),
+        parent_estate_id: 1,
+        region_id: REGION,
+        timestamp: 0,
+    }
+}
+
+/// The region's delivery bound at its own figure, and the one delivery past it
+/// (Q754, the manager's ruling's second point: "a frame that does not read,
+/// posts until the limit, one refusal reported; let the frame read, and the next
+/// line arrives").
+///
+/// The first half is written as the state that sentence describes and not as a
+/// frame that stalls, and the reason is worth recording because it is the reason
+/// no test here can stall one: every [`ferroan_scene::TerrainFrame`] constructor
+/// spawns the loop that drains the request channel
+/// (`crates/ferroan-scene/src/frame/scene_open.rs` 656-679), that channel
+/// refuses nothing while the loop lives (`frame.rs` 11978-11980), and the loop
+/// drains as fast as the deliveries arrive — so a live frame gives every place
+/// back before the next post, and a test that posted at one would read the
+/// scheduler rather than the bound. What a stalled loop leaves behind is the
+/// places spent by requests it has not reached, and that is what this holds:
+/// [`DeliveryBudget::take`] is the acquisition the delivery itself makes, and
+/// the place a delivery holds until the loop's `drop(guard)` is this same place.
+/// The half that runs against a frame which does read is
+/// `the_frame_gives_the_place_back_once_the_packet_is_on_the_recipient_s_feed`.
+#[tokio::test]
+async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused() {
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+    let budget = DeliveryBudget::new();
+    let delivery = FrameDelivery::with_budget(Arc::clone(&frame), budget.clone());
+    // The figure the ruling names, written out and not read off the constant: a
+    // test that read `MAX_DELIVERIES` here would follow the constant wherever it
+    // went and never say so. Both directions are witnessed — if the constant grew
+    // past this bound the delivery below would be accepted and the assertion
+    // after it fails, and if it shrank the hold cannot fill and the assertion
+    // before it fails.
+    const BOUND: usize = 4 * MAX_FANOUT;
+    // Posts until the limit: every place spent by a request the loop has not
+    // reached, which is four lines' worth of fan-out and past this region's
+    // `MaxAgents` (100 by default, `RegionInfo.cs` 698) by a factor of forty.
+    let mut held: Vec<_> = (0..BOUND).filter_map(|_| budget.take()).collect();
+    assert_eq!(
+        held.len(),
+        BOUND,
+        "the region's budget holds {} places, 4 x MAX_FANOUT",
+        BOUND
+    );
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
+    let refused = delivery.send(owner(), &delivery_message());
+    let reported = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse") - before;
+    assert_eq!(
+        refused,
+        Err(DeliveryError::NoPermit),
+        "one past the limit is refused, and not posted"
+    );
+    assert_eq!(
+        reported, 1,
+        "the one refusal is reported once, under its own id"
+    );
+    // Let the frame read: one place comes back and the next line arrives.
+    drop(held.pop());
+    assert_eq!(
+        delivery.send(owner(), &delivery_message()),
+        Ok(()),
+        "the next line arrives once a place is free"
+    );
+}
+
+/// Attach a viewer so the frame's delivery is observable. The attach registers
+/// the viewer in the scene's registry and `Scene.send` checks nothing but that
+/// registry (`frame.rs` 19511-19515), so a packet rides with no presence behind
+/// it; this is `attachment_save.rs`'s helper, which the crate's other delivery
+/// tests copy.
+async fn attached(frame: &ferroan_scene::TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: Arc::new(AvatarLook {
+            first_name: "Chat".to_owned(),
+            last_name: "Member".to_owned(),
+            title: String::new(),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.9,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        god: ferroan_scene::GodController::default(),
+    };
+    frame.attach(agent, link).unwrap().wait().await.unwrap();
+    feed
+}
+
+/// A delivery guard that reads the recipient's feed at the moment the frame
+/// gives it back.
+///
+/// The place it holds is the one [`DeliveryBudget::take`] hands out and
+/// [`FrameDelivery::send`] puts in the request's guard, so what this witnesses
+/// is the frame's own arm and not a stand-in for it: the arm cannot tell a
+/// region's permit from a permit with a feed reading attached, and the reading
+/// is the only way to see the order the two happen in.
+struct FeedWitness {
+    /// The region's place, held until the body below has read the feed and then
+    /// given back by hand.
+    place: Option<OwnedSemaphorePermit>,
+    feed: Arc<ViewerFeed>,
+    seen: Arc<Mutex<Option<usize>>>,
+}
+
+impl Drop for FeedWitness {
+    fn drop(&mut self) {
+        // Taken here and given back at the end of the body, so the order below is
+        // the order this states and not the order the struct's fields happen to
+        // drop in: the feed is read while the region still holds its place for
+        // this delivery, and the place goes back after the read.
+        let place = self.place.take();
+        let instant = self
+            .feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, AvatarPacket::InstantMessage(_)))
+            .count();
+        *self
+            .seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(instant);
+        drop(place);
+    }
+}
+
+/// The place comes back only after the frame handed the packet on (Q754, the
+/// ruling's second point: the frame "only drops it after it has handed the
+/// packet to the circuit").
+///
+/// This is the half of the bound that a count cannot witness. The deliveries
+/// limit says the place is spent from the post until the loop hands the packet
+/// on, and a test that only counts places cannot tell that order from the
+/// other one: a guard dropped *before* `scene.send` would give every place back
+/// just as readily, and the bound would then be spending places on packets that
+/// had not left. So the guard reads the recipient's feed as it is given back,
+/// and `Some(1)` below is the packet being there at that moment — `Some(0)` is
+/// what the other order leaves.
+///
+/// The wait is bounded rather than a fixed sleep because the frame delivers on
+/// its own thread and the post is not the delivery (`attachment_save.rs`'s note
+/// on the same window); it ends the moment the guard has run.
+#[tokio::test]
+async fn the_frame_gives_the_place_back_once_the_packet_is_on_the_recipient_s_feed() {
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+    let message = delivery_message();
+    let feed = attached(&frame, message.to_agent_id).await;
+    let budget = DeliveryBudget::with_total(1);
+    let seen = Arc::new(Mutex::new(None));
+    let Some(place) = budget.take() else {
+        panic!("a budget of one starts with its place free");
+    };
+    let witness = FeedWitness {
+        place: Some(place),
+        feed: Arc::clone(&feed),
+        seen: Arc::clone(&seen),
+    };
+    frame
+        .send_instant_message(
+            message.to_agent_id,
+            Box::new(ferroan_scene::instant_message::viewer_message(&message)),
+            Some(Box::new(witness)),
+        )
+        .expect("the open frame takes the delivery");
+
+    let began = Instant::now();
+    while seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_none()
+    {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the frame never handed the packet on, so the guard never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(
+        *seen.lock().unwrap_or_else(|poison| poison.into_inner()),
+        Some(1),
+        "the packet was on the recipient's feed when the frame gave the place \
+         back; a guard dropped before `scene.send` would have read none"
+    );
+    assert!(
+        budget.take().is_some(),
+        "the place came back with the packet, so the next line has one to take"
+    );
+}
+
+/// A closed frame gives its permits back (Q754, the ruling's third sentence).
+///
+/// The place a delivery holds rides the request as its guard, so both ways a
+/// request can end without being answered have to give it back: the channel's
+/// own `Err` consumes the request, and a stop drops the requests still queued at
+/// `crates/ferroan-scene/src/frame/run.rs` 756's `drop(rx)`. This drives the
+/// second, and the join in [`ferroan_scene::TerrainFrame`]'s `Drop` makes it
+/// deterministic — by the time the last handle is dropped the loop has run, so
+/// every request it still held is gone and its place is back, whether the
+/// delivery was answered on the way or dropped with the queue.
+#[tokio::test]
+async fn a_closed_frame_gives_its_place_back() {
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+    let budget = DeliveryBudget::with_total(1);
+    let delivery = FrameDelivery::with_budget(Arc::clone(&frame), budget.clone());
+    assert_eq!(
+        delivery.send(owner(), &delivery_message()),
+        Ok(()),
+        "the open frame takes the delivery, and the region's only place rides it"
+    );
+    frame.stop();
+    // Both handles, or the frame's `Drop` does not run and nothing is joined.
+    drop(delivery);
+    drop(frame);
+    assert!(
+        budget.take().is_some(),
+        "the closed frame gave the place back"
     );
 }

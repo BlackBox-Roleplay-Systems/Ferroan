@@ -993,6 +993,23 @@ pub const REGION_GROUP_CHAT_PRESENCE_CACHE: &str = "region.group-chat-presence-c
 /// already carries `script.instant-message-bucket` for the script's own bucket
 /// text, and this is the group chat's call of it, under its own id.
 pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
+/// Instant-message deliveries one region holds on the frame's channel (Q754).
+/// `SendMessageToGroup`'s local delivery (418) hands every online member of the
+/// group a copy of the sender's own packet, and `TerrainFrame::request`
+/// (`crates/ferroan-scene/src/frame.rs` 11978-11980) writes to a channel that
+/// never refuses while the receiver lives, so nothing bounds those sends and the
+/// request carries no reply a delivery could wait on: 1024 members
+/// (`region.group-chat-fanout`) under eight packets in flight
+/// (`region.group-chat-posts`) is 8192 requests on an unbounded channel.
+/// Ferroan gives the region one budget of four times the fan-out bound and takes
+/// a place per delivery, the place riding the request as an opaque guard the
+/// loop drops once the packet is on the recipient's feed. Every exit gives it
+/// back: the closed channel's `Err` consumes the request, and a stop drops the
+/// requests still queued. A delivery with no free place is refused without
+/// waiting and reported here. The invitation a member who has not opened the
+/// session gets takes no place — it rides the viewer's event queue, which holds
+/// its own two soft bounds.
+pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself

@@ -232,6 +232,7 @@ use ferroan_llsd::Llsd;
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::instant_message::OutboundMessage;
 use ferroan_services::groups::{JOIN_CHAT, omv_uuid_parsed};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{RegionConfigError, boolean, boolean_or};
 use crate::grid::PresenceRow;
@@ -258,9 +259,20 @@ const ROUTE_MEMBERS: &str = "group-chat-members";
 /// comes from `GETGROUPMEMBERS`, which carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), and the pin walks all of it,
 /// sending one packet per member. Ferroan walks this many and reports the rest:
-/// the frame's request channel is unbounded (`frame.rs` 11962-11964), so without
+/// the frame's request channel is unbounded (`frame.rs` 11978-11980), so without
 /// this one viewer packet could put 100,000 sends on the wire.
 const MAX_FANOUT: usize = 1024;
+/// The places one region holds for deliveries it has taken and not yet handed on
+/// (Q754). [`MAX_FANOUT`] bounds one fan-out's members and not the number of
+/// deliveries the region can have in flight: the frame's request channel is
+/// unbounded (`frame.rs` 11978-11980) and a delivery carries no reply to wait
+/// on, so eight session packets in flight ([`ferroan_diag::REGION_GROUP_CHAT_POSTS`],
+/// eight per region) each walking 1024 members is 8192 requests with nothing
+/// reading them. Four times the fan-out bound is four lines' worth, and past this
+/// region's `MaxAgents` (100 by default, `RegionInfo.cs` 698) by a factor of
+/// forty, so the bound is for the amplification and no group a real region holds
+/// is refused.
+const MAX_DELIVERIES: usize = 4 * MAX_FANOUT;
 /// Group keys the online-members cache holds (Q754). `m_usersOnlineCache`
 /// (74-76) is unbounded in its keys.
 const MAX_PRESENCE_CACHE: usize = 256;
@@ -270,6 +282,8 @@ const MAX_PRESENCE_CACHE: usize = 256;
 const PRESENCE_CACHE_SECONDS: u64 = 20;
 /// The route a limit readout shows for a fan-out cut.
 const ROUTE_FANOUT: &str = "group-chat-fanout";
+/// The route a limit readout shows for a refused delivery.
+const ROUTE_DELIVERIES: &str = "group-chat-deliveries";
 /// The route a limit readout shows for an uncached group.
 const ROUTE_PRESENCE_CACHE: &str = "group-chat-presence-cache";
 /// The route a limit readout shows for a cut group name.
@@ -499,9 +513,14 @@ impl Presence for RegionPresence {
 /// exists and the send cannot fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryError {
-    /// The frame's request channel is closed, which `frame.rs` 11962-11964
+    /// The frame's request channel is closed, which `frame.rs` 11978-11980
     /// refuses for one reason only: the region is stopping.
     Stopped,
+    /// Every place in the region's delivery budget was held, so this delivery
+    /// was refused without being posted (Q754). The frame is not involved:
+    /// nothing was asked of it, nothing is waited for, and the place is not
+    /// spent — the next delivery takes it.
+    NoPermit,
 }
 
 /// `client.SendInstantMessage(im)` (584) — the one delivery the pin makes to an
@@ -523,6 +542,7 @@ pub trait Delivery: Send + Sync {
 #[derive(Clone)]
 pub struct FrameDelivery {
     frame: Arc<TerrainFrame>,
+    budget: Arc<DeliveryBudget>,
 }
 
 impl FrameDelivery {
@@ -530,13 +550,44 @@ impl FrameDelivery {
     /// not a `Weak` because the frame holds no handle back on the module: the
     /// closure that reaches it is stored on the circuit, and
     /// `estate_connector.rs` 219 holds the frame the same way.
+    ///
+    /// The budget comes with it, and a clone shares that one `Arc`: the counter
+    /// is the region's and not the delivery's, so every handle a caller holds
+    /// spends from the same [`MAX_DELIVERIES`] places.
     pub fn new(frame: Arc<TerrainFrame>) -> Self {
-        Self { frame }
+        Self {
+            frame,
+            budget: Arc::new(DeliveryBudget::new()),
+        }
+    }
+
+    /// The frame and one budget a caller brings, for a test whose bound has to
+    /// bite at a count it can post rather than at [`MAX_DELIVERIES`].
+    pub fn with_budget(frame: Arc<TerrainFrame>, budget: DeliveryBudget) -> Self {
+        Self {
+            frame,
+            budget: Arc::new(budget),
+        }
     }
 }
 
 impl Delivery for FrameDelivery {
     fn send(&self, to: Uuid, message: &OutboundMessage) -> Result<(), DeliveryError> {
+        // One place for this delivery, taken and not waited for (Q754). The
+        // frame's channel refuses nothing while the loop lives, so this bound
+        // (`region.group-chat-deliveries`) is the only thing between a fan-out
+        // and the requests it names, and a refusal is the pin's own outcome at
+        // 418 for a member it could not reach: logged and skipped.
+        let Some(place) = self.budget.take() else {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_GROUP_CHAT_DELIVERIES,
+                Kind::Hard,
+                self.budget.total as u64,
+                (self.budget.total + 1) as u64,
+                ROUTE_DELIVERIES,
+            );
+            return Err(DeliveryError::NoPermit);
+        };
         // `LLClientView.SendInstantMessage` (1167-1256), whose bytes a C#
         // standalone's own 191-byte datagram witnesses:
         // `fixtures/trailing/improved-instant-message.bin`, rebuilt from
@@ -545,9 +596,62 @@ impl Delivery for FrameDelivery {
         // and `docs/found/Q409.md`'s first entry records the encoder as
         // identical at that capture's revision and at Pin10.
         let packet = ferroan_scene::instant_message::viewer_message(message);
+        // The place rides the request as an opaque guard and the frame's loop
+        // gives it back once the packet is on the recipient's feed. An `Err`
+        // here consumes the request and so gives it back at once, which is the
+        // closed frame's case: nothing is left held by a region that is stopping.
         self.frame
-            .send_instant_message(to, Box::new(packet))
+            .send_instant_message(to, Box::new(packet), Some(Box::new(place)))
             .map_err(|_| DeliveryError::Stopped)
+    }
+}
+
+/// One region's places for instant-message deliveries it has taken and not yet
+/// handed on (Q754).
+///
+/// A delivery is a request on the frame's unbounded channel and carries no
+/// reply, so nothing else in the system says when one has left: the fan-out
+/// posts and moves to the next member. This is that count. It is a semaphore
+/// rather than a counter of its own because the region already bounds a
+/// similar window the same way — `main.rs` 1553's eight session packets in
+/// flight — and an owned permit returns its place on every exit path, a panic's
+/// unwind included, without a `Drop` impl to keep correct.
+///
+/// A clone is the same budget and not a second one: the places live behind the
+/// `Arc`, so every handle a caller holds spends from the same counter.
+#[derive(Clone)]
+pub struct DeliveryBudget {
+    places: Arc<Semaphore>,
+    total: usize,
+}
+
+impl DeliveryBudget {
+    /// The region's budget: [`MAX_DELIVERIES`] places.
+    pub fn new() -> Self {
+        Self::with_total(MAX_DELIVERIES)
+    }
+
+    /// A budget of `total` places. The test door [`FrameDelivery::with_budget`]
+    /// takes, and the only reason `total` is a field and not read off the
+    /// semaphore: the refusal reports the bound it was given, and a semaphore
+    /// does not answer with the number it started at.
+    pub fn with_total(total: usize) -> Self {
+        Self {
+            places: Arc::new(Semaphore::new(total)),
+            total,
+        }
+    }
+
+    /// One place, or `None` when every place is held. Never waits, and never
+    /// takes more than one.
+    fn take(&self) -> Option<OwnedSemaphorePermit> {
+        self.places.clone().try_acquire_owned().ok()
+    }
+}
+
+impl Default for DeliveryBudget {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -560,14 +664,14 @@ impl Delivery for FrameDelivery {
 /// often as a line arrives: an estate whose parent changes is followed on the
 /// next line, and a line already in flight carries the parent that stood when it
 /// was built. [`TerrainFrame::region_info_state`] is the frame's own answer, read
-/// on its thread because that is where the model lives (`frame.rs` 7733-7757),
+/// on its thread because that is where the model lives (`frame.rs` 7749-7773),
 /// and it is the read the estate handler's transport already makes.
 pub trait EstateAsk: Send + Sync {
     /// The region's estate parent, or `None` when the frame does not answer.
     ///
     /// There is one reason and the pin has no case for it, because the pin reads
     /// the scene it is standing in: the frame's request channel is closed, which
-    /// `frame.rs` 11962-11964 refuses for one reason only — the region is
+    /// `frame.rs` 11978-11980 refuses for one reason only — the region is
     /// stopping. The caller drops the line and logs it.
     fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>>;
 }
@@ -1045,9 +1149,12 @@ impl GroupChat {
             timestamp: stamp.timestamp,
         };
         // The pin has no failure to log here: `GetActiveClient` answered non-null
-        // at 571 and `SendInstantMessage` returns void. `Err` is the frame's
-        // request channel being closed, which it does for one reason only — the
-        // region is stopping — so the fan-out goes on to the next member.
+        // at 571 and `SendInstantMessage` returns void. `Err` is Ferroan's and
+        // comes from one of two places — the frame's request channel being
+        // closed, which it does for one reason only, the region is stopping, or
+        // every place in the region's delivery budget being held (Q754) — and
+        // either way the fan-out goes on to the next member, which is what 418
+        // does with whatever it finds.
         if let Err(error) = self.delivery.send(packet.to_agent, &message) {
             tracing::warn!(
                 "ferroan-region: a group chat session message could not be delivered to {}: {error:?}",
@@ -1319,7 +1426,7 @@ impl GroupChat {
     /// put every id into one request. `GETGROUPMEMBERS` carries no cap of the
     /// service's own (`docs/limits/groups.reply-rows.md`, Q824), so the only
     /// bound above is the store's `groups.store-rows` — 100,000 rows in one read
-    /// — and the frame's request channel is unbounded (`frame.rs` 11962-11964),
+    /// — and the frame's request channel is unbounded (`frame.rs` 11978-11980),
     /// refusing only when the region is stopping.
     ///
     /// A failed call answers nobody, which is the same answer a group with no
