@@ -1185,8 +1185,10 @@ async fn the_recorded_hyperlink_row_is_the_row_the_linker_stores() {
 ///
 /// What this does not witness is the three lookups, and the fold is the reason
 /// and not the service. A `GridService` over a store double is reachable from
-/// here — `grid/gatekeeper/tests.rs` and `grid/tests.rs` both build one and
-/// drive `dispatch` — but this recording's reply has `<regionSecret>` and
+/// here — `GridService<D: RegionStore>` takes the `impl RegionStore` this
+/// module's own row double already is, `grid/gatekeeper/tests.rs` builds one
+/// over its rows, and `grid/tests.rs` drives `http::dispatch` over one built on
+/// `NullRegionData` — but this recording's reply has `<regionSecret>` and
 /// `<regionMapTexture>` replaced by the class of value they are before it is
 /// written, that fold lives in the xtask and does not run backwards, so a
 /// replay from this crate compares cells and not documents. They are recorded,
