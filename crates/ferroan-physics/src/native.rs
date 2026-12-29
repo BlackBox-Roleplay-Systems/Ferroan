@@ -1049,12 +1049,10 @@ struct DrainedMotion {
     acceleration: [f32; 3],
     /// Whether the body was active at the last drain. The pin reads the same
     /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
-    /// body the
-    /// step buffer holds can carry; this scene walks every dynamic part, so it
-    /// step keeps the flag itself to tell a body that slept **this** step —
-    /// which
-    /// the pin zeroes — from one that was already asleep and out of the
-    /// buffer, whose `_acceleration` the pin leaves alone.
+    /// body the step buffer holds can carry; this scene walks every dynamic
+    /// part, so it keeps the flag itself to tell a body that slept **this**
+    /// step — which the pin zeroes — from one that was already asleep and out
+    /// of the buffer, whose `_acceleration` the pin leaves alone.
     active: bool,
 }
 
@@ -1098,6 +1096,27 @@ fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
 /// The `stepSeconds` handed in is the time the drained velocity change spans,
 /// which in this crate is the step and not the solver slice inside it:
 /// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
+///
+/// Neither arm of that guard has a test, and the two reasons differ. `no_span`
+/// is unreachable by construction: this function's only caller is
+/// [`RegionScene::drain_accelerations`], and its one call site sits behind
+/// `thread.rs` 3745's `dt.is_finite() && dt > 0.0` gate on `advance`, so the
+/// `step_seconds` handed down is finite and positive at every call and this
+/// half is a contract rather than a case. `went_to_sleep` is reachable in
+/// production — the engine's deactivation listener `on_body_deactivated`
+/// queues a delta when Jolt puts a body to sleep inside a step, and the
+/// vehicle rest rule calls `deactivate` once `held_time` passes
+/// `HELD_BEFORE_SLEEP` — but no door from the scene crate drives either on
+/// demand: `deactivate_body` is `pub(crate)`, `set_kept_still` zeroes the
+/// velocity before it deactivates and so lands inside the `0.005` snap above,
+/// and the rest rule deactivates a vehicle `holds_at_rest`
+/// (`vehicle_step.rs` 1687) admits, which is one moving slower than
+/// `rest_speed` and not one stopped — a candidate witness and not a measured
+/// one. Dropping the arm reddens nothing: all four of
+/// `frame/tests/acceleration_worker.rs` stay green, because a body that has
+/// landed is already inside both snaps. The body that would redden it is one
+/// put to sleep while still moving, and no public door in this crate produces
+/// one.
 fn step_acceleration(
     old_vel: [f32; 3],
     new_vel: [f32; 3],
