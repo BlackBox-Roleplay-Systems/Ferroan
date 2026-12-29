@@ -58,6 +58,7 @@ mod gatekeeper;
 mod gatekeeper_connector;
 mod host_name;
 mod http;
+mod hypergrid_console;
 mod hypergrid_linker;
 mod open;
 mod region_uri;
@@ -78,6 +79,11 @@ pub use gatekeeper_connector::{
 };
 pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};
+pub use hypergrid_console::{
+    COMMANDS as HYPERGRID_COMMANDS, Command as HypergridCommand,
+    ConsoleCommand as HypergridConsoleCommand, HypergridConsole, LINKFILE_BYTES, LINKFILE_ENTRIES,
+    LINKFILE_SECONDS, LinkFileError,
+};
 pub use hypergrid_linker::{
     DEFAULT_MAP_TILE_DIRECTORY, HYPERLINK_FLAGS, HypergridLinker, LinkError, LinkerSettings,
 };

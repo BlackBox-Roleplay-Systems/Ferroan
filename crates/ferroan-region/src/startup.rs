@@ -461,6 +461,15 @@ async fn stage_config(
     // does not migrate (Q33a): a fresh groups.db stops the start here, and a
     // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
     config.resolve_groups().await?;
+    // Q860: the profile service the `[UserProfiles]` section names. The pin
+    // resolves `ProfileServiceURL`'s host inside `UserProfileModule.Initialise`
+    // and throws when it does not resolve (`UserProfileModule.cs` 294-302), and
+    // the loader calls `Initialise` outside the catch around `CreateInstance`
+    // (`RegionModulesControllerPlugin.cs` 173-184), so a mistyped service host
+    // leaves the region not started rather than running with four reads that
+    // cannot answer. It runs before the terrain, as the pin's module loader
+    // initialises before the region loads.
+    config.resolve_profiles().await?;
     // Q370b: the second half of the `[SMTP]` read — the pin's `Initialise`
     // resolves `SMTP_SERVER_HOSTNAME` inside its constructor
     // (`GridInfo.cs` 263-271), so the read cannot finish until the host
@@ -2683,11 +2692,19 @@ async fn stage_estate(
         // sender sees `Closed` only once the writer task has ended and dropped the
         // receiver, and that arm logs the loss rather than reporting a bound the
         // queue never reached.
+        //
+        // The connector above is handed over too (Q720): a job the frame admits
+        // with `notify` raises `TriggerEstateInfoChange` once its row is stored,
+        // and this task is the only one that knows when that is. A region with no
+        // estate connection passes `None` and the raise has nowhere to go, which
+        // is the pin's `null` event.
         if let Some(pool) = ferroan_region::estate_write::open_writer_pool(config).await
             && let Some(inbox) = frame.estate_write_inbox()
         {
             estate_write_drive = Some(ferroan_region::estate_write::EstateWriter::spawn(
-                pool, inbox,
+                pool,
+                inbox,
+                estate_connector.clone(),
             ));
         }
         if let Some(settings) = region_settings.as_deref() {
