@@ -1223,6 +1223,43 @@ fn enforce_flags(
             "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
         )));
     }
+    // Q895: the handoff runner refuses a set, and for a reason of its own rather
+    // than the witness's. Its whole witness is that a second region process opens
+    // the store the first one wrote, and a set installed into that store adds a
+    // part to it, so the handoff scene's own stored-part count
+    // (`store_handoff.rs` 96-97) fails before `start_region_with`'s handed-off
+    // branch can refuse the combination by name (`grid.rs` 4396-4402). The review
+    // of 28 December 2026 watched `live run store-handoff grid --physics
+    // basicphysics --scripted trivial` install the object first and then answer
+    // "handoff scene is missing its linked box or stored parts", which names
+    // neither the flag nor the store. The runner is a field of the registration
+    // table, so this says it before a grid starts.
+    //
+    // The check sits here rather than with the witness's above on purpose. The
+    // sweep below holds that adding `--scripted` never turns a refusal into a
+    // different refusal, and `store-handoff` and `prim-load` - the two rows that
+    // carry `Runner::Handoff` - are both `Policy::Pin8`, so the arm above refuses
+    // `store-handoff grid --scripted trivial` with the Pin8 message before this is
+    // reached. Answering that with the scripted refusal instead would leave the
+    // user told to add `--physics basicphysics` and then refused for having done
+    // so. Each message names one thing, and the registration table's own
+    // documented invocation (`register.rs` 465) is the form this check answers.
+    //
+    // Placing it at the foot is also what keeps it reachable: `Policy::Pin8` does
+    // not return early the way the four arms above do, so a row carrying the
+    // handoff runner is seen here. Should one ever gain an early-returning policy
+    // the sweep's handoff arm stops answering and says so.
+    if let Some(name) = flags.scripted.as_deref()
+        && ferroan_bot::register::get(scenario)
+            .is_some_and(|row| row.runner == ferroan_bot::register::Runner::Handoff)
+    {
+        return Err(ParseFail::Message(format!(
+            "--scripted {name} cannot be installed for {scenario}: the handoff's witness is a \
+             second region process opening the store the first one wrote, and a set would add \
+             a part to it, tripping the handoff scene's stored-part count before \
+             start_region_with's handed-off branch could refuse the combination by name"
+        )));
+    }
     Ok(())
 }
 
@@ -1868,9 +1905,15 @@ mod tests {
     /// every policy arm, because a standalone run has no grid root to install
     /// a set into.
     ///
-    /// Three refusals are swept rather than assumed, and none of them is read
-    /// from a hand-kept list of scenario names: the flag off grid mode, and the
-    /// two runners with no bot session to wait in.
+    /// Four refusals are swept rather than assumed, and none of them is read
+    /// from a hand-kept list of scenario names: the flag off grid mode, the two
+    /// runners with no bot session to wait in, and the handoff runner, whose
+    /// store a set would add a part to before the run could refuse it. The last
+    /// is swept in the invocation `register.rs` 465 documents and not in the bare
+    /// form the other three are swept in, because both handoff rows are
+    /// `Policy::Pin8` and the bare form is refused by the Pin8 arm before the
+    /// handoff is reached - a sweep of the bare form would pass without ever
+    /// testing the refusal it names.
     ///
     /// The comparison that counts logins used to be the third (Q895) and is now
     /// swept as an ordinary row: its witness logs in as the chat account alone
@@ -1908,8 +1951,19 @@ mod tests {
                 Some(ferroan_bot::register::Runner::Limits) => Some("the limits probe"),
                 _ => None,
             };
+            // The handoff runner is refused for a reason of its own and with a
+            // message of its own: a set would add a part to the store the
+            // handoff witnesses, and the handoff scene's stored-part count fails
+            // before `start_region_with`'s handed-off branch can refuse it. The
+            // review of 28 December 2026 watched that count answer instead, and
+            // sweeping the message here is what keeps it answering.
+            let handoff =
+                row.is_some_and(|row| row.runner == ferroan_bot::register::Runner::Handoff);
             for region in [false, true] {
                 let mut args = vec!["run", scenario, "grid"];
+                if handoff {
+                    args.extend_from_slice(&["--physics", "basicphysics"]);
+                }
                 if region {
                     args.extend_from_slice(&["--region", "ferroan"]);
                 }
@@ -1925,6 +1979,23 @@ mod tests {
                             other => panic!("{label} should keep its refusal, got {other:?}"),
                         }
                     }
+                    Ok(Command::Run(_)) if handoff => match set {
+                        Err(ParseFail::Message(text)) => assert_eq!(
+                            text,
+                            format!(
+                                "--scripted trivial cannot be installed for {scenario}: the \
+                                 handoff's witness is a second region process opening the store \
+                                 the first one wrote, and a set would add a part to it, tripping \
+                                 the handoff scene's stored-part count before \
+                                 start_region_with's handed-off branch could refuse the \
+                                 combination by name"
+                            ),
+                            "{label}"
+                        ),
+                        other => panic!(
+                            "{label} should refuse a set the handoff's store cannot carry, got {other:?}"
+                        ),
+                    },
                     Ok(Command::Run(_)) if who.is_some() => match set {
                         Err(ParseFail::Message(text)) => assert_eq!(
                             text,
