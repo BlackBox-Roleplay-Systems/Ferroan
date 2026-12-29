@@ -65,9 +65,9 @@
 //! rez worker: a start in flight is abandoned the way the pin's handler
 //! thread dies with the process.
 
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
 
 use ferroan_scene::remote_load::RemoteLoadRez;
 use ferroan_scene::{RegionScriptItem, RegionScriptOutcome, RegionSink, TerrainFrame};

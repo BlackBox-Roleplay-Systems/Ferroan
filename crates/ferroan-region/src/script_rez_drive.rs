@@ -89,9 +89,9 @@
 //! and the caller's reply channel drops with the task instead of hanging it.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
 
 use ferroan_scene::inventory_rez::RezAsset;
 use ferroan_scene::script_rez::{RezJob, ScriptRezAnswer};

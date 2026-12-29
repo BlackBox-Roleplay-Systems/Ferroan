@@ -68684,7 +68684,10 @@ mod tests {
             .teleport_flags
             .store(1 << 4, Ordering::Release);
         assert_eq!(
-            scene.viewers[&agent].link.teleport_flags.load(Ordering::Acquire),
+            scene.viewers[&agent]
+                .link
+                .teleport_flags
+                .load(Ordering::Acquire),
             1 << 4,
             "the carry stopped short of the cell"
         );

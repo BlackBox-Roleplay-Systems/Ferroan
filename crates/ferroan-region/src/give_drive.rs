@@ -925,8 +925,8 @@ fn unix_seconds() -> i32 {
 mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::AtomicU32;
+    use std::sync::{Arc, Mutex};
 
     use ferroan_scene::inventory_transfer::{FolderTarget, GiveOutcome, REFUSE_NO_FOLDER_GIVE};
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink};

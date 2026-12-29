@@ -148,9 +148,9 @@
 //! its tail cut and reports `region.terrain-blocks`, where the pin fires one
 //! event per block with no bound beyond the wire.
 
-use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use ferroan_client::{

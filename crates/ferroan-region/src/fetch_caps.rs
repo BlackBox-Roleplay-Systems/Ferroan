@@ -91,9 +91,9 @@
 //! (`Scene.Inventory.cs` 591). The mesh fee keeps its zero price: the pin
 //! prices a mesh through `MeshModelCost`, which this stub does not compute.
 
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;

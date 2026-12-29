@@ -102,9 +102,9 @@
 //! [`docs/found/Q569f.md`](../../../docs/found/Q569f.md) records what the two
 //! setters do that this port cannot say.
 
-use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsRegistry};

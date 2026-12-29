@@ -86,9 +86,9 @@
 //! estate call is pending under P5.13b whatever the caller, and the report's
 //! `estate_pending` counts it.
 
-use std::sync::{Arc, atomic::Ordering};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, atomic::Ordering};
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};
 use ferroan_db::{Backend, Pool};

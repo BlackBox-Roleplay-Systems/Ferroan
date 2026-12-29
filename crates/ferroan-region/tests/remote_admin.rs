@@ -20,9 +20,9 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{

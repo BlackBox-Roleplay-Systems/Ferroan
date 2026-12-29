@@ -1441,9 +1441,7 @@ impl SimulationState {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         if let Some(session) = sessions.get(&agent) {
-            session
-                .teleport_flags_cell
-                .store(flags, Ordering::Release);
+            session.teleport_flags_cell.store(flags, Ordering::Release);
         }
     }
 

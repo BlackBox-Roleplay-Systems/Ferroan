@@ -1521,10 +1521,9 @@ impl Scene {
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
-        let real_login = self
-            .viewers
-            .get(&agent)
-            .is_some_and(|viewer| crate::attachments::is_real_login(viewer.link.teleport_flags.load(Ordering::Acquire)));
+        let real_login = self.viewers.get(&agent).is_some_and(|viewer| {
+            crate::attachments::is_real_login(viewer.link.teleport_flags.load(Ordering::Acquire))
+        });
         if !npc && !real_login {
             // 2547's else arm resumes the scripts of what the presence already
             // wears and sends the appearance and the anim pack; Ferroan holds no

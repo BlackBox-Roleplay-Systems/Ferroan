@@ -58,9 +58,9 @@
 //! worker: a rez in flight is abandoned the way the pin's handler thread dies
 //! with the process.
 
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
 
 use ferroan_diag::{Kind, REGION_REZ_SCRIPT_SEEDS};
 use ferroan_scene::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};

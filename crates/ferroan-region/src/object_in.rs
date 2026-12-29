@@ -956,8 +956,8 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
     use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU32;
     use std::time::Duration;
     use tokio::sync::mpsc;
 
