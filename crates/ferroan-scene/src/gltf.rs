@@ -120,6 +120,15 @@ pub const ASSET_TYPE_MATERIAL: i32 = 57;
 /// `tools/skywater-oracle`.
 pub const ASSET_TYPE_TEXTURE: i32 = 0;
 
+/// `AssetType.Sound` — the inventory type Q504's `PRIM_COLLISION_SOUND` matches
+/// a name against (`LSLSystemAPI.cs` 9884-9894 at Pin10 7dbaf74dd6, which
+/// filters on `AssetType.Sound` and not on any of its sound spellings). The
+/// enum is in the OpenMetaverse types package and not in the pin's tree, as
+/// [`ASSET_TYPE_TEXTURE`]'s is; the value is the one
+/// [`crate::oar::save_assets::SOUND`] carries, and not `SoundWAV` 17, which the
+/// scan does not admit.
+pub const ASSET_TYPE_SOUND: i32 = 1;
+
 /// `GltfMaterialOverride.NullTextureOverride`
 /// (`GltfMaterialOverride.cs` 69 at Pin10): the all-ones key a GLTF override
 /// texture reads as "no texture". Q505's row recorded it as unreachable from
@@ -516,8 +525,11 @@ fn read_legacy_phlox_slot(
 }
 
 /// `UUID.TryParse` as an `Option`, so a zero key is told apart from one that
-/// did not parse (`omv_uuid` answers nil for both).
-fn omv_try_uuid(text: &str) -> Option<Uuid> {
+/// did not parse (`omv_uuid` answers nil for both). `pub(crate)` for Q504's
+/// `PRIM_COLLISION_SOUND`, whose resolution runs the parse **before** the
+/// inventory scan where [`resolve_texture`] runs it after, and so needs the
+/// test on its own.
+pub(crate) fn omv_try_uuid(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36)
         && let Ok(id) = Uuid::parse_str(trimmed)

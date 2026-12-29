@@ -137,8 +137,8 @@ const HANDLERS: [(&str, Handler); 4] = [
     ("pickinforequest", pick_info_request),
 ];
 
-/// One (261), dispatched on the name the circuit's decode arm already lower-cased
-/// and trimmed (`LLClientView.cs` 8990).
+/// One (261), dispatched on the name the circuit already lower-cased and
+/// trimmed (`LLClientView.cs` 8990).
 pub(super) fn generic_message(
     profiles: ProfilesClient,
     agent: Uuid,

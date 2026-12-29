@@ -685,6 +685,7 @@ name = "ferroan-outbound"
 version = "0.1.0"
 dependencies = [
  "ferroan-diag",
+ "ferroan-regex",
 ]
 
 [[package]]

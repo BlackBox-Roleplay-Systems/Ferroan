@@ -325,6 +325,15 @@ fn start_grid_stub() -> Result<GridStub, String> {
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // The trap `crates/ferroan-region/tests/script_outbound_door.rs`'s
+                    // server lost on `checks (windows-latest)`: an accepted stream
+                    // inherits the listener's non-blocking mode on Windows and not on
+                    // Linux, and a read timeout does nothing to a non-blocking stream,
+                    // so the read below would answer `WouldBlock` and the stub would
+                    // reply to a request it never read. This stub is gated to Linux
+                    // whole and so cannot reach that leg; the line is here so the trap
+                    // is not carried into a gate that widens.
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     let mut bytes = [0_u8; 4096];
                     let _ = stream.read(&mut bytes);

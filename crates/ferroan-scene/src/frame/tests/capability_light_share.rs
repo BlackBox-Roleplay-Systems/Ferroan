@@ -420,7 +420,7 @@ fn the_frame_door_carries_the_spec_and_answers_the_report() {
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     frame.handshake_reply(agent, 0x7).unwrap();

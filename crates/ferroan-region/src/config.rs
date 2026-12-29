@@ -41,6 +41,10 @@
 // and the startup checks in Source/OpenSim.Server.RegionServer/OpenSimBase.cs and
 // Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// URL settings follow Source/OpenSim.Region.CoreModules/Scripting/LSLHttp/UrlModule.cs
+// (`Initialise`: the `[Network]` gate, its three refusals and the total's `GetInt`)
+// and Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+// (the loader's order against `AddRegion`) at 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -65,6 +69,7 @@ use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
 use crate::email::EmailConfig;
+use crate::lsl_http::UrlConfig;
 use crate::smtp::{Secret, SmtpSettings, Tls};
 
 #[derive(Debug, thiserror::Error)]
@@ -264,12 +269,54 @@ pub struct RegionConfig {
     /// `RegionServerDefaults.ini` 2969-2971 carries the section with
     /// `DwellModule = DefaultDwellModule`, so a stock region answers.
     pub dwell_module: bool,
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its `RegionLoaded`
+    /// leg (74-96): the `[Messaging]` section's `LureModule` key, and whether
+    /// a message transfer module is there to carry the lure's grid IM. Without
+    /// the section the module keeps its `m_Enabled` field initializer false
+    /// (46) and subscribes no client. With it the key reads through
+    /// `GetString("LureModule", "LureModule")`, so an absent or equal key
+    /// selects the local module and `HGLureModule` — what `GridHypergrid.ini`
+    /// 82 ships — or any other value does not. The selection alone is not
+    /// enough: `RegionLoaded` clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what happens once `MessageTransferModule` names a module
+    /// other than the two that register the interface
+    /// (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+    /// 65-77). The shipped `RegionServerDefaults.ini` 1052-1063 carries the
+    /// section and neither key, so a stock region answers. The hypergrid
+    /// handler is Q37e's.
+    pub lure_module: bool,
+    /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
+    /// optional module the parcel capacity check belongs to is loaded, and so
+    /// enabled. `Initialise` reads `permissionmodules` through
+    /// `GetConfigVarFromSections` over `[Startup]` then `[Permissions]` with the
+    /// default `DefaultPermissionsModule`, splits it on commas and trims, and
+    /// returns without setting `m_enabled` unless `PrimLimitsModule` is one of
+    /// the names (61-66); `AddRegion` then returns early and registers **no**
+    /// `OnRezObject` handler while it is false (74-86). So a stock region — the
+    /// shipped list is `DefaultPermissionsModule` alone — runs no parcel
+    /// capacity check on a rez. The controller's gate is the second condition:
+    /// `RegionModulesControllerPlugin` reads `Setup_<ID>` from `[Modules]`
+    /// before it loads a module (155, 260, 353), so a listed module disabled by
+    /// `Setup_PrimLimitsModule = disabled` never reaches `Initialise`. Of the
+    /// four handlers `AddRegion` registers only the rez capacity check is
+    /// ported, and only its first branch: the `MaxPrimsPerUser` per-user
+    /// branch of `DoCommonChecks` (204-226) has no counterpart in Ferroan.
+    pub prim_limits_module: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
     /// enforcement, false under bypass, and true without the permissions
     /// module (`Scene.Permissions.cs` 236–248 has no handler then).
     pub propagate_permissions: bool,
+    /// `PermissionsModule.m_allowedScriptEditors` (102), which the
+    /// `allowed_script_editors` key moves (177-178) and `CanEditScript`
+    /// (1426-1427) tests against `UserSet.Administrators`. True is that value:
+    /// an ordinary owner may not toggle a script in an object they own, and
+    /// only an administrator may. The pin's enum holds two values (70-74) and
+    /// the rule names one, so the field is the rule's own truth and not a copy
+    /// of the enum.
+    pub script_editors_admins_only: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -286,6 +333,31 @@ pub struct RegionConfig {
     /// `implicit_gods` branch suppresses `automatic_gods`' viewer level, so
     /// this reads false for the viewer-god flag. Code default is false.
     pub implicit_gods: bool,
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule` reads at 177-178 and `CanEditScript` applies at
+    /// 1426: who may save a script, which overrides the item's own
+    /// permissions. Code default is `All` (102). A value the pin cannot parse
+    /// keeps that default behind a log line (600-605) instead of refusing the
+    /// start, so [`ScriptEditors::read`] fails on nothing either.
+    pub script_editors: ScriptEditors,
+    /// `[Startup] ScriptEngineChoice` (Q857): whether this region keeps an
+    /// engine choice for a script at all. The pin reads it in its scene
+    /// constructor (`Scene.cs` 858, the key at 1079) into `m_scriptEngineChoice`,
+    /// whose field default is `true` (433), and `Scene.SaveTargetHere`
+    /// (`Scene.Inventory.cs` 314-315) then answers no target for an "engine:"
+    /// save on a region that keeps none, so the flags the save writes carry no
+    /// choice and a second inventory write follows only when the target changed
+    /// something else. The shipped region sets the key `true`
+    /// (`RegionServerDefaults.ini` 336; the resolved fixture at
+    /// `fixtures/config/region-shipped/resolved.txt` 568), so a stock region
+    /// keeps choices. The sibling `ScriptEngineChoiceNoMod` (1080, default
+    /// `false` at 434) belongs to the prim-inventory arm
+    /// (`Scene.Inventory.cs` 550-559), which Ferroan does not serve, and is read
+    /// nowhere here. A value that is neither `true` nor `false` stops startup,
+    /// as Nini's `GetBoolean` throwing out of the constructor does, where
+    /// Ferroan refuses the region — the same answer [`boolean_or`] gives the
+    /// other ini booleans here.
+    pub script_engine_choice: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
@@ -426,6 +498,32 @@ pub struct RegionConfig {
     /// physics worker; with it disabled the stored flags still land and the
     /// worker keeps stepping, as P3.58 records.
     pub scene_commands_module: bool,
+    /// Whether the region loaded `PresenceModule`, the shared module that
+    /// registers `requestonlinenotification` (`PresenceModule.cs` 111-114) (Q862).
+    /// `setup_module_enabled` answers `[Modules] Setup_PresenceModule` as
+    /// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284)
+    /// answers it for every discovered node: 259-260 reads
+    /// `modulesConfig.GetString("Setup_" + node.ID, string.Empty)`, 263 loads the
+    /// module on an empty value, 267 unloads it on the one word `disabled`
+    /// compared ordinally, and 271-280 then takes the class after the first
+    /// slash — or the whole value when there is none — and accepts only an empty
+    /// class or the module's exact full type name, the one
+    /// `Source/OpenSim.Region.CoreModules/PluginRegistration.cs` 60 registers
+    /// under the id `PresenceModule`. A stock region names no key and has the
+    /// module, so the (322) and (323) notices go out; with it unloaded the method
+    /// is unregistered, `HandleGenericMessage` returns at `LLClientView.cs`
+    /// 8985-8986 before it reads the packet, and the presence service is asked
+    /// nothing.
+    ///
+    /// The class comparison is exact, so `Disabled` and `no` unload the module
+    /// here as they do at the pin. Every other `Setup_` read in this crate still
+    /// compares only that one word, the scene-commands, default-permissions,
+    /// prim-limits and groups gates and the groups service connector's among
+    /// them: a value that is neither absent, empty nor exactly `disabled` leaves
+    /// those modules loaded here and unloads them at the pin, which compares the
+    /// value's class part against `node.Type.ToString()` too.
+    /// [Q862](../../../docs/found/Q862.md) records that.
+    pub presence_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
     /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
     /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
@@ -504,6 +602,17 @@ pub struct RegionConfig {
     /// at 156-161 is the one part that cannot run here, so
     /// [`Self::resolve_email`] finishes the read at startup.
     pub email: EmailSettings,
+    /// `[Network]`'s URL listener settings (Q844a, P4.33a): the inbound LSL HTTP
+    /// module's configuration, which is what [`crate::lsl_http::UrlModule::new`]
+    /// takes. Unlike the module configs above, a value Nini refuses **does** stop
+    /// startup: `UrlModule.Initialise` has no `try`, so `GetInt` throwing at 133
+    /// or 166 leaves the region not started, exactly as `RegionConfigError`
+    /// stops it here. The DNS gate at 152-158 is the one part that cannot run
+    /// synchronously, so [`Self::resolve_url`] finishes the read at startup —
+    /// [`url_settings`] stops with [`UrlSettings::pending`] set, and
+    /// [`settle_url_host`] resolves that host and, when it resolves, enables the
+    /// module. The three error texts are the pin's own, in the pin's order.
+    pub url: UrlSettings,
     /// `[Attachments]`: the region's attachments module verdicts (Q571b).
     /// Unlike `[NPC]`, a missing section leaves the module **on** — the
     /// `Initialise` else branch (`AttachmentsModule.cs` 74) sets `Enabled =
@@ -518,18 +627,25 @@ pub struct RegionConfig {
     /// (RegionModulesControllerPlugin.cs 400–403), so the pin aborts scene
     /// construction where Ferroan refuses the region.
     pub attachments: ferroan_scene::attachments::AttachmentsModuleConfig,
-    /// The attachments gate's input (Q571b): `[Modules]
-    /// InventoryAccessModule` equals `BasicInventoryAccessModule` exactly,
-    /// the comparison that module's own `Initialise`
-    /// (InventoryAccessModule.cs 76–91) makes to decide whether its
-    /// `AddRegion` (107–117) registers `IInventoryAccessModule` — the
-    /// interface `AttachmentsModule.RegionLoaded`
-    /// (111–121) requires before it keeps the attachments module. The shipped
-    /// `Standalone.ini` sets the key quoted (22) and the master does not set
-    /// it, so a stock standalone region passes the gate and a master-only
-    /// region does not (docs/found/Q571b.md records the divergence: Ferroan
-    /// has no Hypergrid inventory connector, so a config naming that module
-    /// reads as absent here exactly as a config naming nothing does).
+    /// The inventory-access gate's input (Q571b, Q857): `[Modules]
+    /// InventoryAccessModule` names either of the two modules the pin ships,
+    /// `BasicInventoryAccessModule` or `HGInventoryAccessModule`. Each compares
+    /// the key to its own `Name` exactly — `Initialise`
+    /// (InventoryAccessModule.cs 76–91, the comparison at 82, and
+    /// HGInventoryAccessModule.cs 81–118, at 87) — to decide whether its
+    /// `AddRegion` (107–117, and HG's 120–125 which delegates to it) registers
+    /// `IInventoryAccessModule` at 115,
+    /// the interface `AttachmentsModule.RegionLoaded` (111–121) requires before
+    /// it keeps the attachments module and the one
+    /// `Scene.CapsUpdateItemAsset` (Scene.Inventory.cs 753–754) asks the scene
+    /// for before a save reaches the module. The Hypergrid module derives from
+    /// the basic one (43) and its own save (289–291) calls the base first, so a
+    /// local resident's save runs on either name and the gate admits both. The
+    /// shipped `Standalone.ini` sets the key quoted (22) and the master does not
+    /// set it, so a stock standalone region passes the gate and a master-only
+    /// region does not (docs/found/Q571b.md records the divergence). Ferroan has
+    /// no foreign-inventory connector: on the Hypergrid name the gate admits the
+    /// local save and the transfer of a foreign inventory stays a separate row.
     pub inventory_access: bool,
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
     /// world map module registers `IWorldMapModule` on the scene, which the
@@ -818,6 +934,17 @@ impl RegionConfig {
         .await;
     }
 
+    /// The DNS half of the URL gate ([`settle_url_host`]): resolve the host
+    /// [`url_settings`] left pending through the region's resolver, then enable
+    /// the module and read the total. Nothing here stops startup for a host that
+    /// does not resolve — the module stays off carrying the pin's third error
+    /// text, as the pin's `Initialise` does at 152-158. A total that is not a
+    /// signed 32-bit integer stops it, because the pin's `GetInt` throws with no
+    /// `catch` around it.
+    pub async fn resolve_url(&mut self) -> Result<(), RegionConfigError> {
+        settle_url_host(&mut self.url, &ferroan_services::grid::SystemDns).await
+    }
+
     pub fn from_configs(server: &Config, regions: &Config) -> Result<Self, RegionConfigError> {
         let mut names = regions.section_names();
         let name = names.next().ok_or(RegionConfigError::RegionCount)?;
@@ -1001,6 +1128,8 @@ impl RegionConfig {
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
+        let lure_module = lure_module_enabled(server);
+        let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -1035,6 +1164,8 @@ impl RegionConfig {
             permission_flag(server, "automatic_gods", false)?,
             permission_flag(server, "implicit_gods", false)?,
         );
+        let script_editors = ScriptEditors::read(server);
+        let script_engine_choice = boolean_or(server, "Startup", "ScriptEngineChoice", true)?;
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         // The pin's base connector throws on a missing section or on an absent
@@ -1082,13 +1213,18 @@ impl RegionConfig {
             estate_ignore_anonymous,
             allow_region_restart_from_client,
             dwell_module,
+            lure_module,
+            prim_limits_module,
             staff_permissions,
             propagate_permissions,
+            script_editors_admins_only: script_editors_admins_only(server),
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
             automatic_gods,
             implicit_gods,
+            script_editors,
+            script_engine_choice,
             user_account_server_uri,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
@@ -1143,6 +1279,10 @@ impl RegionConfig {
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             scene_commands_module: server.get("Modules", "Setup_SceneCommandsModule")
                 != Some("disabled"),
+            presence_module: setup_module_enabled(
+                server.get("Modules", "Setup_PresenceModule"),
+                PRESENCE_MODULE_CLASS,
+            ),
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
@@ -1153,9 +1293,20 @@ impl RegionConfig {
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             email: email_settings(server),
+            // The pin reads `http_listener_port` inside the section-present
+            // branch (UrlModule.cs 133) with a default of 9000, which is what
+            // `port` above resolved.
+            url: url_settings(server, http_port)?,
             attachments: attachments_config(server)?,
-            inventory_access: server.get("Modules", "InventoryAccessModule")
-                == Some("BasicInventoryAccessModule"),
+            // Both of the pin's inventory modules enable themselves only on
+            // their own name (InventoryAccessModule.cs 82,
+            // HGInventoryAccessModule.cs 87), and the Hypergrid one derives from
+            // the basic one and runs its save through it (291), so the gate a
+            // save reads admits either (Q857).
+            inventory_access: matches!(
+                server.get("Modules", "InventoryAccessModule"),
+                Some("BasicInventoryAccessModule") | Some("HGInventoryAccessModule")
+            ),
             world_map_module: world_map_module(server),
             land_management: land_management_config(server)?,
             ban_lines: ban_lines(server)?,
@@ -1243,6 +1394,55 @@ pub fn prioritization_scheme_differs(scheme: Option<&str>) -> bool {
             .trim()
             .eq_ignore_ascii_case("BestAvatarResponsiveness")
     })
+}
+
+/// The full type name `PluginRegistration.cs` 60 registers `PresenceModule`
+/// under, and the string `CheckModuleEnabled` 279 compares a selector's class
+/// part against. The pin declares one class of that simple name
+/// (`Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/PresenceModule.cs`
+/// 39), so this is the only spelling that matches.
+const PRESENCE_MODULE_CLASS: &str =
+    "OpenSim.Region.CoreModules.Avatar.InstantMessage.PresenceModule";
+
+/// Whether `[Modules] Setup_<id>` loads the module it names, answered as
+/// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284) answers
+/// it for every region module the plugin discovered, a shared module included.
+///
+/// An absent key takes `GetString`'s empty default at 259-260 and loads the
+/// module, and so does a key present and empty (263). The one word `disabled`,
+/// compared ordinally, unloads it (267). Any other value is `[port/][class]`
+/// split at the first slash (271-277), where an empty class loads the module and
+/// a class that is not the module's own full type name unloads it (278-280). The
+/// comparison is the pin's string `==`: exact and case-sensitive.
+///
+/// `value` is what [`Config::get`] answers, which is the text Nini delivers —
+/// `ferroan-config`'s parser skips leading whitespace, trims trailing
+/// whitespace and strips the quotes — so nothing is trimmed here.
+///
+/// Q862's review of 27 December 2026 found the presence gate reading only the
+/// one word, which loaded a handler the pin leaves unregistered for `Disabled`
+/// and for a class that is not the module's. Every other `Setup_` read in this
+/// crate still reads only the word, the review naming this one setting alone;
+/// [Q862](../../../docs/found/Q862.md) records that.
+fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
+    match value {
+        // 263: an absent key answers the empty default, and a key present and
+        // empty leaves `moduleString` empty. Both load the module.
+        None | Some("") => true,
+        // 267: the one word, compared ordinally. `Disabled` is not it and falls
+        // through to the class branch below, which refuses it as a class that
+        // is not the module's.
+        Some("disabled") => false,
+        Some(value) => {
+            // 271-277: the class after the first slash, or the whole value when
+            // there is none. C#'s `Split('/', 2)` leaves its second part holding
+            // every later slash, and `split_once`'s rest does the same.
+            let class = value.split_once('/').map_or(value, |(_, class)| class);
+            // 278-280: an empty class loads the module, and so does the module's
+            // own full type name; anything else does not.
+            class.is_empty() || class == module_class
+        }
+    }
 }
 
 fn login_connect_wait(server: &Config) -> Result<std::time::Duration, RegionConfigError> {
@@ -2398,6 +2598,239 @@ pub async fn settle_email_host(
     }
 }
 
+/// `DefaultTotalUrls` (`UrlModule.cs` 102), the total 166-168 assign when
+/// `[LL-Functions]` is absent or the key is not there. It is **not** the field
+/// initial: `TotalUrls` at 107 is an auto-property with no initializer, so a
+/// module whose gate refused carries 0 — which is what `url.txt`'s two disabled
+/// rows record (`module disabled host - total 0`) and what `Url.cs`'s
+/// `RequireUrlModuleDisabled` asserts beside `ExternalHostNameForLSL == null`.
+const URL_DEFAULT_TOTAL: i32 = 15_000;
+
+/// The three texts `Initialise` writes to `m_ErrorStr` before it returns
+/// (`UrlModule.cs` 140, 147 and 155 at Pin10 `7dbaf74dd6`), each logged with the
+/// `[URL MODULE]:` prefix at 141, 148 and 156. The pin's own words, and what
+/// `RequestURL` hands the script as the denial's reason at 229 — the
+/// `url.txt` fixture's `network-missing` section reads the first one.
+const URL_NO_NETWORK: &str = "[Network] configuration missing, HTTP listener for LSL disabled";
+const URL_NO_HOST: &str =
+    "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled";
+const URL_UNRESOLVED: &str =
+    "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled";
+
+/// The URL listener's settings (Q844a, P4.33a): `UrlModule.Initialise`
+/// (`UrlModule.cs` 119-169 at Pin10 `7dbaf74dd6`) split across the DNS gate, in
+/// the shape [`EmailSettings`] takes for the email module — [`url_settings`]
+/// runs 121-150 and stops with [`Self::pending`] set, and [`settle_url_host`]
+/// resolves that host and, when it resolves, runs 160-168.
+///
+/// Unlike the email module, nothing here swallows a bad value. `Initialise` has
+/// no `try`, and the loader calls `Initialise` outside the `catch` around
+/// `CreateInstance` (`RegionModulesControllerPlugin.cs` 173-184), so Nini's
+/// `GetInt` throwing at 133 or 166 leaves the region not started — which is
+/// what [`RegionConfigError::Value`] does here.
+#[derive(Clone, Debug)]
+pub struct UrlSettings {
+    /// The module [`crate::lsl_http::UrlModule::new`] takes. `enabled` and
+    /// `error` are the pin's `m_enabled` (87) and `m_ErrorStr` (88), `host` its
+    /// `ExternalHostNameForLSL` property (97), `http_port` and `https_port` its
+    /// two port fields (89-90) and `shard`/`user_agent` its two strings (94-95).
+    /// A gate that refused leaves `error` set and the reads 126-133 already
+    /// made — `shard`, `user_agent` and `http_port` — with `total_urls` at 0,
+    /// which is what 107's uninitialized auto-property leaves it and what
+    /// `url.txt`'s two disabled rows record. A refused `[Network]` section
+    /// leaves every one at its initial but `error`.
+    pub config: UrlConfig,
+    /// `ExternalHostNameForLSL` as the pin's property holds it (129): `None` for
+    /// the property's own null, which is what an absent key leaves, and `Some`
+    /// for the stored text — the text, not the address the gate resolved, which
+    /// is what 241 puts in the URL the script is handed. A gate that refused
+    /// never reads it again.
+    pub host: Option<String>,
+    /// The host [`settle_url_host`] resolves, or `None` once it took it or the
+    /// section- and host-gates already refused.
+    pub pending: Option<String>,
+    /// `[LL-Functions] max_external_urls_per_simulator`'s stored text, held
+    /// because the pin reads it **after** the gate (163-168) and
+    /// [`RegionConfig::resolve_url`] is what runs the gate. A gate that refused
+    /// never reads it, and a region whose host does not resolve starts disabled
+    /// with a bad total in the file, exactly as the pin does. `None` is an absent
+    /// key or an absent section, which 168 answers with `URL_DEFAULT_TOTAL`.
+    pub pending_read: Option<String>,
+}
+
+/// `string.IsNullOrWhiteSpace`, `UrlModule.cs` 145 at Pin10 `7dbaf74dd6`, over
+/// the text `ferroan-config`'s parser stored: an empty text, or one every
+/// character of which is Unicode white. Rust's `char::is_whitespace` answers the
+/// same set .NET's `Char.IsWhiteSpace` does — U+0009 through U+000D, U+0020,
+/// U+0085 and U+00A0, and the `Zs`, `Zl` and `Zp` categories the rest come from.
+///
+/// The gate wants .NET's rule and not the parser's trim. An unquoted value
+/// arrives already trimmed, but a quoted one keeps what it carries verbatim
+/// (`parse.rs` 400-434), so `ExternalHostNameForLSL="  "` reaches the gate as two
+/// spaces. Asking `is_empty` there handed the text to the DNS gate, which refuses
+/// it with [`URL_UNRESOLVED`]'s text where 145 refuses it with [`URL_NO_HOST`]'s,
+/// and `RequestURL` gives the script the text it was refused with as the denial's
+/// reason at 229: the operator's two spaces were then a client-visible difference
+/// in why the URL was denied.
+fn is_empty_or_whitespace(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
+}
+
+/// `[Network]`'s URL listener settings (Q844a), the synchronous half of
+/// `Initialise`.
+///
+/// `http_port` is the port `from_configs` already resolved for the region's own
+/// listener. The pin reads the same key with the same default at 133, from the
+/// same `[Network]` section, so one resolution serves both and the two agree
+/// even when the section is absent — the pin's field stays 0 there and nothing
+/// binds it, because `AddRegion` reaches `GetHttpServer` only when `m_enabled`
+/// (177), which a refused gate never sets.
+///
+/// `https_listener` (131-136) is deliberately not read. Ferroan refuses a TLS
+/// listener at startup, so `https_port` keeps its field initial 0,
+/// [`crate::lsl_http::UrlModule`] answers `request_secure_url` with a denial, and
+/// the `/lslhttps/` route answers the module's 400 — the pin's own
+/// `m_HttpsServer == null` case, where 286-292 refuses the secure URL without
+/// consulting the module's error text.
+pub fn url_settings(server: &Config, http_port: u16) -> Result<UrlSettings, RegionConfigError> {
+    let mut config = UrlConfig {
+        enabled: false,
+        error: String::new(),
+        host: String::new(),
+        http_port: u32::from(http_port),
+        https_port: 0,
+        // 107: `TotalUrls` is an auto-property with no initializer, so a module
+        // whose gate refused carries 0 and not `URL_DEFAULT_TOTAL`, which 166-168
+        // assign only past the gate. `settle_url_host` runs that assignment.
+        total_urls: 0,
+        // 94's initializer, which 126's `GetString` default keeps when the key is
+        // absent and which a refused `[Network]` section never reaches: the pin's
+        // module carries "OpenSim" there and Ferroan's must too, because the
+        // `X-SecondLife-Shard` header 660-661 writes is read from it.
+        shard: "OpenSim".to_owned(),
+        user_agent: String::new(),
+    };
+    // 121-143: no `[Network]` section sets the first error text and returns
+    // before any read. Nini's key names are case sensitive, so `Network` is not
+    // `network`.
+    if !server.section_names().any(|name| name == "Network") {
+        config.error = URL_NO_NETWORK.to_owned();
+        return Ok(UrlSettings {
+            config,
+            host: None,
+            pending: None,
+            pending_read: None,
+        });
+    }
+    // 126-127: both keys keep their field initial when absent, and the parser
+    // has already trimmed the stored text as Nini's does.
+    config.shard = server
+        .get("Network", "shard")
+        .unwrap_or("OpenSim")
+        .to_owned();
+    config.user_agent = server.get("Network", "user_agent").unwrap_or("").to_owned();
+    // 129 stores the text whether or not it is usable; 145 then refuses null,
+    // empty and whitespace-only. Only the unquoted spellings arrive here already
+    // trimmed: `ExternalHostNameForLSL="  "` carries its two spaces through the
+    // parser, so the refusal is [`is_empty_or_whitespace`]'s and not `is_empty`'s.
+    let configured = server.get("Network", "ExternalHostNameForLSL");
+    config.host = configured.map(str::to_owned).unwrap_or_default();
+    if configured.is_none_or(is_empty_or_whitespace) {
+        config.error = URL_NO_HOST.to_owned();
+        return Ok(UrlSettings {
+            config,
+            host: configured.map(str::to_owned),
+            pending: None,
+            pending_read: None,
+        });
+    }
+    // 152-158: the gate. The pin resolves synchronously and assigns the third
+    // error text where `GetHostFromDNS` returns null; the resolution is not
+    // synchronous here, so the host crosses to [`settle_url_host`] and the
+    // module stays off until it answers. The total at 163-168 crosses with it,
+    // for the same reason: the pin does not read the key when the gate refused,
+    // and neither does this.
+    let host = configured.map(str::to_owned);
+    Ok(UrlSettings {
+        config,
+        host: host.clone(),
+        pending: host,
+        pending_read: server
+            .get("LL-Functions", "max_external_urls_per_simulator")
+            .map(str::to_owned),
+    })
+}
+
+/// The DNS half of the URL gate: resolve the host [`url_settings`] left pending
+/// through the region's resolver, then enable the module if it resolved and read
+/// the total 163-168 guards. A host that does not resolve stops nothing; a total
+/// that is not a signed 32-bit integer does, as the pin's `GetInt` throw does.
+///
+/// `SystemDns::lookup` already is `Util.GetHostFromDNS` (`Util.cs` 1774-1818):
+/// the literal-address arm at 1783-1789 answers the text itself, refusing
+/// `Any`/`IPv6Any` as null, and the name lookup favours an IPv4 answer as 1804-1814
+/// does. So `Some` is the pin's non-null address and the gate's verdict is the
+/// whole of `ia == null`.
+///
+/// The gate enforces no deadline of its own. [`DnsResolver`](ferroan_services::grid::DnsResolver)
+/// owns it: `SystemDns` bounds the lookup at
+/// [`DNS_TIMEOUT`](ferroan_services::grid::DNS_TIMEOUT) and reports that refusal
+/// under `hypergrid.dns-seconds`, and the `Err(())` this function reads is that
+/// report as well as the pin's `catch`. A second timeout here enforced the same
+/// deadline twice and published neither: the two raced from the same instant and
+/// the outer one was registered first, so it won, and its `Err(_)` arm folded the
+/// expiry into an ordinary `Ok(None)` — a name the operating system's resolver
+/// never answered disabled the module and left every limit counter unchanged,
+/// which is the readout's whole reason for existing.
+pub async fn settle_url_host(
+    settings: &mut UrlSettings,
+    resolver: &dyn ferroan_services::grid::DnsResolver,
+) -> Result<(), RegionConfigError> {
+    let Some(host) = settings.pending.take() else {
+        return Ok(());
+    };
+    let resolved = match resolver.lookup(&host).await {
+        Ok(Some(_)) => true,
+        Ok(None) | Err(()) => false,
+    };
+    // 152-158: the third error text and the module off, which is also what it
+    // was already left at, and the return before the total's read.
+    if !resolved {
+        settings.config.error = URL_UNRESOLVED.to_owned();
+        return Ok(());
+    }
+    // 160-161: on, and the error text cleared.
+    settings.config.enabled = true;
+    settings.config.error = String::new();
+    // 163-168, after the gate as the pin reads it. An absent section or key
+    // takes 168's `DefaultTotalUrls`; a stored text that is not a signed 32-bit
+    // integer throws out of `GetInt` with no `catch` around it, so it stops the
+    // region here. `UrlModule::new` refuses a total above `lsl_http::URL_CAP` on
+    // its own, so a large one is caught where the module is built rather than
+    // here, and 0 — a gate that refused, which never reaches this — is under it.
+    settings.config.total_urls = match settings.pending_read.take() {
+        None => URL_DEFAULT_TOTAL,
+        // 166's `GetInt`, whose rule is the pinned runtime's over the stored
+        // text and not Rust's: `ferroan-config`'s parser keeps the white space a
+        // quoted value carries (`parse.rs` 409-433 strips the quotes and skips
+        // only the leading `= ` run), so `max_external_urls_per_simulator=" 1000
+        // "` stores ` 1000 ` and the pin reads 1000 out of it. [`csharp_int`] is
+        // the same conversion `MaxPrims` and `MaxAgents` take, and the probe
+        // behind it is `docs/found/Q460.md`.
+        Some(text) => match csharp_int(&text) {
+            Some(total) => total,
+            None => {
+                return Err(value(
+                    "LL-Functions",
+                    "max_external_urls_per_simulator",
+                    "expected a signed 32-bit integer",
+                ));
+            }
+        },
+    };
+    Ok(())
+}
+
 /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
 /// world map module registers `IWorldMapModule` on the scene.
 ///
@@ -2912,6 +3345,124 @@ impl StaffPermissions {
     }
 }
 
+/// Who may save a script: `PermissionsModule.UserSet` (70-74), the two values
+/// `allowed_script_editors` names, and all the region needs of it, because
+/// `CanEditScript` (1426) tests nothing but `== UserSet.Administrators`. The
+/// shipped `[Permissions]` block carries the key commented out with `all` as
+/// its documented default (`RegionServerDefaults.ini` 599-603), so `All` is
+/// what a stock region answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScriptEditors {
+    All,
+    Administrators,
+}
+
+impl ScriptEditors {
+    /// `ParseUserSetConfigSetting` (`PermissionsModule.cs` 583-610) for
+    /// `allowed_script_editors`: the sections 587-588 names, read by
+    /// `Util.GetConfigVarFromSections`, which documents the latter as
+    /// overwriting the former (`Util.cs` 2140-2174), so `[Permissions]` over
+    /// `[Startup]`; the default spelled as its own name; `gods` folded into
+    /// `Administrators` before the match (592-593); the parse at 598, which is
+    /// `Enum.Parse` over the enum at 70-74 and answers what
+    /// [`parses_as_administrators`] records; and anything it throws on left at
+    /// the default behind the pin's error log (600-605). A value the pin cannot
+    /// parse therefore does not stop the region here either, which is why this
+    /// reads no `Result` where [`permission_flag`] does.
+    ///
+    /// The value is carried **verbatim**, and so is the walk. A section that
+    /// holds the key answers it whatever it holds, an empty value included, and
+    /// a section that does not hold it is skipped — which is what Nini 0.9.2.16
+    /// does, measured over the pinned package: `Configs["Permissions"]
+    /// .GetString(key, carried)` answers the stored value, `""` for `key =` in a
+    /// file and for `Set(key, "")`, and the default only when the key is absent.
+    /// Two reads of that rule decide an answer here, and [`nonempty`] gets both
+    /// wrong. It trims, so it would hand 592-593 a padded `gods` where the fold
+    /// compares the whole setting exactly and a padded one does not fold; and it
+    /// filters the blank, so it would read `key =` in `[Permissions]` as no key
+    /// at all and let `[Startup]` answer underneath — the opposite of 588's
+    /// overwrite, and `Administrators` where the pin answers `All`. The trim
+    /// belongs to the parse, which [`parses_as_administrators`] applies to the
+    /// parts and not to the setting.
+    pub(crate) fn read(config: &Config) -> Self {
+        let raw = config
+            .get("Permissions", "allowed_script_editors")
+            .or_else(|| config.get("Startup", "allowed_script_editors"))
+            .unwrap_or("All");
+        if parses_as_administrators(raw) {
+            Self::Administrators
+        } else {
+            Self::All
+        }
+    }
+}
+
+/// Whether `Enum.Parse(typeof(UserSet), rawSetting, true)` at
+/// `PermissionsModule.cs` 598 answers `Administrators`, reduced to the one bit
+/// the region reads: 1426 tests nothing but `== UserSet.Administrators`, so
+/// every other outcome — `All`, a number that names no member such as `2` or
+/// `-1`, and the default a thrown parse leaves behind at 600-605 — is the
+/// permissive `All`. The enum carries the two values at 70-74, and the fold at
+/// 592-593 turns any case of `gods` into the name `Administrators` before the
+/// parse sees it, on the whole setting and not on a part of it: a padded `gods`
+/// does not fold, and neither does `gods,All`.
+///
+/// The grammar is the pinned runtime's own, measured on the `net10.0` the pin
+/// builds against (`Directory.Build.props` 3) with the pin's fold and parse and
+/// recorded value by value in the `user_set_parse` section of
+/// `fixtures/viewer-bakes/cases.json`:
+///
+/// * the parse trims the whitespace around the value and around every part of a
+///   list, so `Administrators`, ` administrators ` and a leading tab all reach
+///   it. That trim is the parse's and not the read's: the fold above sees the
+///   setting exactly as the walk carried it, padded and blank included, which is
+///   why ` gods ` and `GODS\n` are recorded as `All` while ` administrators ` is
+///   recorded as `Administrators`;
+/// * a single value is a name in any case, or a signed decimal naming a value by
+///   its number — `1`, `01`, `+1` and any number of leading zeros reach
+///   `Administrators`, while `0`, `-0`, `2`, `-1` and `2147483647` reach `All`
+///   and `2147483648` overflows the enum's signed 32-bit underlying type;
+/// * a comma-separated list is names only and the parse combines them, so it
+///   answers `Administrators` when every part is a name and any part is that
+///   one: `All,Administrators`, `Administrators,All`, `all,administrators` and
+///   `All , Administrators` all do, while `All,All` and `All,all` do not.
+///
+/// Everything else throws and leaves the default: a number among the parts of a
+/// list (`1,1`, `Administrators,1`, `1,Administrators`), a part that is no name
+/// at all (`YEngine,All`, `one,All`), an empty part (`,`, `All,`, `,All`,
+/// `All,,Administrators`), a form that is neither a name nor a decimal (`0x1`,
+/// `1_0`, `1.0`, `1e0`, `one`, `true`, `false`, `null`), a digit run past the
+/// signed 32-bit range, and a non-ASCII digit or letter.
+fn parses_as_administrators(raw: &str) -> bool {
+    let folded = if raw.eq_ignore_ascii_case("gods") {
+        "Administrators"
+    } else {
+        raw
+    };
+    // `split` always yields at least one part, so this is the whole value when
+    // there is no comma and the parts of a list when there is.
+    let parts: Vec<&str> = folded.split(',').map(str::trim).collect();
+    if let [only] = parts.as_slice() {
+        return is_administrator_name(only)
+            // A single value may also be a number, and the enum's underlying
+            // type is the signed 32-bit one, so only 1 among them answers.
+            || only.parse::<i32>().is_ok_and(|value| value == 1);
+    }
+    // A list is names only and the parse combines them.
+    parts.iter().all(|part| is_enum_name(part))
+        && parts.iter().any(|part| is_administrator_name(part))
+}
+
+/// Whether `part` is one of the two names the enum declares (70-74), compared
+/// without regard to case as the parse at 598 does.
+fn is_enum_name(part: &str) -> bool {
+    part.eq_ignore_ascii_case("All") || is_administrator_name(part)
+}
+
+fn is_administrator_name(part: &str) -> bool {
+    part.eq_ignore_ascii_case("Administrators")
+}
+
 /// The two `[EstateManagement]` ignore keys, as
 /// `EstateManagementModule.Initialise` reads them (EstateManagementModule.cs
 /// 88-97): with the section present each key defaults to true, and without it
@@ -2993,6 +3544,70 @@ fn dwell_module_enabled(config: &Config) -> bool {
     }
 }
 
+/// `[Messaging] MessageTransferModule`'s two selecting values: the `Name` of
+/// each module that implements `IMessageTransferModule`, read by their own
+/// `Initialise` and each disabling itself when the key names the other or a
+/// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
+/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
+/// gate, which is narrower — it needs the grid send, not merely a registered
+/// interface — so the two are not shared.
+const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] LureModule`'s selecting value for the local module:
+/// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
+/// same key with an empty default, so the two never select together.
+const LURE_MODULE: &str = "LureModule";
+
+/// The `[Messaging]` section's two keys, as `LureModule` reads them: the
+/// section must exist, `LureModule` must be absent or `LureModule`
+/// (`LureModule.cs` 50-56, whose `GetString` default is the module's own
+/// name), and `MessageTransferModule` must be absent or name one of the two
+/// modules that register `IMessageTransferModule`, because `RegionLoaded`
+/// (74-96) disables the lure module and unsubscribes it (89-93) when the
+/// request at 82 answers null. All three comparisons are strings, so no key
+/// value can fail the parse. The section is read under its own name only, as
+/// the pin's `config.Configs["Messaging"]` does.
+fn lure_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return false;
+    }
+    if !matches!(
+        config.get("Messaging", "LureModule"),
+        None | Some(LURE_MODULE)
+    ) {
+        return false;
+    }
+    match config.get("Messaging", "MessageTransferModule") {
+        None => true,
+        Some(text) => TRANSFER_MODULES.contains(&text),
+    }
+}
+
+/// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
+/// (`RegionModulesControllerPlugin.cs` 155, 260, 353): the module is enabled
+/// when its name is in `permissionmodules` **and** `[Modules]` has not disabled
+/// it with `Setup_PrimLimitsModule`. A module the controller did not load never
+/// reaches `Initialise`, and one it loaded sets `m_enabled` on membership alone,
+/// so the two conditions together are the flag `AddRegion` (74-86) tests before
+/// it registers `OnRezObject`.
+///
+/// [`StaffPermissions::read`] walks the same list and the same key for the same
+/// name (2859-2861) and answers a three-valued mode for
+/// `DefaultPermissionsModule`; the enum cannot carry a second module's bit, so
+/// this reads the two keys again rather than widen it. The one combination that
+/// read refuses under secure loading — listed and disabled, which
+/// `StaffPermissions::read` 2864-2866 answers `MissingPermissionModule` for —
+/// answers false here, and startup has already stopped on it by then.
+fn prim_limits_module_enabled(config: &Config) -> bool {
+    let modules = config
+        .get("Permissions", "permissionmodules")
+        .or_else(|| config.get("Startup", "permissionmodules"))
+        .unwrap_or("DefaultPermissionsModule");
+    modules.split(',').map(str::trim).any(|name| {
+        name == "PrimLimitsModule"
+            && config.get("Modules", "Setup_PrimLimitsModule") != Some("disabled")
+    })
+}
+
 /// `[Permissions]` overwrites `[Startup]`, as `GetConfigVarFromSections` does.
 /// A missing key keeps `default`. Only `true` and `false` are accepted.
 fn permission_flag(
@@ -3015,6 +3630,163 @@ fn permission_flag(
             _ => Err(value(section, key, "expected true or false")),
         },
     }
+}
+
+/// `PermissionsModule.ParseUserSetConfigSetting` (583-608 at Pin10) for the
+/// `allowed_script_editors` key, which moves `m_allowedScriptEditors` from its
+/// `UserSet.All` initializer (102, 177-178) and whose only test in the module is
+/// `CanEditScript`'s `== UserSet.Administrators` (1426-1427).
+///
+/// The key is read through `Util.GetConfigVarFromSections` over
+/// `{"Startup", "Permissions"}` (178), and that walk lets a later section
+/// overwrite an earlier one (`Util.cs` 2154-2174), so `[Permissions]` wins when
+/// it holds the key and `[Startup]` otherwise — the order [`permission_flag`]
+/// gives for the booleans. A value the two-value enum (70-74) does not hold logs
+/// an error and keeps the default (596-604), so an unreadable key leaves the
+/// region admitting every owner and does **not** stop startup, unlike
+/// [`permission_flag`]'s false answer. For the same reason the value is read raw
+/// rather than through [`nonempty`]: reading an empty value as absent would let
+/// `[Startup]` answer where 2163 has `[Permissions]` overwrite it.
+///
+/// What the parse answers is recorded rather than restated.
+/// `fixtures/permissions/script-editors.json` is written by
+/// `cargo xtask permissions generate` from the pin's own `Initialise` and
+/// `CanEditScript`, and `script_editors_setting_matches_the_recorded_parse` in
+/// this file's tests reads that recording back through this function, so the
+/// conversion is compared against the pin and not against a reading of it.
+fn script_editors_admins_only(config: &Config) -> bool {
+    let raw = config
+        .get("Permissions", "allowed_script_editors")
+        .or_else(|| config.get("Startup", "allowed_script_editors"));
+    raw.is_some_and(user_set_is_administrators)
+}
+
+/// `ParseUserSetConfigSetting`'s answer to the one question the module asks of
+/// it: 1426-1427 compares `m_allowedScriptEditors` against
+/// `UserSet.Administrators` and nowhere else, so a text the parse throws on
+/// (596-604, which keeps the default) and a text that parses to `All` need no
+/// separate answer here — both leave the owner admitted.
+///
+/// The four forms that reach the value 1, measured on the pin's own runtime and
+/// recorded in `fixtures/permissions/script-editors.json`:
+///
+/// * the alias at 590-593 compares `"gods"` after `ToLower` on the text **as
+///   read**, so ` gods ` is not the alias and falls through to the parse, where
+///   `gods` is neither a name of the enum nor a number. The comparison below is
+///   ASCII and not `ToLower`'s, which for this target and no other agrees with
+///   it;
+/// * the comma-separated name list, which `Enum.Parse` (598) also accepts: a
+///   text holding a `,` is read as a list of the enum's member names and their
+///   values combined, so `All, Administrators` is 1 and 1426-1427 refuses the
+///   ordinary owner exactly as the bare name does. Each part is matched as a
+///   name only — never as a number — after trimming whitespace on both sides,
+///   and a part that is empty or no member of the two-value enum (70-74) throws
+///   at 598, so `1, 1`, `All, Maybe` and `All,` keep the default and leave the
+///   gate open. [`user_set_comma_list_is_administrators`] holds that arm;
+/// * the numeric arm of `Enum.Parse` (598) skips leading whitespace —
+///   `Char.IsWhiteSpace`, the set Rust's [`char::is_whitespace`] gives — then
+///   takes an optional sign, ASCII digits and leading zeros, and the result must
+///   fit `Int32`, so `1`, ` 1 `, `01`, `+1` and `0000001` are 1 while
+///   `2147483648` throws. Trailing whitespace beyond the ASCII set is not taken,
+///   so `1\u{A0}` throws. A text holding a `,` never reaches this arm: the list
+///   arm above has already answered it, and a number is not a name the list
+///   accepts either way;
+/// * otherwise the name arm matches case-insensitively after trimming whitespace
+///   on both sides, so `Administrators` and ` ADMINISTRATORS ` are 1 and `All`
+///   is not.
+fn user_set_is_administrators(raw: &str) -> bool {
+    if raw.eq_ignore_ascii_case("gods") {
+        return true;
+    }
+    if raw.contains(',') {
+        return user_set_comma_list_is_administrators(raw);
+    }
+    let head = raw.trim_start_matches(char::is_whitespace);
+    match int32_text(head) {
+        Some((value, rest)) if is_ascii_whitespace(rest) => value == 1,
+        _ => head
+            .trim_matches(char::is_whitespace)
+            .eq_ignore_ascii_case("administrators"),
+    }
+}
+
+/// The comma-separated name list's arm of `Enum.Parse` (598), for the texts that
+/// reach it: `raw` holds at least one `,`, and the question is still the one
+/// 1426-1427 asks, whether the parsed value is `UserSet.Administrators`.
+///
+/// The parse reads such a text as a list of member names and combines their
+/// values, so `All, Administrators` and `Administrators, All` are both 1 and
+/// `All, All` is 0. Every part is matched as a **name** and never as a number,
+/// case-insensitively after trimming whitespace on both sides — the same
+/// `Char.IsWhiteSpace` set [`char::is_whitespace`] gives and the same trimming
+/// the name arm below does. A part that is empty, or neither name of the
+/// two-value enum at 70-74, throws at 598; 596-604 logs it and keeps the
+/// default, which 1426 reads the same way it reads any value that is not
+/// `Administrators`, so this answers false for the whole text.
+///
+/// The accumulation is the parse's own and not a search for one name: `All`
+/// contributes 0 and `Administrators` contributes 1, and the answer is whether
+/// what the two combine to is 1. With the enum holding only those two values
+/// that is the same question as "does any part name `Administrators`", and the
+/// loop is written as the combination so a pin move that widens the enum reads
+/// here as a changed arm rather than as a coincidence.
+///
+/// Nothing here allocates and nothing recurses: the text is walked once, one
+/// part at a time, and the only state is the combined value. The size that comes
+/// from outside is the key's own length, which the read at
+/// [`script_editors_admins_only`] has already taken and which the walk neither
+/// copies nor extends, so this arm adds no bound of its own to report.
+fn user_set_comma_list_is_administrators(raw: &str) -> bool {
+    /// `UserSet.Administrators` (70-74): the second of the enum's two values.
+    const ADMINISTRATORS: i128 = 1;
+    let mut combined = 0i128;
+    for part in raw.split(',') {
+        let name = part.trim_matches(char::is_whitespace);
+        if name.eq_ignore_ascii_case("administrators") {
+            combined |= ADMINISTRATORS;
+        } else if !name.eq_ignore_ascii_case("all") {
+            // Empty, or a name the two-value enum does not hold: 598 throws and
+            // 596-604 keeps the default, which is not `Administrators`.
+            return false;
+        }
+    }
+    combined == ADMINISTRATORS
+}
+
+/// The numeric arm's own parse, kept to what the gate can read: an optional
+/// sign, then ASCII digits, returning the value and the text after them.
+///
+/// Overflow is not answered. A text too wide for `Int32` throws at 598 and
+/// 596-604 keeps the default, which 1426 reads the same way it reads any value
+/// that is not `Administrators`; and leading zeros do not widen a number, so the
+/// only text wide enough to overflow here that still reads as 1 is one of zeros
+/// followed by a 1, which `i128` holds.
+fn int32_text(text: &str) -> Option<(i128, &str)> {
+    let (negative, body) = if let Some(rest) = text.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, text)
+    };
+    let end = body
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(body.len());
+    let (digits, rest) = body.split_at(end);
+    if digits.is_empty() {
+        return None;
+    }
+    let value = digits.trim_start_matches('0').parse::<i128>().ok()?;
+    Some((if negative { -value } else { value }, rest))
+}
+
+/// `Int32.Parse`'s trailing whitespace, which is the ASCII set and no more: the
+/// Unicode whitespace [`char::is_whitespace`] takes at the head of a text does
+/// not close the numeric arm, and a text it does not close reaches the name arm
+/// and is not a name.
+fn is_ascii_whitespace(text: &str) -> bool {
+    text.chars()
+        .all(|c| matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' '))
 }
 
 fn nonempty<'a>(config: &'a Config, section: &str, key: &str) -> Option<&'a str> {
@@ -4653,6 +5425,197 @@ mod tests {
         assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
     }
 
+    /// Q863: the `[Messaging]` verdict `LureModule` reaches — off without the
+    /// section, on with it and the key `LureModule` or absent
+    /// (`LureModule.cs` 48-58, whose `GetString` default is the module's own
+    /// name at 125-128), and off with `HGLureModule` or any other value — and
+    /// then off a second way when `[Messaging] MessageTransferModule` names a
+    /// module neither transfer module accepts, because `RegionLoaded` (74-96)
+    /// clears `m_Enabled` (89) and unsubscribes (91-93) when the request at 82
+    /// answers null. Both comparisons are string ones, so no key value stops
+    /// startup, as a module's own `Initialise` cannot.
+    #[test]
+    fn the_lure_module_follows_the_messaging_section() {
+        let read = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .lure_module
+        };
+        // No section: the module's field initializer, false (LureModule.cs 46).
+        assert!(!read(""));
+        // The shipped `RegionServerDefaults.ini` 1052-1063 carries the section
+        // with `InstantMessageModule` set and neither lure key, so a stock
+        // region answers.
+        assert!(read(
+            "[Messaging]\n    InstantMessageModule = InstantMessageModule\n"
+        ));
+        // The section with the key absent reads the `GetString` default.
+        assert!(read("[Messaging]\n"));
+        assert!(read("[Messaging]\n    ;; nothing set\n"));
+        // The key present and equal selects the local module.
+        assert!(read("[Messaging]\n    LureModule = LureModule\n"));
+        // `GridHypergrid.ini` 81-82 selects the hypergrid handler, whose ids
+        // are pending invitations; Q37e owns that one.
+        assert!(!read("[Messaging]\n    LureModule = HGLureModule\n"));
+        // An empty value is the empty string, not the `GetString` default.
+        assert!(!read("[Messaging]\n    LureModule =\n"));
+        // Any other value selects neither handler.
+        assert!(!read("[Messaging]\n    LureModule = SampleLureModule\n"));
+        // Either transfer module registers `IMessageTransferModule` and keeps
+        // the selection alive (`MessageTransferModule.cs` 74-77,
+        // `HGMessageTransferModule.cs` 65-77).
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+        assert!(read(
+            "[Messaging]\n    MessageTransferModule = HGMessageTransferModule\n"
+        ));
+        // A third module leaves the request at `LureModule.cs` 82 answering
+        // null, so the module disables itself and unsubscribes even though the
+        // selection above is the local one.
+        assert!(!read(
+            "[Messaging]\n    MessageTransferModule = SampleTransferModule\n"
+        ));
+        assert!(!read(
+            "[Messaging]\n    LureModule = LureModule\n\
+             MessageTransferModule = SampleTransferModule\n"
+        ));
+        // Both keys live in their own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for them, as `config.Configs["Messaging"]` reads.
+        assert!(!read("[Startup]\n    LureModule = LureModule\n"));
+        assert!(!read("[Modules]\n    LureModule = LureModule\n"));
+        assert!(!read(
+            "[Startup]\n    MessageTransferModule = MessageTransferModule\n"
+        ));
+    }
+
+    /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
+    /// (`PrimLimitsModule.cs` 56-68 at Pin10) reaches, over the controller's own
+    /// gate — on when the list names the module and `[Modules]` has not disabled
+    /// it with `Setup_PrimLimitsModule`, off otherwise. The stock list is
+    /// `DefaultPermissionsModule` alone, so a region that added nothing answers
+    /// false and `m_enabled` keeps its field default (49); `AddRegion` (74-86)
+    /// then returns before it subscribes `CanRezObject` (80) and the parcel bound
+    /// `Scene::parcel_capacity_allows` reads is never read.
+    ///
+    /// `[Permissions]` overwrites `[Startup]`, as the pin's
+    /// `GetConfigVarFromSections` does with its `{"Startup", "Permissions"}`
+    /// order and its "latter sections overwrite any values previously found"
+    /// (`Util.cs` 2141-2172): a section that exists without the key leaves the
+    /// earlier section's value standing, and a section that exists with the key
+    /// empty overwrites it with the empty string. That is the precedence
+    /// [`StaffPermissions::read`] (2859-2861) already walks for the same name.
+    #[test]
+    fn the_prim_limits_module_follows_the_permission_modules_key() {
+        let load = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+        };
+        let read = |text: &str| load(text).unwrap().prim_limits_module;
+        // No key at all: the `GetString` default, which names no PrimLimitsModule.
+        assert!(!read(""));
+        // The shipped list, in either section.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(!read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        // Listed beside the stock module, in either section, with or without the
+        // space `split(',')` and `trim` have to survive.
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Permissions]\n    permissionmodules = DefaultPermissionsModule, PrimLimitsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n"
+        ));
+        // A list that names a module Ferroan does not load stops startup instead
+        // of answering a flag: `StaffPermissions::read` 2871-2884 refuses every
+        // name but the two it knows under secure loading, and
+        // `secure_permissions_loading_names_the_first_missing_module` (6866-6890)
+        // records that verdict for this same key. The bound is therefore never
+        // read for such a region, which is the pin's own answer: its controller
+        // loads neither module and `AddRegion` returns at 74-76.
+        assert!(matches!(
+            load("[Startup]\n    permissionmodules = SamplePermissionsModule\n"),
+            Err(RegionConfigError::MissingPermissionModule(name))
+                if name == "SamplePermissionsModule"
+        ));
+        // An empty value is the empty string, not the default: `GetString`
+        // returns it and overwrites the earlier section's value. Secure loading
+        // is off for this read only, because under it the empty name is itself
+        // the missing module — `split(',')` on the empty string yields one empty
+        // element and the loader refuses it as `MissingPermissionModule("")`,
+        // the verdict `secure_permissions_loading_names_the_first_missing_module`
+        // already records for the `("", "")` case — and the overwrite the comment
+        // is about is still witnessed here by the named module it displaces.
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules =\n"
+        ));
+        // The latter section overwrites the former, in both directions.
+        assert!(!read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule\n"
+        ));
+        assert!(read(
+            "[Startup]\n    permissionmodules = DefaultPermissionsModule\n\
+             [Permissions]\n    permissionmodules = DefaultPermissionsModule,PrimLimitsModule\n"
+        ));
+        // A section that exists without the key leaves the earlier value standing.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n[Permissions]\n"
+        ));
+        // The controller's own disable, which stops `Initialise` ever running.
+        // Under secure loading the loader refuses the pair before the flag is
+        // read, as `a_disabled_required_module_is_missing_at_startup` (6893-6918)
+        // records for this same key, so startup never reaches the bound; with
+        // secure loading off — the one region that can name a module the
+        // controller skipped and still start — the flag is false, which is the
+        // pin's answer: the controller skips a module whose `Setup_*` is the word
+        // `disabled` (`RegionModulesControllerPlugin.cs` 157, 267, 356) and a
+        // module it never loads never reaches `Initialise` to set `m_enabled`.
+        assert!(matches!(
+            load(
+                "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+                 [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+            ),
+            Err(RegionConfigError::MissingPermissionModule(name)) if name == "PrimLimitsModule"
+        ));
+        assert!(!read(
+            "[Startup]\n    SecurePermissionsLoading=false\n\
+             permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = disabled\n"
+        ));
+        // Any other value leaves the module enabled, as `Setup_*` reads do.
+        assert!(read(
+            "[Startup]\n    permissionmodules = PrimLimitsModule\n\
+             [Modules]\n    Setup_PrimLimitsModule = Disabled\n"
+        ));
+        // The disable key in a section of its own does nothing when the module is
+        // not listed: the list is tested first (64-66).
+        assert!(!read("[Modules]\n    Setup_PrimLimitsModule = disabled\n"));
+    }
+
     /// Q654: every config the dwell oracle recorded replays through the
     /// loader — the fixture's `registered` verdict is what the pinned
     /// `DefaultDwellModule.Initialise` reached, and the region's flag must
@@ -5724,12 +6687,41 @@ mod tests {
                 .unwrap();
             }
             let config = RegionConfig::from_configs(&cfg, &regions()).unwrap();
+            // The gate's input is the comparison each of the two shipped modules
+            // makes to its own name (`InventoryAccessModule.cs` 82,
+            // `HGInventoryAccessModule.cs` 87), so the expectation states the
+            // rule rather than the one name this fixture happens to carry: a row
+            // the oracle adds for the hypergrid spelling has to reach the same
+            // verdict here or the test is comparing against a transcription.
             assert_eq!(
                 config.inventory_access,
-                value == "BasicInventoryAccessModule",
+                matches!(
+                    value.as_str(),
+                    "BasicInventoryAccessModule" | "HGInventoryAccessModule"
+                ),
                 "{variant}: the gate's input"
             );
         }
+        // The hypergrid spelling, whose module derives from the first and whose
+        // `AddRegion` (120-125) reaches the registration through `base.AddRegion`
+        // at 125 before the `HasHGConfig` guard at 126-130 can disable it, so a
+        // region configured with it registers the interface too. Its own save
+        // (289-291) runs the base first, which is why
+        // `a-local-resident-saves-on-the-hypergrid-configuration` in
+        // `fixtures/viewer-bakes/cases.json` records the same completion.
+        let mut hypergrid = server();
+        hypergrid
+            .merge(
+                &Config::parse("[Modules]\nInventoryAccessModule = HGInventoryAccessModule\n")
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            RegionConfig::from_configs(&hypergrid, &regions())
+                .unwrap()
+                .inventory_access,
+            "the hypergrid module registers the interface too"
+        );
         // The quoted spelling the file carries reaches the same verdict.
         let mut quoted = server();
         quoted
@@ -6726,6 +7718,268 @@ mod tests {
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule.Initialise` (143–239) reads through
+    /// `ParseUserSetConfigSetting` (583–610): `[Permissions]` overwrites
+    /// `[Startup]` (`Util.cs` 2140–2174), the default is spelled as its own
+    /// name, `gods` folds into `Administrators` before the match (592–593), the
+    /// compare reads no case (598), and a value the pin cannot parse leaves the
+    /// default behind the pin's own error log (600–605). That last is not an
+    /// error here either: `ScriptEditors::read` reads no `Result` where
+    /// `permission_flag` does, because the pin carries on past its log line and
+    /// `config.rs` holds no logger to write one to.
+    #[test]
+    fn the_script_editor_set_reads_permissions_then_startup() {
+        let editors = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_editors
+        };
+        // No key anywhere: the shipped `[Permissions]` block carries it
+        // commented out with `all` as its documented default
+        // (`RegionServerDefaults.ini` 599–603).
+        let mut configured = server();
+        assert_eq!(editors(&configured), ScriptEditors::All);
+        // Both spellings of the restricted set, and no regard for case. The
+        // number the enum declares `Administrators` as (70–74) is the same
+        // setting: an operator who writes the value rather than its name gets
+        // the restricted set, which is what `Enum.Parse` at 598 answers for it.
+        // A list of names is combined by the same parse, so it answers when any
+        // part does, and the whitespace it trims is trimmed here too.
+        for value in [
+            "administrators",
+            "Administrators",
+            "ADMInistrators",
+            "gods",
+            "Gods",
+            "GODS",
+            "1",
+            "01",
+            "+1",
+            " 1 ",
+            " administrators ",
+            "All,Administrators",
+            "Administrators,All",
+            "all,administrators",
+            "All , Administrators",
+            "Administrators,Administrators",
+        ] {
+            configured.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(
+                editors(&configured),
+                ScriptEditors::Administrators,
+                "{value}"
+            );
+        }
+        // `[Permissions]` overwrites `[Startup]`, and the overwrite is the whole
+        // key's value rather than the part of it that is not blank. Nini
+        // 0.9.2.16 keeps an empty value as the section's own —
+        // `Configs["Permissions"].GetString("allowed_script_editors", "All")`
+        // answers `""` for both `key =` in a file and `Set(key, "")` — so the
+        // walk at `Util.cs` 2156-2172 carries it into the parse at 598, which
+        // throws on it and leaves the default. [`ScriptEditors::read`] carries
+        // the value verbatim for the same reason, so a blank in `[Permissions]`
+        // answers `All` and does not fall through to `[Startup]`. The fixture's
+        // `user_set_parse` section carries both pairs
+        // (`("gods", "")` and `("gods", "   ")`, each answered `All` by the pin),
+        // and `the_script_editor_grammar_is_the_recorded_one` holds every row.
+        configured.set("Permissions", "allowed_script_editors", "all");
+        configured.set("Startup", "allowed_script_editors", "gods");
+        assert_eq!(editors(&configured), ScriptEditors::All);
+        for blank in ["", "   "] {
+            configured.set("Permissions", "allowed_script_editors", blank);
+            assert_eq!(
+                editors(&configured),
+                ScriptEditors::All,
+                "{blank:?} is a value the walk carries, not a missing key"
+            );
+        }
+        // The fold at 592-593 compares the whole setting to `gods` exactly, so a
+        // padded one does not fold and the parse at 598 then trims `gods` and
+        // finds no member to name. The trim is the parse's and not the read's,
+        // and the three rows are the fixture's own.
+        configured.set("Startup", "allowed_script_editors", "");
+        for (value, expected) in [
+            ("gods", ScriptEditors::Administrators),
+            (" gods ", ScriptEditors::All),
+            ("GODS\n", ScriptEditors::All),
+        ] {
+            configured.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(editors(&configured), expected, "{value:?}");
+        }
+        // `[Startup]` alone answers, which needs `[Permissions]` to hold no such
+        // key: the walk skips a section that does not hold it rather than
+        // carrying an empty over it, and so does the read.
+        let mut startup_only = server();
+        startup_only.set("Startup", "allowed_script_editors", "gods");
+        assert_eq!(editors(&startup_only), ScriptEditors::Administrators);
+        // A value the pin cannot parse leaves the default and does not stop the
+        // region: `ParseUserSetConfigSetting` logs and carries on (600–605).
+        for value in ["perhaps", "admin", "Administratorss", "0", "true"] {
+            let mut unparseable = server();
+            unparseable.set("Permissions", "allowed_script_editors", value);
+            assert_eq!(editors(&unparseable), ScriptEditors::All, "{value}");
+        }
+    }
+
+    /// The whole grammar held to the rows the pin recorded of itself
+    /// (`fixtures/viewer-bakes/cases.json`, `user_set_parse`): every value read
+    /// in `[Permissions]` with nothing underneath it, and every section pair
+    /// `Util.GetConfigVarFromSections` walks. [`parses_as_administrators`] states
+    /// the rule and [`ScriptEditors::read`] states the value the rule is applied
+    /// to; this test says whether the two together are the answer the pin gives,
+    /// on all eighty rows and not on a sample of them.
+    #[test]
+    fn the_script_editor_grammar_is_the_recorded_one() {
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/viewer-bakes/cases.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let recorded = &document["user_set_parse"];
+        assert_eq!(recorded["setting"].as_str(), Some("allowed_script_editors"));
+        assert_eq!(recorded["enum"].as_str(), Some("UserSet"));
+        let editors = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_editors
+        };
+        let verdict = |row: &serde_json::Value| {
+            if row["administrators"].as_bool().unwrap() {
+                ScriptEditors::Administrators
+            } else {
+                ScriptEditors::All
+            }
+        };
+        // The values. [`server`] holds no `[Startup]` section, so the walk has one
+        // section to carry, which is the read the oracle made. The two blank rows
+        // are worth their place — the parse throwing on them is the reason the
+        // default survives — but this loop on its own cannot tell a read that
+        // filtered a blank from one that carried it, there being nothing
+        // underneath to fall through to. The section pairs below can.
+        let values = recorded["values"].as_array().unwrap();
+        assert!(values.len() >= 60, "{} values recorded", values.len());
+        for row in values {
+            let raw = row["permissions"].as_str().unwrap();
+            let mut server = server();
+            server.set("Permissions", "allowed_script_editors", raw);
+            assert_eq!(
+                editors(&server),
+                verdict(row),
+                "{raw:?} in [Permissions], which the pin parsed as {:?} and read as {}",
+                row["parsed"].as_str().unwrap(),
+                if row["administrators"].as_bool().unwrap() {
+                    "Administrators"
+                } else {
+                    "All"
+                }
+            );
+        }
+
+        // The section pairs. A null side is a section the source does not hold,
+        // which is what `Configs[name]` answers `null` for at 2157-2159 and what
+        // makes the walk skip it, so the key is left out rather than set. Two of
+        // the sixteen — `("gods", "")` and `("gods", "   ")` — are the pair a
+        // read that filtered the blank would answer differently on: it would fall
+        // through to `[Startup]` and answer `Administrators`, the one direction
+        // that costs an operator a save the pin admits. The verbatim read answers
+        // the recorded `All` on both, as it does on the other fourteen.
+        let sections = recorded["sections"].as_array().unwrap();
+        assert!(
+            sections.len() >= 16,
+            "{} section pairs recorded",
+            sections.len()
+        );
+        let mut blank_over_value = 0;
+        for row in sections {
+            let mut server = server();
+            if let Some(raw) = row["permissions"].as_str() {
+                server.set("Permissions", "allowed_script_editors", raw);
+            }
+            if let Some(raw) = row["startup"].as_str() {
+                server.set("Startup", "allowed_script_editors", raw);
+            }
+            blank_over_value += usize::from(
+                row["permissions"]
+                    .as_str()
+                    .is_some_and(|raw| raw.trim().is_empty())
+                    && row["startup"]
+                        .as_str()
+                        .is_some_and(|raw| !raw.trim().is_empty()),
+            );
+            assert_eq!(
+                editors(&server),
+                verdict(row),
+                "[Permissions] {:?} over [Startup] {:?}",
+                row["permissions"].as_str(),
+                row["startup"].as_str()
+            );
+        }
+        // The count keeps a row the fixture loses from turning this into a test
+        // of nothing, and says which pair the verbatim value decided.
+        assert_eq!(
+            blank_over_value, 2,
+            "section pairs a blank overwrites a value with"
+        );
+    }
+
+    /// `[Startup] ScriptEngineChoice`, the key that decides whether a save offers
+    /// a compile target at all. `Scene.cs` reads it once, at 1079, through
+    /// `startupConfig.GetBoolean` over the field's own default of `true` (433) —
+    /// the shipped answer (`RegionServerDefaults.ini` 336) — and `startupConfig`
+    /// is `m_config.Configs["Startup"]` (972). So the key is read under `[Startup]`
+    /// alone and never through `GetConfigVarFromSections`: no `[Permissions]`
+    /// section is consulted and no value falls through one into the other. Nini
+    /// 0.9.2.16's `GetBoolean`, measured over the pinned package, answers `true`
+    /// or `false` case-insensitively, answers the default when the key is absent,
+    /// and throws `ArgumentException` on an empty value and on `1`, `0`, `yes`,
+    /// `no` and `perhaps` alike, so a region whose ini carries anything else does
+    /// not start. [`boolean_or`] makes the same refusal an error rather than a
+    /// default and reads the same one section, which is an agreement here and not
+    /// the divergence the paired reads above part on.
+    #[test]
+    fn the_engine_choice_reads_startup_alone() {
+        let choice = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .script_engine_choice
+        };
+        // No key anywhere: the field's own default, which is the shipped answer.
+        let mut configured = server();
+        assert!(choice(&configured));
+        // The two spellings, in either case, as `GetBoolean` answers them.
+        for (value, expected) in [
+            ("true", true),
+            ("false", false),
+            ("TRUE", true),
+            ("False", false),
+        ] {
+            configured.set("Startup", "ScriptEngineChoice", value);
+            assert_eq!(choice(&configured), expected, "{value:?}");
+        }
+        // A value the pin's `GetBoolean` throws on stops the region here rather
+        // than leaving the default behind: an empty value and a number are both
+        // errors, not a `false`.
+        for value in ["", "   ", "1", "0", "yes", "no", "perhaps"] {
+            configured.set("Startup", "ScriptEngineChoice", value);
+            assert!(
+                RegionConfig::from_configs(&configured, &regions()).is_err(),
+                "{value:?} is not a value the pin's read survives"
+            );
+        }
+        // The pin reads `[Startup]` alone (972, 1079), so a `[Permissions]` key of
+        // the same name — the section every other permissions read consults — is
+        // not consulted here either.
+        let mut only_permissions = server();
+        only_permissions.set("Permissions", "ScriptEngineChoice", "false");
+        assert!(choice(&only_permissions));
+        only_permissions.set("Permissions", "ScriptEngineChoice", "not a value");
+        assert!(choice(&only_permissions));
+    }
+
     /// Whether a copy widens the item's permissions to its next owner is the
     /// region's `PropagatePermissions()` answer. With no permissions module no
     /// handler answers and the region propagates (`Scene.Permissions.cs`
@@ -6746,8 +8000,24 @@ mod tests {
         let mut server = server();
         // No key anywhere: the code default is true.
         assert!(propagate(&server));
-        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
-        // value: it falls through as `GetConfigVarFromSections` does.
+        // `[Permissions]` overwrites `[Startup]`, and an empty value falls
+        // through here as it does for every [`nonempty`] read. The pin does not
+        // fall through. Nini 0.9.2.16's `GetBoolean` was measured over the
+        // pinned package: it answers `true` or `false` case-insensitively,
+        // answers the default when the key is absent, and **throws**
+        // `ArgumentException` on an empty value and on `1`, `0`, `yes`, `no` and
+        // `perhaps` alike. The walk at `Util.cs` 2156-2172 therefore carries the
+        // empty into `cnf.GetBoolean` at `PermissionsModule.cs` 159, where
+        // nothing catches it and the region does not start. [`boolean_or`]
+        // refuses the same values it refuses, so the two part on the blank
+        // alone: an uncaught exception against a fall-through to `[Startup]`.
+        // That divergence is this key's alone. `allowed_script_editors` went
+        // through the same walk and met the same blank, but the pin reads it with
+        // `Enum.Parse` inside a `try` that logs and carries on (598-605), so
+        // carrying the blank verbatim costs nothing there and
+        // [`ScriptEditors::read`] does carry it; this key is read with
+        // `GetBoolean` and nothing catches it. `docs/found/Q857.md` records what
+        // the blank leaves on each.
         server.set("Permissions", "propagate_permissions", "false");
         assert!(!propagate(&server));
         server.set("Permissions", "propagate_permissions", "");
@@ -6864,6 +8134,116 @@ mod tests {
         }
     }
 
+    /// The presence module's gate (Q862), walked through the region's own config
+    /// pass. `RegionModulesControllerPlugin.cs` 256-284's `CheckModuleEnabled`
+    /// answers `[Modules] Setup_PresenceModule` for every shared module the
+    /// plugin discovered, and the review of 27 December 2026 found this gate
+    /// carrying only its first branch — the one word `disabled` at 267 — so
+    /// `Disabled` and `no`, which are neither that word nor the module's class,
+    /// loaded a handler the pin leaves unregistered. They unload it here now, and
+    /// a region that names no key still loads it: the stock region, and the
+    /// control the (322) and (323) notices depend on.
+    #[test]
+    fn the_presence_module_gate_carries_the_pins_class_branch() {
+        // 263: an absent key, and a key present and empty.
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            config.presence_module,
+            "a region that names no key loads the module"
+        );
+        let mut source = server();
+        source.set("Modules", "Setup_PresenceModule", "");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module,
+            "an empty value is the pin's empty moduleString and loads the module"
+        );
+        // Another module's key leaves this one alone.
+        let mut source = server();
+        source.set("Modules", "Setup_GroupsModule", "disabled");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .presence_module
+        );
+        // 267, then 278-280 for every value that names no class the module has.
+        // The last is the module's own simple name under the namespace OpenSim
+        // carried before the reorganisation the pin's tree records, which is the
+        // mistake an operator's old ini makes.
+        for value in [
+            "disabled",
+            "Disabled",
+            "no",
+            "OPENSIM.REGION.COREMODULES.AVATAR.INSTANTMESSAGE.PRESENCEMODULE",
+            "PresenceModule",
+            "8002/SomeOtherModule",
+            "OpenSim.Region.OptionalModules.Presence.PresenceModule",
+        ] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                !RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} is not the word 267 refuses and not the class 279 \
+                 accepts, so the pin does not load the module"
+            );
+        }
+        // 271-277 and 279: the module's own full type name, with and without a
+        // port in front of it.
+        let ported = format!("8002/{PRESENCE_MODULE_CLASS}");
+        for value in [PRESENCE_MODULE_CLASS, ported.as_str()] {
+            let mut source = server();
+            source.set("Modules", "Setup_PresenceModule", value);
+            assert!(
+                RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .presence_module,
+                "{value:?} names the class the pin registers at 279"
+            );
+        }
+    }
+
+    /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
+    /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
+    /// every later slash, so a value with two slashes compares the whole tail and
+    /// not its last part, and 278 accepts an empty class with or without a port.
+    /// `late_class` is the row that witnesses the first slash and not the last:
+    /// 271 refuses it although the module's own type name is its final part, and
+    /// a reading that split at the last slash would load it.
+    #[test]
+    fn the_module_selector_takes_the_class_after_the_first_slash() {
+        let class = PRESENCE_MODULE_CLASS;
+        let ported = format!("8002/{class}");
+        let empty_port = format!("/{class}");
+        let tail = format!("{class}/extra");
+        let two_slashes = format!("8002/{class}/extra");
+        let late_class = format!("8002/extra/{class}");
+        for (value, loaded) in [
+            (None, true),
+            (Some(""), true),
+            (Some("disabled"), false),
+            (Some("disabled/8002"), false),
+            (Some(class), true),
+            (Some(&ported), true),
+            (Some(&empty_port), true),
+            (Some("/"), true),
+            (Some("8002/"), true),
+            (Some("a/b"), false),
+            (Some(&tail), false),
+            (Some(&two_slashes), false),
+            (Some(&late_class), false),
+            (Some("8002/other"), false),
+        ] {
+            assert_eq!(
+                setup_module_enabled(value, class),
+                loaded,
+                "{value:?} is answered as CheckModuleEnabled answers it"
+            );
+        }
+    }
+
     #[test]
     fn permission_flags_follow_startup_then_permissions_and_force_grid_gods() {
         let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
@@ -6953,6 +8333,302 @@ mod tests {
 
         server.set("Permissions", "automatic_gods", "maybe");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `allowed_script_editors` moves `m_allowedScriptEditors` off its
+    /// `UserSet.All` initializer (`PermissionsModule.cs` 102, 177-178) through
+    /// `ParseUserSetConfigSetting` (583-608), and the region's one answer is
+    /// whether the value is `Administrators`. The parse is case-insensitive
+    /// (598), `gods` is an alias compared after `ToLower` (590-593), and the
+    /// key is read over `{"Startup", "Permissions"}` (155, 587-588) where a
+    /// later section overwrites an earlier one (`Util.cs` 2140-2143).
+    ///
+    /// A value the enum does not hold keeps the default and logs (596-604), so
+    /// unlike [`permission_flag`]'s answer this key never refuses startup: the
+    /// region admits every owner and says so in the log.
+    #[test]
+    fn the_script_editors_key_reads_the_pins_alias_and_its_two_sections() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            !config.script_editors_admins_only,
+            "the pin's initializer is UserSet.All (102)"
+        );
+
+        // The `gods` alias, case-insensitively, in either section; the names 598
+        // matches after trimming both sides; the numeric form of the value,
+        // which is the form the review names and the one the comparison this
+        // replaced let through; and the comma-separated name list the fourth
+        // review names, whose every part is a name and whose combination reaches
+        // 1 — in either order, in either case, and padded, because 598 trims
+        // each part on both sides.
+        for value in [
+            "gods",
+            "GODS",
+            "Gods",
+            "administrators",
+            "Administrators",
+            " administrators ",
+            " ADMINISTRATORS ",
+            "1",
+            " 1 ",
+            "01",
+            "+1",
+            "0000001",
+            "\u{A0}1",
+            "All, Administrators",
+            "Administrators, All",
+            "all, administrators",
+            " All , Administrators ",
+            "Administrators, Administrators",
+        ] {
+            let mut permissions = server();
+            permissions.set("Permissions", "allowed_script_editors", value);
+            assert!(
+                RegionConfig::from_configs(&permissions, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "{value:?} is UserSet.Administrators to the parse at 598"
+            );
+
+            let mut startup = server();
+            startup.set("Startup", "allowed_script_editors", value);
+            assert!(
+                RegionConfig::from_configs(&startup, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "[Startup] carries the key too (587-588)"
+            );
+        }
+
+        // `All` is the enum's other value (70-74) and the one the module starts
+        // from. The rest reach no value at all: a parse that throws keeps the
+        // default (596-604), ` gods ` and ` gods<TAB> ` are not the alias
+        // because 590-593 compares the text as read, `1<NBSP>` fails the
+        // numeric arm's ASCII-only trailing whitespace and is not a name either,
+        // and the four comma-separated forms below throw because the list arm
+        // matches every part as a **name**: `All, All` combines to 0, `All,
+        // Maybe` names something the two-value enum does not hold, `1, 1` puts a
+        // number where a name belongs, and `All,` leaves an empty part.
+        for value in [
+            "all",
+            "All",
+            "ALL",
+            "everyone",
+            "maybe",
+            " gods ",
+            "\tgods\t",
+            "",
+            "0",
+            "2",
+            "-1",
+            "1.0",
+            "1e0",
+            "0x1",
+            "1_0",
+            "2147483648",
+            "1\u{A0}",
+            "All, All",
+            "All, Maybe",
+            "1, 1",
+            "All,",
+        ] {
+            let mut server = server();
+            server.set("Permissions", "allowed_script_editors", value);
+            assert!(
+                !RegionConfig::from_configs(&server, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "{value:?} is not UserSet.Administrators"
+            );
+        }
+
+        // The later section overwrites, in both directions.
+        let mut both = server();
+        both.set("Startup", "allowed_script_editors", "gods");
+        both.set("Permissions", "allowed_script_editors", "all");
+        assert!(
+            !RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+        both.set("Permissions", "allowed_script_editors", "gods");
+        both.set("Startup", "allowed_script_editors", "all");
+        assert!(
+            RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+
+        // An unreadable value keeps the default and startup goes on (596-604),
+        // which is where this key parts company with `permission_flag`: the
+        // sibling boolean `automatic_gods` refuses the same word.
+        let mut refused = server();
+        refused.set("Permissions", "allowed_script_editors", "maybe");
+        refused.set("Permissions", "automatic_gods", "maybe");
+        assert!(
+            RegionConfig::from_configs(&refused, &regions()).is_err(),
+            "the sibling boolean key still refuses, so the answer below is not vacuous"
+        );
+        refused.set("Permissions", "automatic_gods", "false");
+        assert!(
+            !RegionConfig::from_configs(&refused, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+    }
+
+    /// The recorded parse read back through this file's conversion: every text
+    /// of `fixtures/permissions/script-editors.json` the pin's own
+    /// `CanEditScript` (1421-1433) was asked about.
+    ///
+    /// The tables above are this file's reading of 583-608; the recording is the
+    /// pin's answer, taken from the module this project compiles in over a real
+    /// scene and a real config source. Comparing the two is what turns the
+    /// conversion from a transcription into a port, and it is the only check here
+    /// that reddens on a text neither table names — a `1` behind a non-breaking
+    /// space, say, or a padded `Administrators`, which the comparison this
+    /// replaced refused and which 598's name arm admits.
+    ///
+    /// Three things keep the table from passing vacuously: the key absent must
+    /// admit the owner, the recording must refuse both the numeric form the
+    /// review names and the alias, and the estate-owner rows must record the
+    /// split this conversion is read against -- an ordinary owner the key
+    /// refuses beside an estate owner 1426's second clause spares.
+    ///
+    /// Two of those three rows are the ones that put an admins-only text to
+    /// `CanEditScript` and answer false for the ordinary owner, which is the
+    /// review's point: `administrators-estate-owner-admin` and
+    /// `numeric-one-estate-owner-admin`, the second of them carrying `1` itself.
+    /// The third, `all-estate-owner-admin`, carries `All`, which leaves 1426-1427
+    /// open for everybody, so its owner stays admitted and that row witnesses the
+    /// spare clause alone. The loop below asserts that split by name, so the
+    /// sentence is witnessed and not only read.
+    #[test]
+    fn script_editors_setting_matches_the_recorded_parse() {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            revision: String,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: Input,
+            settings: Settings,
+            expected: Expected,
+        }
+        #[derive(serde::Deserialize)]
+        struct Input {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            allowed_script_editors: Option<String>,
+            region_owner_is_god: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Expected {
+            /// What the pin's `CanEditScript` answered for the object's ordinary
+            /// owner, who is never the estate owner and so is never the asker
+            /// 1426 spares.
+            owner: bool,
+            /// The same for a user the object names nowhere, whom the masks at
+            /// 2137-2139 refuse whatever the key says.
+            stranger: bool,
+            /// 1426's second clause asked of a second UUID the three estate-owner
+            /// rows make the estate owner, and recorded only there. The owner is
+            /// asked the same question and answered the same call, so a recording
+            /// that put both fields to one asker would say nothing about this
+            /// clause: both would carry the administrator's answer.
+            administrator: Option<bool>,
+        }
+
+        let recording: Recording = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/script-editors.json"
+        ))
+        .expect("the permissions recording is committed");
+        assert_eq!(
+            recording.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording stands at the pin REFERENCES.md names"
+        );
+        assert!(
+            recording.cases.len() >= 2,
+            "a table of one case witnesses nothing"
+        );
+
+        let mut refused = Vec::new();
+        let mut estate_rows = Vec::new();
+        let mut estate_refused = Vec::new();
+        for case in &recording.cases {
+            let mut server = server();
+            if let Some(value) = &case.settings.allowed_script_editors {
+                server.set("Permissions", "allowed_script_editors", value);
+            }
+            let parsed = RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .script_editors_admins_only;
+            assert!(
+                !case.expected.stranger,
+                "{}: the stranger is admitted, so no refusal in this table witnesses the key",
+                case.input.name
+            );
+            if case.settings.region_owner_is_god {
+                // 1426's second clause, and the reason the asker is a second
+                // UUID rather than the owner asked twice: the estate owner is an
+                // administrator at 622-623, so the clause spares them on a row
+                // whose key may or may not refuse the ordinary owner.
+                estate_rows.push(case.input.name.as_str());
+                assert_eq!(
+                    case.expected.administrator,
+                    Some(true),
+                    "{}: 1426's second clause admits the estate owner whatever the \
+                     key reads as for the ordinary owner, whose answer this row \
+                     records separately",
+                    case.input.name
+                );
+                if !case.expected.owner {
+                    estate_refused.push(case.input.name.as_str());
+                }
+            }
+            assert_eq!(
+                parsed,
+                !case.expected.owner,
+                "{:?} ({}): the pin answered {} for the owner and this reads the key as {}",
+                case.settings.allowed_script_editors,
+                case.input.name,
+                if case.expected.owner {
+                    "admitted"
+                } else {
+                    "refused"
+                },
+                if parsed { "Administrators" } else { "All" }
+            );
+            if parsed {
+                refused.push(case.input.name.as_str());
+            }
+        }
+        assert!(
+            refused.contains(&"numeric-one")
+                && refused.contains(&"gods")
+                && refused.contains(&"comma-all-administrators"),
+            "the recording refuses neither the numeric form the review names, the \
+             alias, nor the comma-separated list the fourth review names, so it \
+             witnesses nothing of any of them: refused {refused:?}"
+        );
+        // The split the comment above reads, by name rather than by count: the
+        // two admins-only texts refuse the ordinary owner, the estate owner is
+        // spared on all three, and the third row's `All` refuses nobody. A
+        // recording that refused the owner on `all-estate-owner-admin` too would
+        // pass the loop's own comparison and leave the `All` arm unwitnessed.
+        assert!(
+            estate_rows.len() == 3
+                && estate_refused.len() == 2
+                && estate_refused.contains(&"administrators-estate-owner-admin")
+                && estate_refused.contains(&"numeric-one-estate-owner-admin"),
+            "the estate-owner rows do not record the split this conversion is read \
+             against: exactly the two admins-only texts refuse the ordinary owner \
+             while 1426's second clause spares the estate owner, and `All` refuses \
+             nobody: rows {estate_rows:?}, refused {estate_refused:?}"
+        );
     }
 
     #[test]
@@ -8063,6 +9739,40 @@ mod tests {
         }
     }
 
+    /// Q844a: the pin's `catch` around `Util.GetHostFromDNS` (`Util.cs`
+    /// 1796-1799), which the resolver trait's `Err(())` stands for. [`FixtureDns`]
+    /// answers every name it does not know with `Ok(None)`, the pin's `return
+    /// null`, and so cannot reach this arm at all.
+    struct FailingDns;
+
+    impl ferroan_services::grid::DnsResolver for FailingDns {
+        fn lookup<'a>(
+            &'a self,
+            _host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move { Err(()) })
+        }
+    }
+
+    /// Q844a: a resolver that answers the host only after
+    /// `ferroan_services::grid::DNS_TIMEOUT` has come and gone, so a gate that
+    /// bound the lookup itself could not reach the answer. Paused time, because a
+    /// test that spent thirty real seconds proving the gate waits is the kind
+    /// that gets skipped rather than run, and the arm is the same code either way.
+    struct SlowDns;
+
+    impl ferroan_services::grid::DnsResolver for SlowDns {
+        fn lookup<'a>(
+            &'a self,
+            _host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                tokio::time::sleep(ferroan_services::grid::DNS_TIMEOUT * 3).await;
+                Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+            })
+        }
+    }
+
     /// One recorded number, as the `f64` the pin's field held.
     fn recorded_number(state: &serde_json::Value, field: &str, id: &str) -> f64 {
         state[field]
@@ -8088,6 +9798,505 @@ mod tests {
             got == want || (got - want).abs() <= 64.0 * f64::EPSILON * worst,
             "{id}: {field} is {got:?}, the pin recorded {want:?}"
         );
+    }
+
+    /// Q844a: the `[Network]` read [`url_settings`] and [`settle_url_host`] make,
+    /// against the literals `fixtures/script-oracle/url.txt` records for the pin's
+    /// own `UrlModule.Initialise` (`UrlModule.cs` 119-169 at Pin10
+    /// `7dbaf74dd6`). The oracle builds its ini inside
+    /// `tools/script-oracle/Sets/Url.cs` and writes no case file, so the five
+    /// sections below are the fixture's five sections rewritten as ini and every
+    /// figure asserted is one the fixture prints: `module disabled host - total 0`
+    /// at 15 and 29, `module enabled host localhost http <http-port> https
+    /// <https-port> total 1000` at 43, `total 1` at 61 and `module enabled host
+    /// localhost http <http-port> total 1000` at 77. The two denial reasons at 24
+    /// and 38 are the first two of the three texts [`url_settings`] writes, and
+    /// 89's `said event URL_REQUEST_DENIED <code2> []` is the empty reason an
+    /// enabled module with no HTTPS server answers.
+    ///
+    /// The host is `127.0.0.1` and not the fixture's `localhost` because
+    /// [`FixtureDns`] answers the one and not the other. What is under test is the
+    /// gate's verdict and not the resolution: `localhost` resolving is what the
+    /// pin's run witnessed at 43, and `127.0.0.1` is the literal-address arm of
+    /// `Util.GetHostFromDNS` (`Util.cs` 1783-1789) that [`settle_url_host`]'s
+    /// resolver already mirrors.
+    #[tokio::test]
+    async fn url_settings_match_the_script_oracle_url_fixture() {
+        let parse = |text: &str| {
+            Config::parse(text).unwrap_or_else(|error| panic!("the ini parses: {error}"))
+        };
+
+        // `network-missing` (14-27): no `[Network]` section, so 124's else runs
+        // and 140-142 return before any read. `shard` keeps 94's initializer and
+        // `total_urls` keeps 107's uninitialized 0.
+        let mut settings = url_settings(&parse("[GridService]\nGridServerURI=x\n"), 9000)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            !settings.config.enabled,
+            "network-missing: the module is off"
+        );
+        assert_eq!(
+            settings.config.error,
+            "[Network] configuration missing, HTTP listener for LSL disabled"
+        );
+        assert_eq!(
+            settings.config.host, "",
+            "network-missing: the fixture's `host -`"
+        );
+        assert_eq!(settings.config.total_urls, 0, "network-missing: total 0");
+        assert_eq!(settings.config.shard, "OpenSim", "network-missing: 94");
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            !settings.config.enabled,
+            "network-missing: the gate never ran, so nothing enables it"
+        );
+
+        // `host-unset` (28-41): the section is there and the key is not, so 129
+        // stores null and 145-149 refuse. 126-127 have already run, so `shard` and
+        // `http_port` carry what they were read as.
+        let mut settings = url_settings(&parse("[Network]\nshard=OpenSim\n"), 9000)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "host-unset: the module is off");
+        assert_eq!(
+            settings.config.error,
+            "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled"
+        );
+        assert_eq!(
+            settings.config.host, "",
+            "host-unset: the fixture's `host -`"
+        );
+        assert_eq!(settings.config.total_urls, 0, "host-unset: total 0");
+        assert_eq!(settings.config.http_port, 9000, "host-unset: 133 ran");
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "host-unset: still off");
+
+        // `enabled` (42-59), `at-cap` (60-75) and `secure-off` (76-91): the gate
+        // passes, 160-161 turn the module on and clear the text, and 163-168 read
+        // the total. `https_port` is 0 in all three and not the fixture's
+        // `<https-port>` in the first two: Ferroan refuses a TLS listener at
+        // startup and `url_settings` does not read `https_listener`, so the
+        // module answers a secure URL request with a denial carrying the empty
+        // error text — which is exactly what `secure-off`'s 89 records, and what
+        // every Ferroan region answers.
+        for (id, total, https_listener) in [
+            ("enabled", "1000", true),
+            ("at-cap", "1", true),
+            ("secure-off", "1000", false),
+        ] {
+            let ini = format!(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\nhttps_listener={https_listener}\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator={total}\n"
+            );
+            let mut settings =
+                url_settings(&parse(&ini), 9000).unwrap_or_else(|error| panic!("{id}: {error}"));
+            settle_url_host(&mut settings, &FixtureDns)
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert!(settings.config.enabled, "{id}: the module is on");
+            assert_eq!(settings.config.error, "", "{id}: 161 clears the text");
+            assert_eq!(
+                settings.config.host, "127.0.0.1",
+                "{id}: 129 stores the text whether or not it resolves"
+            );
+            assert_eq!(settings.config.http_port, 9000, "{id}: 133");
+            assert_eq!(
+                settings.config.https_port, 0,
+                "{id}: `https_listener` is not read"
+            );
+            assert_eq!(
+                settings.config.total_urls,
+                total
+                    .parse::<i32>()
+                    .expect("the fixture's total is a number"),
+                "{id}: the fixture's total"
+            );
+        }
+
+        // 168: the gate passed and `[LL-Functions]` is absent, so the default. No
+        // fixture section prints it — all five set the key or refuse at the gate —
+        // and 102's constant is the figure.
+        let mut settings = url_settings(
+            &parse("[Network]\nExternalHostNameForLSL=127.0.0.1\n"),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "168: the gate passed");
+        assert_eq!(settings.config.total_urls, 15_000, "168's DefaultTotalUrls");
+
+        // 152-158: the host does not resolve. The third text, the module off and
+        // the total left at 0, because 163-168 never run. No fixture section
+        // covers it — the oracle's `localhost` always resolved — so the text is
+        // the pin's own and the two figures are 87's and 107's initials.
+        let mut settings = url_settings(
+            &parse("[Network]\nExternalHostNameForLSL=no-such-host.invalid\n"),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "152-158: the module is off");
+        assert_eq!(
+            settings.config.error,
+            "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled"
+        );
+        assert_eq!(settings.config.total_urls, 0, "163-168 never ran");
+
+        // 166: a total that is not a signed 32-bit integer throws out of `GetInt`
+        // with no `catch` around it, and the loader calls `Initialise` outside the
+        // `catch` that wraps only `CreateInstance`
+        // (`RegionModulesControllerPlugin.cs` 173-184), so the region does not
+        // start. The gate has passed by then, which is why this refuses after
+        // `settle_url_host` and not in `url_settings`.
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=not a number\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let error = settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .expect_err("a total that is not a number stops the region");
+        assert!(
+            matches!(error, RegionConfigError::Value { key, .. } if key == "max_external_urls_per_simulator"),
+            "{error:?}"
+        );
+
+        // 166 keeps any signed 32-bit integer and the pin clamps nothing: a total
+        // above `DefaultTotalUrls` is stored and every grant is then denied against
+        // it. Ferroan refuses such a total where the module is built instead, and
+        // this is the case that witnesses the claim rather than asserting it — that
+        // the configured figure reaches `UrlModule::new` unclamped, and that the
+        // module's own refusal is what fires on it. Without it the doc's sentence
+        // would be prose about a check no test reaches.
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=2147483647\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            settings.config.total_urls,
+            i32::MAX,
+            "the read keeps the configured figure and clamps nothing"
+        );
+        assert!(
+            matches!(
+                crate::lsl_http::UrlModule::new(settings.config),
+                Err(crate::lsl_http::Bound::Urls)
+            ),
+            "the module's own refusal is what catches a total above its cap"
+        );
+    }
+
+    /// Q844a: the arm of [`settle_url_host`]'s resolution [`FixtureDns`] cannot
+    /// reach — the resolver's `Err(())`, which stands for the pin's `catch` around
+    /// `Util.GetHostFromDNS` (`Util.cs` 1796-1799) and for the deadline the
+    /// resolver owns reporting its own expiry. It leaves `IsResolvedHost` clear
+    /// exactly as a name that does not resolve does, so it takes 152-158's refusal
+    /// and the third text; what this witnesses is that it is read as a failure and
+    /// not as a pass, which is the half of the match a name that resolves and a
+    /// name that does not leave untested.
+    #[tokio::test]
+    async fn settle_url_host_reads_a_resolver_failure_as_a_refusal() {
+        let parse = |text: &str| {
+            Config::parse(text).unwrap_or_else(|error| panic!("the ini parses: {error}"))
+        };
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=1000\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FailingDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "152-158 leaves the module off");
+        assert_eq!(
+            settings.config.error,
+            "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled",
+            "the third text"
+        );
+        assert_eq!(
+            settings.config.total_urls, 0,
+            "163-168 never ran, so the total keeps 107's 0"
+        );
+        assert_eq!(
+            settings.config.host, "127.0.0.1",
+            "129 stored the text before the gate ran"
+        );
+    }
+
+    /// Q844a's review: 145 refuses null, empty **and whitespace-only**, and a
+    /// quoted value keeps the whitespace it carries, so the deciding spelling is
+    /// `ExternalHostNameForLSL="  "`.
+    ///
+    /// The gate asked `is_empty`, which two spaces are not, and handed the text to
+    /// the DNS gate instead. The module came off either way, but with the third
+    /// text where the pin writes the second, and `RequestURL` (`UrlModule.cs` 229
+    /// at Pin10 `7dbaf74dd6`) hands the script the text it was refused with as the
+    /// denial's reason — so the operator's two spaces were a client-visible
+    /// difference in why the URL was denied. [`is_empty_or_whitespace`] is 145's
+    /// own predicate, and this drives every spelling that tells it from `is_empty`.
+    ///
+    /// Neither resolver may change the answer, and that is what tells the two
+    /// refusals apart: a gate that refused at 145 never reaches 152, so
+    /// `FixtureDns` — the pin's null for every name but `127.0.0.1` — and
+    /// `FailingDns` — its `catch` at `Util.cs` 1796-1799 — must each leave the
+    /// second text and the total at 107's 0, because 163-168 never ran. A
+    /// whitespace-only host that reached either resolver would come back with the
+    /// third text, which is the divergence this reddens on.
+    #[tokio::test]
+    async fn the_url_gate_refuses_a_whitespace_only_host_where_145_refuses_it() {
+        let total = "[LL-Functions]\nmax_external_urls_per_simulator=1000\n";
+        // The text 145-149 writes, in the pin's own words and not the const's: a
+        // test that read the const would follow it wherever it went.
+        const NO_HOST: &str =
+            "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled";
+        for (id, spelling, stored) in [
+            ("absent", None, ""),
+            ("empty", Some(""), ""),
+            ("quoted-empty", Some("\"\""), ""),
+            ("quoted-spaces", Some("\"  \""), "  "),
+            ("quoted-tab", Some("\"\t\""), "\t"),
+            (
+                "quoted-unicode",
+                Some("\"\u{00a0}\u{2003}\""),
+                "\u{00a0}\u{2003}",
+            ),
+        ] {
+            let ini = match spelling {
+                Some(text) => format!("[Network]\nExternalHostNameForLSL={text}\n{total}"),
+                None => format!("[Network]\nshard=OpenSim\n{total}"),
+            };
+            let parse = |text: &str| {
+                Config::parse(text).unwrap_or_else(|error| panic!("{id}: the ini parses: {error}"))
+            };
+            let resolvers: [(&dyn ferroan_services::grid::DnsResolver, &str); 2] =
+                [(&FixtureDns, "fixture"), (&FailingDns, "failing")];
+            for (resolver, name) in resolvers {
+                let mut settings = url_settings(&parse(&ini), 9000)
+                    .unwrap_or_else(|error| panic!("{id}/{name}: {error}"));
+                assert!(
+                    settings.pending.is_none(),
+                    "{id}/{name}: 145 refused, so 152 was never reached and nothing is pending"
+                );
+                assert_eq!(
+                    settings.config.host, stored,
+                    "{id}/{name}: 129 stored the text whether or not it is usable"
+                );
+                settle_url_host(&mut settings, resolver)
+                    .await
+                    .unwrap_or_else(|error| panic!("{id}/{name}: {error}"));
+                assert!(!settings.config.enabled, "{id}/{name}: the module is off");
+                assert_eq!(
+                    settings.config.error, NO_HOST,
+                    "{id}/{name}: 147's text, not 155's"
+                );
+                assert_eq!(
+                    settings.config.total_urls, 0,
+                    "{id}/{name}: 163-168 never ran, so the total keeps 107's 0"
+                );
+            }
+        }
+
+        // The control: a host that is not blank reaches 152 and the module is on,
+        // so the six refusals above are 145's and not a gate that refuses everything.
+        let mut settings = url_settings(
+            &Config::parse(&format!(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n{total}"
+            ))
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "160-161 turn the module on");
+        assert_eq!(settings.config.error, "", "161 clears the text");
+        assert_eq!(settings.config.total_urls, 1000, "166 read the total");
+    }
+
+    /// Q844a: a resolver that answers later than
+    /// `ferroan_services::grid::DNS_TIMEOUT` still resolves the gate.
+    ///
+    /// The bound belongs to the resolver and not to the gate. `SystemDns`
+    /// enforces `DNS_TIMEOUT` and reports its expiry under
+    /// `hypergrid.dns-seconds`, and the gate reads that report as the `Err(())`
+    /// it already read as the pin's `catch`; a second timeout here enforced the
+    /// same deadline twice from the same instant, and the outer one — registered
+    /// first, so the one that won — folded the expiry into an ordinary `Ok(None)`.
+    /// A host that resolved then disabled the module and left every limit counter
+    /// unchanged. This is that case from the other side: thirty seconds of paused
+    /// time and an answer, where the gate's own ten seconds used to cut in first.
+    ///
+    /// The owner's half — that the expiry is reported once and not swallowed — is
+    /// `SystemDns`'s to witness and is witnessed in
+    /// `crates/ferroan-services/src/grid/region_uri.rs`.
+    #[tokio::test(start_paused = true)]
+    async fn the_url_gate_leaves_its_deadline_to_the_resolver() {
+        let mut settings = url_settings(
+            &Config::parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=1000\n",
+            )
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &SlowDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            settings.config.enabled,
+            "the resolver answered, three bounds' worth past the deadline it owns, \
+             so 160-161 turn the module on"
+        );
+        assert_eq!(settings.config.error, "", "161 clears the text");
+        assert_eq!(settings.config.total_urls, 1000, "163-168 ran");
+    }
+
+    /// Q844a: the total 163-168 reads, over the shape `url.txt` cannot print and
+    /// over every spelling `fixtures/friends/dotnet-parse.json` records the pinned
+    /// runtime answering for `Int32`.
+    ///
+    /// The oracle builds its ini with Nini's `Set` over an `int`
+    /// (`tools/script-oracle/Sets/Url.cs` 259), so all five sections it recorded
+    /// carry bare digits and none of them reaches the conversion this read makes.
+    /// A quoted value does: `ferroan-config`'s parser skips the run after the `=`
+    /// and then takes a leading quote and keeps everything up to its partner
+    /// verbatim, trimming nothing inside it (`parse.rs` 400-434), so
+    /// `max_external_urls_per_simulator=" 1000 "` stores ` 1000 `. Nini's `GetInt`
+    /// answers 1000 for that text and Rust's `parse` refuses it, which is how a
+    /// valid limit came to stop the region at [`RegionConfig::resolve_url`].
+    ///
+    /// The sweep's expectations are the fixture's own recorded answers, which
+    /// `cargo xtask friends parse-generate` wrote by asking the pin's assemblies
+    /// under both cultures, and not literals copied out of a document.
+    #[tokio::test]
+    async fn the_url_total_reads_the_quoted_and_the_recorded_spellings_as_the_pin_does() {
+        // The quoted value, end to end through the parser.
+        let mut settings = url_settings(
+            &Config::parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=\" 1000 \"\n",
+            )
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            settings.pending_read.as_deref(),
+            Some(" 1000 "),
+            "the parser keeps the white space a quoted value carries, which is \
+             the half of the case a bare `1000` cannot reach"
+        );
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "the gate passed");
+        assert_eq!(
+            settings.config.total_urls, 1000,
+            "166 read 1000 out of the stored text"
+        );
+
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/friends/dotnet-parse.json"))
+                .expect("the friends fixture parses");
+        assert_eq!(
+            recorded["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture was recorded at the row's pin"
+        );
+        let cases = recorded["integer_cases"]
+            .as_array()
+            .expect("the recorded integer cases are a list");
+        assert!(
+            !cases.is_empty(),
+            "the fixture records the spellings this read has to survive"
+        );
+        for label in ["space-padded", "trailing-nul"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case["label"].as_str() == Some(label)),
+                "the sweep lost {label}, the spelling that tells the pinned rule \
+                 from Rust's `parse`"
+            );
+        }
+        for case in cases {
+            let id = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every recorded case carries a label"));
+            let spelling = case["spelling"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id}: the spelling is text"));
+            let answer = &case["answers"]["invariant"];
+            let ok = answer["ok"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{id}: the recorded answer carries `ok`"));
+            // `pending_read` is public, so a spelling the ini cannot carry — a
+            // newline, a NUL, a U+0085 — reaches the read as the gate would have
+            // stored it rather than as a parse would have mangled it.
+            let mut settings = UrlSettings {
+                config: UrlConfig {
+                    enabled: false,
+                    error: String::new(),
+                    host: String::new(),
+                    http_port: 9000,
+                    https_port: 0,
+                    total_urls: 0,
+                    shard: "OpenSim".to_owned(),
+                    user_agent: String::new(),
+                },
+                host: Some("127.0.0.1".to_owned()),
+                pending: Some("127.0.0.1".to_owned()),
+                pending_read: Some(spelling.to_owned()),
+            };
+            let settled = settle_url_host(&mut settings, &FixtureDns).await;
+            if ok {
+                settled.unwrap_or_else(|error| panic!("{id}: {error}"));
+                assert!(settings.config.enabled, "{id}: the gate passed");
+                let want = answer["value"]
+                    .as_i64()
+                    .unwrap_or_else(|| panic!("{id}: the recorded answer carries a value"));
+                assert_eq!(
+                    i64::from(settings.config.total_urls),
+                    want,
+                    "{id}: `GetInt` answered {want} for {spelling:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        settled,
+                        Err(RegionConfigError::Value {
+                            section: _,
+                            key: "max_external_urls_per_simulator",
+                            ..
+                        })
+                    ),
+                    "{id}: `GetInt` threw for {spelling:?} with no `catch` around \
+                     `Initialise`, so the region does not start; got {settled:?}"
+                );
+            }
+        }
     }
 
     /// Q370b: every `[SMTP]` case `tools/email-config-oracle` ran the pin's own

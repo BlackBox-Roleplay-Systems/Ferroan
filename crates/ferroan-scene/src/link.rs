@@ -156,11 +156,21 @@ pub struct DelinkInput {
 }
 
 /// What duplicating one source group leaves behind: the copy's parts, root
-/// first, their schedules, and the group's selection.
+/// first, their schedules, the source part each copy came from, and the group's
+/// selection.
 #[derive(Clone, Debug)]
 pub struct DuplicatePlan {
     pub parts: Vec<ObjectPart>,
     pub schedules: Vec<PartPlan>,
+    /// The source local id each entry of [`Self::parts`] was cloned from, in
+    /// the same order (Q849). The pair is not positional in the source array:
+    /// the non-roots follow in link order (`partList.Sort`,
+    /// `SceneObjectGroup.cs` 3441-3445), so a copy's neighbour is the source's
+    /// next part in link order and not the next entry of the array the frame
+    /// resolved. The frame carries one field of the source across the clone —
+    /// the deadline, which `MemberwiseClone` takes with it
+    /// (`SceneObjectPart.cs` 2384) — and this is the key it reads it under.
+    pub sources: Vec<u32>,
     /// `copy.IsSelected = createSelected`.
     pub selected: bool,
 }
@@ -304,6 +314,24 @@ pub fn plan_arrival(parts: &[ObjectPart], clients: bool) -> Vec<PartPlan> {
     };
     sched.schedule_group_update(parts);
     sched.plans(parts)
+}
+
+/// `SceneObjectGroup.PartsInLinkOrder` (`SceneObjectGroup.cs` 710–731) as
+/// indices into `parts`: the root at 0 first, then the children by
+/// `LinkNum`, the sort stable so equal link numbers keep their storage order.
+/// `OrderBy(p => p == root ? int.MinValue : p.LinkNum)` is exactly this, and
+/// `parts[0]` is the root on every path that arrives at a scene —
+/// `AttachToScene` (2390) allocates the children's ids through the same order.
+/// A group of fewer than two parts is already in that order, as the pin's
+/// `parts.Length < 2` early return leaves it.
+pub fn parts_in_order(parts: &[ObjectPart]) -> Vec<usize> {
+    if parts.len() < 2 {
+        return (0..parts.len()).collect();
+    }
+    let mut order: Vec<usize> = (1..parts.len()).collect();
+    order.sort_by_key(|&index| parts[index].link_num);
+    order.insert(0, 0);
+    order
 }
 
 /// Link the child groups into the parent, as `Scene.Inventory.LinkObjects`
@@ -1263,6 +1291,7 @@ pub fn plan_duplicate(
         return DuplicatePlan {
             parts: Vec::new(),
             schedules: Vec::new(),
+            sources: Vec::new(),
             selected: false,
         };
     }
@@ -1286,6 +1315,9 @@ pub fn plan_duplicate(
     let mut sorted = source.to_vec();
     sorted.sort_by_key(|part| part.link_num);
     let mut parts = vec![root];
+    // The source of each copy, in the order the copies are made (Q849): the
+    // root's own, then every non-root in the link order the loop below walks.
+    let mut sources = vec![source[0].local_id];
     for part in &sorted {
         if part.uuid == source[0].uuid {
             continue;
@@ -1293,6 +1325,7 @@ pub fn plan_duplicate(
         let mut child = copy_part(part, owner, group_of, &mut uuid, &mut local_id);
         child.link_num = part.link_num;
         child.parent_id = parts[0].local_id;
+        sources.push(part.local_id);
         parts.push(child);
     }
     // `SceneObjectGroup.Copy` ends with the group's update schedule, the first
@@ -1339,6 +1372,7 @@ pub fn plan_duplicate(
     DuplicatePlan {
         schedules: sched.plans(&parts),
         parts,
+        sources,
         selected: create_selected,
     }
 }

@@ -27,6 +27,63 @@ use std::collections::VecDeque;
 
 use ferroan_scripting::ListenManager;
 
+/// The three words one `llTakeControls` call arrived with, the Ferroan home of
+/// the pin's `MiscAttributes[(int)MiscAttr.Control]` record
+/// (`LSLSystemAPI.cs` 3439-3440 at Pin10 `7dbaf74dd6`, written by the call itself
+/// and read back by `ReleaseControlsOnUnload` 761-773, `OnScriptInjected`
+/// 910-936 and `OnGroupCrossedAvatarReady` 1341-1350).
+///
+/// The pin keeps the record on the inventory item, so it dies with the item and
+/// survives the avatar that held the registration. Ferroan's [`Scene`] keeps it
+/// per item beside the presences for the same two reasons — a stop releases the
+/// registration and must leave something to take up again (Q799's review FIX
+/// 3), and the granter can go and come back in between — and the registration
+/// itself stays on the presence, where [`ControlState`] keeps it.
+///
+/// The entry count is the count of LSL items that took controls and whose group
+/// is still in the region and whose own item is still in that group: the pin's
+/// is the same count, bounded by the region's stored items, because its record
+/// is a word of the script instance's own runtime state and
+/// `DeleteSceneObject(group, silent, removeScripts: true)` ends the instance —
+/// and with it the record — when the group leaves (`Scene.cs` 2934-2940).
+/// Ferroan's map is scene state rather than instance state, so
+/// `Scene::retire_control_records` gives it that same end at every door a group
+/// leaves by: the derez delete and the take, the border crossing and its
+/// `DIE_AT_EDGE` delete, and the attachment's own four, which reach the pin's
+/// end through 588's two-argument delete or through an explicit
+/// `RemoveScriptInstances(true)` (`AttachmentsModule.cs` 946, 1275) even where
+/// Q450 records that Ferroan holds no script instance to remove there.
+///
+/// It gives it the same end at the five doors that take one item out of a group
+/// which **stays** — `osRemoveLinkInventory`, `llRemoveInventory`,
+/// `iwRemoveLinkInventory`, the buy worker's contents move and
+/// `llRemoteLoadScriptPin`'s exclusive removal — where the pin's end is
+/// `RemoveInventoryItem` (`SceneObjectPartInventory.cs` 1472-1514) dropping the
+/// instance at 1482 and raising `TriggerRemoveScript` for an LSL row at 1497. A
+/// group door could not reach that item: `Scene::leaving_group_items`
+/// enumerates the scripts the group still holds, and the one just removed is
+/// not among them, so the entry stood until the restart's prune while the live
+/// item count stood still — a growth `llRemoteLoadScriptPin` alone could
+/// produce without end, repeated loads over one name churning item ids.
+///
+/// [`Request::PruneSavedScripts`]'s `keep` set stays the restart's own sweep for
+/// an item the walk passed over.
+///
+/// Crate-visible rather than frame-visible because the frame answers this type
+/// to its own test accessor: `TerrainFrame::control_record` is how a case reads
+/// the map the frame owns instead of inferring a record from what a later
+/// request does, and a type named in a crate-visible signature has to be one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ControlTake {
+    /// `controls`, the mask the script asked for, as `u32` — the words
+    /// [`ControlState::register`] takes and the registration derives from.
+    pub(crate) controls: u32,
+    /// `accept`: whether the script hears the control events.
+    pub(crate) accept: i32,
+    /// `pass_on`: whether the avatar's movement passes through.
+    pub(crate) pass_on: i32,
+}
+
 /// The presences, the attached viewers and the board their blocks read.
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
@@ -61,6 +118,25 @@ pub(super) struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     pub(super) give_out: Option<GiveSender>,
+    /// The sink a `ScriptRunningReply` element is queued through (Q846). The
+    /// region points it at the recipient's own event queue, as it does
+    /// [`Self::give_out`], and its presence is the pin's test: `SendScriptRunningReply`
+    /// (`LLClientView.cs` 3697–3717 at Pin10) sends the event whenever
+    /// `Scene.RequestModuleInterface<IEventQueue>()` answers a module and the UDP
+    /// packet only when it answers null, so `None` here is that null and the read
+    /// falls back to the packet. Unlike [`Self::give_out`] a missing sink is not
+    /// a mis-wired region and logs nothing.
+    pub(super) script_out: Option<ScriptSender>,
+    /// The question `LLClientView.WantsScriptEngines` asks of the region's caps
+    /// module (Q846): `SendScriptRunningReply` (`LLClientView.cs` 3697-3717 at
+    /// Pin10) builds the seven-field element only for a viewer whose caps carry
+    /// `Caps.CapsFlags.ScriptEngineChoice`, set by listing `SetScriptEngine` in
+    /// its seed request (`BunchOfCaps.cs` 322-323, 410), and the five-field one
+    /// otherwise. The region installs the probe over `CapsRegistry::seed_flags`
+    /// through `TerrainFrame::set_script_engines_wanted`, beside
+    /// [`Self::script_out`], and `None` is the pin's `CapsModule` null: no
+    /// viewer is told a script's engines.
+    pub(super) script_engines_wanted: Option<ScriptEnginesWanted>,
     /// The sink a server-initiated teleport is queued through (Q482c). The
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
@@ -137,6 +213,32 @@ pub(super) struct Scene {
     /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
     /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
     pub(super) dwell_module: bool,
+    /// `LureModule.m_Enabled` (`LureModule.cs` 46, 48-58), as the region's
+    /// config resolved the `[Messaging]` section's `LureModule` key and the
+    /// message transfer module's own selection of it (`MessageTransferModule.cs`
+    /// 74-77, `HGMessageTransferModule.cs` 65-77). False until the region
+    /// installs it before logins, as the pin's `Initialise` runs before the
+    /// first client; while it is false `AddRegion` (62-63) subscribes no
+    /// client, so `OnNewClient` (110-115) never wires the viewer's
+    /// `OnTeleportLureRequest` and a `TeleportLureRequest` (71) moves nobody.
+    /// The pin reaches the same field a second way: `RegionLoaded` (74-96)
+    /// clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what neither transfer module registers for once
+    /// `[Messaging] MessageTransferModule` names a third module. The region
+    /// folds both legs into the one boolean, as `hg_arrival.rs` folds the
+    /// transfer gate for the Hypergrid arrival.
+    pub(super) lure_module: bool,
+    /// `PrimLimitsModule.m_enabled` (`PrimLimitsModule.cs` 49, 56-68), as the
+    /// region's config resolved the `permissionmodules` key: on only when the
+    /// list names `PrimLimitsModule` and `[Modules]` does not set
+    /// `Setup_PrimLimitsModule` to `disabled`. False until the region installs
+    /// it before logins, as the pin's `Initialise` runs before the first
+    /// client; while it is false `AddRegion` (74-76) returns before it
+    /// subscribes `CanRezObject` (80), so the parcel bound
+    /// `Scene::parcel_capacity_allows` reads is not read and a ground rez is
+    /// held to the region's own object count alone (Q851).
+    pub(super) prim_limits_module: bool,
     /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
     /// packs it with the parcel's last marked cell
     /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`), and
@@ -281,6 +383,10 @@ pub(super) struct Scene {
     /// reads. The two packet stamps are written by the circuit's counting
     /// socket, not from here.
     pub(super) health: Arc<crate::frame_health::FrameHealth>,
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    pub(super) live_god_flags: crate::frame::LiveGodFlags,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
@@ -300,6 +406,19 @@ pub(super) struct Scene {
     /// is the handler. The gate is immutable, so the two holders are one
     /// object.
     pub(super) ossl: Arc<OsslGate>,
+    /// The region's source of URL bridges (Q844a), installed by
+    /// [`TerrainFrame::set_url_source`] before the script walk starts an item,
+    /// the window Q445's service source uses for the same reason. The frame
+    /// boxes one bridge per session here, at the start, over the three ids the
+    /// pin's `RequestURL` reads off the script's host (`UrlModule.cs` 243-248),
+    /// and hands it to the script thread as that start's URL slot. `None` is a
+    /// region that installed no source, which is what startup leaves it at when
+    /// `UrlModule::new` refuses the configured host, shard or total against its
+    /// bounds. A module the `[Network]` gate left off still installs, and
+    /// answers the pin's denial with the module's own error text through its
+    /// bridge; every start of a `None` region passes no bridge, which is the
+    /// pin's missing-URL-module case.
+    pub(super) url_source: Option<Arc<dyn ferroan_scripting::UrlHostSource>>,
     /// The region's grid identity (Q544): the four values
     /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
     /// `osGetGridGatekeeperURI` read. The pin's counterpart is
@@ -865,6 +984,13 @@ pub(super) struct Scene {
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
     pub(super) update_terrain_every_n_frames: u64,
+    /// `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+    /// temporary-object sweep's period in frames, read from
+    /// `[Startup] UpdateTempCleaningEveryNSeconds` at open, default 180. The
+    /// key's name says seconds and its value counts frames; a configured value
+    /// outside 1..=`MAX_UPDATE_TEMP_CLEANING_FRAMES` stops the open and reports
+    /// `region.temp-cleaning-frames` (Q849).
+    pub(super) update_temp_cleaning_every_n_frames: u64,
     /// Heightmaps bound for the region's store worker: one per due tick
     /// that found the save flag set, and one baked copy per bake (Q739).
     pub(super) terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
@@ -1148,6 +1274,16 @@ pub(super) struct Scene {
     /// the inbound queue and is applied in frame order, and the question it
     /// matches is the one this map held when the answer was applied.
     pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
+    /// The `Control` records the region's `llTakeControls` calls left
+    /// (Q799's review FIX 3), keyed by the calling script's inventory item.
+    /// [`ControlTake`] states what the record is, why it is here rather than on
+    /// the presence, what bounds its count and what drops an entry: the call
+    /// writes one, a stop's release keeps it, the start's retake reads it back
+    /// without spending it, an `EndPermissions` that forgets drops it, the
+    /// item's leaving a group that stays drops it and the restart's prune drops
+    /// one for an item the walk passed over. The frame thread owns the map alone
+    /// (D39), as it owns [`Self::perms_questions`].
+    pub(super) control_records: HashMap<Uuid, ControlTake>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has
@@ -1565,6 +1701,14 @@ impl SceneBridge for FrameBridge {
     fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
         self.deliver_end_permissions(owner, item);
     }
+
+    fn release_controls(&self, item: Option<Uuid>) {
+        self.deliver_controls_release(item);
+    }
+
+    fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_controls_retake(owner, item);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1655,6 +1799,58 @@ impl FrameBridge {
         if self
             .tx
             .send(Request::PermsEnd {
+                owner,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One control release on the frame's request channel, blocked until it has
+    /// landed (Q799's review FIX 3). The shape is [`Self::deliver_release`]'s and
+    /// the reason is the holder's registration and the ignore union being scene
+    /// state the frame thread owns alone (D39); the wait is also what keeps a
+    /// stop and a start in the same tick in the pin's order, the release landing
+    /// before the retake that reads the record it kept.
+    ///
+    /// Unlike the permission end above this leaves the grant alone: the pin's
+    /// `ReleaseControlsOnUnload` unregisters and keeps `MiscAttributes[Control]`,
+    /// and dropping either the words or the permission would make the start's
+    /// retake take nothing.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states. A closed channel or a dropped
+    /// reply means the frame has stopped and the region is closing, so this
+    /// returns nothing and reports nothing, as [`Self::deliver_release`] does; the
+    /// pin's `ReleaseControlsOnUnload` answers void too.
+    pub(super) fn deliver_controls_release(&self, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ControlsRelease {
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One control retake on the frame's request channel, blocked until it has
+    /// landed (Q799's review FIX 3): the words the stop's release kept, taken
+    /// again for the started script. Everything above applies, the record and the
+    /// grant's gates being the two things the frame reads here.
+    pub(super) fn deliver_controls_retake(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ControlsRetake {
                 owner,
                 item,
                 reply: reply_tx,

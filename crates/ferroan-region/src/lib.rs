@@ -46,6 +46,7 @@ pub mod iar_drive;
 pub mod instant_message;
 pub mod instant_message_door;
 pub mod inventory;
+pub mod inventory_ops_drive;
 pub mod item_delete;
 pub mod land_properties;
 // Q28f moved the library loader to `ferroan-services`, unchanged, so
@@ -82,6 +83,7 @@ pub mod response_drive;
 pub mod rez_drive;
 pub mod script_http;
 pub mod script_http_door;
+pub mod script_outbound;
 pub mod script_rez_drive;
 pub mod service_door;
 pub mod set_home_drive;

@@ -43,7 +43,9 @@
 
 use std::sync::Arc;
 
-use ferroan_scripting::{BoundedSave, RestoreRouting, SAVE_BOUND, SavedScript, yengine_only};
+use ferroan_scripting::{
+    BoundedSave, RestoreRouting, SAVE_BOUND, SavedLifecycle, SavedScript, yengine_only,
+};
 
 use super::*;
 
@@ -141,18 +143,32 @@ impl TerrainFrame {
     }
 
     /// One loaded prim's LSL item restored from the stop's save (Q802,
-    /// P4.27c): the restart's walk hands the item, its fetched source and the
-    /// payload the store held for it, and the frame rebuilds the session on
-    /// the script thread where the payload left it. `source`, `parcel_allows`,
-    /// `sink` and `layout` answer exactly as [`Self::start_region_script`]'s
-    /// do, including the re-read, and the reply is the outcome:
-    /// [`RegionScriptOutcome::Restored`] when the session came back, and the
-    /// item's ordinary outcomes when it did not.
+    /// P4.27c): the restart's walk hands the item, its fetched source, the
+    /// payload the store held for it and that entry's lifecycle figure, and
+    /// the frame rebuilds the session on the script thread where the payload
+    /// left it. `source`, `parcel_allows`, `sink` and `layout` answer exactly
+    /// as [`Self::start_region_script`]'s do, including the re-read, and the
+    /// reply is the outcome: [`RegionScriptOutcome::Restored`] when the
+    /// session came back, and the item's ordinary outcomes when it did not.
+    ///
+    /// `lifecycle` rides beside the payload because the payload does not
+    /// carry it: the engine's `serializeState` holds neither the owner's
+    /// enable nor the engine's reason, and the pin saves both into its row
+    /// (Q799). A restore with no saved row passes
+    /// [`SavedLifecycle::fresh`](ferroan_scripting::SavedLifecycle::fresh).
+    /// `sleep_rest_ms` is the row's third figure, the wake's remainder the
+    /// save clamped at zero (`ferroan_scripting::SavedScript::sleep_rest_ms`,
+    /// Q799's review FIX): the engine's payload holds the sleep's whole
+    /// duration and never counts it down, so a row that carries no remainder
+    /// is the only case where the payload's own figure is the best there is.
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_region_script(
         &self,
         item: RegionScriptItem,
         source: &[u8],
         state: &[u8],
+        lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -173,6 +189,8 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             state: state.to_vec(),
+            lifecycle,
+            sleep_rest_ms,
             parcel_allows,
             sink,
             layout,
@@ -184,10 +202,11 @@ impl TerrainFrame {
 
 /// The `Request::RestoreRegionScript` arm's body (Q802, P4.27c): the
 /// restart's restore of one loaded prim's LSL item from the stop's save.
-/// Eight arguments, each naming a different part of the walk's view of one
+/// Ten arguments, each naming a different part of the walk's view of one
 /// item: the scene, the item, its fetched source, the payload the store held
-/// for it, the parcel's answer (the fresh-start fallthrough's), the sink, the
-/// engine layout and the reply.
+/// for it, that entry's lifecycle figure (Q799) and the wake remainder it
+/// saved beside it (Q799's review FIX), the parcel's answer (the
+/// fresh-start fallthrough's), the sink, the engine layout and the reply.
 ///
 /// The re-read runs as the fresh start's does (Q450b's live layers): a stopped
 /// or gone item is not restored, and an empty source is the pin's missing
@@ -212,6 +231,8 @@ pub(super) fn restore_at_restart(
     item: RegionScriptItem,
     source: &[u8],
     state: &[u8],
+    lifecycle: SavedLifecycle,
+    sleep_rest_ms: Option<u64>,
     parcel_allows: bool,
     sink: RegionSink,
     layout: EngineLayout,
@@ -253,6 +274,14 @@ pub(super) fn restore_at_restart(
                         // still refuses, arrives as a fresh start's does, under
                         // `script.yengine-only` (D125).
                         let done = Arc::clone(&held);
+                        // The session's URL bridge (Q844a), boxed over the same
+                        // seat the fresh start's arm boxes it over, because the
+                        // restart's fallthrough is a fresh start.
+                        let url = scene.url_bridge(
+                            item_id,
+                            part.uuid,
+                            root.map_or(Uuid::nil(), |root| root.uuid),
+                        );
                         let sent = decide_async(
                             thread,
                             item,
@@ -264,6 +293,7 @@ pub(super) fn restore_at_restart(
                             layout,
                             facts,
                             local,
+                            url,
                             Box::new(move |outcome| {
                                 if let Some(reply) = take_reply(&done) {
                                     let _ = reply.send(outcome);
@@ -297,6 +327,8 @@ pub(super) fn restore_at_restart(
                             item.asset_id,
                             source,
                             state,
+                            lifecycle,
+                            sleep_rest_ms,
                             sink,
                             Some(routing),
                             Box::new(move |result| {
@@ -494,6 +526,8 @@ mod tests {
                 item(80201),
                 &long_source,
                 b"",
+                ferroan_scripting::SavedLifecycle::fresh(),
+                None,
                 true,
                 Box::new(|_| {}),
                 layout(),
@@ -516,6 +550,8 @@ mod tests {
                 item(80204),
                 b"default {}",
                 &long_state,
+                ferroan_scripting::SavedLifecycle::fresh(),
+                None,
                 true,
                 Box::new(|_| {}),
                 layout(),
