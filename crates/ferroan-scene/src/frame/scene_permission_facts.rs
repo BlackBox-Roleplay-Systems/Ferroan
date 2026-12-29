@@ -190,9 +190,9 @@ pub(super) struct GroupPowersCopy {
     /// and the mark is what stops it: [`Scene::group_powers_copy`] answers
     /// nothing for an entry carrying it. Set only by
     /// [`Scene::note_group_powers_failed`] and only on a copy already past
-    /// [`GROUP_POWERS_MAX_AGE`] — the state a read asks from — and cleared only
-    /// by [`Scene::note_group_powers`], which replaces the entry whole, because a
-    /// failure that lands after a fresh push belongs to the push before it.
+    /// [`GROUP_POWERS_MAX_AGE`] — the state a read asks from — and cleared by
+    /// either write that replaces the entry whole: [`Scene::note_group_powers`]
+    /// or an answering revalidation, since a failure is scoped to one generation.
     failed: AtomicBool,
 }
 
