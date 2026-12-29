@@ -12865,11 +12865,20 @@ struct RegionSession {
     // queued it (1866-1868) and its delivery comes from `TransitionToWait`'s
     // drain (1542-1545), which calls `DoEvent` and samples nothing. So the
     // drive that leaves the head records here that the head's start is a
-    // drain's, and the head's own pick reads and clears it. Written only
-    // where a handler was in flight at the drive's entry: a drive that
-    // started with no handler had nothing running for the head to wait
-    // behind, and the head then was posted to an idle script, which is the
-    // pop that does fold.
+    // drain's, and the head's own pick reads and clears it.
+    //
+    // Written only where a handler was in flight at the drive's entry, which
+    // is narrower than the pin's own rule and is known to be: the pin decides
+    // at the post, from the run state the script held then, and on this side
+    // of the boundary a post carries no state. A head posted while an
+    // idle-entry drive's own handler was running, and left by that drive's
+    // cap, is therefore not carried, and the drive that picks it up reads the
+    // pop and folds. The wider form is not the answer either: a head posted
+    // to a script that was idle is the pin's pop and the one delivery that
+    // does fold, so recording every head the cap leaves suppresses a fold the
+    // pin takes. Carrying the post's own state needs it recorded on the post,
+    // which reaches every post kind and the head boundary, and is not this
+    // drive's change.
     bool head_carried = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
@@ -14558,9 +14567,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // posted against a script that was not idle, so its delivery is the
     // pin's drain's and samples nothing, and the next drive — which finds
     // the script idle and would read the delivery as the pop — is told so
-    // here. A drive that began with no handler in flight is not recorded:
-    // it had nothing running for the head to wait behind, so the head was
-    // posted to an idle script and its start is the pop that does fold.
+    // here. A drive that began with no handler in flight is not recorded,
+    // which is narrower than the pin's rule for the reason the field's own
+    // comment above gives: the pin decides at the post, the post carries no
+    // state, and a head posted while an idle-entry drive's own handler ran
+    // cannot be told apart here from one posted to an idle script.
     if (head.kind != FERROAN_HEAD_NONE && handler_in_flight) {
         session.head_carried = true;
     }
