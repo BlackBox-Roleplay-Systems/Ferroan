@@ -1977,7 +1977,7 @@ pub enum SceneReply {
     /// and not of the bot, and they are not carried here: they live with the two
     /// packets in `circuit_avatar_properties`. `target` is carried because
     /// `SendAvatarProperties` writes it to the reply's own `AgentData.AvatarID`
-    /// (`LLClientView.cs` 3385) rather than echoing the requester's, and the
+    /// (`LLClientView.cs` 3386) rather than echoing the requester's, and the
     /// circuit does not hold the packet it was asked from by the time the frame
     /// answers.
     NpcProfile {
@@ -2109,7 +2109,7 @@ struct AvatarPropertiesBridges {
 /// The bot's id rides the answer rather than any per-request state on the
 /// circuit, for the reason [`GroupRequest::Profile`] carries its group:
 /// `SendAvatarProperties` writes it to the reply's own `AgentData.AvatarID`
-/// (`LLClientView.cs` 3385) and not the requester's, and the circuit does not
+/// (`LLClientView.cs` 3386) and not the requester's, and the circuit does not
 /// hold the packet it was asked from by the time the frame answers.
 #[derive(Clone, Debug)]
 enum AvatarPropertiesAnswer {

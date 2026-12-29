@@ -631,7 +631,7 @@ and `fixtures/profiles/conv.json` were re-run byte-identical after
 than the pin's behaviour: `presence-not-an-npc` reaches
 `m_userManagementModule.IsLocalGridUser` (`UserProfileModule.cs` 1708) with the
 module the probe never sets, and `child-presence` and `no-presence`
-dereference the null `FindPresence` answers (1956-1963). What the four owe the
+dereference the null `FindPresence` answers (1957-1964). What the four owe the
 wire is the same — nothing — and that is what is recorded; the zero id is the
 one control stopped by the pin's own early return (1631-1636).
 

@@ -4694,7 +4694,7 @@ mod tests {
     /// Three of them also record `threw: NullReferenceException`, and that throw
     /// is the pin's own harness and not a behaviour this leg reproduces —
     /// `child-presence` and `no-presence` dereference the null `FindPresence`
-    /// answers (`UserProfileModule.cs` 1956-1963, whose `!IsChildAgent` test is
+    /// answers (`UserProfileModule.cs` 1957-1964, whose `!IsChildAgent` test is
     /// what makes a child absent) and `presence-not-an-npc` reaches
     /// `m_userManagementModule.IsLocalGridUser` at 1708 with the module the
     /// oracle never sets. The zero id is the genuine one, stopped by the early
@@ -4828,19 +4828,19 @@ mod tests {
             // ids: compared whole from its `AgentData` on, with no substitution.
             let reply: AvatarInterestsReply =
                 interests.decode().expect("the (172) that arrived decodes");
-            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 13424");
-            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 13425");
-            assert_eq!(reply.properties_data.want_to_mask, 0, "{name}: 13426");
-            assert_eq!(reply.properties_data.skills_mask, 0, "{name}: 13428");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 13426");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 13427");
+            assert_eq!(reply.properties_data.want_to_mask, 0, "{name}: 13429");
+            assert_eq!(reply.properties_data.skills_mask, 0, "{name}: 13431");
             assert_eq!(
                 field_str(&reply.properties_data.skills_text),
                 "Getting into trouble",
-                "{name}: 13429"
+                "{name}: 13432"
             );
             assert_eq!(
                 field_str(&reply.properties_data.languages_text),
                 "Droidspeak",
-                "{name}: 13430"
+                "{name}: 13433"
             );
             let recorded = recorded_body(&scenario["interests"], AvatarInterestsReply::ID);
             assert_eq!(
@@ -4862,8 +4862,8 @@ mod tests {
                 .expect("the bot this test just seated is a root NPC");
             let reply: AvatarPropertiesReply =
                 properties.decode().expect("the (171) that arrived decodes");
-            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 3384");
-            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 3385");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 3385");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 3386");
             assert_eq!(reply.properties_data.image_id, image, "{name}: 3393");
             assert_eq!(
                 field_str(&reply.properties_data.about_text),

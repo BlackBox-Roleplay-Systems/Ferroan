@@ -25,23 +25,24 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (SendAvatarProperties 3380-3397, SendAvatarInterestsReply 13421-13437,
+//     (SendAvatarProperties 3380-3397, SendAvatarInterestsReply 13422-13436,
 //       HandleAvatarPropertiesRequest 9060-9064, and the async registration at
 //       8542 over m_asyncPacketProcess at 555)
 //   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
 //     (RequestAvatarProperties 1629, its NPC arm 1647-1655)
-//   Source/OpenSim.Framework/Util.cs (2880, 2913, 2946)
+//   Source/OpenSim.Framework/Util.cs (2880, 2913)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The two replies are written field for field in the pin's order and through its
-// two `StringToBytes` widths — `StringToBytes1024` for `AboutText`,
-// `StringToBytes256` for the three it gives the bot and the empty one for the
-// profile URL, and the one-argument `Utils.StringToBytes` for the four fields of
-// the (172) and for the arm's membership literal, which reaches the packet as a
-// byte array and is cut by nothing. The one-argument overload caps nothing and
-// its whole shape is [TB298](../../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md),
+// The two replies are written field for field in the pin's order and through
+// its two `StringToBytes` widths — `StringToBytes1024` for `AboutText` (3387),
+// `StringToBytes256` for the arm's other three strings, `BornOn`, `FLAboutText`
+// and `ProfileURL` (3388, 3390 and 3394) — and the one-argument
+// `Utils.StringToBytes` for the (172)'s three texts (13430, 13432 and 13433)
+// and, in the arm, for the membership literal (1651), which reaches the packet
+// as a byte array (3389) and is cut by nothing. The one-argument overload caps
+// nothing and its whole shape is [TB298](../../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md),
 // captured at a second call site by
 // [TB354](../../../../docs/tranquillity-bugs/tb354-tb298s-shape-at-a-second-call-site.md)
-// and recorded at `fixtures/dialog-bytes/dialog-bytes.txt`; `Util.cs`'s three
+// and recorded at `fixtures/dialog-bytes/dialog-bytes.txt`; `Util.cs`'s two
 // methods above are thin wrappers over libopenmetaverse's and are not where that
 // rule is read. What is Ferroan's own — the four-per-circuit cap, the spawn and
 // the channel — is in [`MAX_AVATAR_PROPERTIES`]'s doc and in
@@ -173,19 +174,19 @@ impl State {
     /// (`UserProfileModule.cs` 1650-1652) raises, written field for field in the
     /// pin's order.
     ///
-    /// `AgentID` is the viewer's own (3384) and `AvatarID` the asked-about bot's
-    /// (3385) — not the other way round, and not the requester's for the bot's.
+    /// `AgentID` is the viewer's own (3385) and `AvatarID` the asked-about bot's
+    /// (3386) — not the other way round, and not the requester's for the bot's.
     /// `AboutText` is the bot's own text through `Util.StringToBytes1024` (3387),
     /// which is `Utils.StringToBytes(str, 1024)` at `Util.cs` 2913; `BornOn` is
-    /// the birth text through `StringToBytes256` (3388), 2946 by way of 2880.
+    /// the birth text through `StringToBytes256` (3388) at `Util.cs` 2880.
     /// `CharterMember` is the arm's literal and reaches the packet as the byte
     /// array `Utils.StringToBytes("Non Player Character (NPC)")` built at
     /// `UserProfileModule.cs` 1651, so it goes through the **one-argument**
     /// overload and is cut by nothing (3389). `FLAboutText` is the arm's second
     /// literal through `StringToBytes256` (3390), `Flags` the arm's `0x10`
-    /// (3391), `FLImageID` and `PartnerID` the arm's `UUID.Zero` (3392, 3396),
+    /// (3391), `FLImageID` and `PartnerID` the arm's `UUID.Zero` (3392, 3395),
     /// `ImageID` the bot's own picture (3393), and `ProfileURL` the arm's empty
-    /// string through `StringToBytes256` (3395), which is no bytes at all.
+    /// string through `StringToBytes256` (3394), which is no bytes at all.
     ///
     /// Only `about` is outside input, and it is bounded twice over: `NPCAvatar`'s
     /// setter (`NPCAvatar.cs` 101-111) already cut it to the first 255 UTF-16 code
@@ -228,19 +229,19 @@ impl State {
         Ok(())
     }
 
-    /// `LLClientView.SendAvatarInterestsReply` (13421-13437), the (172) the NPC
+    /// `LLClientView.SendAvatarInterestsReply` (13422-13436), the (172) the NPC
     /// arm raises at `UserProfileModule.cs` 1653-1654, and the one packet of the
     /// two whose every field is a literal: the arm passes `0`, `""`, `0`,
     /// `"Getting into trouble"` and `"Droidspeak"`, and nothing about the bot
     /// reaches it.
     ///
-    /// `AgentID` is the viewer's own (13424) and `AvatarID` the asked-about bot's
-    /// (13425). The three texts go through the **one-argument**
-    /// `Utils.StringToBytes`, which caps nothing (13427, 13429, 13430) — the shape
+    /// `AgentID` is the viewer's own (13426) and `AvatarID` the asked-about bot's
+    /// (13427). The three texts go through the **one-argument**
+    /// `Utils.StringToBytes`, which caps nothing (13430, 13432, 13433) — the shape
     /// [TB298](../../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md)
     /// records and TB354 captured at a second call site — and all three are
     /// literals here, so the missing cap bounds nothing this row can send.
-    /// `WantToMask` and `SkillsMask` are the arm's two zeros (13426, 13428).
+    /// `WantToMask` and `SkillsMask` are the arm's two zeros (13429, 13431).
     pub(super) fn send_npc_avatar_interests(
         &mut self,
         expect: &CircuitExpect,
@@ -430,7 +431,7 @@ mod tests {
     /// This is the packet half of the row's evidence and it is not circular: the
     /// recording is the pinned assembly's own output, taken through
     /// `LLClientView.SendAvatarProperties` (3380-3397) and
-    /// `SendAvatarInterestsReply` (13421-13437) at Pin10, and nothing here reads
+    /// `SendAvatarInterestsReply` (13422-13436) at Pin10, and nothing here reads
     /// it back through Ferroan's encoder to compare. The three fields the bot owns
     /// come from the recording's `about_kept`, `born_kept` and `image_kept` — what
     /// `NPCAvatar`'s setters stored — and the sequence is the recording's own zero,
@@ -553,12 +554,12 @@ mod tests {
             assert_eq!(
                 reply.agent_data.agent_id.to_string(),
                 properties.agent_id,
-                "3384"
+                "3385"
             );
             assert_eq!(
                 reply.agent_data.avatar_id.to_string(),
                 properties.avatar_id,
-                "3385"
+                "3386"
             );
             assert_eq!(
                 reply.properties_data.image_id.to_string(),
@@ -573,7 +574,7 @@ mod tests {
             assert_eq!(
                 reply.properties_data.partner_id.to_string(),
                 properties.partner_id,
-                "3396"
+                "3395"
             );
             assert_eq!(reply.properties_data.flags, properties.flags, "3391");
             assert_eq!(
@@ -613,7 +614,7 @@ mod tests {
             assert_eq!(
                 hex(&reply.properties_data.profile_url),
                 properties.profile_url_hex,
-                "3395"
+                "3394"
             );
             assert_eq!(
                 hex(&reply.properties_data.charter_member),
@@ -626,35 +627,35 @@ mod tests {
             assert_eq!(
                 reply.agent_data.agent_id.to_string(),
                 interests.agent_id,
-                "13424"
+                "13426"
             );
             assert_eq!(
                 reply.agent_data.avatar_id.to_string(),
                 interests.avatar_id,
-                "13425"
+                "13427"
             );
             assert_eq!(
                 reply.properties_data.want_to_mask, interests.want_to_mask,
-                "13426"
+                "13429"
             );
             assert_eq!(
                 reply.properties_data.skills_mask, interests.skills_mask,
-                "13428"
+                "13431"
             );
             assert_eq!(
                 hex(&reply.properties_data.want_to_text),
                 interests.want_to_text_hex,
-                "13427"
+                "13430"
             );
             assert_eq!(
                 hex(&reply.properties_data.skills_text),
                 interests.skills_text_hex,
-                "13429"
+                "13432"
             );
             assert_eq!(
                 hex(&reply.properties_data.languages_text),
                 interests.languages_text_hex,
-                "13430"
+                "13433"
             );
         }
     }
@@ -755,9 +756,11 @@ mod tests {
 
     /// The two text widths this route uses, against the recording's own cut rows:
     /// `AboutText` goes through `Util.StringToBytes1024` (`LLClientView.cs` 3387)
-    /// and the other five fields through `StringToBytes256` (3388-3390, 3395 and
-    /// 13427-13430), which are `Utils.StringToBytes(text, 1024)` and
-    /// `Utils.StringToBytes(text, 255)`. The last row is the longest text the arm
+    /// and `BornOn`, `FLAboutText` and `ProfileURL` through `StringToBytes256`
+    /// (3388, 3390 and 3394), which are `Utils.StringToBytes(text, 1024)` and
+    /// `Utils.StringToBytes(text, 255)` at `Util.cs` 2913 and 2880. The (172)'s
+    /// three texts take the one-argument overload and neither width (13430, 13432
+    /// and 13433), and are literals here. The last row is the longest text the arm
     /// can hold: 255 units of a two-byte character, 510 bytes, under the 1024
     /// width and over the 255 one.
     #[test]

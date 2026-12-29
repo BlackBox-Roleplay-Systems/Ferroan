@@ -8,7 +8,7 @@
 // (1647-1655) reads the bot's own three fields off the `INPC` the presence controls,
 // and the two replies go out through the pinned client stack: the `LLClientView` the
 // handler is handed is a real one, and `SendAvatarProperties` (LLClientView.cs
-// 3380-3397) and `SendAvatarInterestsReply` (13422-13437) are the pin's own methods,
+// 3380-3397) and `SendAvatarInterestsReply` (13422-13436) are the pin's own methods,
 // so the packets recorded here are the ones the pin builds and not a reading of
 // them. The about text goes through the pinned `NPCAvatar` and so through
 // `profileAbout`'s setter (NPCAvatar.cs 101-111), the 255-code-unit cut, and through
@@ -27,7 +27,7 @@
 // writing it to a socket. The packets are then serialised with the pinned
 // OpenMetaverse's own `Packet.ToBytes` and `Helpers.ZeroEncode`, the two calls
 // `SendPacket` (706) and `SendPacketData` (763-794) reach, as
-// `tools/access-list-oracle` does (Program.cs 1963-1966).
+// `tools/access-list-oracle` does (Program.cs 1961-1963).
 //
 // `born` measures the one field whose value is a formatted instant rather than a
 // stored string: `NPCModule.cs` 179 takes `DateTime.UtcNow.ToString()` under the
@@ -158,11 +158,11 @@ public static class BotProfileCases
             ["openmetaverse"] = "1.2.9",
             ["handler"] = "UserProfileModule.RequestAvatarProperties (UserProfileModule.cs 1629)",
             ["npc_arm"] = "UserProfileModule.cs 1647-1655",
-            ["find_presence"] = "UserProfileModule.cs 1956-1963 (GetScenePresence, then !IsChildAgent)",
+            ["find_presence"] = "UserProfileModule.cs 1957-1964 (GetScenePresence, then !IsChildAgent)",
             ["senders"] = new JsonArray
             {
                 "LLClientView.SendAvatarProperties (LLClientView.cs 3380-3397)",
-                "LLClientView.SendAvatarInterestsReply (LLClientView.cs 13422-13437)",
+                "LLClientView.SendAvatarInterestsReply (LLClientView.cs 13422-13436)",
             },
             ["npc_avatar"] = "NPCAvatar.cs 101-111 (profileAbout), 113-117 (profileImage), 631-635 (Born)",
             ["npc_born_taken_at"] = "NPCModule.cs 179 (DateTime.UtcNow.ToString()), 232 (the assignment)",
@@ -257,7 +257,7 @@ public static class BotProfileCases
         // The client the handler answers. `m_agentId` is the viewer's, so the (171)
         // and the (172) carry the viewer and not the bot, and `m_udpServer` keeps the
         // packets instead of writing them. `DebugPacketLevel` stays zero, which is
-        // what keeps the logging branch off `m_scene` (LLClientView.cs 12937-12967).
+        // what keeps the logging branch off `m_scene` (LLClientView.cs 12939-12968).
         var view = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
         SetField(view, "m_agentId", Viewer);
         Capture.Clear();
@@ -333,7 +333,7 @@ public static class BotProfileCases
         return row;
     }
 
-    /// <summary>The (172) exactly as <c>SendAvatarInterestsReply</c> (13422-13437) filled it.</summary>
+    /// <summary>The (172) exactly as <c>SendAvatarInterestsReply</c> (13422-13436) filled it.</summary>
     static JsonObject Interests(AvatarInterestsReplyPacket packet)
     {
         var row = Wire(packet);

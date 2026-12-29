@@ -25,8 +25,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
-//     (RequestAvatarProperties 1629-1745, its NPC arm 1647-1655 and
-//       FindPresence 1956-1963)
+//     (RequestAvatarProperties 1629-1748, its NPC arm 1647-1655 and
+//       FindPresence 1957-1964)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
 //     (profileAbout 101-111, profileImage 113-117, Born 631-635)
 //   OpenSim-NGC/OpenSim-Tranquillity @
@@ -42,7 +42,7 @@
 //! `RequestAvatarProperties` (1629) answers. This file is the frame's half of
 //! that handler's NPC arm, and only of that arm.
 //!
-//! The arm (1647-1655) is `FindPresence(avatarID)` — 1956-1963, the scene's own
+//! The arm (1647-1655) is `FindPresence(avatarID)` — 1957-1964, the scene's own
 //! presence and not a child of it — then `p.IsNPC`, and then three reads off
 //! `((INPC)(p.ControllingClient))`: `profileAbout`, `Born` and `profileImage`.
 //! Those three are [`crate::npc::NpcAvatarProfile`] and they are all this method
@@ -75,15 +75,15 @@ use super::*;
 
 impl Scene {
     /// `UserProfileModule.RequestAvatarProperties`'s NPC arm (1647-1655) read
-    /// from the frame, and `FindPresence` (1956-1963) in front of it.
+    /// from the frame, and `FindPresence` (1957-1964) in front of it.
     ///
     /// The arm's two tests are the two `?` and the two `return None` below, in
     /// the pin's order: the presence first — `GetScenePresence` and then
     /// `!IsChildAgent`, which is [`crate::motion::Body::child_agent`] and not
     /// [`crate::motion::Body::is_child`], because `FindPresence` reads the flag
     /// alone and not the "not yet arrived" half `ScenePresence.Update` uses — and
-    /// `IsNPC` second, which is [`crate::npc::PresenceType::Npc`] and the kind
-    /// `Avatar::set_presence` writes for a create (12773, 18608).
+    /// `IsNPC` second, which is [`crate::npc::PresenceType::Npc`], the flag
+    /// `ScenePresence.cs` 137 sets from `PresenceType.Npc` (property at 118).
     ///
     /// [`crate::npc::NpcRecord`]'s three fields are then the arm's three reads.
     /// `profileAbout`
@@ -99,11 +99,11 @@ impl Scene {
     /// and a presence whose record is gone has nothing to read. That answers
     /// nothing rather than empty fields, the shape [`Self::get_bot_profile`]
     /// gives for the same missing map entry — no packet, and the viewer's request
-    /// simply goes unanswered. No production door reaches it: `create_npc` seats
-    /// the record and the presence together (18611, 18682) and `DeleteNPC`
-    /// removes both (18825).
+    /// simply goes unanswered. No production door reaches it: `NPCModule.cs` 228
+    /// seats the presence and 236 the record in one `CreateNPC`, and
+    /// `DeleteNPC` removes both at 435 and 438.
     pub(super) fn npc_avatar_profile(&self, target: Uuid) -> Option<crate::npc::NpcAvatarProfile> {
-        // `FindPresence`'s `GetScenePresence` (1957) and `!IsChildAgent` (1958).
+        // `FindPresence`'s `GetScenePresence` (1959) and `!IsChildAgent` (1960).
         let avatar = self.presences.get(&target)?;
         if avatar.body.child_agent() {
             return None;

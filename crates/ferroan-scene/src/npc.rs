@@ -1075,7 +1075,7 @@ pub(crate) const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
 /// The three `INPC` members `UserProfileModule.RequestAvatarProperties`'s NPC
 /// arm reads off the presence it found (Q885, row P5.47d).
 ///
-/// `UserProfileModule.cs` 1647-1655: `FindPresence(avatarID)` — 1956-1963, the
+/// `UserProfileModule.cs` 1647-1655: `FindPresence(avatarID)` — 1957-1964, the
 /// scene's own presence and not a child of it — and `p.IsNPC`, then the arm hands
 /// `((INPC)(p.ControllingClient)).profileAbout`, `.Born` and `.profileImage` to
 /// `remoteClient.SendAvatarProperties` (1650-1652) and three fixed literals to
@@ -1096,12 +1096,12 @@ pub struct NpcAvatarProfile {
     /// `NPCAvatar.profileAbout` (101-111), read at `UserProfileModule.cs` 1650
     /// and written to the (171)'s `AboutText` at `LLClientView.cs` 3387.
     pub about: String,
-    /// `NPCAvatar.Born` (631-635), read at 1651, through [`born_text`], and
+    /// `NPCAvatar.Born` (631-635), read at 1650, through [`born_text`], and
     /// written to the `BornOn` field at 3388.
     pub born: String,
     /// `NPCAvatar.profileImage` (113-117), read at 1652 and written to the
     /// `ImageID` field at 3393. The arm passes `UUID.Zero` for `FLImageID`
-    /// (3392) and for `PartnerID` (3396), and neither is a bot field.
+    /// (3392) and for `PartnerID` (3395), and neither is a bot field.
     pub image: Uuid,
 }
 

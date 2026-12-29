@@ -5,10 +5,10 @@
   "openmetaverse": "1.2.9",
   "handler": "UserProfileModule.RequestAvatarProperties (UserProfileModule.cs 1629)",
   "npc_arm": "UserProfileModule.cs 1647-1655",
-  "find_presence": "UserProfileModule.cs 1956-1963 (GetScenePresence, then !IsChildAgent)",
+  "find_presence": "UserProfileModule.cs 1957-1964 (GetScenePresence, then !IsChildAgent)",
   "senders": [
     "LLClientView.SendAvatarProperties (LLClientView.cs 3380-3397)",
-    "LLClientView.SendAvatarInterestsReply (LLClientView.cs 13422-13437)"
+    "LLClientView.SendAvatarInterestsReply (LLClientView.cs 13422-13436)"
   ],
   "npc_avatar": "NPCAvatar.cs 101-111 (profileAbout), 113-117 (profileImage), 631-635 (Born)",
   "npc_born_taken_at": "NPCModule.cs 179 (DateTime.UtcNow.ToString()), 232 (the assignment)",

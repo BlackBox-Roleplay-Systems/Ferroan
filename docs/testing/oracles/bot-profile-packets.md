@@ -26,7 +26,7 @@ NullReferenceException`, and the throw is the probe's harness rather than the
 pin's behaviour — `presence-not-an-npc` reaches
 `m_userManagementModule.IsLocalGridUser` (1708) with the module the probe never
 sets, and `child-presence` and `no-presence` dereference the null `FindPresence`
-answers (1956-1963) — so what a control witnesses is that nothing reaches the
+answers (1957-1964) — so what a control witnesses is that nothing reaches the
 wire, not that the pin throws for a real user. The zero id is the one stopped by
 the pin's own early return (1631-1636), with the bot in the presence graph beside
 it. Beside the eight scenarios the file carries `cuts`, seven rows of

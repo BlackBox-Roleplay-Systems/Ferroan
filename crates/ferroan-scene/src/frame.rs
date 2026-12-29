@@ -908,7 +908,7 @@ mod scene_group_title;
 // Q885's viewer profile row (P5.47d): the frame half of
 // `UserProfileModule.RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs`
 // 1647-1655) — the three `INPC` fields a viewer's (169) gets answered with for a
-// root bot, and the `FindPresence` (1956-1963) in front of them. New methods of
+// root bot, and the `FindPresence` (1957-1964) in front of them. New methods of
 // this row land there and not in this file, which is busy; the declaration, the
 // `Request` variant, the public method and the dispatch arm are the whole of its
 // edit here, as Q483's, Q490's and Q758's rows did.
@@ -10864,7 +10864,7 @@ impl TerrainFrame {
     /// (`UserProfileModule.cs` 1647-1655, Q885): the three `INPC` fields a
     /// viewer's (169) is answered with for a root bot, or `None` for an id that
     /// is not one. The body is `frame/scene_avatar_properties.rs` and carries the
-    /// pin's `FindPresence` (1956-1963) and its two tests.
+    /// pin's `FindPresence` (1957-1964) and its two tests.
     ///
     /// This is a *different* read from [`Self::get_bot_profile`] above and the two
     /// must not be confused. That door is `BotManager.GetBotProfile`
@@ -13291,7 +13291,7 @@ fn answer(
         Request::AvatarProperties { target, reply } => {
             // `UserProfileModule.RequestAvatarProperties`'s NPC arm
             // (`UserProfileModule.cs` 1647-1655) (Q885), with the
-            // `FindPresence` (1956-1963) in front of it. `None` is every id the
+            // `FindPresence` (1957-1964) in front of it. `None` is every id the
             // arm does not answer here.
             let _ = reply.send(scene.npc_avatar_profile(target));
         }
