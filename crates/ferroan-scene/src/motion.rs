@@ -448,12 +448,15 @@ impl Body {
                 // client has *sent*, and a fresh view has sent no camera, so
                 // `camera_significant` (1530) still calls the viewer's first
                 // update significant. `MakeRootAgent`'s 1636 reset is in the
-                // `m_teleportFlags != Default` branch and 1441's guard refuses a
-                // presence that is not a child agent, which a body from this
-                // constructor is not: a hop that creates its presence goes
-                // through here with `fresh(landed)`, and the arrival at
-                // `Request::Arrive` therefore has nothing to reset, the camera
-                // already being the landing position (Q865).
+                // `m_teleportFlags != Default` branch, and the guard 1441 puts
+                // in front of it refuses a presence that is already root; it does
+                // not refuse a fresh one, which the pin's constructor makes a
+                // child agent at 1185. A body from this constructor is not a
+                // child in Ferroan either — `child: false`, `actor: true` — and a
+                // hop that creates its presence goes through here with
+                // `fresh(landed)`, so the arrival at `Request::Arrive` has
+                // nothing to reset, the camera already being the landing
+                // position (Q865).
                 camera_center: pose.position,
                 camera_at: [0.0, 0.0, 0.0],
                 camera_left: [0.0, 0.0, 0.0],

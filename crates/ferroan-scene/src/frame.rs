@@ -12464,9 +12464,13 @@ fn answer(
             // (`hold_for_arrival`), and `Body::is_child` reads that hold as the
             // child the pin keeps a return until `CompleteMovement` makes it
             // root, so a returning traveller is promoted here and nowhere else.
-            // A presence this arm creates is not a child — its constructor puts
-            // the camera at the pose it was seated with — and 1441 refuses one
-            // anyway, so the camera below needs no write for it.
+            // A presence this arm creates is not promoted either, but not by
+            // 1441: the pin's constructor makes a child agent (1185), so the
+            // guard lets a fresh one through and refuses only a presence that
+            // is already root. Here the read sits above the insert, so a created
+            // record reads as no promotion whatever its flags, and `Body::new`
+            // puts the camera at the pose it was seated with — the camera below
+            // needs no write for it.
             //
             // `teleport_flags` is what `Scene.cs` 4549 records on the presence
             // the region already holds when the arriving connection is
