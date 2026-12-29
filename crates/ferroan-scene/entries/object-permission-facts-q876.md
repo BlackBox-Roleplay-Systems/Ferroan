@@ -4,30 +4,31 @@
 facts an object-permission check reads, and the twelve handlers that gathered
 them by hand now read them from there. The file is a feature file and not a
 split of a banner. Its `impl Scene` block holds the six the frame calls and the
-one the tests alone call: `note_group_powers` (171), the stamp every refresh
-rides, `note_group_powers_failed` (201), the pin's `finally` for a fetch that
-answered nothing, `ask_group_powers` (234), the revalidation a stale read
-raises, `group_powers_copy` (266), the reader the service slot takes,
-`permission_facts` (299), the door, `permission_facts_carrying` (333), the door
+one the tests alone call: `note_group_powers` (269), the stamp every refresh
+rides, `note_group_powers_failed` (350), the pin's `finally` for a fetch that
+answered nothing, `ask_group_powers` (427), the revalidation a stale read
+raises, `group_powers_copy` (465), the reader the service slot takes,
+`permission_facts` (508), the door, `permission_facts_carrying` (542), the door
 for an answer fetched off the frame thread and carried back, and
-`age_group_powers` (515), which only a test calls. Its `PermissionFacts` block
-holds the four accessors a handler reaches for — `mode` (378), `bypass_value`
-(385), `group_powers` (393) and `actor` (435) — and `actor` is the one that
+`age_group_powers` (752), which only a test calls. Its `PermissionFacts` block
+holds the four accessors a handler reaches for — `mode` (587), `bypass_value`
+(594), `group_powers` (602) and `actor` (656) — and `actor` is the one that
 builds the pin's `ActionPermissions` and runs a handler's body over it. The
 struct carries four fields, and the fourth is new with the review round's second
 finding: `service`, the viewer's own copy, and `carried`, an answer read for
 this very agent off the frame thread, which wins over `service` and is read
 instead of it rather than after it. `src/frame.rs` carries the `mod` declaration
-(522), the test module's own `mod` line (39411), the attach stamp (11569), the
-`Request::GroupPowersUpdated` arm (12223) and the two calls inside it (12229,
-12234), the departure removal (12995), `with_target`'s `IsAttachment` read
-(38346), `object_media_write`'s own `ActionTarget` (35777–35788),
-`apply_permission_packet` (35873), `can_rez_at_with` (23248) and the twelve
-gates' bodies; `src/frame/scene_state.rs` (508) carries the `group_powers` field
-and (1053, 1056) the queue's sender and its held receiver,
-`src/frame/scene_open.rs` (359–360, 478, 574–575, 673) builds the channel and
-the three initialisers it feeds and (823–826) hands the receiver to the region,
-and `src/frame/inbound.rs` (1308, 1314) carries the second stamp, on the
+(546), the test module's own `mod` line (41683), the attach stamp (12786), the
+`Request::GroupPowersUpdated` arm (13528) and the one call inside it (13536),
+the `Request::GroupPowersRevalidated` arm (13498) whose `None` half is the
+failure note (13520), the departure removal (14331), `with_target`'s
+`IsAttachment` read (40569), `object_media_write`'s own `ActionTarget`
+(37918–37929), `apply_permission_packet` (38014), `can_rez_at_with` (24777) and
+the twelve gates' bodies; `src/frame/scene_state.rs` (627) carries the
+`group_powers` field and (1205, 1208) the queue's sender and its held receiver,
+`src/frame/scene_open.rs` (380–381, 504, 607–608, 708) builds the channel and
+the three initialisers it feeds and (874–877) hands the receiver to the region,
+and `src/frame/inbound.rs` (1428, 1434) carries the second stamp, on the
 `Inbound::DeleteRights` arm. The queue is `src/group_powers.rs` and its worker
 is `ferroan-region`'s `src/group_powers_drive.rs`. Its tests are
 `src/frame/tests/permission_facts.rs`.
@@ -43,16 +44,23 @@ left all four green. `Scene::group_powers_memberships` is the feature file's
 half of the same door, `pub(super)` because its caller is the frame's `answer`
 and not this file.
 
-The bare line numbers in the paragraph above are measured at `847fa1debd`, the
-tip this branch merged `origin/main` `5f41b0b001` onto, and the merge moved
-every file it names: `frame.rs` +1482 lines, `ferroan-region`'s `main.rs` +1447,
-`frame/scene_state.rs` +157, `frame/scene_open.rs` +24, `frame/inbound.rs` +33
-and `frame/scene_attachments.rs` +9. They are not re-pointed. A bare number
-carries no path and no symbol, so resolving one is a hand job and not a check,
-and the two places this row's record could resolve mechanically — the
-twelve-callers table's gate column in [docs/found/Q876.md](../../../docs/found/Q876.md)
-and the file-qualified cites in the same document and in this one — are
-re-pointed there and named.
+The bare line numbers in the paragraph above are measured at `5b880a1109`, the
+merge this branch's documents and comments were re-pointed against, and no commit
+after it moves a line of any file they name: every edit between that merge and
+this entry is a same-line substitution in a comment or in a document. Each was
+resolved by the symbol its own sentence names — `note_group_powers` at 269, the
+`mod` declaration at 546, the attach stamp at 12786, the departure removal at
+14331 — and read back at the line it lands on before it was written. The note
+this paragraph used to carry measured
+them at `847fa1debd` and left them alone, on the ground that "a bare number
+carries no path and no symbol, so resolving one is a hand job and not a check".
+That holds for a number whose sentence names no symbol; it does not hold for the
+numbers in this paragraph, because the sentence holding the number is what
+supplies the path. Two of them also changed what they said rather than where
+they pointed: the `Request::GroupPowersUpdated` arm now carries one call and not
+two, the `None` half having moved to `Request::GroupPowersRevalidated` when the
+push stopped carrying an `Option`, and `with_target` no longer builds an
+`ActionTarget` of its own but reads `is_attachment` through its delegation.
 
 The twelve are `can_rez_at`, `allows_edit`, `allows_move`, `allows_sell`,
 `lsl_can_edit`, `object_media_write`, `allows_by_id`, `allows_duplicate`,
@@ -80,8 +88,8 @@ before reading the flag, and the facade with no handler registered answers true
 (`Scene.Permissions.cs` 339) — so a bypassing region and a handlerless one took
 a worn group silently in the pin and alerted in Ferroan. What is left of the
 pre-check does not differ from the door; it *is* the door's `can_take`
-(`src/frame/scene_attachments.rs` 564), with the viewer guard the pin's 1479
-needs ahead of it (544), and the new case walks all three modes and reads the
+(`src/frame/scene_attachments.rs` 574), with the viewer guard the pin's 1479
+needs ahead of it (554), and the new case walks all three modes and reads the
 alert, the worn count and the armed appearance save. A fourth read is neither a
 gate nor served here: the return path builds `parcels::returning::ReturnContext`
 rather than an `ActionPermissions`, and the pin's `CanReturnObjects` asks
@@ -100,7 +108,7 @@ by-id handlers answered from the client's cache where the pin asks the service.
 They were also equal in production, and the entry used to say so plainly: the
 region fetched `config.groups.memberships(agent)` once per arrival and put the
 same map in `DeleteRights.groups` (`ferroan-region`'s `circuit_dispatch.rs`
-717–727, 844–847), the attach stamped the copy from that map, and nothing moved
+743–753, 871–874), the attach stamped the copy from that map, and nothing moved
 either one afterwards. The review round's first finding gave the region fetches
 of its own — the (386) read and the revalidation — and those move the copy and
 not `DeleteRights.groups`, so the presence-form gates now read a login snapshot
@@ -110,7 +118,7 @@ should read once a revalidation has answered is an open question, recorded in
 because closing it puts a second writer on the field Q770's notifier owns. The
 door keeps the slots apart so that question costs nothing: a third source
 arrives as a third slot, which is what the carried answer is, and `can_rez_at`
-keeps the viewer path while `can_rez_at_with` (23248) takes the map the region's
+keeps the viewer path while `can_rez_at_with` (24777) takes the map the region's
 script-rez worker fetched for the parcel's owner — the pin asks the service by
 UUID at check time with no presence in the question (`Scene.Inventory.cs` 3498,
 `PermissionsModule.cs` 1814 over 552), so an offline owner's parcel group still
@@ -119,7 +127,7 @@ a copy a role change has not reached is still a copy.
 
 The copy is bounded and the bound is the pin's own. The frame does no I/O (D39),
 so no check may wait on `GroupsModule.GetMembershipData`; `note_group_powers`
-keeps a `GroupPowersCopy` per viewer and `GROUP_POWERS_MAX_AGE` (89) bounds how
+keeps a `GroupPowersCopy` per viewer and `GROUP_POWERS_MAX_AGE` (93) bounds how
 long one answer stands in for a check-time read. Sixty seconds is not Ferroan's
 number: `RemoteConnectorCacheWrapper`, the addon that serves the group service,
 writes every `GroupMembershipData` with `GROUPS_CACHE_TIMEOUT = 1 * 60`
@@ -134,27 +142,40 @@ past its age still answers and reports
 once per entry through `ferroan_diag::refuse` at `Kind::Soft`, because dropping
 it would refuse every group right in the region sixty seconds after each login:
 the drop is what the pin does when `GroupsModule` is null (549–550), and the pin
-never has to choose because its read blocks until its own fetch answers. It also
-asks, which is the fourth of the four refresh triggers and the only one that is
-not a push. The first is the arrival at `Request::Attach` (11569), carrying the
-region's fetch; the second is the `Inbound::DeleteRights` arm
-(`src/frame/inbound.rs` 1321, 1327), the door a role change reaches; the third
-is the (386) `AgentDataUpdateRequest`'s own read, which posts the agent's whole
+never has to choose because its read blocks until its own fetch answers. It stops
+answering once the revalidation for it has failed, which is the pin's own answer
+and not a Ferroan harshness: the purge takes the entry (`ExpiringCacheOS.cs`
+129–130), the read that finds it gone runs the fetch
+(`RemoteConnectorCacheWrapper.cs` 378, the delegate at 396 and the `Put` after it
+at 397), a delegate that throws leaves nothing `Put`, and the `finally` at
+400–405 releases the in-flight key and lets the throw out, so a purged entry
+whose fetch failed stands purged and the check answers no membership. Ferroan's
+read cannot fetch, so the copy stands in for the entry and the mark answers the
+gates: `group_powers_copy` returns `None` for a copy a failure marked
+(`src/frame/scene_permission_facts.rs` 493–495), the refusal `object_mask`'s
+`None` arm makes. An outage then costs the group rights the service has not
+renewed since it began, and not the grant it handed out before. It also asks,
+which is the fourth of the four refresh triggers and the only one that is not a
+push. The first is the arrival at `Request::Attach` (12786), carrying the region's
+fetch; the second is the `Inbound::DeleteRights` arm
+(`src/frame/inbound.rs` 1428, 1434), the door a role change reaches; the third is
+the (386) `AgentDataUpdateRequest`'s own read, which posts the agent's whole
 membership list through `TerrainFrame::group_powers_updated` because the lookup
 `SendDataUpdate` makes fills the pin's own cache entry as a side effect
 (`RemoteConnectorCacheWrapper.cs` 397) and Ferroan's frame holds its own copy of
-that entry. The fourth is `ask_group_powers` (234): the read posts one
+that entry. The fourth is `ask_group_powers` (427): the read posts one
 `GroupPowersJob` onto a queue bounded at sixteen
 ([`region.group-powers-jobs`](../../../docs/limits/region.group-powers-jobs.md),
-`src/group_powers.rs` 68), one long-lived task in `ferroan-region`'s
+`src/group_powers.rs` 82), one long-lived task in `ferroan-region`'s
 `group_powers_drive.rs` drains it serially — one fetch at a time, as D6 allows
 and a task per stale viewer does not — reads `GroupsClient::memberships`
 (`ferroan-region`'s `groups.rs` 382), the pin's own delegate over
 `GetMembershipData`, and posts the answer back through the same door. The mark
 holding it to one job per agent per cache life is the pin's `m_ActiveRequests`
-(52, held at 385, released in the `finally` at 401), and a failed fetch posts
-`None`, which is that `finally`: the copy stays, only the mark goes, and the
-next read past the age asks again. A full and a closed queue are Ferroan's own
+(52, held at 385, released in the `finally` at 400–405), and a failed fetch posts
+`None`, which is that `finally`: the copy stays, the mark goes, the entry is
+marked, and the next read past the age asks again and then answers nothing until
+a fetch does. A full and a closed queue are Ferroan's own
 shapes with no pin counterpart, because the pin's read blocks and so has neither
 an overrun nor a missing worker: both leave the copy answering, a full queue
 releases the mark so the next read asks again, and a closed one leaves it set so
