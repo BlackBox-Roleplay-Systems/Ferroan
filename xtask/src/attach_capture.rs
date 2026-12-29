@@ -86,7 +86,13 @@
 //!   of the document afterwards and a name must not depend on a block the document
 //!   does not carry: the review's second finding, held by
 //!   `an_exact_repeat_does_not_reverse_the_names_two_objects_are_given` below.
-//!   [`Repeats`] is that rule written once and asked in both places.
+//!   [`Repeats`] is that rule written once and asked in both places, and its
+//!   fingerprint for the ranking is [`RepeatKey`]: the block's normalised bytes
+//!   beside the parent, the owner and the sound it names, because the entry the
+//!   comparison fingerprints carries all three as tokens while those bytes
+//!   collapse each of them. The review's second finding named the parent; the
+//!   sound and the owner were measured on this branch to behave the same way, held
+//!   by `a_changed_sound_and_a_changed_owner_are_not_exact_repeats_either` below.
 //! * **`RegionHandle` and time dilation.** The handle is drawn per region boot
 //!   and the dilation is the physics window's ratio, which drops below 1
 //!   whenever a heartbeat runs late.
@@ -269,18 +275,25 @@
 //! raw inventory-item uuid; all three publish a token now, and one of them,
 //! `25600-3838973`, is green as a result.
 //!
-//! The digest goes one step further and masks an id the window announces
-//! *nowhere*. [`mask_unnamed_uuids`] replaces every uuid written into a name
-//! value's text with [`UNNAMED_UUID`] when no packet has named it, and
+//! The mask goes one step further than the ids the window announces and covers an
+//! id it announces *nowhere*. [`mask_unnamed_uuids`] replaces every uuid written
+//! into a name value's text with [`UNNAMED_UUID`] when no packet has named it, and
 //! `AttachItemID` — the one key a worn group's root carries, at
 //! `crates/ferroan-scene/src/prim_update.rs` 288 — is written that way. A binary
 //! blob is not searched: a uuid in one has no delimiter to read, and it is named
 //! by the field that carries it or it never reaches the digest. A compressed
 //! block carries no name value at all
-//! (`crates/ferroan-scene/src/compressed_update.rs` 41). The cost is that two
-//! items neither server's packets name are one value as far as the ranking is
-//! concerned, so a difference between them is outside what the comparison can
-//! see — the same class of limit the wholesale exchange below records.
+//! (`crates/ferroan-scene/src/compressed_update.rs` 41). **Both passes run it**,
+//! the ranking over the block it digests and the publishing walk over the block it
+//! re-encodes, because the review's first finding of 29 December was the two
+//! disagreeing about exactly this field: the pin writes the inventory item uuid
+//! into the name value as text at `LLClientView.cs` 7687, so an item the window
+//! names nowhere is a uuid drawn per run and a body carrying it raw is a body no
+//! second run shares. An id the window *has* named keeps its token in both passes,
+//! which is what keeps a real reassignment visible. The cost is that two items
+//! neither server's packets name are one value as far as the comparison is
+//! concerned, so a difference between them is outside what it can see — the same
+//! class of limit the wholesale exchange below records.
 //!
 //! **The pass's own limit is a wholesale exchange of content.** Two objects
 //! nothing else in the window has named are ordered by the digest of their
@@ -488,14 +501,23 @@ fn repeatable(name: &str) -> bool {
 /// normalised bytes, within one object's sequence — the same rule over the two
 /// forms of one normalisation, which is what keeps the two from drifting apart.
 ///
-/// They agree because a type `12` entry is its object's token, its flags, its
-/// length and its normalised bytes and nothing else: two blocks of one object
-/// with equal normalised bytes publish equal entries, and equal entries carry
-/// equal normalised bytes. The review's second finding was the rule asked in one
-/// place and not the other — the comparison lowered a repeat out of the document
-/// while the sequence the names were sorted by still carried it, so sending one
-/// object's initial block a second time reversed the names of two objects tied
-/// on it.
+/// They agree only while the ranking's fingerprint carries everything the
+/// comparison's entry is made of. A type `12` entry is its object's token, its
+/// flags, its length and its published bytes; the object's token is constant
+/// within one object's sequence, but the published bytes carry the parent, the
+/// owner and the sound as *tokens* while [`masked_block`] collapses each of the
+/// three to zero or to nil when the window has not named it. Two blocks of one
+/// object with equal normalised bytes therefore do not always publish equal
+/// entries, and a fingerprint of the bytes alone reads a change to any of the
+/// three as an exact repeat. [`RepeatKey`] is those bytes plus those three ids,
+/// which is the comparison's normalised stream in the form the survey holds.
+///
+/// The review's second finding was the rule asked in one place and not the
+/// other — the comparison lowered a repeat out of the document while the sequence
+/// the names were sorted by still carried it, so sending one object's initial
+/// block a second time reversed the names of two objects tied on it. The parent
+/// is the field that finding named; the sound and the owner collapse in the same
+/// way and were measured the same way on this branch.
 ///
 /// The fingerprint is generic because the two readers hold different forms of the
 /// same thing, and each is keyed by its own so neither has to hash a form to
@@ -523,6 +545,40 @@ impl<F: Ord> Repeats<F> {
     fn keeps(&mut self, fingerprint: F) -> bool {
         self.seen.insert(fingerprint)
     }
+}
+
+/// The ranking's exact-repeat fingerprint: one block's normalised bytes beside
+/// the three ids the comparison's entry carries as tokens and those bytes
+/// collapse.
+///
+/// [`masked_block`] zeroes the parent and gives an owner and a sound the window
+/// has not named nil, so the bytes alone cannot tell two blocks of one object
+/// apart when they differ in any of the three, while the entry each publishes
+/// carries all three as tokens — `LLClientView.cs` 7731 writes the parent part's
+/// local id into the block, and [`Walk::object_update_blocks`] maps the parent,
+/// the owner through [`Walk::alias`] and the sound. A key of the bytes alone
+/// reads a cleared parent, a changed sound or a changed owner as an exact repeat
+/// of the block before it and lowers it out of the sequence the names are sorted
+/// by, while the document keeps the entry.
+///
+/// The ids are in the key and not in the bytes, and they reach no digest and no
+/// body: they decide only whether this block keeps a place in the sequence.
+/// [`Tokens::local`] and [`Tokens::uuid`] are injective — a distinct id is handed
+/// a distinct token, and `0` and nil stay what they are — so the id a block names
+/// and the token its entry carries answer "the same parent, owner or sound as an
+/// earlier block of this object" alike, and the key holds the form the survey has
+/// rather than the form the document has.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RepeatKey {
+    /// The block's normalised bytes, the whole form and not a digest of it, for
+    /// the reason [`Repeats`] gives.
+    bytes: Vec<u8>,
+    /// The parent local id the block names.
+    parent: u32,
+    /// The owner uuid the block names.
+    owner: Uuid,
+    /// The sound uuid the block names.
+    sound: Uuid,
 }
 
 /// The document as the comparison reads it: `sent` untouched, and `received`
@@ -762,9 +818,20 @@ struct Candidate {
     /// rule, asked here as it is asked at [`compared`], so a block the document
     /// lowers out never reached the sort that fixed the names.
     digests: Vec<[u8; 32]>,
-    /// The exact repeats this object's sequence has already taken, keyed by the
-    /// whole normalised bytes of the block and not by their digest.
-    repeats: Repeats<Vec<u8>>,
+    /// The exact repeats this object's sequence has already taken, keyed by
+    /// [`RepeatKey`]: the whole normalised bytes of the block and not a digest of
+    /// them, beside the parent, the owner and the sound the block names.
+    ///
+    /// The three ids are in the key and not in the bytes because the two readers
+    /// disagree about them. [`masked_block`] collapses each to zero or to nil so
+    /// the digest carries no id two runs do not share; the entry the comparison
+    /// fingerprints carries each as a token. A key of the bytes alone therefore
+    /// reads a cleared parent, a changed sound or a changed owner as an exact
+    /// repeat of the block before it, and lowers it out of the sequence the names
+    /// are sorted by while the document keeps it — and the two objects then tie
+    /// on what is left, so the reversal of the window's arrival order moves their
+    /// names. See [`RepeatKey`].
+    repeats: Repeats<RepeatKey>,
     /// The local ids the object's blocks name as their parent, in the order the
     /// window carries them and once each.
     parents: Vec<u32>,
@@ -991,10 +1058,18 @@ impl Walk {
                     at
                 }
             };
-            // The comparison's own rule, asked of the block instead of of the
-            // entry it publishes: a repeat the document lowers out does not reach
-            // the sequence the names are sorted by.
-            if candidates[at].repeats.keeps(normalised) {
+            // The comparison's own rule, asked of the block instead of the entry
+            // it publishes: a repeat the document lowers out does not reach the
+            // sequence the names are sorted by. The key carries the three ids the
+            // block names beside the normalised bytes, because the entry the
+            // comparison fingerprints carries all three as tokens and the bytes
+            // collapse each of them — see [`RepeatKey`].
+            if candidates[at].repeats.keeps(RepeatKey {
+                bytes: normalised,
+                parent: block.parent_id,
+                owner: block.owner_id,
+                sound: block.sound,
+            }) {
                 candidates[at].digests.push(digest);
             }
             self.survey_named(
@@ -1172,6 +1247,17 @@ impl Walk {
             block.parent_id = self.tokens.local(block.parent_id);
             block.owner_id = self.alias(block.owner_id);
             block.sound = self.tokens.uuid(block.sound);
+            // The same mask the ranking puts on the same field, before the same
+            // [`scan`]. The pin writes the inventory item uuid into the name value
+            // as text at `LLClientView.cs` 7687, and an item the window names
+            // nowhere is therefore a uuid drawn per run that [`scan`] — which walks
+            // the ids the maps hold and cannot find one it does not hold — would
+            // leave raw in the body. [`masked_block`] masks it, so two runs of one
+            // scenario digested one digest and published two bodies. Masking here
+            // carries the same value through: [`UNNAMED_UUID`] where the item has
+            // no name, and the token it publishes under where it has one, because
+            // [`mask_unnamed_uuids`] leaves a registered id for this `scan`.
+            mask_unnamed_uuids(&mut block.name_value, &self.tokens);
             for blob in [
                 &mut block.object_data,
                 &mut block.texture_entry,
@@ -1561,6 +1647,13 @@ fn token_or_nil(id: Uuid, tokens: &Tokens) -> Uuid {
 /// named before the window's object blocks were read. The region data is the
 /// walk's masked copy, so the handle and the dilation are out of it too and the
 /// digest is comparable between two runs of one region boot.
+///
+/// Three of the values it puts out — the parent, the owner and the sound — are
+/// values the published entry carries as *tokens*, so these bytes alone cannot
+/// tell two blocks of one object that differ in any of them apart. [`RepeatKey`]
+/// carries the three ids beside them, and the review's two findings of 29 December
+/// are the two halves of that: the ranking asked of the bytes without them, and
+/// the name value masked here and not there.
 fn masked_block(
     block: &object_update::ObjectData,
     region_data: &object_update::RegionData,
@@ -1986,6 +2079,14 @@ mod tests {
         later: [Placed; 2],
         /// The two objects [`Placement::TiedInitial`] places inside the window.
         tied: [Placed; 2],
+        /// The two otherwise identical objects [`Placement::ParentTransition`]
+        /// places inside the window.
+        parented: [Placed; 2],
+        /// The worn root [`Placement::UnannouncedItem`] places inside the window.
+        unnamed: Placed,
+        /// The item uuid that root's name value carries and no packet in the
+        /// window announces, so it is a uuid drawn per run and named by nothing.
+        unannounced_item: Uuid,
         handle: u64,
         dilation: u16,
         crc: u32,
@@ -2034,6 +2135,23 @@ mod tests {
                     uuid: uuid(0x48),
                 },
             ],
+            parented: [
+                Placed {
+                    local: 0x4b00_0000 | seed as u32,
+                    uuid: uuid(0x4b),
+                },
+                Placed {
+                    local: 0x4c00_0000 | seed as u32,
+                    uuid: uuid(0x4c),
+                },
+            ],
+            unnamed: Placed {
+                local: 0x4d00_0000 | seed as u32,
+                uuid: uuid(0x4d),
+            },
+            // A salt no decoded field of the window carries, so the one uuid no
+            // packet announces is this one.
+            unannounced_item: uuid(0x4e),
             handle: (1_u64 << 50) | seed as u64,
             dilation: u16::MAX - seed as u16,
             crc: 0x8000_0000 | seed as u32,
@@ -2071,6 +2189,16 @@ mod tests {
         /// a second time as a fresh datagram — the shape three of the pin's own
         /// runs carried, recorded at `fixtures/attach/README.md`.
         TiedInitialRepeated,
+        /// One worn root whose `AttachItemID` is a uuid no packet in the window
+        /// announces, so the only place that uuid appears is the name value.
+        UnannouncedItem,
+        /// Two otherwise identical objects with the same parent, then an update
+        /// clearing the second object's parent alone.
+        ParentTransition,
+        /// [`Placement::ParentTransition`], with the two initial blocks in the
+        /// other order: each object's own sequence unchanged, and the two
+        /// datagrams the batcher divided them over exchanged.
+        ParentTransitionReversed,
     }
 
     /// What a test changes about a run. `point`, `lose`, `permission` and
@@ -2374,6 +2502,36 @@ mod tests {
                         prim(ids, ids.tied[1].local, ids.tied[1].uuid, 0x03),
                     ],
                 ));
+            }
+            Placement::UnannouncedItem => {
+                // One worn root, a root because its parent is the nil id and for
+                // no other reason: the finding is about the uuid its name value
+                // holds and about nothing else in the block.
+                let mut root = prim_named(
+                    ids,
+                    ids.unnamed.local,
+                    ids.unnamed.uuid,
+                    0x50,
+                    ids.unannounced_item,
+                );
+                root.parent_id = 0;
+                tape.recv(&update(ids, vec![root]));
+            }
+            Placement::ParentTransition | Placement::ParentTransitionReversed => {
+                let first = prim(ids, ids.parented[0].local, ids.parented[0].uuid, 0x50);
+                let second = prim(ids, ids.parented[1].local, ids.parented[1].uuid, 0x50);
+                let mut blocks = vec![first, second];
+                if knobs.placement == Placement::ParentTransitionReversed {
+                    blocks.reverse();
+                }
+                tape.recv(&update(ids, blocks));
+                // The second object's parent cleared and nothing else about it
+                // changed. The pin writes the parent part's local id into the
+                // block at `LLClientView.cs` 7731, so a cleared parent publishes
+                // a different body and the comparison keeps it as a second entry.
+                let mut cleared = prim(ids, ids.parented[1].local, ids.parented[1].uuid, 0x50);
+                cleared.parent_id = 0;
+                tape.recv(&update(ids, vec![cleared]));
             }
         }
 
@@ -3527,6 +3685,225 @@ mod tests {
                 read_of(repeated, seed),
                 "seed {seed}: a repeat the comparison drops must not move a name"
             );
+        }
+    }
+
+    /// An item no packet announces is masked in the published body as it is in
+    /// the ranking's.
+    ///
+    /// The review's construction of 29 December at 08:27: one worn root whose
+    /// `AttachItemID` is a uuid the window names nowhere, so the only place that
+    /// uuid appears is the name value the pin writes it into at
+    /// `LLClientView.cs` 7687. [`masked_block`] runs [`mask_unnamed_uuids`] over
+    /// the name value before it digests, and the publishing walk re-read the
+    /// original block and substituted only the ids the maps hold, so the uuid
+    /// each run drew reached its own body: seeds 1 and 18 compared red on one
+    /// worn root. Publication now masks what the ranking masks and keeps the
+    /// token where an id has one.
+    ///
+    /// Two witnesses, because the sweep alone stays green on a construction that
+    /// placed nothing: the sweep over every seed, and the body read back out of
+    /// the published entry carrying [`UNNAMED_UUID`] and not the uuid the run
+    /// drew.
+    #[test]
+    fn an_item_no_packet_announces_is_masked_in_the_published_body_too() {
+        let knobs = Knobs {
+            placement: Placement::UnannouncedItem,
+            ..Knobs::default()
+        };
+        let first = read_of(knobs, 1);
+        for seed in 1..=SEEDS {
+            assert_eq!(
+                read_of(knobs, seed),
+                first,
+                "seed {seed}: an item uuid no packet announces is drawn per run, so a body \
+                 carrying it raw is a body no second run shares"
+            );
+        }
+
+        // The construction is live, and the mask is what closes it. The window
+        // announces no such uuid, and the entry the publishing walk writes for
+        // the root carries the masked one.
+        let ids = ids(1);
+        let records = tape(knobs, 1);
+        let mut walk = Walk {
+            tokens: Tokens::default(),
+            owner: owner(),
+        };
+        walk.avatar_locals(&records)
+            .expect("the walk reads the capture");
+        walk.announce(&records, &super::window(&records))
+            .expect("the first sweep reads the capture");
+        assert!(
+            !walk.tokens.uuids.contains_key(&ids.unannounced_item),
+            "the window names the item, so this is not the construction the finding is about"
+        );
+        let found = records
+            .iter()
+            .filter(|record| record.kind == Kind::UdpOut)
+            .filter_map(|record| parse_packet(&record.bytes).ok().map(|p| (record, p)))
+            .find(|(_, packet)| {
+                packet.id == ObjectUpdate::ID
+                    && packet.decode::<ObjectUpdate>().is_ok_and(|update| {
+                        update
+                            .object_data
+                            .iter()
+                            .any(|block| block.id == ids.unnamed.local)
+                    })
+            })
+            .expect("the run carried the root's block");
+        let published = walk
+            .received(&found.1, found.0)
+            .expect("an object update is read");
+        assert_eq!(
+            published.len(),
+            1,
+            "the root is one block in its own datagram"
+        );
+        let republished = ObjectUpdate::decode(&published[0].body).expect("the body decodes");
+        let name = String::from_utf8_lossy(&republished.object_data[0].name_value);
+        assert!(
+            name.contains(UNNAMED_UUID),
+            "the published name value carries the one masked id: {name:?}"
+        );
+        assert!(
+            !name.contains(&ids.unannounced_item.hyphenated().to_string()),
+            "the published name value still carries the uuid the run drew: {name:?}"
+        );
+    }
+
+    /// A parent change is not an exact repeat, so reversing two objects' initial
+    /// blocks does not move their names.
+    ///
+    /// The review's second construction of 29 December at 08:27: two otherwise
+    /// identical objects with the same parent, then an update clearing only the
+    /// second object's parent. The pin writes the parent part's local id into the
+    /// block at `LLClientView.cs` 7731 and the publishing walk maps it through the
+    /// local token map, so the cleared parent publishes a second entry the
+    /// comparison keeps; the ranking's repeat check asked a normalisation in which
+    /// every parent is zero, so it lowered that second block out of the sequence
+    /// the names are sorted by. The two objects then tied on their whole sequence
+    /// and the tie fell to arrival order, which reversed the two names and made
+    /// the document depend on how the batcher divided one `12`.
+    #[test]
+    fn a_parent_change_is_not_an_exact_repeat_and_reversing_the_blocks_does_not_move_a_name() {
+        let plain = Knobs {
+            placement: Placement::ParentTransition,
+            ..Knobs::default()
+        };
+        let reversed = Knobs {
+            placement: Placement::ParentTransitionReversed,
+            ..Knobs::default()
+        };
+        // The two tapes are the same blocks in the other order, so each object's
+        // own history is one history and only the division differs.
+        assert_ne!(
+            tape(plain, 1),
+            tape(reversed, 1),
+            "the two synthetic runs are not the same bytes in the other order"
+        );
+        for seed in 1..=SEEDS {
+            assert_eq!(
+                read_of(plain, seed),
+                read_of(reversed, seed),
+                "seed {seed}: a parent change the comparison keeps must not move a name"
+            );
+        }
+    }
+
+    /// A changed sound and a changed owner are changes the comparison keeps and
+    /// the ranking must not lower out, either.
+    ///
+    /// The review's second finding named the parent, and [`RepeatKey`] carries it.
+    /// The other two ids the same normalisation collapses were measured on this
+    /// branch and behave the same way: [`masked_block`] gives an owner and a sound
+    /// the window has not named nil through `token_or_nil` while
+    /// [`Walk::object_update_blocks`] publishes a token for each, so each change
+    /// survives the document and fell out of the sequence the names are sorted by.
+    /// The construction is the review's own with the changed field standing in for
+    /// the parent: two otherwise identical objects, an update changing one field of
+    /// the second alone, and the two initial blocks in the other order.
+    ///
+    /// The owner case needs both owners unregistered and neither of them the harness
+    /// account. An owner that *is* [`Walk::owner`] publishes as [`ACCOUNT`], and
+    /// `ACCOUNT` against nil moves the normalised bytes on its own, so that change
+    /// never reaches the rule and passes whatever the key held: measured, an owner
+    /// moved off the harness account onto an unregistered one is green on all
+    /// twenty-three seeds with the parent-only key.
+    ///
+    /// Every expectation here is the comparison's own output read back through
+    /// [`compared`]; the test decodes nothing out of the tape.
+    #[test]
+    fn a_changed_sound_and_a_changed_owner_are_not_exact_repeats_either() {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Field {
+            Sound,
+            Owner,
+        }
+
+        let run = |field: Field, reversed: bool, seed: u128| -> Vec<Record> {
+            with_extra(seed, |tape, ids| {
+                let mut a = prim(
+                    ids,
+                    0x51_0000 | seed as u32,
+                    Uuid::from_u128((0x51u128 << 120) | (seed << 64)),
+                    0x50,
+                );
+                let mut b = prim(
+                    ids,
+                    0x52_0000 | seed as u32,
+                    Uuid::from_u128((0x52u128 << 120) | (seed << 64)),
+                    0x50,
+                );
+                if field == Field::Owner {
+                    // Neither is the harness account, so each masks to nil and each
+                    // publishes as a token of its own.
+                    let other = Uuid::from_u128((0x54u128 << 120) | (seed << 64));
+                    a.owner_id = other;
+                    b.owner_id = other;
+                }
+                let mut blocks = vec![a, b];
+                if reversed {
+                    blocks.reverse();
+                }
+                tape.recv(&update(ids, blocks));
+                let mut changed = prim(
+                    ids,
+                    0x52_0000 | seed as u32,
+                    Uuid::from_u128((0x52u128 << 120) | (seed << 64)),
+                    0x50,
+                );
+                match field {
+                    Field::Sound => {
+                        changed.sound = Uuid::from_u128((0x53u128 << 120) | (seed << 64))
+                    }
+                    Field::Owner => {
+                        changed.owner_id = Uuid::from_u128((0x56u128 << 120) | (seed << 64))
+                    }
+                }
+                tape.recv(&update(ids, vec![changed]));
+            })
+        };
+        let compared_run = |field: Field, reversed: bool, seed: u128| -> String {
+            serde_json::to_string_pretty(&read(&held(&run(field, reversed, seed))))
+                .expect("a compared document prints")
+        };
+
+        for field in [Field::Sound, Field::Owner] {
+            // The two tapes are the same blocks in the other order, so each object's
+            // own history is one history and only the division differs.
+            assert_ne!(
+                run(field, false, 1),
+                run(field, true, 1),
+                "the two synthetic runs are not the same bytes in the other order"
+            );
+            for seed in 1..=SEEDS {
+                assert_eq!(
+                    compared_run(field, false, seed),
+                    compared_run(field, true, seed),
+                    "seed {seed}: a change the comparison keeps must not move a name"
+                );
+            }
         }
     }
 
