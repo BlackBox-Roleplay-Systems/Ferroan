@@ -61,6 +61,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
@@ -1064,6 +1065,7 @@ mod tests {
     use std::io::Read;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
+    use std::sync::atomic::AtomicU32;
     use std::time::{Duration, Instant};
 
     use super::{

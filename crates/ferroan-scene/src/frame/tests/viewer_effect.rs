@@ -616,7 +616,7 @@ fn viewer_returning(
         seeds_sent: Arc::clone(&seeds),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of(&agent.as_u128().to_string()),
-        teleport_flags,
+        teleport_flags: Arc::new(AtomicU32::new(teleport_flags)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };

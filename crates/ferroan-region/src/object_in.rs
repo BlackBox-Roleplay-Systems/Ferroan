@@ -956,6 +956,7 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tokio::sync::mpsc;
@@ -1084,7 +1085,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };

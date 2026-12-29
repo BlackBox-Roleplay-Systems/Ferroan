@@ -82,6 +82,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_diag::{
@@ -926,6 +927,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
+    use std::sync::atomic::AtomicU32;
 
     use ferroan_scene::inventory_transfer::{FolderTarget, GiveOutcome, REFUSE_NO_FOLDER_GIVE};
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink};
@@ -1578,7 +1580,7 @@ mod tests {
                         height: 1.8,
                         hover: 0.0,
                     }),
-                    teleport_flags: 1 << 7,
+                    teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
                 },

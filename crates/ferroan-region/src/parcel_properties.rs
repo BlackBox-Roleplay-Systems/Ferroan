@@ -79,6 +79,7 @@
 //! (../../../docs/LIMITS.md)).
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapService};
@@ -363,7 +364,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };

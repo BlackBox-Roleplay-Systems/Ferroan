@@ -87,6 +87,7 @@
 //! `estate_pending` counts it.
 
 use std::sync::{Arc, atomic::Ordering};
+use std::sync::atomic::AtomicU32;
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};
 use ferroan_db::{Backend, Pool};
@@ -699,7 +700,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {

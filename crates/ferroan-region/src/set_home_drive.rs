@@ -81,6 +81,7 @@
 //! registered on cannot reach.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::{
     SetHomeInbox, SetHomeJob, TerrainFrame,
@@ -695,7 +696,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         };
         frame
             .attach(agent, link)

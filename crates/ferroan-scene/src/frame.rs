@@ -2814,9 +2814,13 @@ pub struct ViewerLink {
     /// C# has no client before that, so it sends the viewer no minimap dots.
     pub circuit_open: Arc<AtomicBool>,
     pub look: Arc<AvatarLook>,
-    /// `TeleportFlags` from the accepted login. Zero asks for terrain and the
+    /// Q865: the shared cell holding the teleport flags of the newest accepted
+    /// admission on this session. The circuit record hands this cell to the link
+    /// at attach, and a later admission of the same session writes it under the
+    /// lifecycle lock after `reuse_child`'s session check. The promotion reads the
+    /// cell where it reads the link's flags today. Zero asks for terrain and the
     /// overlay again at `SendInitialData` (`ScenePresence.cs` 4338).
-    pub teleport_flags: u32,
+    pub teleport_flags: Arc<AtomicU32>,
     /// `CanDeleteObject` inputs for this viewer. The region sets `groups` at
     /// attach. `is_god` and `friend_roots` stay unset in production, as in
     /// Pin8: god mode is not granted, and the friend path is dead through TB96.
@@ -4205,19 +4209,6 @@ pub(crate) enum Request {
     #[cfg(test)]
     NotePendingRay {
         reply: oneshot::Sender<u32>,
-    },
-    /// The teleport flags one admission brings, written onto the viewer the
-    /// frame already holds for that agent (Q865). `Scene.cs` 4547–4549 records
-    /// them on the presence the scene already holds, in the `else` of
-    /// `if (sp is null)` (4491), and [`TerrainFrame::arrive`] then reads them
-    /// off the viewer's link for `MakeRootAgent`'s branch
-    /// (`ScenePresence.cs` 1621 and 1633–1636). A circuit's opening attach
-    /// carries them on its own link; this is the write a *later* admission on a
-    /// session the frame already holds needs. No answer, as
-    /// [`Self::StoredAttachments`] gives none.
-    NoteTeleportFlags {
-        agent: Uuid,
-        flags: u32,
     },
     /// One notecard fetch job's answer, posted by the region's notecard
     /// worker with the job it took (Q375). The frame caches the card and
@@ -8049,20 +8040,6 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::Attach { agent, link, reply })?;
         Ok(answer)
-    }
-
-    /// The teleport flags one admission brings for an agent the frame already
-    /// holds a viewer for (Q865). `Scene.cs` 4547–4549 writes them onto the
-    /// presence the scene already holds, in the `else` of `if (sp is null)`
-    /// (4491), and they are read back off the presence by `MakeRootAgent`
-    /// (`ScenePresence.cs` 1621). This is the write: the viewer's link carries
-    /// them from here into its next [`TerrainFrame::arrive`], which gates its
-    /// camera reset on them. A flags-0 admission writes `TeleportFlags.Default`
-    /// (`Constants.cs` 112) and so keeps the camera, which is 1621's branch.
-    /// An agent the frame holds no viewer for writes nothing, as 4549 needs a
-    /// presence to write on.
-    pub fn note_teleport_flags(&self, agent: Uuid, flags: u32) -> Result<(), TerrainError> {
-        self.request(Request::NoteTeleportFlags { agent, flags })
     }
 
     /// The stored `_ap_` rows one viewer's appearance carries, posted between
@@ -12664,7 +12641,7 @@ fn answer(
             let teleport_flags = scene
                 .viewers
                 .get(&agent)
-                .map(|viewer| viewer.link.teleport_flags)
+                .map(|viewer| viewer.link.teleport_flags.load(Ordering::Acquire))
                 .unwrap_or(0);
             let avatar = presences
                 .entry(agent)
@@ -13793,19 +13770,6 @@ fn answer(
         Request::NotePendingRay { reply } => {
             scene.pending_rays = scene.pending_rays.saturating_add(1);
             let _ = reply.send(scene.pending_rays);
-        }
-        Request::NoteTeleportFlags { agent, flags } => {
-            // Q865: `Scene.cs` 4547–4549, the `else` of `if (sp is null)`
-            // (4491) — `sp.TeleportFlags = (TPFlags)teleportFlags;` on the
-            // presence the scene already holds. The viewer's link is where this
-            // repository keeps them, and `Request::Arrive` reads them from
-            // there for the branch at `ScenePresence.cs` 1621. An agent with no
-            // viewer writes nothing: 4549 needs a presence to write on, and the
-            // frame attaches a viewer before it holds anything else for an
-            // agent.
-            if let Some(viewer) = scene.viewers.get_mut(&agent) {
-                viewer.link.teleport_flags = flags;
-            }
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
@@ -23571,7 +23535,7 @@ impl Scene {
         let again = self
             .viewers
             .get(&agent)
-            .is_some_and(|viewer| viewer.link.teleport_flags == 0);
+            .is_some_and(|viewer| viewer.link.teleport_flags.load(Ordering::Acquire) == 0);
         if again && self.is_root(&agent) {
             self.send_parcel_at(agent);
         }
@@ -42245,7 +42209,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -42292,7 +42256,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of_height(&agent.as_u128().to_string(), height),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -48861,7 +48825,7 @@ mod tests {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -53416,7 +53380,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&root.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -67420,7 +67384,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::clone(&circuit_open),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags,
+            teleport_flags: Arc::new(AtomicU32::new(teleport_flags)),
             rights: DeleteRights::default(),
             god: if god {
                 crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
@@ -67510,25 +67474,17 @@ mod tests {
             .store(true, Ordering::Release);
         scene.send_initial_data(agent);
         assert!(feed.take_land_pass(), "nil flags are 4348's branch");
-        // The request the region's same-session admission makes, driven through
-        // the handler production runs rather than through the link directly, so
-        // a carry that wrote somewhere else fails here too.
-        answer(
-            Request::NoteTeleportFlags {
-                agent,
-                flags: 1 << 4,
-            },
-            &mut scene,
-            None,
-            &[],
-            0,
-            no_physics(),
-            None,
-        );
+        // Q865: the region's same-session admission writes the shared cell directly.
+        // The cell is the one place where that admission has passed, and the
+        // promotion reads it where it reads the link's flags today.
+        scene.viewers[&agent]
+            .link
+            .teleport_flags
+            .store(1 << 4, Ordering::Release);
         assert_eq!(
-            scene.viewers[&agent].link.teleport_flags,
+            scene.viewers[&agent].link.teleport_flags.load(Ordering::Acquire),
             1 << 4,
-            "the carry stopped short of the link"
+            "the carry stopped short of the cell"
         );
         scene.send_initial_data(agent);
         assert!(
@@ -67559,16 +67515,12 @@ mod tests {
             scene.rez_attachments(agent),
             crate::attachments::AttachmentWalk::NotRealLogin
         ));
+        // Q865: the region's same-session admission writes the shared cell directly.
         for flags in [1 << 4, (1 << 4) | (1 << 30)] {
-            answer(
-                Request::NoteTeleportFlags { agent, flags },
-                &mut scene,
-                None,
-                &[],
-                0,
-                no_physics(),
-                None,
-            );
+            scene.viewers[&agent]
+                .link
+                .teleport_flags
+                .store(flags, Ordering::Release);
             assert!(
                 matches!(
                     scene.rez_attachments(agent),
@@ -67577,18 +67529,10 @@ mod tests {
                 "flags {flags:#010x} are not a real login at 1694-1697"
             );
         }
-        answer(
-            Request::NoteTeleportFlags {
-                agent,
-                flags: 1 << 7,
-            },
-            &mut scene,
-            None,
-            &[],
-            0,
-            no_physics(),
-            None,
-        );
+        scene.viewers[&agent]
+            .link
+            .teleport_flags
+            .store(1 << 7, Ordering::Release);
         assert!(
             !matches!(
                 scene.rez_attachments(agent),
@@ -81518,7 +81462,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(false)),
             look: look_of("closed"),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -100743,7 +100687,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights {
                 groups,
                 ..DeleteRights::default()

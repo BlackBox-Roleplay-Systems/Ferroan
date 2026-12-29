@@ -464,7 +464,7 @@ fn seat_at_the_login_pose(frame: &TerrainFrame, agent: Uuid) {
             height: 1.8,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };
@@ -514,7 +514,7 @@ fn seat_with_look(frame: &TerrainFrame, agent: Uuid, visual_params: Vec<u8>, tex
             height: 1.8,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     };

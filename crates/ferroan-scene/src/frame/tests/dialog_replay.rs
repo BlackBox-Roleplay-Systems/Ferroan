@@ -1014,7 +1014,7 @@ fn dlg_link(feed: Arc<crate::terse::ViewerFeed>, first: &str, last: &str) -> Vie
             height: 2.0,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: crate::GodController::default(),
     }

@@ -831,7 +831,7 @@ fn dh_rooted(frame: &TerrainFrame, agent: Uuid, viewer_god: bool) -> Arc<ViewerF
         seeds_sent: Arc::clone(&seeds),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of(&agent.as_u128().to_string()),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: DeleteRights::default(),
         god: if viewer_god {
             crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)

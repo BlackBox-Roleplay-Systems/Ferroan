@@ -94,7 +94,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -341,6 +341,11 @@ struct ActiveSession {
     slot: ReturnSlot,
     /// `ChildrenCapSeeds` for this child. Replaced on accept and on reuse.
     known_seeds: Vec<(u64, String)>,
+    /// Q865: the teleport flags of the newest accepted admission on this session.
+    /// The circuit record hands this cell to the viewer link at attach, and a later
+    /// admission of the same session writes it under the lifecycle lock after
+    /// `reuse_child`'s session check. A refused admission writes nothing.
+    teleport_flags_cell: Arc<AtomicU32>,
 }
 
 impl ActiveSession {
@@ -378,6 +383,12 @@ pub struct AcceptedAgent {
     pub service_session_id: String,
     /// `TeleportFlags` from the accepted login, including bits other than ViaLogin.
     pub teleport_flags: u32,
+    /// Q865: the shared cell holding the teleport flags of the newest accepted
+    /// admission on this session. The circuit hands it to the viewer link at
+    /// attach, and a later admission of the same session writes it under the
+    /// lifecycle lock. The promotion reads the cell where it reads the link's
+    /// flags today.
+    pub teleport_flags_cell: Arc<AtomicU32>,
     pub viewer: String,
     pub channel: String,
     pub mac: String,
@@ -829,6 +840,7 @@ impl SimulationState {
                     logout_done: logout_wait,
                     slot: ReturnSlot::new(false),
                     known_seeds: Vec::new(),
+                    teleport_flags_cell: Arc::new(AtomicU32::new(0)),
                 },
             );
     }
@@ -1240,6 +1252,12 @@ impl SimulationState {
         };
         let child = Arc::new(Mutex::new(child));
         let rooted_when_replaced = Arc::new(AtomicBool::new(false));
+        // Q865: the shared cell holding this admission's teleport flags. A later
+        // admission of the same session writes it under the lifecycle lock after
+        // `reuse_child`'s session check. The circuit hands it to the viewer link
+        // at attach, and the promotion reads the cell where it reads the link's
+        // flags today.
+        let teleport_flags_cell = Arc::new(AtomicU32::new(fields.teleport_flags));
         sessions.insert(
             fields.agent_id,
             ActiveSession {
@@ -1253,6 +1271,7 @@ impl SimulationState {
                 logout_done: logout_wait,
                 slot: slot.clone(),
                 known_seeds: fields.children_seeds.clone(),
+                teleport_flags_cell: Arc::clone(&teleport_flags_cell),
             },
         );
         publish_agents(&sessions, &self.meters);
@@ -1310,6 +1329,7 @@ impl SimulationState {
             client_ip: fields.client_ip,
             service_session_id: fields.service_session_id,
             teleport_flags: fields.teleport_flags,
+            teleport_flags_cell: Arc::clone(&teleport_flags_cell),
             viewer: fields.viewer,
             channel: fields.channel,
             mac: fields.mac,
@@ -1406,26 +1426,23 @@ impl SimulationState {
         self.mark_child(agent, false);
     }
 
-    /// `Scene.cs` 4547–4549, the `else` of `if (sp is null)` (4491): the
-    /// admission's teleport flags, written onto the presence the region already
-    /// holds. The frame's viewer link is where this repository keeps them, and
-    /// `MakeRootAgent`'s branch reads them back off it
-    /// (`ScenePresence.cs` 1621, 1633–1636). An admission that brings
-    /// `TeleportFlags.Default` writes 0 and so keeps the camera, which is
-    /// 1621's branch; the circuit's opening attach already carried the flags
-    /// onto the link, and this is the write a *later* admission on a session
-    /// the region holds needs, because same-session reuse arms the child and
-    /// keeps the circuit without touching the link.
-    ///
-    /// No answer is waited on: the post goes down the frame's own request
-    /// channel, and the arrival that reads it is a later request through that
-    /// same channel, so the frame cannot see the arrival before the flags.
-    fn note_teleport_flags(&self, agent: Uuid, flags: u32) {
-        let Some(frame) = &self.scene else {
-            return;
-        };
-        if let Err(error) = frame.note_teleport_flags(agent, flags) {
-            tracing::debug!("scene teleport flags were not carried: {error}");
+    /// Q865: write the admission's teleport flags to the session's shared cell.
+    /// `Scene.cs` 4547–4549 records the flags on the presence the region already
+    /// holds, in the `else` of `if (sp is null)` (4491). The cell is written at the
+    /// one place where that admission has passed: for the accepted in-transit path,
+    /// after the lifecycle lock and before the early return; for the reuse path,
+    /// after `reuse_child`'s session check. A refused admission writes nothing.
+    /// The circuit record hands the same cell to the viewer link at attach, and the
+    /// promotion reads the cell where it reads the link's flags today.
+    fn write_teleport_flags_cell(&self, agent: Uuid, flags: u32) {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(session) = sessions.get(&agent) {
+            session
+                .teleport_flags_cell
+                .store(flags, Ordering::Release);
         }
     }
 
@@ -1945,16 +1962,14 @@ async fn handle(
         let Ok(lifecycle) = tokio::time::timeout(lock_wait, gate.lock()).await else {
             return create_refused(busy, peer);
         };
-        // `Scene.cs` 4547–4549 records the admission's flags on the presence the
-        // region already holds, in the `else` of `if (sp is null)` (4491), and it
-        // does so on every admission that finds one: the pin's stale-root block
-        // (4428–4446) acts only inside `if (!IsInTransit(sp.UUID))` (4431), so
-        // the in-transit root below returns early and the pin still writes. The
-        // reuse after it arms the child and keeps the circuit without touching
-        // the link, which is what left a flags-16 teleport measuring from the
-        // point the child opened.
-        state.note_teleport_flags(agent, fields.teleport_flags);
+        // Q865: `Scene.cs` 4547–4549 records the admission's flags on the presence
+        // the region already holds, in the `else` of `if (sp is null)` (4491). The
+        // shared cell is written at the one place where that admission has passed:
+        // for the accepted in-transit path, after the lifecycle lock and before the
+        // early return; for the reuse path, after `reuse_child`'s session check.
+        // A refused admission writes nothing.
         if state.root_in_transit(agent, fields.session_id) {
+            state.write_teleport_flags_cell(agent, fields.teleport_flags);
             drop(place);
             drop(lifecycle);
             return json_reply(
@@ -1963,6 +1978,9 @@ async fn handle(
             );
         }
         let reused = state.reuse_child(&fields, place);
+        if reused.is_ok() {
+            state.write_teleport_flags_cell(agent, fields.teleport_flags);
+        }
         drop(lifecycle);
         let answer = match reused {
             Ok(ChildReuse::ViewDemoted) => {
@@ -5677,7 +5695,7 @@ mod tests {
                     height: 1.9,
                     hover: 0.0,
                 }),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: ferroan_scene::DeleteRights::default(),
                 god: ferroan_scene::GodController::default(),
             };
@@ -5961,7 +5979,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1 << 7)),
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         (local_id, feed)
@@ -6518,7 +6536,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags,
+            teleport_flags: Arc::new(AtomicU32::new(teleport_flags)),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         frame
@@ -6649,7 +6667,6 @@ mod tests {
             Vec::new();
         for (id, flags) in [(71u128, "16"), (72, "0")] {
             let agent = Uuid::from_u128(id);
-            let feed = viewer_seated(&frame, agent, OPEN_AT, 0).await;
             let mut opening = synthetic_agent();
             opening.agent_id = agent;
             opening.session_id = Uuid::from_u128(id + 100);
@@ -6659,7 +6676,37 @@ mod tests {
             opening.via_login = false;
             opening.teleport_flags = 0;
             state.accept(opening.clone()).unwrap();
-            let _accepted = receiver.recv().await.unwrap();
+            let accepted = receiver.recv().await.unwrap();
+            // Q865: the ViewerLink uses the session's cell, not a new one.
+            // The circuit record hands the same cell to the attach, and the
+            // viewer link keeps it. A later admission of the same session
+            // writes it under the lifecycle lock after `reuse_child`'s session
+            // check.
+            let feed = frame.new_feed();
+            let link = ferroan_scene::ViewerLink {
+                rights: ferroan_scene::DeleteRights::default(),
+                god: ferroan_scene::GodController::default(),
+                feed: Arc::clone(&feed),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                circuit_open: Arc::new(AtomicBool::new(true)),
+                look: Arc::new(ferroan_scene::AvatarLook {
+                    first_name: "Watch".to_string(),
+                    last_name: "User".to_string(),
+                    title: String::new(),
+                    visual_params: Vec::new(),
+                    texture: Vec::new(),
+                    height: 1.9,
+                    hover: 0.0,
+                }),
+                teleport_flags: Arc::clone(&accepted.teleport_flags_cell),
+            };
+            frame.attach(agent, link).unwrap().wait().await.unwrap();
+            frame
+                .arrive(agent, pose_at(OPEN_AT), [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
             let response = handle(
                 State(state.clone()),
                 ConnectInfo(peer),
