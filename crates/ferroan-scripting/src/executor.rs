@@ -550,12 +550,12 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty-three: the
+    /// (the drive's own completion list only carries these thirty-four: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
     /// `run_time_permissions`, the four target events Q466 adds, Q478's
-    /// `attach` and the two sensor events Q845 adds). The codes are
-    /// `ferroan_executor.h`'s ran-event codes.
+    /// `attach`, Q844a's `http_request` and the two sensor events Q845 adds).
+    /// The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
