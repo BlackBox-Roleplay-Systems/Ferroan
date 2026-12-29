@@ -78,11 +78,15 @@
 //! `ss_pending_stop 0` is the pin's `m_PendingEnable` window
 //! (`PhloxExecutionScheduler.cs` 134-138, read ahead of the owner's flag by
 //! `GetScriptRunning` 924-939), and cutting the publication from
-//! `Scene::script_enabled` (`scene_script_control.rs` 385-413) fails it in
-//! five runs of five: the read then answers
-//! the lifecycle the start published and the thread has not republished, which is
-//! the running 1, where the pin answers the state asked for. That is the
-//! deterministic witness the rig's hand-built case is not —
+//! `Scene::script_enabled` (`scene_script_control.rs`) fails it in five runs of
+//! five: the read then answers the lifecycle the start published and the thread
+//! has not republished, which is the running 1, where the pin answers the state
+//! asked for. `ss_gate` reads the same stale 1 and `ss_pending_start` the stale
+//! 0 reversed, and the cut lets the gate admit the reset it should decline as
+//! well, so the run reaches the comparison's head with sixteen lines against
+//! fifteen and the count is what fails; the per-line comparison behind it is what
+//! names the figure. That is the deterministic witness the rig's hand-built case
+//! is not —
 //! `script_state.rs`'s `the_published_figure_answers_ahead_of_the_stored_flag`
 //! holds the same window by building a published lifecycle that differs from the
 //! stored flag on purpose, but its rig settles between the two calls and the
@@ -114,17 +118,20 @@
 //! the one mutation the earlier recording could not see: cut it then and every
 //! test passed — the eight the review counted, the rig's seven cases and this
 //! replay, before its second and third findings gave the rig two more — because
-//! the thread's `ResetNow` `wasStopped` arm
-//! (`crates/ferroan-scripting/src/thread.rs` 3398-3399 and 3444) declines the
-//! re-queue and the target said nothing either way. It does not pass now. Cut
-//! the gate and Ferroan says sixteen lines where the pin says fifteen, the extra
-//! one between `ss_pending_start 1` and `ss_applied_start 1`: the frame's refusal
-//! was the only thing stopping the reset's engine half from running, and once it
-//! runs the fresh `state_entry` is queued while the script stands stopped and the
-//! start that follows puts it back on the lists and runs it. The gate is
-//! therefore installed on a witness now and not on the C# alone, and
-//! [docs/found/Q509a.md] carries the measurement that said otherwise beside the
-//! one that replaces it.
+//! the thread's `ResetNow` `wasStopped` arm declines the re-queue and the target
+//! said nothing either way. It does not pass now. Cut the gate and Ferroan says
+//! sixteen lines where the pin says fifteen, the extra one between
+//! `ss_pending_start 1` and `ss_applied_start 1`: the frame's refusal was the
+//! only thing stopping the reset's engine half from running, and this replay is
+//! one drive with no gap, so the stop is still only recorded when the reset
+//! reaches the thread — the owner's flag is on, neither of `ResetNow`'s two arms
+//! runs and `joined` is true, so the fresh `state_entry` is re-queued. The stop
+//! is applied behind it and takes the session off the lists with that entry
+//! queued, and the start the caller makes next puts it back on the lists and
+//! runs it. Every read figure the recording carries is still correct in that run
+//! and the extra line is the only defect. The gate is therefore installed on a
+//! witness now and not on the C# alone, and [docs/found/Q509a.md] carries the
+//! measurement that said otherwise beside the one that replaces it.
 //!
 //! Two stances the recording carries are not carried here. The chat throttle is
 //! off in the ini, as the oracle's config turns it off, so a miss's `ChatSleep`

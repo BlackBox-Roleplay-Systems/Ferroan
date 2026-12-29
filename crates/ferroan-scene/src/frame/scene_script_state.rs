@@ -211,22 +211,25 @@ impl Scene {
     /// arm) and leaves the gate on the flag alone.
     ///
     /// This gate is the pin's first line and `ResetNow`'s own `wasStopped` arm
-    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3398-3399
-    /// and 3444) is its second, and in Ferroan the two decline for different
-    /// reasons: a stop and any reset that follows ride one FIFO command channel
-    /// (`ScriptThread::submit`, 6171-6182), so a drive that settles between the
-    /// two calls has the thread apply the stop before the reset reaches it, and
-    /// the arm then puts the flag back off. Cutting the first line does not pass
-    /// where both calls ride one drive, which is the oracle recording's shape.
-    /// `script_state_replay.rs` then says sixteen lines where the pin says
-    /// fifteen, the extra a third `up 1` between `ss_pending_start 1` and
-    /// `ss_applied_start 1`: the reset's engine half runs whatever the frame
-    /// decides and leaves the fresh `state_entry` queued while the script stands
-    /// stopped (`apply_reset`'s `joined = held.general_enable && !held.paused`
-    /// is false, so it re-queues nothing) for the start that follows to run
-    /// through `start_after_stop`. The rig's nine cases still pass with it cut,
-    /// because they settle between the calls, and the gate is installed on the
-    /// recording's witness and not on the C# alone.
+    /// (`PhloxExecutionScheduler.cs` 860, 884 and 890, ported at `reset_held`'s
+    /// `was_stopped` and the `general_enable` write beside it) is its second,
+    /// and in Ferroan the two decline for different reasons that turn on whether
+    /// the drive settles between the calls. A stop and any reset that follows
+    /// ride one FIFO command channel (`ScriptThread::submit`), and while a batch
+    /// of start and stop requests stands the loop takes the channel's own
+    /// commands and skips the drive that would apply the batch. A settling drive
+    /// has the thread apply the stop first, so `wasStopped` is true, the arm
+    /// keeps the flag off and `apply_reset`'s `joined` is false: the fresh
+    /// `state_entry` stays queued and the session off the lists. That is the
+    /// rig's shape and its cases pass with the gate cut. One drive with no gap
+    /// is the recording's shape, and there the reset reaches the thread behind a
+    /// standing stop request with the owner's flag still on, so neither arm runs,
+    /// `joined` is true and the entry is re-queued; the stop is applied next and
+    /// takes the session off the lists with that entry queued, and the start the
+    /// caller makes then puts it back and runs it. Cutting the gate says sixteen
+    /// lines where the pin says fifteen, the extra a third `up 1` between
+    /// `ss_pending_start 1` and `ss_applied_start 1`, so the gate is installed on
+    /// the recording's witness and not on the C# alone.
     ///
     /// The reset itself rides [`ScriptThread::queue_region_reset`], the queued
     /// door Q846's reset packet rides, and not the answering
