@@ -187,12 +187,17 @@ already inside that range is asked again where it stands, with no teleport at
 all — the ask again on landing, and the avatar walked back to where the region
 put it before it logs out, because `ActivityDetector.OnConnectionClose` 100-124
 at Pin10 stores the position an agent had when its connection closed and a
-following `enter(…, "last")` begins there. Every walk is bounded — 30 s for the
-whole
-wait, 10 s for the login's own arrival, 15 s for one teleport, 8 s for one
-object's answer — and a teleport that lands more than 5 m horizontally off its
-target is reported as a walk that failed and not as a script that did not start,
-since an ask from across the region is out of range whatever the script does.
+following `enter(…, "last")` begins there. Every walk is bounded — 10 s for the
+login's own arrival, 10 s for the first ask, 15 s for one teleport, 8 s for one
+object's answer and 15 s for the walk back — and each visit ends when the object
+it walked to has answered and not when the whole set has, so every outstanding
+object gets a visit of its own however far apart the others stand. The total is
+`ARRIVAL + FIRST + N × (LAND + VISIT) + LAND` for N distinct objects: 58 s for
+`trivial`, 127 s for `corners`, and 771 s at the 32 objects
+`live.scripted-objects` allows. A teleport that lands more than 5 m horizontally
+off its target is reported as a walk that failed and not as a script that did not
+start, since an ask from across the region is out of range whatever the script
+does.
 
 ## The sets
 
@@ -205,6 +210,16 @@ since an ask from across the region is out of range whatever the script does.
   is the one `tools/bot/src/collision_live.rs` 14-19 and 121-134 of Q873's
   branch reads, and the field set is the one the pin's own recording carries,
   `fixtures/script-oracle/touchcollision.txt` at Pin10.
+- `corners/` — four copies of the trivial script at the four corners formed by x
+  and y 24 and 224, all at z = 26.5, each with its own ids and its own line. It
+  is the set the review of 29 December 2026 used to show that one ask cannot
+  reach a set whose members stand 200 m apart: no corner hears the ask from
+  another, so the witness has to walk to all four, and a witness that shares one
+  deadline across the whole set hears three of them and reports the fourth's
+  script as never started. Reversing the manifest order made a different corner
+  the missing one, which is why
+  `every_outstanding_corner_gets_its_own_visit_in_either_manifest_order` holds
+  both orders and no live run is the only witness either way.
 
 The later way to put a script into an object is the viewer's own messages: the
 bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have
