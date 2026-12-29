@@ -1281,6 +1281,7 @@ impl SimulationState {
         let expect = CircuitExpect {
             agent_id: fields.agent_id,
             session_id: fields.session_id,
+            generation,
             circuit_code: fields.circuit_code,
             region_id: self.region_id,
         };
@@ -1531,17 +1532,18 @@ impl SimulationState {
     /// (Q720): a row in [`Self::sessions`] whose `session_id` is `session` and
     /// which a far hop has not marked `departed`.
     ///
-    /// This is the pin's `remote_client.IsActive`
+    /// This answers the **session** and not the circuit. The admission path
+    /// reads it for "same session, not a login", where a replayed admission
+    /// keeping its session is exactly the case that keeps the circuit and the
+    /// caps. The estate Experience door reads [`Self::same_circuit`] instead,
+    /// because the pin's `remote_client.IsActive`
     /// (`EstateManagementModule.cs` 1359–1360 at Pin10
-    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) read at the estate Experience
-    /// delta's **consumption** and not at its ingress, and the region's
-    /// experience door is what carries it to the frame. The session is part of
-    /// the question because the pin's is: its request holds the client object it
-    /// arrived on (`EstateManagementModule.cs` 1271–1277) and 1359 tests that
-    /// object, so an agent who logs out and back in inside the queue's wait has a
-    /// live session and a dead client, and the pin discards. [`Self::seat_generation`]
-    /// overwrites the row's `session_id` on the replacement login, which is what
-    /// makes the old session's answer `false` here.
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) tests the client **object**
+    /// the request arrived on, and a replayed admission can preserve the
+    /// Presence session id while replacing the circuit — which only the
+    /// generation tells apart. [`Self::seat_generation`] overwrites the row's
+    /// `session_id` on the replacement login, which is what makes the old
+    /// session's answer `false` here.
     ///
     /// A row is removed on logout and on the far hop's `close_departed`, and the
     /// `departed` flag is set before the removal, so the hop's own cleanup cannot
@@ -1552,6 +1554,35 @@ impl SimulationState {
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&agent)
             .is_some_and(|row| row.session_id == session && !row.departed.load(Ordering::Acquire))
+    }
+
+    /// Whether `session` **and** `generation` are still the circuit `agent`
+    /// holds in this region (Q720): a row in [`Self::sessions`] whose
+    /// `session_id` is `session` and whose `generation` is `generation` and
+    /// which a far hop has not marked `departed`.
+    ///
+    /// This is [`Self::same_session`] with the circuit's generation added, and
+    /// the estate Experience door reads it at the pin's dequeue and at its
+    /// flush. The pin's `remote_client.IsActive`
+    /// (`EstateManagementModule.cs` 1359–1360 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) tests the client **object**
+    /// the request arrived on, and a replayed admission can preserve the
+    /// Presence session id while replacing the circuit: [`Self::accept`] makes a
+    /// fresh generation for every admission, so the generation is the half that
+    /// always moves and the pair is the half that names the connection. A row is
+    /// removed on logout and on the far hop's `close_departed`, and the
+    /// `departed` flag is set before the removal, so the hop's own cleanup
+    /// cannot be mistaken for a live circuit.
+    pub fn same_circuit(&self, agent: Uuid, session: Uuid, generation: Uuid) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .is_some_and(|row| {
+                row.session_id == session
+                    && row.generation == generation
+                    && !row.departed.load(Ordering::Acquire)
+            })
     }
 
     /// Arm the release wait before `UpdateAgent`, so a callback during that
@@ -3396,6 +3427,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: agent,
             session_id: fields.session_id,
+            generation: Uuid::nil(),
             circuit_code: fields.circuit_code,
             region_id: region,
         };
@@ -3589,6 +3621,7 @@ mod tests {
             CircuitExpect {
                 agent_id: agent,
                 session_id: expected.session_id,
+                generation: Uuid::nil(),
                 circuit_code: expected.circuit_code,
                 region_id: region,
             }
@@ -3761,6 +3794,99 @@ mod tests {
         assert!(state.accept(synthetic_agent()).is_err());
         assert!(state.sessions.lock().unwrap().is_empty());
         caps.register("/CAPS/after-closed-queue0000/").unwrap();
+    }
+
+    /// **A replayed admission, through the path that makes one** (Q720's
+    /// review): `accept` keeps the Presence session id a viewer presented and
+    /// mints a fresh generation beside it, so the row the estate Experience door
+    /// reads names the *same* session under a circuit the retired one never had.
+    /// The pin cannot inherit the retired circuit's queued edit — its request
+    /// holds the client object (`EstateExperienceDeltaRequest.remote_client`,
+    /// `EstateManagementModule.cs` 1271–1277 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and 1359–1360 tests that
+    /// object — but a door asked for the session alone answers yes here, and the
+    /// frame would then apply the retired circuit's edit to the estate its
+    /// replacement now sits in and answer the replacement under the retired
+    /// circuit's invoice (1319, 1344–1345).
+    ///
+    /// The shape is the review's own: keep the session id, move the circuit code,
+    /// wait for the old circuit to receive its stop, and read the replacement's
+    /// generation. The test goes through `accept` and not through
+    /// `seat_generation`, because `accept` is the only place a generation is
+    /// minted and a stand-in for it can drift from the thing it stands in for.
+    /// The frame's two sites — the dequeue gate and the flush's delivery — are
+    /// witnessed with a spy door in
+    /// `crates/ferroan-scene/src/frame/tests/estate_experiences.rs`, and the
+    /// door's own reading in
+    /// `crates/ferroan-region/src/estate_experience_door.rs`.
+    #[tokio::test]
+    async fn a_replayed_admission_keeps_the_session_and_moves_the_circuits_generation() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(1);
+        let state = SimulationState::new(
+            &test_config("http://127.0.0.1:8003", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        let fields = synthetic_agent();
+        let agent_id = fields.agent_id;
+        let session_id = fields.session_id;
+        state.accept(fields.clone()).unwrap();
+        let mut accepted = receiver.recv().await.unwrap();
+        let first = accepted.expect.generation;
+        // The replay: the same Presence session id and the same seed path — the
+        // row's own caps registration is cleared before the replacement's is
+        // taken (1199–1207) — and a circuit code the first circuit never had.
+        let mut replay = fields;
+        replay.circuit_code = 43;
+        state.accept(replay).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), accepted.replaced())
+            .await
+            .unwrap();
+        let replacement = receiver.recv().await.unwrap();
+        assert_eq!(
+            replacement.expect.session_id, session_id,
+            "the replayed admission kept the session the viewer presented"
+        );
+        assert_ne!(
+            replacement.expect.generation, first,
+            "and minted a fresh generation for the circuit that replaced it"
+        );
+        // The hole, read where the admission leaves it: the session alone is
+        // still the live one, which is what a session-only answer says yes to.
+        assert!(
+            state.same_session(agent_id, session_id),
+            "the row keeps the session id, so the session half alone cannot \
+             tell the two circuits apart"
+        );
+        // The answer the door gives the frame, through the trait the frame calls:
+        // the pair names one circuit and the retired circuit's request is
+        // discarded at 1359–1360 while the replacement's own runs.
+        let door =
+            crate::estate_experience_door::ExperienceDoor::new(state.staff_gate(), state.clone());
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            !installed.circuit_current(
+                agent_id,
+                ferroan_scene::EstateExperienceCircuit {
+                    session: session_id,
+                    generation: first,
+                },
+            ),
+            "the retired circuit's queued delta does not pass the dequeue gate, \
+             although its session is the one the row still holds"
+        );
+        assert!(
+            installed.circuit_current(
+                agent_id,
+                ferroan_scene::EstateExperienceCircuit {
+                    session: replacement.expect.session_id,
+                    generation: replacement.expect.generation,
+                },
+            ),
+            "and the replacement circuit's own request runs"
+        );
     }
 
     #[tokio::test]
@@ -7514,6 +7640,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: child.agent_id,
             session_id: child.session_id,
+            generation: Uuid::nil(),
             circuit_code: child.circuit_code,
             region_id: region,
         };

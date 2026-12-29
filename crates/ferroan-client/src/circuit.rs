@@ -359,6 +359,15 @@ impl CircuitTiming {
 pub struct CircuitExpect {
     pub agent_id: Uuid,
     pub session_id: Uuid,
+    /// The generation the region's admission made for this circuit, which is
+    /// what tells two circuits of one session apart: a replayed admission can
+    /// preserve the Presence session id while replacing the circuit. The estate
+    /// Experience delta carries this beside the session, so the region's
+    /// dequeue-time liveness test and its flush's reply name the circuit the
+    /// request arrived on and not merely its session
+    /// (`EstateManagementModule.cs` 1271–1277, 1359–1360 and 1344–1345 at
+    /// Pin10 `7dbaf74dd6`).
+    pub generation: Uuid,
     pub circuit_code: u32,
     pub region_id: Uuid,
 }
@@ -1177,19 +1186,23 @@ pub enum SceneCall {
     /// `setexperience` reply the pin sends; a refused post waits on nothing.
     ///
     /// The second field is **not** part of the packet: it is this circuit's own
-    /// session id (`CircuitExpect::session_id`), which the packet never carries
-    /// and which the pin's request holds beside it instead —
+    /// identity — the session id and the generation, in a
+    /// [`ferroan_scene::EstateExperienceCircuit`] — which the packet never
+    /// carries and which the pin's request holds beside it instead:
     /// `EstateExperienceDeltaRequest` carries `public IClientAPI remote_client;`
     /// (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`), so its
     /// dequeue liveness test (1359–1360) and its flush's reply (1344–1345) both
     /// reach the connection the request arrived on and not merely the agent.
-    /// Carrying the session keeps that: a viewer who logs out and back in while
+    /// Carrying the circuit keeps that: a viewer who logs out and back in while
     /// one of its edits is queued meets a replacement session at consumption,
     /// and the pin discards the old request there rather than applying it and
-    /// answering the new connection under the old invoice.
+    /// answering the new connection under the old invoice. The generation rides
+    /// beside the session because a replayed admission can preserve the session
+    /// id and still replace the circuit, and a session-only answer would let
+    /// the retired circuit's queued edit through onto its replacement.
     EstateExperienceDelta(
         crate::estate_owner_message::EstateExperienceDeltaMessage,
-        Uuid,
+        ferroan_scene::EstateExperienceCircuit,
     ),
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
@@ -5757,14 +5770,22 @@ impl State {
                 // and there is no future for `post_scene` to drop.
                 if let Some(delta) = crate::estate_owner_message::estate_experience_delta(&message)
                 {
-                    // The circuit's own session rides beside the packet's three
+                    // The circuit's own identity rides beside the packet's three
                     // fields, as the pin's request carries its `remote_client`
                     // beside them (1271–1277): the region's dequeue liveness test
                     // and its flush's reply both reach this connection and not
-                    // merely this agent.
+                    // merely this agent, and the generation is what tells this
+                    // circuit apart from a replayed admission that kept its
+                    // session id.
                     self.post_scene(
                         expect.agent_id,
-                        SceneCall::EstateExperienceDelta(delta, expect.session_id),
+                        SceneCall::EstateExperienceDelta(
+                            delta,
+                            ferroan_scene::EstateExperienceCircuit {
+                                session: expect.session_id,
+                                generation: expect.generation,
+                            },
+                        ),
                     );
                 }
                 // Q664: `simulatormessage` (11165–11174) and `instantmessage`
@@ -10106,6 +10127,7 @@ impl SeatedSend {
                 CircuitExpect {
                     agent_id: viewer,
                     session_id: Uuid::nil(),
+                    generation: Uuid::nil(),
                     circuit_code: 1,
                     region_id: Uuid::nil(),
                 },
@@ -10194,6 +10216,7 @@ mod tests {
         CircuitExpect {
             agent_id: Uuid::from_u128(1),
             session_id: Uuid::from_u128(2),
+            generation: Uuid::nil(),
             circuit_code: 42,
             region_id: Uuid::from_u128(9),
         }
@@ -10269,6 +10292,7 @@ mod tests {
         let second = CircuitExpect {
             agent_id: Uuid::from_u128(3),
             session_id: Uuid::from_u128(4),
+            generation: Uuid::nil(),
             circuit_code: 43,
             region_id: first.region_id,
         };
@@ -10612,6 +10636,7 @@ mod tests {
         let listener = CircuitExpect {
             agent_id: Uuid::from_u128(3),
             session_id: Uuid::from_u128(4),
+            generation: Uuid::nil(),
             circuit_code: 43,
             region_id: speaker.region_id,
         };

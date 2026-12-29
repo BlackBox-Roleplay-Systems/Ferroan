@@ -510,21 +510,23 @@ pub(super) async fn dispatch_circuits(
             // (1281–1299 has no counterpart of 816–817) and no identities
             // commit, so unlike the arm above this is not the posted form.
             //
-            // The call's second field is the circuit's own session id, which the
-            // packet does not carry: the pin's request holds
-            // `public IClientAPI remote_client;` beside its three converted
-            // fields (`EstateManagementModule.cs` 1271–1277 at Pin10
-            // `7dbaf74dd6`), so its dequeue liveness test (1359–1360) and its
-            // flush's reply (1344–1345) reach the connection the request arrived
-            // on. Both are carried down as that session and not as the agent
-            // alone, which is what lets a replacement session leave the old
-            // request's work behind instead of inheriting it.
-            if let SceneCall::EstateExperienceDelta(delta, session) = call {
+            // The call's second field is the circuit's own identity — the
+            // session id and the generation, which the packet does not carry:
+            // the pin's request holds `public IClientAPI remote_client;` beside
+            // its three converted fields (`EstateManagementModule.cs`
+            // 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test
+            // (1359–1360) and its flush's reply (1344–1345) reach the
+            // connection the request arrived on. Both are carried down as that
+            // circuit and not as the agent alone, which is what lets a
+            // replacement leave the old request's work behind instead of
+            // inheriting it — the generation included, because a replayed
+            // admission can keep the session id and still replace the circuit.
+            if let SceneCall::EstateExperienceDelta(delta, circuit) = call {
                 return estate_experience_delta(
                     &frame,
                     estate_gate.clone(),
                     agent,
-                    session,
+                    circuit,
                     delta,
                     estate_fanout.as_ref(),
                     &experience_door,

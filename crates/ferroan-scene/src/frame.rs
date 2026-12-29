@@ -3715,15 +3715,17 @@ pub(crate) enum Request {
     /// handler (1281–1299) has no counterpart of 816–817.
     EstateExperienceDelta {
         agent: Uuid,
-        /// The session the request arrived on, which the packet does not carry
+        /// The circuit the request arrived on, which the packet does not carry
         /// (Q720). The pin's request holds the connection beside its three
         /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
         /// `7dbaf74dd6`), so both of its dequeue-time answers are about that
         /// connection: the `IsActive` skip at 1359–1360 and the reply the flush
-        /// sends at 1344–1345. Both are asked of the door with this session and
-        /// not with the agent alone, which is what keeps a replacement session
-        /// from inheriting the old one's edit and its invoice.
-        session: Uuid,
+        /// sends at 1344–1345. Both are asked of the door with this circuit —
+        /// the session **and** the generation, because a replayed admission can
+        /// preserve the session and still replace the circuit — and not with the
+        /// agent alone, which is what keeps a replacement circuit from
+        /// inheriting the retired one's edit and its invoice.
+        circuit: crate::estate::EstateExperienceCircuit,
         send: crate::estate::EstateExperienceDeltaSend,
         reply: oneshot::Sender<crate::estate::EstateExperienceVerdict>,
     },
@@ -7478,7 +7480,7 @@ impl TerrainFrame {
     ///
     /// The request is **consumed** out of a queue of its own, so the pin's two
     /// dequeue-time questions are asked again here and not only where the region
-    /// answered them at ingress: [`EstateExperienceDoor::session_current`] is the
+    /// answered them at ingress: [`EstateExperienceDoor::circuit_current`] is the
     /// `remote_client.IsActive` skip (1359–1360) and
     /// [`EstateExperienceDoor::lost_rights_alert`] the recheck whose alert the
     /// pin sends before the same `continue` (1376–1382). Both are asked of the
@@ -7487,22 +7489,24 @@ impl TerrainFrame {
     /// frame with no region runs. The place the request holds under the region's
     /// ingress bound is given back on every path out, the two discards included.
     ///
-    /// `session` is the connection the request arrived on and not part of the
+    /// `circuit` is the connection the request arrived on and not part of the
     /// packet: the pin's request carries its `remote_client` beside the three
     /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
     /// `7dbaf74dd6`), so the liveness test and the flush's reply are both about
     /// that connection. It is asked again at the flush, where a replacement
-    /// session gets no reply to the old one's invoice.
+    /// circuit gets no reply to the old one's invoice, and it carries the
+    /// generation beside the session because a replayed admission can preserve
+    /// the session and still replace the circuit (Q720's review).
     pub fn estate_experience_delta(
         &self,
         agent: Uuid,
-        session: Uuid,
+        circuit: crate::estate::EstateExperienceCircuit,
         send: crate::estate::EstateExperienceDeltaSend,
     ) -> Result<Pending<crate::estate::EstateExperienceVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateExperienceDelta {
             agent,
-            session,
+            circuit,
             send,
             reply,
         })?;
@@ -13283,7 +13287,7 @@ fn answer(
         }
         Request::EstateExperienceDelta {
             agent,
-            session,
+            circuit,
             send,
             reply,
         } => {
@@ -13302,9 +13306,9 @@ fn answer(
             // channel long enough that both of the pin's dequeue-time questions
             // can have moved, so both are asked of the region's door here and a
             // request that fails either is discarded before any branch runs.
-            let verdict = match scene.estate_experience_gate(agent, session, &send) {
+            let verdict = match scene.estate_experience_gate(agent, circuit, &send) {
                 Some(discarded) => discarded,
-                None => scene.estate_experience_delta(agent, session, &send),
+                None => scene.estate_experience_delta(agent, circuit, &send),
             };
             // The place this request held under the region's ingress bound goes
             // back on every path out, the two discards included: a place spent by

@@ -55,11 +55,11 @@
 //!
 //! # The two questions
 //!
-//! [`ferroan_scene::EstateExperienceDoor::session_current`] is the pin's
-//! `IsActive`, read off [`SimulationState::same_session`] — whether the agent
-//! still holds a live session in this region **and** the session the request
-//! arrived on is the one that session holds now — and
-//! [`ferroan_scene::EstateExperienceDoor::lost_rights_alert`] is the recheck,
+//! [`ferroan_scene::EstateExperienceDoor::circuit_current`] is the pin's
+//! `IsActive`, read off [`SimulationState::same_circuit`] — whether the agent
+//! still holds a live circuit in this region **and** the circuit the request
+//! arrived on is the one that region holds now, session and generation both —
+//! and [`ferroan_scene::EstateExperienceDoor::lost_rights_alert`] is the recheck,
 //! read off [`StaffGate::holds_estate_rights`], with the pin's sentence at 1380
 //! carried as text because the sentence is this crate's constant and the frame
 //! holds no copy of it.
@@ -91,14 +91,19 @@
 //! applied to the replacement and answered on the replacement's feed under the
 //! old invoice.
 //!
-//! The session id therefore rides the request. It is **not** part of the packet —
-//! `estateexperiencedelta` (`LLClientView.cs` 11156–11164) carries the invoice,
-//! the access type and the experience and nothing else — so the circuit stamps
-//! its own `CircuitExpect::session_id` onto
+//! The circuit therefore rides the request — the session id **and** the
+//! generation. Neither is part of the packet: `estateexperiencedelta`
+//! (`LLClientView.cs` 11156–11164) carries the invoice, the access type and
+//! the experience and nothing else — so the circuit stamps its own
+//! `CircuitExpect`'s session and generation onto
 //! `SceneCall::EstateExperienceDelta` beside the parsed message, and the region
-//! passes it to the frame's request, which asks the door with it at consumption
-//! and again before the flush sends. Nothing else changed shape: the login-scene
-//! closure is still `(Uuid, SceneCall)` and no other arm carries a session.
+//! passes them to the frame's request, which asks the door with them at
+//! consumption and again before the flush sends. The generation is the half a
+//! replayed admission moves: `accept` can keep the Presence session id and make
+//! a fresh generation, so a session-only answer would let the retired
+//! circuit's queued edit pass the dequeue and its queued invoice pass the flush
+//! onto the replacement's feed. Nothing else changed shape: the login-scene
+//! closure is still `(Uuid, SceneCall)` and no other arm carries a circuit.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -200,16 +205,24 @@ impl ExperienceDoor {
 
 impl ferroan_scene::EstateExperienceDoor for ExperienceDoor {
     /// The pin's `remote_client.IsActive` (1359–1360), read at consumption and
-    /// read against the **session** the request arrived on (Q720).
+    /// read against the **circuit** the request arrived on (Q720).
     ///
-    /// `SimulationState::same_session` is the pin's question: its row is keyed by
-    /// agent and holds the session id the last login seated, so a replacement
-    /// session overwrites it and the old session's request answers `false` here
-    /// exactly as the pin's dead client answers `false` at 1359. `session_active`
-    /// alone — the agent still holds a live row — would answer `true` for the
-    /// replacement and apply the old request to it.
-    fn session_current(&self, agent: Uuid, session: Uuid) -> bool {
-        self.simulation.same_session(agent, session)
+    /// `SimulationState::same_circuit` is the pin's question: its row is keyed
+    /// by agent and holds the session id and the generation the last admission
+    /// seated, so a replacement overwrites both and the old circuit's request
+    /// answers `false` here exactly as the pin's dead client answers `false` at
+    /// 1359. `session_active` alone — the agent still holds a live row — would
+    /// answer `true` for the replacement and apply the old request to it, and a
+    /// session alone would answer `true` for a replayed admission that kept the
+    /// session id and replaced the circuit, which is the case the generation
+    /// exists for.
+    fn circuit_current(
+        &self,
+        agent: Uuid,
+        circuit: ferroan_scene::EstateExperienceCircuit,
+    ) -> bool {
+        self.simulation
+            .same_circuit(agent, circuit.session, circuit.generation)
     }
 
     /// The pin's rights recheck (1376–1382), read at consumption, with the
@@ -258,6 +271,7 @@ mod tests {
     use crate::config::RegionConfig;
     use crate::config::StaffPermissions;
     use ferroan_client::CapsRegistry;
+    use ferroan_scene::EstateExperienceCircuit;
 
     /// The configured estate owner, who holds the rights at 1376.
     const OWNER: Uuid = Uuid::from_u128(1);
@@ -274,6 +288,26 @@ mod tests {
     /// pin discards at 1359–1360 (Q720).
     const REPLACEMENT_GENERATION: Uuid = Uuid::from_u128(6);
     const REPLACEMENT_SESSION: Uuid = Uuid::from_u128(7);
+    /// The generation of the circuit a **replayed admission** seats: the case
+    /// Q720's review names keeps the Presence session id and replaces the
+    /// circuit, so the retired circuit's queued request carries a session the
+    /// row still holds and a generation it no longer has.
+    const REPLAY_GENERATION: Uuid = Uuid::from_u128(8);
+    /// The seated circuit, the one a replacement session seats, and the one a
+    /// replayed admission that kept the session seats — the three answers the
+    /// two dequeue tests below read apart.
+    const CIRCUIT: EstateExperienceCircuit = EstateExperienceCircuit {
+        session: SESSION,
+        generation: GENERATION,
+    };
+    const REPLACEMENT_CIRCUIT: EstateExperienceCircuit = EstateExperienceCircuit {
+        session: REPLACEMENT_SESSION,
+        generation: REPLACEMENT_GENERATION,
+    };
+    const REPLAY_CIRCUIT: EstateExperienceCircuit = EstateExperienceCircuit {
+        session: SESSION,
+        generation: REPLAY_GENERATION,
+    };
 
     /// A region in the **enforced** permissions world, so the recheck has
     /// something to refuse: with no module loaded both events have no handler
@@ -388,18 +422,18 @@ mod tests {
     }
 
     /// The pin's `remote_client.IsActive` (1359–1360), read off the region's
-    /// sessions and read against the **session** the request arrived on (Q720):
-    /// an agent with a live row under that session is active and its queued
+    /// sessions and read against the **circuit** the request arrived on (Q720):
+    /// an agent with a live row under that circuit is active and its queued
     /// request runs, an agent with no row has gone, and an agent whose session
     /// was replaced holds a live row and a dead client — the case the pin's
     /// object-keyed queue answers and an agent-keyed one would not.
     ///
-    /// The last two clauses are the witness for carrying the session at all: a
+    /// The last two clauses are the witness for carrying the circuit at all: a
     /// door that read only the agent would answer `true` for the replaced
     /// session, and the frame would then apply the old request to the
     /// replacement and answer it under the old invoice.
     #[test]
-    fn the_door_reads_the_session_the_pin_reads_at_dequeue() {
+    fn the_door_reads_the_circuit_the_pin_reads_at_dequeue() {
         let simulation = simulation();
         simulation.seat_generation(OWNER, GENERATION, SESSION);
         // The clone shares the session map (`sessions` is an `Arc`), so the
@@ -408,29 +442,73 @@ mod tests {
         let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
             Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
         assert!(
-            installed.session_current(OWNER, SESSION),
-            "the seated agent holds a live session in this region under this session"
+            installed.circuit_current(OWNER, CIRCUIT),
+            "the seated agent holds a live circuit in this region under this session and generation"
         );
         assert!(
-            !installed.session_current(STRANGER, SESSION),
+            !installed.circuit_current(STRANGER, CIRCUIT),
             "an agent with no row has gone, which is the request the pin discards at 1359-1360"
         );
         assert!(
-            !installed.session_current(OWNER, REPLACEMENT_SESSION),
-            "the agent holds a session, but not the one this request arrived on"
+            !installed.circuit_current(OWNER, REPLACEMENT_CIRCUIT),
+            "the agent holds a circuit, but not the one this request arrived on"
         );
         // The replacement, seated exactly as the login path seats it:
-        // `seat_generation` overwrites the row, so the old session's request now
+        // `seat_generation` overwrites the row, so the old circuit's request now
         // answers `false` where the pin's dead client answers `false` at 1359,
-        // and the new session's own request runs.
+        // and the new circuit's own request runs.
         simulation.seat_generation(OWNER, REPLACEMENT_GENERATION, REPLACEMENT_SESSION);
         assert!(
-            !installed.session_current(OWNER, SESSION),
-            "the request the replaced session posted is discarded, not applied to its replacement"
+            !installed.circuit_current(OWNER, CIRCUIT),
+            "the request the replaced circuit posted is discarded, not applied to its replacement"
         );
         assert!(
-            installed.session_current(OWNER, REPLACEMENT_SESSION),
+            installed.circuit_current(OWNER, REPLACEMENT_CIRCUIT),
             "and the replacement's own request runs"
+        );
+    }
+
+    /// **The replayed admission that kept the session** (Q720's review): a
+    /// replacement circuit can preserve the Presence session id while replacing
+    /// the circuit, so the row holds the same session under a generation the
+    /// retired circuit never had. The pin cannot suffer this — its queue is
+    /// keyed by the client **object** (`EstateExperienceDeltaRequest.remote_client`,
+    /// `EstateManagementModule.cs` 1271–1277 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and 1359 tests the object
+    /// itself — and a session-only answer here answers `true` for the retired
+    /// circuit, so the frame would apply its queued edit to the replacement and
+    /// answer it under the old invoice. The generation is the half that always
+    /// moves: `accept` makes one fresh per admission.
+    #[test]
+    fn a_replayed_admission_that_kept_the_session_retires_the_circuits_request() {
+        let simulation = simulation();
+        // The first circuit, admitted under the session.
+        simulation.seat_generation(OWNER, GENERATION, SESSION);
+        let door = ExperienceDoor::new(gate(OWNER, &[]), simulation.clone());
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            installed.circuit_current(OWNER, CIRCUIT),
+            "the admitted circuit's own request runs"
+        );
+        // The replayed admission: the same session, a fresh generation, seated
+        // exactly as `accept` seats a replacement that keeps the Presence
+        // session id. The old circuit has received its stop by now.
+        simulation.seat_generation(OWNER, REPLAY_GENERATION, SESSION);
+        assert!(
+            simulation.same_session(OWNER, SESSION),
+            "the session alone is still the live one, which is exactly what a \
+             session-only door answers `true` for"
+        );
+        assert!(
+            !installed.circuit_current(OWNER, CIRCUIT),
+            "but the retired circuit's request — the session the row still holds \
+             and a generation it no longer has — is discarded at 1359-1360"
+        );
+        assert!(
+            installed.circuit_current(OWNER, REPLAY_CIRCUIT),
+            "and the replacement circuit's own request, carrying the generation \
+             the row holds, runs"
         );
     }
 

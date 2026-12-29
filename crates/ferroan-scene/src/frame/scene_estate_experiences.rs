@@ -98,7 +98,7 @@ use super::*;
 
 use crate::estate::{
     ESTATE_EXPERIENCE_LIMIT, EXPERIENCE_ALLOWED_FULL_ALERT, EXPERIENCE_BLOCKED_FULL_ALERT,
-    EstateBranchSends, EstateExperienceListDelta,
+    EstateBranchSends, EstateExperienceCircuit, EstateExperienceListDelta,
 };
 
 /// Which of the estate's three Experience lists one branch acts on (Q720).
@@ -153,7 +153,7 @@ impl ExperienceList {
     }
 }
 
-/// How many distinct `(agent, session)` pairs one batch may hold an owed reply
+/// How many distinct `(agent, circuit)` pairs one batch may hold an owed reply
 /// for (Q720), reported as
 /// [`estate.experience-replies`](../../../../docs/limits/estate.experience-replies.md).
 ///
@@ -172,9 +172,9 @@ impl ExperienceList {
 /// keeps for the region's distinct agents and the figure `estate.list-rows`
 /// gives one stored id list. A region's agents are a hundred by default —
 /// `RegionInfo.cs` 698, `AgentCapacity = config.GetInt("MaxAgents", 100)` — and
-/// one agent holds a second entry only by replacing its session inside one
-/// burst, so no region reaches this and a hit on it reads as a frame that is not
-/// answering rather than as a busy one.
+/// one agent holds a second entry only by replacing its session or its circuit
+/// inside one burst, so no region reaches this and a hit on it reads as a frame
+/// that is not answering rather than as a busy one.
 ///
 /// The entry past the bound is refused and not evicted: every entry the list
 /// holds is a live owed reply and none is expired or stale, and the clients
@@ -262,14 +262,19 @@ pub(super) struct ExperienceBatch {
     /// dictionary with no removal enumerates in insertion order, as this `Vec`
     /// does.
     ///
-    /// Each entry is `(agent, session, invoice)` and the session is part of the
-    /// key, because the pin's key is the **client object** and not the agent
-    /// (`Dictionary<IClientAPI, UUID>`, 1319): an agent whose session was
+    /// Each entry is `(agent, circuit, invoice)` and the whole circuit is part
+    /// of the key, because the pin's key is the **client object** and not the
+    /// agent (`Dictionary<IClientAPI, UUID>`, 1319): an agent whose session was
     /// replaced inside the burst is two clients there and two replies, and an
     /// agent-keyed key would let the second overwrite the first's entry and
-    /// answer the replacement under the old invoice. The flush re-reads the
-    /// session before it sends, so an entry whose session is no longer current
-    /// is dropped there rather than answered on whichever feed holds the agent.
+    /// answer the replacement under the old invoice. The circuit is the session
+    /// **and** the generation, for the reason [`EstateExperienceCircuit`]'s
+    /// document names: a replayed admission can keep the session and replace the
+    /// circuit, and a session-only key would coalesce the two into one entry and
+    /// answer the replacement under the retired circuit's invoice. The flush
+    /// re-reads the circuit before it sends, so an entry whose circuit is no
+    /// longer current is dropped there rather than answered on whichever feed
+    /// holds the agent.
     ///
     /// The list is bounded at [`MAX_EXPERIENCE_REPLIES`] entries, reported as
     /// [`estate.experience-replies`](../../../../docs/limits/estate.experience-replies.md)
@@ -277,8 +282,8 @@ pub(super) struct ExperienceBatch {
     /// for every hit): the pin's dictionary caps nothing and is cleared only at
     /// its flush, and so is this, whose deadline every admitted request pushes
     /// out. One entry is one client and not one request, so the count is of
-    /// distinct `(agent, session)` pairs.
-    replies: Vec<(Uuid, Uuid, Uuid)>,
+    /// distinct `(agent, circuit)` pairs.
+    replies: Vec<(Uuid, EstateExperienceCircuit, Uuid)>,
     /// The pin's `sentAllowedFull` (1323): at most one full-list alert for the
     /// whole run, and gone when the run ends.
     sent_full: bool,
@@ -305,10 +310,12 @@ impl ExperienceBatch {
     /// **latest** invoice and keeps the place it first asked in, so the flush
     /// answers it once (1344–1345) and not once per request.
     ///
-    /// The lookup is by agent **and** session, the two halves of the pin's
-    /// `remote_client` key: a second session of the same agent inside one burst
-    /// is a different client there, gets its own entry and is answered with its
-    /// own invoice, and overwrites nothing the first session asked for.
+    /// The lookup is by agent **and** circuit, the two halves of the pin's
+    /// `remote_client` key: a second circuit of the same agent inside one burst
+    /// — a second session, or a replayed admission that kept the session and
+    /// replaced the circuit — is a different client there, gets its own entry
+    /// and is answered with its own invoice, and overwrites nothing the first
+    /// circuit asked for.
     ///
     /// A client already listed overwrites and reports nothing: the bound counts
     /// **entries** and not requests, so the flood this guards against is one
@@ -317,11 +324,11 @@ impl ExperienceBatch {
     /// reported, and the entries already listed stand — the flush still answers
     /// them, so what the refusal costs is the newest viewer's reply and not the
     /// run's.
-    fn queue_reply(&mut self, agent: Uuid, session: Uuid, invoice: Uuid) {
+    fn queue_reply(&mut self, agent: Uuid, circuit: EstateExperienceCircuit, invoice: Uuid) {
         if let Some(entry) = self
             .replies
             .iter_mut()
-            .find(|(seated, seated_session, _)| *seated == agent && *seated_session == session)
+            .find(|(seated, seated_circuit, _)| *seated == agent && *seated_circuit == circuit)
         {
             entry.2 = invoice;
             return;
@@ -340,7 +347,7 @@ impl ExperienceBatch {
             );
             return;
         }
-        self.replies.push((agent, session, invoice));
+        self.replies.push((agent, circuit, invoice));
     }
 
     /// How many replies the batch owes, for the bound's own witness — the same
@@ -383,24 +390,31 @@ impl Scene {
     pub(super) fn estate_experience_gate(
         &mut self,
         agent: Uuid,
-        session: Uuid,
+        circuit: EstateExperienceCircuit,
         send: &crate::estate::EstateExperienceDeltaSend,
     ) -> Option<crate::estate::EstateExperienceVerdict> {
         let door = self.experience_door.as_ref()?;
-        if !door.session_current(agent, session) {
+        if !door.circuit_current(agent, circuit) {
             // 1359–1360: `remote_client = req.remote_client; if
             // (!remote_client.IsActive) continue;`. The client went while the
             // request waited, and the pin discards it without a word — no
             // branch, no alert, no reply and no store — so the next request in
             // the batch is the one that reaches the flush.
             //
-            // The question names the **session** and not only the agent, because
+            // The question names the **circuit** and not only the agent, because
             // 1359 tests the object the request carries (1271–1277) and not the
             // agent's presence: an agent that logged out and back in inside the
             // wait has a live session and a dead client, and the pin discards. An
             // agent-keyed answer would say yes to the replacement and apply the
             // old request to it, editing the lists the new session never asked
             // for and then answering the new connection under the old invoice.
+            //
+            // And the circuit is the session **and** the generation, because a
+            // replayed admission can preserve the Presence session id while
+            // replacing the circuit (Q720's review): the row the region holds
+            // then names the same session under a generation the retired
+            // circuit never had, and a session-only answer would let the
+            // retired circuit's queued edit through onto its replacement.
             return Some(self.experience_discarded());
         }
         if send.alert.is_some() {
@@ -468,7 +482,7 @@ impl Scene {
     pub(super) fn estate_experience_delta(
         &mut self,
         agent: Uuid,
-        session: Uuid,
+        circuit: EstateExperienceCircuit,
         send: &crate::estate::EstateExperienceDeltaSend,
     ) -> crate::estate::EstateExperienceVerdict {
         // `queued` cannot be true without a payload and every payload carries
@@ -538,11 +552,12 @@ impl Scene {
         // 1566). `queued` cannot be true without an invoice, and every payload
         // carries the request's one.
         if let Some(invoice) = queued.then_some(invoice).flatten() {
-            // Keyed by agent **and** session, as the pin's dictionary is keyed by
-            // the client object (1319): two sessions of one agent inside one
-            // burst are two entries and two replies, and neither answers the
-            // other's invoice.
-            self.experience_batch.queue_reply(agent, session, invoice);
+            // Keyed by agent **and** circuit, as the pin's dictionary is keyed by
+            // the client object (1319): two circuits of one agent inside one
+            // burst — two sessions, or a replayed admission that kept the
+            // session and replaced the circuit — are two entries and two
+            // replies, and neither answers the other's invoice.
+            self.experience_batch.queue_reply(agent, circuit, invoice);
         }
         // Q720: the fan-out facts carry the administrator flag the gate computed
         // where the circuit answered the packet, and the region's worker filters
@@ -677,15 +692,19 @@ impl Scene {
         // `7dbaf74dd6`), so a session replaced inside the idle interval is a
         // different client there and gets no reply to the old request's invoice.
         // Ferroan resolves a send by agent, so the same question is asked again
-        // here and an entry whose session is no longer current is dropped. The
-        // store above is **not** dropped with it: the pin's 1339 precedes its
-        // 1344–1345 and nothing between the two reads the client, so the edit
-        // this run accepted is still stored and the replacement viewer is simply
-        // not answered under an invoice it never sent.
+        // here and an entry whose circuit is no longer current is dropped. The
+        // circuit is the session **and** the generation, so a replayed admission
+        // that kept the session and replaced the circuit is dropped here too
+        // rather than answered on the replacement's feed under the retired
+        // circuit's invoice. The store above is **not** dropped with it: the
+        // pin's 1339 precedes its 1344–1345 and nothing between the two reads
+        // the client, so the edit this run accepted is still stored and the
+        // replacement viewer is simply not answered under an invoice it never
+        // sent.
         let door = self.experience_door.clone();
-        for (agent, session, invoice) in replies {
+        for (agent, circuit, invoice) in replies {
             if let Some(door) = door.as_ref()
-                && !door.session_current(agent, session)
+                && !door.circuit_current(agent, circuit)
             {
                 continue;
             }

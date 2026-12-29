@@ -957,6 +957,41 @@ impl EstateExperienceDeltaSend {
     }
 }
 
+/// The circuit one estate Experience delta arrived on (Q720): the session id
+/// and the generation, the two halves of the pin's `remote_client` key.
+///
+/// The pin's request holds the client object it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and both of
+/// its dequeue-time answers are about that object: the `IsActive` skip
+/// (1359–1360) and the flush's reply (1344–1345, through
+/// `SendEstateExperienceLists`, which stamps the packet with the client's own
+/// `AgentId` and `SessionId`, `LLClientView.cs` 6571–6572). Ferroan's circuit is
+/// no object the frame can hold, so the request carries the circuit's identity
+/// beside the packet's three fields — and the identity is the **pair**, because
+/// a replayed admission can preserve the Presence session id while replacing
+/// the circuit: the region's row then holds the same session under a generation
+/// the retired circuit never had, and a session-only answer lets the retired
+/// circuit's queued edit pass the dequeue and its queued invoice pass the flush
+/// onto the replacement's feed. The generation is fresh per admission — the
+/// region's `SimulationState::accept` makes one with `Uuid::new_v4()` — so it is
+/// the half that always moves.
+///
+/// Both halves ride the three places the pin's key answers: the dequeue gate
+/// ([`EstateExperienceDoor::circuit_current`]), the batch's reply coalescing
+/// (whose entry is one client and not one agent) and the flush's delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EstateExperienceCircuit {
+    /// The Presence session the circuit serves — the region's
+    /// `CircuitExpect::session_id`, which the packet never carries:
+    /// `estateexperiencedelta` (`LLClientView.cs` 11156–11164) carries the
+    /// invoice, the access type and the experience and nothing else.
+    pub session: Uuid,
+    /// The generation the region's admission made for this circuit, which is
+    /// what tells two circuits of one session apart.
+    pub generation: Uuid,
+}
+
 /// The region's side of one queued estate experience request (Q720), installed
 /// on the frame by [`TerrainFrame::set_experience_door`](crate::TerrainFrame::set_experience_door)
 /// and asked when the frame **consumes** the request and not when the circuit
@@ -977,18 +1012,24 @@ impl EstateExperienceDeltaSend {
 /// checks installs a spy.
 pub trait EstateExperienceDoor: Send + Sync + 'static {
     /// The pin's `remote_client.IsActive` skip (1359–1360): `false` when the
-    /// session that posted the request is no longer the agent's current one. The
+    /// circuit that posted the request is no longer the agent's current one. The
     /// frame then discards the request silently — no branch runs, no alert, no
     /// reply and no store, exactly as the pin's `continue` leaves the rest of its
     /// batch alone.
     ///
-    /// The session is asked and not only the agent, because the pin's question is
-    /// about the **connection**: `EstateExperienceDeltaRequest` carries
-    /// `public IClientAPI remote_client;` (`EstateManagementModule.cs` 1271–1277
-    /// at Pin10 `7dbaf74dd6`) and 1359 tests that object, so an agent who logs
-    /// out and back in inside the queue's wait meets a dead client there and a
-    /// discarded request. An agent-keyed answer would say yes to the replacement
-    /// and apply the old request to it.
+    /// The question names the [`EstateExperienceCircuit`] and not only
+    /// the agent, because the pin's question is about the **connection**:
+    /// `EstateExperienceDeltaRequest` carries `public IClientAPI remote_client;`
+    /// (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`) and 1359
+    /// tests that object, so an agent who logs out and back in inside the queue's
+    /// wait meets a dead client there and a discarded request. An agent-keyed
+    /// answer would say yes to the replacement and apply the old request to it.
+    ///
+    /// Both halves of the circuit are asked and not the session alone, because a
+    /// replayed admission can preserve the Presence session id while replacing
+    /// the circuit: the region's row then holds the same session under a
+    /// generation the retired circuit never had, and a session-only answer would
+    /// let the retired circuit's queued edit through onto its replacement.
     ///
     /// The flush asks this again before it sends a queued reply, for the same
     /// reason and from the other end: the pin's `sendExperienceLists` dictionary
@@ -997,7 +1038,7 @@ pub trait EstateExperienceDoor: Send + Sync + 'static {
     /// `AgentId` and `SessionId` (`LLClientView.cs` 6571–6572), so the reply
     /// reaches the connection the request arrived on and not whichever connection
     /// answers the agent when the flush runs.
-    fn session_current(&self, agent: Uuid, session: Uuid) -> bool;
+    fn circuit_current(&self, agent: Uuid, circuit: EstateExperienceCircuit) -> bool;
 
     /// The pin's rights recheck (1376–1382), read now and not when the packet
     /// arrived: `Some(text)` is the alert the pin sends before its `continue`,
