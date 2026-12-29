@@ -1016,8 +1016,9 @@ mod tests {
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
-        // The exchange is over before the budget below starts, so that budget
-        // buys the arrival that never comes and nothing else.
+        // The exchange is over before the budget below starts. What is left in
+        // it is the arrival that never comes, and the seed request the wait
+        // makes for itself, and none of the exchange.
         drive_until_the_region_has_seen(&mut session, &mut received).await;
         let result = session
             .run_until_ready(&http, &seed, Duration::from_millis(200))
@@ -1044,8 +1045,9 @@ mod tests {
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
-        // As above: the region's report ends the exchange, and the budget
-        // below is the wait for the arrival that never comes.
+        // As above: the region's report ends the exchange, and what the budget
+        // below covers is the arrival that never comes and the seed request the
+        // wait makes for itself.
         drive_until_the_region_has_seen(&mut session, &mut received).await;
         let result = session
             .run_until_ready(&http, &seed, Duration::from_millis(200))
