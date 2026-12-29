@@ -219,7 +219,13 @@ does.
   script as never started. Reversing the manifest order made a different corner
   the missing one, which is why
   `every_outstanding_corner_gets_its_own_visit_in_either_manifest_order` holds
-  both orders and no live run is the only witness either way.
+  both orders and no live run is the only witness either way. The bot's corners
+  tests walk `ferroan_bot::scripted_objects::CORNERS`, a public const holding
+  these same four ids, positions and lines, because the bot crate carries no
+  JSON dependency to read this file with; `the_committed_sets_load_and_their_scripts_agree_with_them`
+  in `xtask/src/scripted_objects.rs` parses the fixture and holds that const
+  against it, so neither half can drift from the set the tree commits while the
+  tests are green.
 
 The later way to put a script into an object is the viewer's own messages: the
 bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have
