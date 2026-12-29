@@ -42,6 +42,44 @@ pub(crate) struct AuthRow {
     pub(crate) account_type: String,
 }
 
+/// The fields a `setauthinfo` request can name.
+///
+/// `AuthenticationServerPostHandler.SetAuthInfo` at Pin10 `7dbaf74dd6` reads the
+/// row, copies in every field the request carries and hands the whole `AuthInfo`
+/// to `AuthenticationServiceBase.SetAuthInfo`, which builds one dictionary of all
+/// four and stores it; a web key consumed between that read and the store comes
+/// back (TB136). Ferroan keeps the pin's four field names and writes only the
+/// columns the request named (D79).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AuthInfoFields {
+    pub(crate) account_type: Option<String>,
+    pub(crate) password_hash: Option<String>,
+    pub(crate) password_salt: Option<String>,
+    pub(crate) web_login_key: Option<String>,
+}
+
+impl AuthInfoFields {
+    /// The fields the request named, as a column and its value, in [`AuthRow`]'s
+    /// order. The names are this store's own four columns, so no name in the
+    /// statement the store builds comes from the request.
+    pub(crate) fn columns(&self) -> Vec<(&'static str, &str)> {
+        let mut columns = Vec::new();
+        if let Some(value) = &self.password_hash {
+            columns.push(("passwordHash", value.as_str()));
+        }
+        if let Some(value) = &self.password_salt {
+            columns.push(("passwordSalt", value.as_str()));
+        }
+        if let Some(value) = &self.web_login_key {
+            columns.push(("webLoginKey", value.as_str()));
+        }
+        if let Some(value) = &self.account_type {
+            columns.push(("accountType", value.as_str()));
+        }
+        columns
+    }
+}
+
 /// Which `LocalServiceModule` the process serves.
 ///
 /// `WebkeyOrPasswordAuthenticationService` ends with

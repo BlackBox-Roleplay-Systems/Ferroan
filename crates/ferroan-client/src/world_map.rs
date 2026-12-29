@@ -134,7 +134,7 @@ pub const NAME_FIELD: usize = 255;
 pub const SIZE_BLOCK_ABOVE: u16 = 256;
 /// `LLUDPServer.MAXPAYLOAD` (LLUDPServer.cs 239): one datagram's payload bound,
 /// which is what cuts a batch of long-named blocks (LLClientView.cs 2155).
-const MAX_PAYLOAD: usize = 1200;
+pub(crate) const MAX_PAYLOAD: usize = 1200;
 /// What `SendMapBlock` writes before the first block (LLClientView.cs
 /// 2147-2152): the 10-byte LLUDP header, the agent id, the flag and the block
 /// count. `pos` starts here.
@@ -344,7 +344,7 @@ fn short(value: i32) -> u16 {
 /// A Rust `str` holds no unpaired surrogate, so the two `continue` paths that
 /// discard one are unreachable here; the pair path is kept because a well-formed
 /// astral character reaches it as two code units.
-fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
+pub(crate) fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
     if text.is_empty() || max_with_nul == 0 {
         return Vec::new();
     }
