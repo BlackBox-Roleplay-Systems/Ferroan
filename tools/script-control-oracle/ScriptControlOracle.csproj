@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>ScriptControlOracle</AssemblyName>
+    <RootNamespace>Ferroan.ScriptControlOracle</RootNamespace>
+    <Description>The IEventQueue.ScriptRunningReply element and the three script-control datagrams from the pinned libraries.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <!-- The pin injects all five UtopiaSkye.OpenMetaverse packages tree-wide at
+       this version (Directory.Build.props 30-34). LLSDxmlEncode2, the uuid text
+       and the three generated packet classes come from the assemblies they ship,
+       so the recorded bytes are the pinned ones and not a Ferroan round trip. -->
+  <ItemGroup>
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+  </ItemGroup>
+</Project>
