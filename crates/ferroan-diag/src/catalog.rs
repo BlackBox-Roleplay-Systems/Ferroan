@@ -260,6 +260,25 @@ pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
 /// the other two of slots they had not used. The configured count is the bound
 /// and the observed count is the bridges out plus the one refused.
 pub const CLIENT_AVATAR_PROPERTIES: &str = "client.avatar-properties";
+/// The outbound room one (171)+(172) pair reserves before either packet is
+/// queued (`client.avatar-properties-outbound`, Q885, row P5.47d). The NPC arm
+/// raises two packets for every answered (169) (`UserProfileModule.cs`
+/// 1650-1654) and both ride the task outbox, which `enqueue_task` appends to
+/// with no capacity check, so a viewer that stops acknowledging — `drain_task`
+/// holds while the unacked feed is past `ACK_STALL` — or a stalled task throttle
+/// would let finished answers accumulate past every bound this row has. The
+/// reservation is the reliable window's own headroom, `MAX_UNACKED` less the
+/// task queue and the unacked feed, the measure `take_avatar_packets` and
+/// `take_entity_updates` already take before they queue: a pair goes out only
+/// while two slots are free and neither packet is queued when they are not.
+/// C# has no outbound queue on this path to bound — `LLClientView.OutPacket`
+/// (12928-12971) hands the packet to `LLUDPServer.SendPacket` (687-709) on the
+/// calling thread and both replies leave there — so `pending_task` is
+/// Ferroan's own queue and this bound is Ferroan's own figure, two being the
+/// pair's width and no room for traffic that never came. The configured count
+/// is the pair's width and the observed count is the window's free slots when
+/// the pair was refused.
+pub const CLIENT_AVATAR_PROPERTIES_OUTBOUND: &str = "client.avatar-properties-outbound";
 /// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
 /// `LLClientView.SendAvatarClassifiedReply` builds
 /// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at

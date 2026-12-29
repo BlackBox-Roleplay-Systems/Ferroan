@@ -171,9 +171,65 @@ impl State {
         }
     }
 
+    /// The pair the arm raises (`UserProfileModule.cs` 1650-1654), with the
+    /// outbound room for both reserved before either packet is queued. This is
+    /// the serve loop's one door onto the two builders below, and the only place
+    /// the reservation can live: it has to be taken before the first append,
+    /// because the second append is what would otherwise push the queue past the
+    /// room the first one measured.
+    ///
+    /// [`Self::request_avatar_properties`] gives its in-flight slot back the
+    /// moment the answer lands on the channel, so by the time the serve loop
+    /// reads an answer the request holds no bridge and the
+    /// `client.avatar-properties` cap says nothing about it. What follows is two
+    /// appends to `pending_task`, which [`State::enqueue_task`] makes with no
+    /// capacity check, and the only thing that removes from that queue is
+    /// `drain_task` — which holds while the unacked feed is past `ACK_STALL` and
+    /// while the task throttle refuses. A viewer that stops acknowledging, or a
+    /// throttle starved by heavier traffic, would therefore let finished profile
+    /// answers accumulate without bound, two packets per (169) it was asked.
+    ///
+    /// So the pair reserves the reliable window's own headroom first, the measure
+    /// `take_avatar_packets` and `take_entity_updates` already take before they
+    /// queue: `MAX_UNACKED` less the task queue and the unacked feed. Two slots
+    /// are [`NPC_PROFILE_PAIR`], the pair's width, and the reservation is
+    /// all-or-nothing — a half pair would leave the viewer with a (171) and no
+    /// (172), which the pin's two sends in a row never produce. A refusal drops
+    /// the pair under `client.avatar-properties-outbound`
+    /// ([docs/limits/client.avatar-properties-outbound.md](../../../../docs/limits/client.avatar-properties-outbound.md))
+    /// and the (169) goes unanswered, which is the shape the pin's own drops have
+    /// from the viewer: a (171) the window cannot carry is no better than no
+    /// (171). C# has no queue on this path to bound — `OutPacket`
+    /// (`LLClientView.cs` 12928-12971) hands the packet to
+    /// `LLUDPServer.SendPacket` (687-709) on the calling thread — so `pending_task`
+    /// is Ferroan's and the figure is Ferroan's.
+    pub(super) fn send_npc_avatar_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        target: Uuid,
+        about: String,
+        born: String,
+        image: Uuid,
+    ) -> Result<(), CircuitError> {
+        let room = MAX_UNACKED.saturating_sub(self.pending_task.len() + self.unacked.len());
+        if room < NPC_PROFILE_PAIR {
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_AVATAR_PROPERTIES_OUTBOUND,
+                Kind::Hard,
+                NPC_PROFILE_PAIR as u64,
+                room as u64,
+                "avatar-properties",
+            );
+            return Ok(());
+        }
+        self.send_npc_avatar_properties(expect, target, about, born, image)?;
+        self.send_npc_avatar_interests(expect, target)
+    }
+
     /// `LLClientView.SendAvatarProperties` (3380-3397), the (171) the NPC arm
     /// (`UserProfileModule.cs` 1650-1652) raises, written field for field in the
-    /// pin's order.
+    /// pin's order. Queued by [`Self::send_npc_avatar_profile`] and by nothing
+    /// else, so that the room for the pair is measured before this append.
     ///
     /// `AgentID` is the viewer's own (3385) and `AvatarID` the asked-about bot's
     /// (3386) — not the other way round, and not the requester's for the bot's.
@@ -191,12 +247,14 @@ impl State {
     ///
     /// Only `about` is outside input, and it is bounded twice over: `NPCAvatar`'s
     /// setter (`NPCAvatar.cs` 101-111) already cut it to the first 255 UTF-16 code
-    /// units, which is at most 510 UTF-8 bytes, and `string_to_bytes`'s 1024 holds
-    /// that whole with room for the terminator. `born` is `born_text` of an
-    /// instant and holds fewer than 40 bytes by construction, and the other three
-    /// texts are literals of the arm; none of the four can reach a width the
-    /// packet does not carry, so none reports a cut and none needs a limit id.
-    pub(super) fn send_npc_avatar_properties(
+    /// units, which is at most 765 UTF-8 bytes — three per code unit, the width
+    /// `crates/ferroan-scene/src/npc.rs`'s own bound already records — and
+    /// `string_to_bytes`'s 1024 holds that whole with room for the terminator.
+    /// `born` is `born_text` of an instant and holds fewer than 40 bytes by
+    /// construction, and the other three texts are literals of the arm; none of
+    /// the four can reach a width the packet does not carry, so none reports a cut
+    /// and none needs a limit id.
+    fn send_npc_avatar_properties(
         &mut self,
         expect: &CircuitExpect,
         target: Uuid,
@@ -243,7 +301,9 @@ impl State {
     /// records and TB354 captured at a second call site — and all three are
     /// literals here, so the missing cap bounds nothing this row can send.
     /// `WantToMask` and `SkillsMask` are the arm's two zeros (13429, 13431).
-    pub(super) fn send_npc_avatar_interests(
+    /// Queued by [`Self::send_npc_avatar_profile`] and by nothing else, as the
+    /// (171) is.
+    fn send_npc_avatar_interests(
         &mut self,
         expect: &CircuitExpect,
         target: Uuid,
@@ -270,8 +330,8 @@ impl State {
 /// The arm's eleven fixed literals, seven of them named here. The eleven are what
 /// `UserProfileModule.RequestAvatarProperties`'s NPC arm passes to the two senders
 /// (`UserProfileModule.cs` 1650-1654) and that
-/// [`State::send_npc_avatar_properties`] and [`State::send_npc_avatar_interests`]
-/// write. The other four are the two zero ids and the two zero masks, each written
+/// [`State::send_npc_avatar_profile`] writes through its two builders. The other
+/// four are the two zero ids and the two zero masks, each written
 /// where its own packet takes it and needing no name. They are the arm's and not
 /// the bot's: the same eleven go out for every bot the arm answers, and the four
 /// scenarios of `fixtures/profiles/botprofile.json` that answer each carry all
@@ -288,6 +348,19 @@ const NPC_PROFILE_URL: &str = "";
 const NPC_WANT_TO: &str = "";
 const NPC_SKILLS: &str = "Getting into trouble";
 const NPC_LANGUAGES: &str = "Droidspeak";
+/// The width of the pair [`State::send_npc_avatar_profile`] reserves, and its
+/// bound: two packets, the (171) and the (172), which are the whole of what
+/// `UserProfileModule.RequestAvatarProperties`'s NPC arm raises
+/// (`UserProfileModule.cs` 1650-1654). The room it reserves out of is the
+/// reliable window's own headroom — `MAX_UNACKED` less the task queue and the
+/// unacked feed, the measure `take_avatar_packets` and `take_entity_updates`
+/// take — so this is a reservation on an existing bound and not a queue of its
+/// own, and the refusal it leaves under
+/// `client.avatar-properties-outbound`
+/// ([docs/limits/client.avatar-properties-outbound.md](../../../../docs/limits/client.avatar-properties-outbound.md))
+/// reports the window's free slots against it. Two and not more: the reservation
+/// reserves the room the arm needs and no room for traffic that never came.
+const NPC_PROFILE_PAIR: usize = 2;
 
 #[cfg(test)]
 mod tests {
@@ -814,5 +887,146 @@ mod tests {
             assert_eq!(hex(&cut), row.cut_hex, "{at}: the cut");
             assert_eq!(cut.len(), row.cut_len, "{at}: the recorded length");
         }
+    }
+
+    /// The pair never queues into a window without room for both, and a refusal
+    /// leaves the readout this row documents.
+    ///
+    /// What the bound reddens on is accumulation and not a wrong byte, so the
+    /// unfixed shape is worth naming: [`State::request_avatar_properties`] hands
+    /// its in-flight slot back the moment the answer lands on the channel, so a
+    /// finished answer holds no bridge and the four-slot cap says nothing about
+    /// it, while the two appends go through [`State::enqueue_task`], which checks
+    /// no capacity. A viewer that stops acknowledging leaves `drain_task` holding
+    /// past `ACK_STALL`, and every further (169) it had asked put two more
+    /// packets on `pending_task` with nothing to remove them — unbounded, one
+    /// pair per request. Filling the window to its width is that end state, and
+    /// the pair must leave the queue where it was.
+    ///
+    /// The reservation is all-or-nothing, because a half pair would leave the
+    /// viewer a (171) and no (172) and the pin's two sends in a row never do.
+    /// The counter is read as a delta and not as an absolute: it is
+    /// process-global and every test here shares one.
+    #[test]
+    fn a_profile_pair_never_queues_into_a_window_without_room_for_both() {
+        let recording = recording();
+        let viewer = Uuid::parse_str(&recording.viewer).expect("the recorded viewer id");
+        let bot = Uuid::parse_str(&recording.bot).expect("the recorded bot id");
+        let expect = CircuitExpect {
+            agent_id: viewer,
+            session_id: Uuid::from_u128(0x51),
+            generation: Uuid::nil(),
+            circuit_code: 1,
+            region_id: Uuid::nil(),
+        };
+        let mut state = state(viewer);
+        // A stalled drain's end state: `drain_task` sends nothing while the
+        // unacked feed is past `ACK_STALL`, so the task queue keeps everything
+        // it is given and the window is full.
+        let mut ping = CompletePingCheck::default();
+        ping.ping_id.ping_id = 1;
+        for _ in 0..MAX_UNACKED {
+            state.enqueue_task(&ping).expect("the fill queues");
+        }
+        assert_eq!(state.pending_task.len(), MAX_UNACKED, "the window is full");
+
+        let hits = || {
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix(
+                        "ferroan_limit_hits_total\
+                         {limit=\"client.avatar-properties-outbound\",action=\"drop\"} ",
+                    )
+                    .and_then(|count| count.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+        };
+        let pair = |state: &mut State| {
+            state
+                .send_npc_avatar_profile(
+                    &expect,
+                    bot,
+                    "Bot of the lane: it gives money and it waves.".to_owned(),
+                    recording.born[0].text.clone(),
+                    Uuid::nil(),
+                )
+                .expect("a refused pair is a drop and not an error")
+        };
+
+        // No room at all: neither packet queues, and the drop is reported with
+        // the pair's width as the bound and the window's free slots as the value.
+        // The ring is read here and not at the end of the test because the second
+        // refusal below is rate-limited out of it (`ferroan-diag` logs one line
+        // per id per minute and counts the rest), so this is the one whose line
+        // is guaranteed to be there.
+        let before = hits();
+        pair(&mut state);
+        assert_eq!(
+            state.pending_task.len(),
+            MAX_UNACKED,
+            "the pair queued into a window with no room for it"
+        );
+        assert!(
+            hits() > before,
+            "the refusal at a full window reported no bound"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit client.avatar-properties-outbound hard drop \
+                 configured=2 observed=0 route=avatar-properties"
+            ),
+            "the refusal did not report the pair's width against the window's \
+             free slots: {report}"
+        );
+
+        // One slot free is not the pair's width.
+        state.pending_task.pop_back();
+        let one = hits();
+        pair(&mut state);
+        assert_eq!(
+            state.pending_task.len(),
+            MAX_UNACKED - 1,
+            "a one-slot window took the pair"
+        );
+        assert!(
+            hits() > one,
+            "the refusal at one free slot reported no bound"
+        );
+
+        // Two free is the pair's width, and both packets queue in the pin's
+        // order: the (171) first, then the (172).
+        state.pending_task.pop_back();
+        state
+            .send_npc_avatar_profile(
+                &expect,
+                bot,
+                "Bot of the lane: it gives money and it waves.".to_owned(),
+                recording.born[0].text.clone(),
+                Uuid::nil(),
+            )
+            .expect("the pair queues into the room it reserved");
+        assert_eq!(
+            state.pending_task.len(),
+            MAX_UNACKED - 2 + NPC_PROFILE_PAIR,
+            "the pair did not take the room it reserved"
+        );
+        let properties: AvatarPropertiesReply = decoded(
+            &state.pending_task[MAX_UNACKED - 2],
+            AvatarPropertiesReply::ID,
+        );
+        assert_eq!(
+            properties.agent_data.avatar_id, bot,
+            "the (171) is the bot's"
+        );
+        let interests: AvatarInterestsReply = decoded(
+            &state.pending_task[MAX_UNACKED - 1],
+            AvatarInterestsReply::ID,
+        );
+        assert_eq!(
+            interests.agent_data.avatar_id, bot,
+            "the (172) is the bot's, and it followed the (171)"
+        );
     }
 }

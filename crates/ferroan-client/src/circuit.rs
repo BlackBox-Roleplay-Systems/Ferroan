@@ -10442,9 +10442,12 @@ async fn serve_socket_reporting(
                         // `remoteClient` — the circuit this channel belongs to,
                         // which is the only place that knows the viewer that asked.
                         // The (169) that arrived on another circuit is never
-                        // answered from here.
-                        state.send_npc_avatar_properties(&expect, target, about, born, image)?;
-                        state.send_npc_avatar_interests(&expect, target)?;
+                        // answered from here. One door for the pair, because the
+                        // outbound room for both has to be measured before the
+                        // first append: `send_npc_avatar_profile` reserves it and
+                        // drops the pair under `client.avatar-properties-outbound`
+                        // when the reliable window cannot carry it.
+                        state.send_npc_avatar_profile(&expect, target, about, born, image)?;
                     }
                     None => avatar_properties_rx = None,
                 }
