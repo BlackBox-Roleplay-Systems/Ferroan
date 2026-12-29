@@ -450,8 +450,14 @@ presence that is not a bot and no presence at all. An answering row carries
 picture and the birth text assigned and kept, `sent` and `threw`, and then both
 packets. Each packet carries `type`, `zerocoded`, the whole datagram in both
 forms the pin's sender can write — `plain_hex` and `zero_hex`, each with the
-`plain_len` or `zero_len` `SendPacketFinal` reported for it, header included —
-and every field read back out of it by name. `cuts` holds seven rows of
+`plain_len` or `zero_len` `Wire` measured for it by serialising the captured
+packet with the pinned library (`packet.ToBytes()` at `LLUDPServer.cs` 705, then
+the zero coder — the capture's `Helpers.ZeroEncode`, the pin's own
+`LLUDPServer.ZeroEncode` declared at 711 and called at 777), header included —
+and every field read back out of it by name. `SendPacketFinal` (1077) is never
+reached on the capture's path: the capture overrides `SendPacket` (687-709)
+whole, so `SendPacketData` (763), which is what calls it at 828, never runs.
+`cuts` holds seven rows of
 `Utils.StringToBytes` at the two widths this route uses, each with its fill, the
 units and bytes of the text, the array and its length; the last is the longest
 text the arm can hold, 255 units of a two-byte character, which is over the 255
@@ -465,12 +471,19 @@ The three tests in `crates/ferroan-client/src/circuit_avatar_properties.rs` read
 it through `include_str!` and compare both replies of all four answering
 scenarios whole, in both forms, against what the circuit queues; the
 `crates/ferroan-region/src/main.rs` route test reads the same file and drives
-the (169) through the production route. One caveat belongs with the file: three
-of the four controls record `threw: NullReferenceException`, and that throw is
-the probe's harness and not the pin's behaviour. `presence-not-an-npc` reaches
-`m_userManagementModule.IsLocalGridUser` (`UserProfileModule.cs` 1708) with the
-module the probe never sets, and `child-presence` and `no-presence`
-dereference the null `FindPresence` answers (1957-1964). What the four owe the
-wire is the same — nothing — and that is what is recorded and asserted; the
-zero id is the one control that is stopped by the pin's own early return
-(1631-1636), with the bot in the presence graph beside it.
+the (169) through the production route; and
+`crates/ferroan-scene/src/frame/tests/avatar_properties.rs` reads the same file
+and requires the frame's profile lookup to answer the recorded text of each of
+the six `born` instants, which is the one field the route test cannot take from
+its own production lookup. One caveat belongs with the file: three of the four
+controls record `threw: NullReferenceException`, and all three throws are one and
+the same thing — the probe's harness and not the pin's behaviour. None of them
+dereferences a null `FindPresence` answer: the NPC arm's two tests are `p is not
+null` and `p.IsNPC` (`UserProfileModule.cs` 1648, with `FindPresence` at
+1957-1964), so a null presence and a presence that is not a bot each fall past the
+arm rather than crash in it, and all three go on to the profile-service path and
+reach `m_userManagementModule.IsLocalGridUser` (1708) with the module the probe
+never sets. What the four owe the wire is the same — nothing — and that is all
+their empty captures establish and all that is asserted; the zero id is the one
+control that is stopped by the pin's own early return (1631-1636), with the bot in
+the presence graph beside it.

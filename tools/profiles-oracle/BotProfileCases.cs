@@ -350,7 +350,11 @@ public static class BotProfileCases
     /// <summary>
     /// The bytes one packet is worth on the wire: the pinned OpenMetaverse's own
     /// <c>ToBytes</c>, then <c>Helpers.ZeroEncode</c> over it, the two calls the send
-    /// path makes (<c>LLUDPServer.cs</c> 706 and 763-794). The datagram's sequence is
+    /// path makes (<c>LLUDPServer.cs</c> 705 and 763-794). The capture overrides
+    /// <c>SendPacket</c> (687-709) and so collects the packet before either call, which
+    /// is why the two lengths below are the probe's own serialisation and not one the
+    /// final send reported: <c>SendPacketFinal</c> (1077), which 828 inside
+    /// <c>SendPacketData</c> reaches, never runs here. The datagram's sequence is
     /// not written here — the send path writes the client's own over it at 1121-1124 —
     /// so this is the body and not the whole datagram.
     /// </summary>
