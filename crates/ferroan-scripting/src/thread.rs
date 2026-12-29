@@ -3364,53 +3364,127 @@ fn reset_held(
     Ok(true)
 }
 
-/// The pin's `ProcessEnableDisable` (`PhloxExecutionScheduler.cs`
-/// 2010-2036) on the script thread, between two drives (Q799): every
-/// session with a start or stop asked for and not yet applied has its
-/// request applied, before the pass's timeslices are taken. The pin's
-/// `DoWork` calls it at 1363, after its sleep and event processing and
-/// before `DoTimeslices`, so a stop takes the session off the lists before
-/// any drive of this pass runs it and a start's fresh queue entry is there
-/// when the timeslices are taken.
+/// One queued start or stop, the pin's `EnableDisableReq`
+/// (`PhloxExecutionScheduler.cs` 131-132, the struct beside the queue): the
+/// item, the state asked for, and the sequence the session's own counter gave
+/// the request (`m_EnableSeq`, 139). Q509a's review FIX 1.
 ///
-/// The pin drains its whole queue and then drops each pending entry only
-/// while its `Seq` still matches, so a request a later
-/// `ChangeEnabledStatus` replaced is applied and the stale entry is not
-/// dropped over the new one. Ferroan's session carries the latest request
-/// in one slot and applies that, which reaches the same state: the queue
-/// is drained inside one `ProcessEnableDisable` call and no drive runs
-/// between its entries, so a stop the latest start replaced has no
-/// observable act of its own — it takes the session off the lists and the
-/// start puts it back — and the flag the two leave is the flag the last
-/// one asked for. The sequence the slot carries is kept for that reason
-/// and for [`RegionHeld::running`]'s read, which is the pin's
-/// `m_PendingEnable` lookup (932-936).
+/// The batch this rides in is the pin's `m_EnableDisableQueue` (131), and its
+/// bound is the command channel's own `script.command-queue`: every entry
+/// arrives as one [`Command::RegionSetEnabled`], so the batch cannot outgrow
+/// the channel that fed it and no bound of its own is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EnableRequest {
+    item: Uuid,
+    enable: bool,
+    seq: u64,
+}
+
+/// One `ChangeEnabledStatus` on the command loop's side (Q509a's review
+/// FIX 1): record the request under the session's own sequence, publish the
+/// figure the caller that asked reads, answer the door's reply, and hand the
+/// request to the pass's batch. `ChangeEnabledStatus`
+/// (`PhloxExecutionScheduler.cs` 774-783) does the recording under the same
+/// lock as the enqueue — `m_PendingEnable[itemId] = (enable, seq)` beside
+/// `m_EnableDisableQueue.Enqueue(...)` — so the two are one step here and the
+/// batch cannot miss a request the slot holds.
+///
+/// The answer is the request's sequence, or `None` for an item this thread
+/// holds no session for. That is the pin's pass at 2040-2041 and the `asked`
+/// false the queued door already answers with; no batch entry is recorded for
+/// it, because [`process_enable_disable`] would skip it either way.
+fn record_enable(
+    item: Uuid,
+    enable: bool,
+    reply: Option<Sender<bool>>,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    runtime: &SharedRuntime,
+    batch: &mut Vec<EnableRequest>,
+) -> Option<u64> {
+    let seq = match started.get_mut(&item) {
+        Some(held) => {
+            held.enable_seq = held.enable_seq.saturating_add(1);
+            held.pending_enable = Some((enable, held.enable_seq));
+            held.enable_seq
+        }
+        None => {
+            if let Some(reply) = reply {
+                let _ = reply.send(false);
+            }
+            return None;
+        }
+    };
+    // Q509a: `ChangeEnabledStatus` records the request under the same lock as
+    // the enqueue (`PhloxExecutionScheduler.cs` 774-783,
+    // `m_PendingEnable[itemId] = (enable, seq)`), so a read made by the caller
+    // that asked sees the state it asked for. This thread holds the request in
+    // its own channel until `ProcessEnableDisable` takes it up, so the
+    // published copy is what the frame's `llGetScriptState` answers and what
+    // `llResetOtherScript`'s gate reads until the apply republishes the
+    // applied figure. An item with no session publishes nothing, as the
+    // `None` above says.
+    publish_lifecycle(started, runtime, item);
+    // The queued door (Q846's review FIX) answers nothing: the pin's
+    // `ChangeEnabledStatus` returns void, and an item this thread holds no
+    // session for passes the way its dropped `ProcessEnableDisable` entry
+    // passes, so there is nothing for this step to report either.
+    if let Some(reply) = reply {
+        let _ = reply.send(true);
+    }
+    batch.push(EnableRequest { item, enable, seq });
+    Some(seq)
+}
+
+/// The pin's `ProcessEnableDisable` (`PhloxExecutionScheduler.cs`
+/// 2010-2036) on the script thread, between two drives (Q799): the pass's
+/// whole batch of start and stop requests is applied in the order it was
+/// asked for, before the pass's timeslices are taken. The pin's `DoWork`
+/// calls it at 1363, after its sleep and event processing and before
+/// `DoTimeslices`, so a stop takes the session off the lists before any drive
+/// of this pass runs it and a start's fresh queue entry is there when the
+/// timeslices are taken.
+///
+/// The batch is the pin's `m_EnableDisableQueue`, drained whole in one pass
+/// and then applied entry by entry (2018-2027), and the pending entry is
+/// dropped only while its `Seq` still matches (2028-2034). Q509a's review
+/// FIX 1 is what the whole-batch drain is for. Ferroan used to carry the
+/// latest request in the session's one slot and apply that, on the argument
+/// that the slot and the queue reach the same state because no drive runs
+/// between the queue's entries. The argument does not hold here, and the
+/// review's case is the one that shows it: this loop takes **one** command per
+/// pass and runs the pass's drives inside [`region_work`], so a handler that
+/// asked for a start and then a stop in one drive left the start in the
+/// channel, applied and driven a pass before the stop was even taken, and the
+/// script ran the entry the start had queued. The pin cannot do that — its
+/// `DoWork` applies both requests at 1363 and only then timeslices at 1370 —
+/// and neither can this one now: the loop collects the channel's requests
+/// into the batch as it takes the first, and a command that is not a request
+/// waits in the inbox for the next pass rather than running between the
+/// batch's own entries.
+///
+/// Applying both entries is not the same as collapsing them to the latest,
+/// and the order inside the batch is what tells the two apart. A start then a
+/// stop of a running script enqueues it and then forgets it (2065-2068), so
+/// the script is off the lists and never driven; collapsing them to the stop
+/// alone would take the `was_on` guard at 2061 and do nothing at all, leaving
+/// the script running. A stop then a start keeps the sleep the stop parked and
+/// the timer time it measured, which a collapsed start alone — `was_on` still
+/// true, so no [`start_after_stop`] — would not restore.
 fn process_enable_disable(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     bridge: Option<&Arc<dyn SceneBridge>>,
     runtime: &SharedRuntime,
+    batch: &[EnableRequest],
 ) {
     let now = runtime.now_ms();
-    // The items are collected first: the apply takes a session's own entry
-    // out and may put it back on the run queue, and the terminated arm
-    // hands the session to [`reset_held`], which borrows the map again.
-    let asked: Vec<Uuid> = started
-        .iter()
-        .filter(|(_, held)| held.pending_enable.is_some())
-        .map(|(item, _)| *item)
-        .collect();
-    for item in asked {
-        let enable = match started.get_mut(&item) {
-            Some(held) => held.pending_enable.take().map(|(enable, _)| enable),
-            None => continue,
-        };
-        // Some guards the read of the map above, so the entry is only taken
-        // for a session that is still here.
-        let Some(enable) = enable else {
-            continue;
-        };
+    for EnableRequest {
+        item,
+        enable,
+        seq,
+    } in batch.iter().copied()
+    {
         // `ApplyEnableDisable` 2043-2046: an enable on a script the engine
         // ended runs the reset instead, and the reset is the whole of it —
         // [`reset_held`] clears the reason, turns the flag on and re-queues
@@ -3423,18 +3497,41 @@ fn process_enable_disable(
         {
             // The bridge rides along for the reset's two frame calls (Q850).
             let _ = reset_held(lane, started, host, bridge, runtime, item, now);
+            retire_pending_enable(started, runtime, item, seq);
             continue;
         }
+        // `ApplyEnableDisable` 2040-2041: an item the scheduler does not hold
+        // passes, and so does a request whose session went between the record
+        // and the apply. The batch carries such an entry only if the session
+        // was removed after [`record_enable`] recorded it.
         let Some(held) = started.get_mut(&item) else {
             continue;
         };
         apply_enable_disable(held, host, now, enable, bridge, item);
-        // Q509a: the request is applied, so the pending figure the frame's
-        // handler reads is now the applied one — the pin's `finally` retiring
-        // `m_PendingEnable` for this request's `Seq` (2030-2034), and the
-        // republish that retires the value the frame wrote when it queued.
-        publish_lifecycle(started, runtime, item);
+        retire_pending_enable(started, runtime, item, seq);
     }
+}
+
+/// The pin's `finally` (`PhloxExecutionScheduler.cs` 2028-2034): the request
+/// is applied, so the pending entry is dropped only while it still carries
+/// this request's own `Seq`. A newer request that replaced it stays for the
+/// pass that takes it up, which is the pin's "unless a newer request is
+/// waiting" at 2029. The republish runs either way and is what the frame's
+/// read answers from: [`RegionHeld::running`] puts the pending entry ahead of
+/// the applied flag, exactly as `GetScriptRunning`'s `asked ?? st.GeneralEnable`
+/// does (931-936).
+fn retire_pending_enable(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    runtime: &SharedRuntime,
+    item: Uuid,
+    seq: u64,
+) {
+    if let Some(held) = started.get_mut(&item)
+        && held.pending_enable.is_some_and(|(_, pending)| pending == seq)
+    {
+        held.pending_enable = None;
+    }
+    publish_lifecycle(started, runtime, item);
 }
 
 /// One session's half of the pin's `ApplyEnableDisable`
@@ -5178,6 +5275,7 @@ fn region_work(
     account: &ScriptAccount,
     bridge: Option<&Arc<dyn SceneBridge>>,
     runtime: &SharedRuntime,
+    batch: &[EnableRequest],
 ) -> usize {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
@@ -5262,13 +5360,15 @@ fn region_work(
             let _ = host.enqueue(fired_id);
         }
     }
-    // A start or stop asked for and not yet applied runs here, after this
+    // The pass's whole batch of start and stop requests runs here, after this
     // pass's wake handling and before its drives: the pin's `DoWork` calls
     // `ProcessEnableDisable` (1363) between `CheckSleepingScripts` and
-    // `DoTimeslices`, so a stop takes the session off the lists before any
-    // drive of this pass runs it, and a timer wake the tick above posted
-    // cannot re-queue a script that has just been stopped.
-    process_enable_disable(lane, started, host, bridge, runtime);
+    // `DoTimeslices` (1370), so a stop takes the session off the lists before
+    // any drive of this pass runs it, and a timer wake the tick above posted
+    // cannot re-queue a script that has just been stopped. Q509a's review
+    // FIX 1 is the "whole" in that first line — the batch is every request
+    // the loop collected, not the one the session's slot happens to hold.
+    process_enable_disable(lane, started, host, bridge, runtime, batch);
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
     for held_id in runnable {
@@ -8536,6 +8636,13 @@ fn script_main(
         }),
     );
     let mut account = ScriptAccount::new();
+    // The pass's batch of start and stop requests, and the commands the batch
+    // has not reached (Q509a's review FIX 1). Both are the command channel's
+    // own depth, `COMMAND_QUEUE`: an entry enters the batch as one command and
+    // a command enters the inbox from that channel, so `script.command-queue`
+    // bounds them and neither needs a bound or a readout of its own.
+    let mut enable_batch: Vec<EnableRequest> = Vec::new();
+    let mut inbox: VecDeque<Command> = VecDeque::new();
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
         // `WorkLoop`): the lane step first — the deadline sweep and the
@@ -8553,7 +8660,12 @@ fn script_main(
             &account,
             scene_bridge.as_ref(),
             &runtime,
+            &enable_batch,
         );
+        // The batch is this pass's queue and the pass has taken its timeslices:
+        // every entry in it has been applied and retired, and the next pass
+        // starts with an empty one.
+        enable_batch.clear();
         // The pin waits at most the earliest of the next sleep wake and the
         // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
         // `EarliestServiceDeadline` 1219-1226). The fold holds only while
@@ -8572,29 +8684,35 @@ fn script_main(
             (None, Some(deadline)) => Some(deadline),
             (None, None) => None,
         };
-        let next = if !region_host.running.is_empty() {
+        // The inbox first (Q509a's review FIX 1): a command the batch's drain
+        // moved out of the channel keeps the order the channel had it in, and
+        // its slot was released when the drain took it, so this pass must not
+        // release it a second time.
+        let next = if let Some(command) = inbox.pop_front() {
+            Some((command, true))
+        } else if !region_host.running.is_empty() {
             match rx.try_recv() {
-                Ok(command) => Some(command),
+                Ok(command) => Some((command, false)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => break,
             }
         } else if let Some(wake) = wake {
             let wait = Duration::from_millis(wake.saturating_sub(runtime.now_ms()));
             match rx.recv_timeout(wait) {
-                Ok(command) => Some(command),
+                Ok(command) => Some((command, false)),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         } else {
             match rx.recv() {
-                Ok(command) => Some(command),
+                Ok(command) => Some((command, false)),
                 Err(_) => break,
             }
         };
-        let Some(command) = next else {
+        let Some((command, from_inbox)) = next else {
             continue;
         };
-        if !matches!(command, Command::Stop | Command::LaneWake) {
+        if !from_inbox && !matches!(command, Command::Stop | Command::LaneWake) {
             release_slot(&waiting, is_mailbox(&command));
         }
         match command {
@@ -9534,35 +9652,67 @@ fn script_main(
                 // `ProcessEnableDisable`'s, on the next pass. The sequence is
                 // this session's own counter, so the entry a read answers
                 // carries the number it was asked under.
-                let asked = match started.get_mut(&item) {
-                    Some(held) => {
-                        held.enable_seq = held.enable_seq.saturating_add(1);
-                        held.pending_enable = Some((enable, held.enable_seq));
-                        true
+                record_enable(
+                    item,
+                    enable,
+                    reply,
+                    &mut started,
+                    &runtime,
+                    &mut enable_batch,
+                );
+                // Q509a's review FIX 1: the pin's queue holds every request
+                // and `ProcessEnableDisable` drains the whole of it in one
+                // pass, applied entry by entry, before `DoTimeslices` runs
+                // anything (2010-2036, called from `DoWork` 1363 against the
+                // timeslices at 1370). This loop takes one command per pass
+                // and runs the pass's drives inside [`region_work`], so the
+                // rest of the pass's batch is collected here rather than a
+                // pass later. A command that is not a request is moved to the
+                // inbox and kept in the channel's order instead of being left
+                // behind the batch, which is what would let it run between the
+                // batch's own entries; the whole channel is drained because a
+                // reset sitting between two requests must not break the batch in
+                // two.
+                // `Stop` and the lane's wake are answered here and not left for
+                // the inbox. The wake's command is what clears
+                // `LaneCore::wake_pending`, "immediately before the pass that
+                // drains the return queue, so a return posted while the flag
+                // stood is drained by that pass" (`lane.rs` 644-647); a wake
+                // parked behind the batch would clear it a pass late and take
+                // the returns a pass late with it. The stop ends the thread
+                // where the take would have ended it, and the requests the
+                // drain has already taken keep the order the channel gave them.
+                let mut stopping = false;
+                while let Ok(command) = rx.try_recv() {
+                    if !matches!(command, Command::Stop | Command::LaneWake) {
+                        release_slot(&waiting, is_mailbox(&command));
                     }
-                    None => false,
-                };
-                if asked {
-                    // Q509a: `ChangeEnabledStatus` records the request under
-                    // the same lock as the enqueue (`PhloxExecutionScheduler.cs`
-                    // 774-783, `m_PendingEnable[itemId] = (enable, seq)`), so a
-                    // read made by the caller that asked sees the state it
-                    // asked for. This thread holds the request in its own
-                    // channel until `ProcessEnableDisable` takes it up, so the
-                    // published copy is what the frame's `llGetScriptState`
-                    // answers and what `llResetOtherScript`'s gate reads until
-                    // the apply republishes the applied figure. An item with no
-                    // session publishes nothing, as the `asked` false above
-                    // says.
-                    publish_lifecycle(&started, &runtime, item);
+                    match command {
+                        Command::RegionSetEnabled {
+                            item,
+                            enable,
+                            reply,
+                        } => {
+                            record_enable(
+                                item,
+                                enable,
+                                reply,
+                                &mut started,
+                                &runtime,
+                                &mut enable_batch,
+                            );
+                        }
+                        Command::LaneWake => lane.core().clear_wake(),
+                        Command::Stop => stopping = true,
+                        other => inbox.push_back(other),
+                    }
                 }
-                // The queued door (Q846's review FIX) answers nothing: the
-                // pin's `ChangeEnabledStatus` returns void, and an item this
-                // thread holds no session for passes the way its dropped
-                // `ProcessEnableDisable` entry passes, so there is nothing for
-                // this arm to report either.
-                if let Some(reply) = reply {
-                    let _ = reply.send(asked);
+                if stopping {
+                    // The thread is ending: retire every run-time mark, so a
+                    // frame still holding the runtime reads no session that no
+                    // longer exists (Q510).
+                    runtime.clear();
+                    break;
                 }
             }
             Command::InjectUnmarkedSleep {
@@ -10454,6 +10604,10 @@ fn script_main(
                 let mut drives = 0u64;
                 let mut capped = false;
                 loop {
+                    // An empty batch (Q509a's review FIX 1): the loop clears
+                    // it after every pass and only then takes a command, so
+                    // nothing is in it while this command is being handled,
+                    // and this drain takes no commands of its own.
                     drives += region_work(
                         &mut lane,
                         &mut started,
@@ -10461,6 +10615,7 @@ fn script_main(
                         &account,
                         scene_bridge.as_ref(),
                         &runtime,
+                        &[],
                     ) as u64;
                     passes += 1;
                     if region_host.running.is_empty() {
@@ -17708,6 +17863,125 @@ print(ll.UnescapeURL(\"%FF%41\"))
         );
     }
 
+    /// The pin applies a whole batch of start and stop requests before any
+    /// script runs, and a batch whose last request is a stop leaves the script
+    /// stopped and silent (Q509a's review FIX 1).
+    ///
+    /// `ProcessEnableDisable` drains `m_EnableDisableQueue` whole inside one
+    /// `DoWork` pass, between `CheckSleepingScripts` and `DoTimeslices`
+    /// (`PhloxExecutionScheduler.cs` 1363 and 2010-2036), and
+    /// `ChangeEnabledStatus` enqueues under the queue's own lock (774-783).
+    /// Two `llSetScriptState` calls inside one handler therefore both reach the
+    /// queue before the pass applies either, and the script ends where the last
+    /// of them asked. Ferroan's loop took one command per pass and ran its
+    /// drives between them, so the pair's start was applied *and driven* before
+    /// its stop was taken out of the channel.
+    ///
+    /// The target below is the shape that makes the difference an extra say. It
+    /// was stopped and then reset while stopped, which runs the reset and puts
+    /// the owner's flag back off while leaving the fresh `state_entry` on the
+    /// script's own queue (`ResetNow` 860-868, with the join gated on `Enabled`
+    /// at 892-900, ported at [`apply_reset`]'s `joined`). A start of it then
+    /// takes [`start_after_stop`]'s arm and the queued entry runs — one more
+    /// line than the pin's batch allows, because the pin applies the stop again
+    /// before any drive and takes the session back off the lists.
+    ///
+    /// The batch is held open the way the pin holds it: the loop is parked
+    /// inside one command, both requests are queued while it is parked, and the
+    /// release lets it take them together. [`ScriptThread::park_until`] is the
+    /// seam the command-queue bounds above use, and it is what makes the pair
+    /// one batch rather than a race between the two submits — which is the
+    /// whole of the difference, the two requests being in the channel before
+    /// the first is taken either way in production, both riding in from one
+    /// drive the thread is blocked inside.
+    ///
+    /// The barrier is [`ScriptThread::region_lifecycle`], which rides the same
+    /// channel behind the pair: its answer means both were taken and applied,
+    /// so the quiet assertion after it reads a finished pass and not a thread
+    /// still working.
+    #[test]
+    fn one_batch_of_start_and_stop_leaves_a_stopped_target_silent() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The count climbs with the entry, so a second entry is a second line
+        // and not the first line said twice: the reset below takes it back to
+        // zero, and the two lines are told apart by their count.
+        let source = b"integer n = 0;\n\
+                      default\n\
+                      {\n\
+                      state_entry()\n\
+                      {\n\
+                      n = n + 1;\n\
+                      llSay(0, \"n \" + (string)n);\n\
+                      }\n\
+                      }\n";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(71),
+                asset(71),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"n 1")]);
+
+        // The two figures the three reads below turn on, lifted out of the
+        // answer so the assertion's own message can still print it.
+        let figures = |thread: &ScriptThread| {
+            let life = thread.region_lifecycle(item(71)).unwrap();
+            (
+                life.as_ref().is_some_and(|life| life.running),
+                life.as_ref().is_some_and(|life| life.terminated),
+                life,
+            )
+        };
+
+        // Stopped and applied — the lifecycle read is the barrier that says the
+        // stop rode the channel and the pass applied it.
+        thread
+            .queue_region_set_enabled(item(71), false)
+            .unwrap();
+        let (running, _terminated, life) = figures(&thread);
+        assert!(!running, "the stop did not apply: {life:?}");
+
+        // The reset of a stopped script: it runs, the flag goes back off, and
+        // the fresh `state_entry` waits on the script's own queue.
+        thread.queue_region_reset(item(71)).unwrap();
+        let (running, terminated, life) = figures(&thread);
+        assert!(
+            !running && !terminated,
+            "the reset of a stopped script left {life:?}"
+        );
+        assert_quiet(&notes);
+
+        // The batch, both requests queued while the loop is parked.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread
+            .park_until(entered_tx, release_rx)
+            .expect("the loop parked");
+        entered_rx.recv().expect("the park announced");
+        thread
+            .queue_region_set_enabled(item(71), true)
+            .unwrap();
+        thread
+            .queue_region_set_enabled(item(71), false)
+            .unwrap();
+        release_tx.send(()).expect("the loop was released");
+
+        let (running, _terminated, life) = figures(&thread);
+        assert!(
+            !running,
+            "the batch's last request was a stop and the script reads running: {life:?}"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A sleep's deadline is taken when the drive that slept returns, not
     /// at the start of the scheduler pass: the pin sets `NextWakeup` from
     /// `Clock.Now` at the sleep (`LSLSystemAPI.cs` 248,
@@ -17826,7 +18100,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // takes sit on the same basis `region_clock` bounds them with (Q510).
         let runtime = SharedRuntime::new(epoch);
         let pass_start = region_clock(epoch);
-        region_work(&mut lane, &mut started, &mut host, &account, None, &runtime);
+        region_work(&mut lane, &mut started, &mut host, &account, None, &runtime, &[]);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");
