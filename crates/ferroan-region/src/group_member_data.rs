@@ -1259,11 +1259,35 @@ mod tests {
         let service = Service::start().await;
         let caps = GroupMemberDataCaps::new(Some(root().await), service.client.clone());
         let named = rows_named(PARSE_ROWS);
-        assert_eq!(named.len(), 2, "the two shapes of the one catch");
+        assert_eq!(
+            named.len(),
+            2,
+            "the two recorded bodies, both of the first shape"
+        );
+        let shape = named[0];
         for row in named {
             let answer = replay(row, &caps, &service).await;
             expect_row(&answer, row);
         }
+        // The recording holds only the first of the two shapes. `bad-llsd-is-400`
+        // is text that is not LLSD at all and `empty-body-is-400` is no text, and
+        // both stop at `Deserialize` before the cast to a map ever runs. A body
+        // that **is** LLSD and is not a map — a string, which no group panel sends
+        // — reaches the cast, and it is the 400 at 2200 that answers it: the pin's
+        // one catch at 2193-2202 takes both shapes and Ferroan splits it into the
+        // two returns above. Not a recorded row, so this half asserts against the
+        // pin's shape and not against bytes, and it is here and not in the fixture
+        // because the fixture is the pin's record and the pin was never sent one.
+        let mut scalar = exchange_for(shape);
+        scalar.body = b"<llsd><string>not a map</string></llsd>".to_vec();
+        let answer = caps.handle(scalar).await;
+        assert_eq!(answer.status.as_u16(), 400, "the cast's 400 at 2200");
+        assert_eq!(answer.content_type, DEFAULT_MIME);
+        assert!(answer.body.is_empty(), "the catch writes no document");
+        assert!(
+            service.calls().is_empty(),
+            "the catch returns before the group id at 2204"
+        );
         service.stop().await;
     }
 
@@ -1276,17 +1300,26 @@ mod tests {
     async fn a_region_with_no_groups_module_answers_the_empty_document() {
         let service = Service::start().await;
         let caps = GroupMemberDataCaps::new(Some(bare().await), GroupsClient::default());
+        // The same request over a seated root agent, which is where the module
+        // read can be told from the presence guard behind it. The recorded row's
+        // presence is `null`, so on `caps` above the presence guard at 2184-2189
+        // answers first and the two are indistinguishable: both write the one
+        // empty document, and neither reads a connector, because an unregistered
+        // client reaches no stub for `service.calls()` to record. With the agent
+        // seated the module read is the only thing in front of the parse, so a
+        // body the parse refuses still answers 200 and only if 2180-2182 ran.
+        let seated = GroupMemberDataCaps::new(Some(root().await), GroupsClient::default());
         for row in rows_named(MODULE_ROWS) {
             assert!(!row["module"].as_bool().expect("the flag"), "{}", case(row));
             let answer = replay(row, &caps, &service).await;
             expect_row(&answer, row);
             let mut broken = exchange_for(row);
             broken.body = b"<llsd><".to_vec();
-            let answer = caps.handle(broken).await;
+            let answer = seated.handle(broken).await;
             assert_eq!(
                 answer.status.as_u16(),
                 200,
-                "{}: the module read is first",
+                "{}: the module read is first, ahead of the parse at 2193",
                 case(row)
             );
             assert_eq!(
