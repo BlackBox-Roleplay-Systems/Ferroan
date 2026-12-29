@@ -147,7 +147,7 @@ fn fanout_frame() -> TerrainFrame {
         part.items.push(stored);
     }
     let config =
-        Config::parse("[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\nHttpInFlightThrottle = true\n")
+        Config::parse("[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\nChatThrottle = false\nHttpInFlightThrottle = true\n")
             .expect("the test's own config parses");
     TerrainFrame::with_object_settings(
         None,

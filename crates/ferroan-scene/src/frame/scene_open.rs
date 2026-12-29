@@ -205,9 +205,11 @@ impl TerrainFrame {
             .keys("GridInfoService")
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
-        // the engine's two anti-abuse switches beside the gate, in the same
-        // throw-on-a-bad-boolean shape (Q348).
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 307, 310,
+        // 311) reads the engine's anti-abuse switches beside the gate, in the
+        // same throw-on-a-bad-boolean shape (Q348). Ferroan reads the four its
+        // own rows implement; the pin reads nine and the other five gate
+        // slowdowns it has and this port does not.
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
         // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
         // `[Chat]` distances beside the gate and the throttles, and a
@@ -239,6 +241,9 @@ impl TerrainFrame {
         // runs under — the frame's own reading of the engine's third switch,
         // the script thread's engine state carrying no copy of it.
         let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `LinkMessageThrottle` (P4.23/Q275): the switch the linked message's
+        // back-pressure walks under, read the same way as the one above.
+        let link_message_throttle = throttles.link_message_throttle;
         // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
         // The pin reads it per call through Nini's `GetString` with the
         // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
@@ -508,8 +513,11 @@ impl TerrainFrame {
             http_request: None,
             http_shard,
             http_in_flight_throttle,
+            link_message_throttle,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: super::scene_estate_experiences::ExperienceBatch::default(),
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),
@@ -626,7 +634,6 @@ impl TerrainFrame {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),

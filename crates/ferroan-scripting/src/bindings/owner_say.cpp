@@ -40,9 +40,9 @@
 // scene-chat sink. The text takes no API cut, so unlike the other two it is
 // the engine's text through to the packet's own 1024-byte field
 // (`LLClientView.SendChatMessage` 1135-1148, `Util.StringToBytes1024`). The
-// 15 ms `ChatSleep` is the P4.19o recording and its implementation is P4.23
-// (Q275), so this call carries no pause here, as Q364's whisper and shout and
-// Q365's other two carry none.
+// 15 ms `ChatSleep` is the P4.19o recording and P4.23 (Q275) carries it now,
+// on the answer the handler gives; this trampoline still carries no pause of
+// its own, as Q364's whisper and shout and Q365's other two carry none.
 //
 // The message crosses the boundary as the engine holds it, and the conversion
 // to the pin's encoding is the frame's, for the reason `whisper.cpp`'s header

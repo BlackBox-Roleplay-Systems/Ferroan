@@ -768,6 +768,13 @@ pub(super) struct Scene {
     /// `PhloxEngine.cs` 311). The script thread's engine state has no third
     /// switch, so the frame holds this reading itself.
     pub(super) http_in_flight_throttle: bool,
+    /// `[InWorldz.Phlox] LinkMessageThrottle`, default true (P4.23/Q275): the
+    /// switch `LinkMessageBackPressure` tests before it walks the receivers
+    /// (`LSLSystemAPI.cs` 312 at Pin10, `PhloxEngine.cs` 190-191, 307). The
+    /// frame holds this reading itself for the same reason as the one above:
+    /// the script thread's engine state carries no copy of it, and the walk is
+    /// the frame's.
+    pub(super) link_message_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
@@ -786,6 +793,30 @@ pub(super) struct Scene {
     /// row mounts a region-wide transfer module (Q331 left both pending, and
     /// `docs/found/Q666.md` records the gap).
     pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
+    /// The region's door over one queued estate Experience request (Q720),
+    /// asked when the frame **consumes** the request and not when the circuit
+    /// posted it. The pin's worker asks its two questions at dequeue
+    /// (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) because its queue is a queue
+    /// of its own and a request can wait in it long enough for the client to go
+    /// and for the rights to move; this frame's request channel is a queue of its
+    /// own for the same reason. `None` is the pre-Q720 shape — every request read
+    /// as active and entitled, and no place bounded — which is what a frame with
+    /// no region installed runs, and the region installs one through
+    /// [`TerrainFrame::set_experience_door`].
+    pub(super) experience_door: Option<Arc<dyn EstateExperienceDoor>>,
+    /// What the pin's estate Experience delta worker has recorded for its idle
+    /// flush and not yet run (Q720): the estate whose settings moved, the reply
+    /// each client is owed with the invoice it last named, the one
+    /// `sentAllowedFull` the run shares, and the 500 ms deadline
+    /// [`TerrainFrame`]'s tick reads. The pin's worker is a thread-pool task the
+    /// first request of a burst starts and a `TryTake` that comes back empty ends
+    /// (`EstateManagementModule.cs` 1281–1299, 1329, 1352–1355 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`); this frame's loop is that
+    /// worker, so the batch lives here and [`Scene::experience_flush_due`] is the
+    /// timeout. A batch with no deadline is the idle worker and a flush does
+    /// nothing.
+    pub(super) experience_batch: super::scene_estate_experiences::ExperienceBatch,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,
@@ -1315,12 +1346,6 @@ pub(super) struct Scene {
     /// landed; the receiver goes to the region once through
     /// [`TerrainFrame::remote_load_inbox`].
     pub(super) remote_load_tx: tokio::sync::mpsc::Sender<crate::remote_load::RemoteLoadRez>,
-    /// The next `Command::Rez` key a remote-load post allocates (Q452): the
-    /// thread's API carries a `u64` and not the item UUID, and a destination
-    /// part's local id would collide when a second script loads into the same
-    /// part. One allocation per post, never reused; the production rez flow
-    /// owns the field that would carry the item itself.
-    pub(super) next_remote_load_id: u64,
     /// The script thread's run-time state (Q510): the shared clock
     /// [`ScriptThread::set_region_clock`] freezes and the per-session
     /// run-time marks the thread publishes, which the Time row's scene

@@ -169,6 +169,35 @@ public static class Program
     // cap seeds are the run's two ends and the boundary row's target is the word
     // past the 62-run, which keeps the committed list one uniform run.
     const int GroupIdSeed = 0x600;
+    // The experience rows' three seed words (Q720), clear of the 0x100, 0x200,
+    // 0x300, 0x400 and 0x600 runs - the last of which ends at 0x63e, the 63rd
+    // group seed. The delta rows' runs are all three from the first, so a case
+    // that seeds two lists with the same word seeds them with the same ids; the
+    // reply rows give each of the three its own word, because one packet carries
+    // all three runs and the replay must be able to tell them apart. 7 leaves one
+    // slot under `Constants.EstateAccessLimits.AllowedExperiences` (Constants.cs
+    // 105) and `.KeyExperiences` (106), both 8, so the two cap seeds are the run's
+    // two ends and `seeded-experience-next` is the word past the 7-run.
+    const int ExperienceIdSeed = 0x700;
+    const int ExperienceBlockedSeed = 0x700;
+    const int ExperienceKeySeed = 0x800;
+    const int ExperienceAllowedSeed = 0x900;
+
+    // The experience delta's bits (`EstateManagementModule.cs` 1407-1567). They
+    // collide numerically with the access worker's own four pairs - 4 and 8 are
+    // the allow list there and the key list here, 16 and 32 its group list and
+    // this one's allowed list, 64 and 128 its ban list and this one's blocked -
+    // and the two never meet, because `LLClientView.cs` 11147 and 11156 are two
+    // method names over two handlers. Bits 1 and 2 are the all-estates modifier
+    // (1369) and 1024 the no-reply bit (1368), as in the access rows.
+    const int KeyAdd = 4;
+    const int KeyRemove = 8;
+    const int AllowedAdd = 16;
+    const int AllowedRemove = 32;
+    const int BlockedAdd = 64;
+    const int BlockedRemove = 128;
+    const int OtherEstatesBit = 1;
+    const int NoReplyBit = 1024;
 
     public static int Main(string[] args)
     {
@@ -255,6 +284,34 @@ public static class Program
             "#   (871) columns, the ban stamp excluded as the access and ban rows exclude",
             "#   it. The this estate's own cap (961) gates the whole fan-out, so a row that",
             "#   fills it stores this estate's alert and walks nothing.",
+            "# experience rows (Q720): the estate module's second delta worker -",
+            "#   execExpDeltaRequests (1312-1571), not the access worker's - over the",
+            "#   estate's three Experience lists. The seed fields are `seed_allowed=`,",
+            "#   `seed_key=` and `seed_blocked=`, each `none|stranger|7|8`: the two cap",
+            "#   seeds are the ends of `Constants.EstateAccessLimits.AllowedExperiences`",
+            "#   and `.KeyExperiences` (Constants.cs 105-106), both 8, and the blocked",
+            "#   list reuses the allowed cap (EstateSettings.cs 526-529). The runs are",
+            "#   the ids 000000000700 upward. `estates=` names the owner's other estates",
+            "#   the `doOtherEstates` walk answers from, in Q719's words and carrying the",
+            "#   Experience lists: `none`, `two`, `seeded`, `full` and `mixed`. A result's",
+            "#   `alerts=` carries the recheck's sentence (1380) and the three add",
+            "#   branches' full-list ones (1414, 1467, 1523) - the key branch's names the",
+            "#   allowed list, which docs/tranquillity-bugs records as TB459 - `lists=` the",
+            "#   flush's `SendEstateExperienceLists` entries (1344-1345), one per",
+            "#   requesting client and carrying all three lists at once, `stored=[...]`",
+            "#   every estate the flush's StoreEstateSettings (1339) changed, this",
+            "#   estate's included, in id order, and the three live lists after the flush.",
+            "# experience-list rows (Q720): `SendEstateExperiences`",
+            "#   (LLClientView.cs 6567-6619) on the same recording client view as the",
+            "#   estate-list rows, over the empty estate, one list, the three lists the",
+            "#   pin's own EstateExperienceReplyTests seeds, and the three at their caps.",
+            "#   Each case line names its three runs as `base=<12 hex>,count=<n>` under",
+            "#   `blocked=`, `key=` and `allowed=` - the three seeds 000000000700,",
+            "#   000000000800 and 000000000900, which never overlap - and one line per",
+            "#   packet records the estate-list rows' fields, so the reply's order",
+            "#   (blocked, trusted, allowed; the counts at blocks 2, 3 and 4; the estate",
+            "#   id at block 0 and the literal \"0\" at block 1) is read off the pin's",
+            "#   packet and not rebuilt here.",
         };
         World enforce, bypass, nomodule, god, gridgod, presence;
         try
@@ -288,6 +345,11 @@ public static class Program
         GridGodAccessCases(cases, gridgod);
         GroupDeltaCases(cases, enforce, bypass, nomodule);
         FanOutCases(cases, enforce);
+        // Q720's rows go on after Q719's, on the same reason the comment above
+        // states: the fixture grows by an append and every line the Q617 to Q719
+        // rows wrote keeps its text and its place among the observations.
+        ExperienceListCases(cases);
+        ExperienceDeltaCases(cases, enforce, bypass, nomodule);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -363,10 +425,26 @@ public static class Program
         // walk dereferences what it loads (951) with no null test, so no case
         // seeds an absent id.
         public Dictionary<int, EstateSettings> OtherEstates { get; } = new();
+        // The `SendEstateExperienceLists` entries of the experience rows (Q720),
+        // kept apart from Lists on the same reason as StoredExperiences is from
+        // Stored below: the second worker never calls SendEstateList or
+        // SendBannedUserList, so no Q617-Q620 row gains a word here either.
+        public List<string> ExperienceLists { get; } = new();
+        // The three Experience columns of the same StoreEstateSettings calls
+        // (Q720), one line per estate the flush stored, in the id-then-lists
+        // order FanOutStoreText uses. Q719's own form is left alone so no row it
+        // wrote changes, and the experience rows read this one.
+        public List<string> StoredExperiences { get; } = new();
 
         readonly FieldInfo mIsRunning;
         readonly FieldInfo runningDeltaExec;
         readonly MethodInfo handler;
+        // The second worker's own pairing (Q720): `handleEstateExperienceDelta-
+        // Request` (1281-1298) and `runnigExpDeltaExec` (1269). The worker's tail
+        // clears `runnigDeltaExec` instead (1569-1570, TB460), so the poll below
+        // reads this flag and not the one above.
+        readonly MethodInfo experienceHandler;
+        readonly FieldInfo runningExpDeltaExec;
 
         public World(string mode)
         {
@@ -388,6 +466,7 @@ public static class Program
                             $"users={AccessListText(((EstateSettings)args[0]).EstateAccess)}");
                         StoredGroups.Add($"groups={AccessListText(((EstateSettings)args[0]).EstateGroups)}");
                         StoredEstates.Add(FanOutStoreText((EstateSettings)args[0]));
+                        StoredExperiences.Add(ExperienceStoreText((EstateSettings)args[0]));
                         return null;
                     case "GetEstatesByOwner":
                         // The walk (939) asks for the owner's estates and skips
@@ -472,6 +551,14 @@ public static class Program
             runningDeltaExec = typeof(EstateManagementModule)
                 .GetField("runnigDeltaExec", BindingFlags.NonPublic | BindingFlags.Instance)
                 ?? throw new InvalidOperationException("runnigDeltaExec is gone");
+            experienceHandler = typeof(EstateManagementModule)
+                .GetMethod("handleEstateExperienceDeltaRequest",
+                    BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException(
+                    "handleEstateExperienceDeltaRequest is gone");
+            runningExpDeltaExec = typeof(EstateManagementModule)
+                .GetField("runnigExpDeltaExec", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException("runnigExpDeltaExec is gone");
         }
 
         /// The permissions module's config: the empty source is enforcement
@@ -523,6 +610,20 @@ public static class Program
                     return null;
                 case "SendBannedUserList":
                     Lists.Add($"invoice={args[0]} bans={BanListText((EstateBan[])args[1])} estate={args[2]}");
+                    return null;
+                case "SendEstateExperiences":
+                    // `SendEstateExperienceLists` (1305-1310) hands the reply over
+                    // in the module's own argument order - allowed, key, blocked -
+                    // and the row records it in the wire's order, blocked, key,
+                    // allowed, because that is the order the packet carries
+                    // (LLClientView.cs 6577, 6596-6614). The three lists are the
+                    // arguments and not the packet: the shape belongs to the
+                    // `experience-list` rows, which run the pin's own method.
+                    ExperienceLists.Add(
+                        $"invoice={args[0]} estate={args[4]} "
+                        + $"blocked={AccessListText((UUID[])args[3])} "
+                        + $"key={AccessListText((UUID[])args[2])} "
+                        + $"allowed={AccessListText((UUID[])args[1])}");
                     return null;
                 default:
                     return DefaultValue(method);
@@ -647,6 +748,82 @@ public static class Program
                    $"groups={AccessListText(estate.EstateGroups)}";
         }
 
+        /// One experience delta case (Q720): the estate reset to the seeded shape
+        /// the six Experience branches read - owner, the one manager, the three
+        /// lists - with the ban, the access, the groups and the two deny fields
+        /// back where those branches do not read them, so no case inherits the
+        /// last case's lists. The owner's other estates are seeded into the walk
+        /// for a row carrying one of the two modifier bits (1369, 1384-1405). Clear
+        /// every recording, run the outer gate (LLClientView.cs 11157) and the
+        /// pin's handler (1281-1299), and read the result after the second
+        /// worker's flush finished.
+        ///
+        /// The result's fields are the experience rows' own: `alerts` (1380, 1414,
+        /// 1467, 1523), `lists` - the flush's `sendExperienceLists` entries
+        /// (1319, 1435), one `SendEstateExperienceLists` per requesting client
+        /// carrying all three lists at once (1305-1310) - `stored`, every estate
+        /// the flush's `StoreEstateSettings` (1339) changed, in id order, and the
+        /// three live lists after the flush. No `bans=`, no `users=`, no
+        /// `groups=`, no `managers=` and no deny bits: the six branches read none
+        /// of them.
+        public string RunExperienceDelta(string name, UUID actor, int bits, UUID user,
+            UUID[] seedAllowed, UUID[] seedKey, UUID[] seedBlocked, string estates)
+        {
+            var estate = Scene.RegionInfo.EstateSettings;
+            estate.EstateOwner = OwnerId;
+            estate.EstateManagers = new[] { ManagerId };
+            estate.AllowedExperiences = seedAllowed;
+            estate.KeyExperiences = seedKey;
+            estate.BlockedExperiences = seedBlocked;
+            estate.EstateBans = new EstateBan[0];
+            estate.EstateAccess = new UUID[0];
+            estate.EstateGroups = new UUID[0];
+            estate.DenyAnonymous = false;
+            estate.DenyMinors = false;
+            estate.DoDenyAnonymous = true;
+            estate.DoDenyMinors = true;
+            OtherEstates.Clear();
+            foreach ((int id, UUID owner, UUID[] managers, UUID[] allowed, UUID[] key, bool full)
+                in ExperienceEstates(estates))
+            {
+                OtherEstates[id] = new EstateSettings
+                {
+                    EstateID = (uint)id,
+                    EstateOwner = owner,
+                    EstateManagers = managers,
+                    AllowedExperiences = allowed,
+                    KeyExperiences = full ? SeedExperiences("8") : key,
+                    BlockedExperiences = new UUID[0],
+                    EstateAccess = new UUID[0],
+                    EstateGroups = new UUID[0],
+                    EstateBans = new EstateBan[0],
+                    DenyAnonymous = false,
+                    DenyMinors = false,
+                };
+            }
+            Alerts.Clear();
+            Lists.Clear();
+            ExperienceLists.Clear();
+            Stored.Clear();
+            StoredLists.Clear();
+            StoredGroups.Clear();
+            StoredExperiences.Clear();
+
+            if (!Scene.Permissions.CanIssueEstateCommand(actor, false))
+                return "gate=false";
+
+            var client = Client(actor);
+            experienceHandler.Invoke(Estate, new object[] { client, InvoiceId, bits, user });
+            WaitExpDelta(name);
+
+            return $"alerts=[{string.Join("|", Alerts)}] "
+                + $"lists=[{string.Join("|", ExperienceLists)}] "
+                + $"stored=[{string.Join("|", StoredInIdOrder(StoredExperiences))}] "
+                + $"allowed={AccessListText(estate.AllowedExperiences)} "
+                + $"key={AccessListText(estate.KeyExperiences)} "
+                + $"blocked={AccessListText(estate.BlockedExperiences)}";
+        }
+
         /// One fan-out case (Q719): the this estate reset to the seeded shape the
         /// allow branch reads, the owner's other estates seeded into the walk,
         /// every recording cleared, the outer gate and the handler run, and the
@@ -750,6 +927,23 @@ public static class Program
                 Thread.Sleep(10);
             if ((bool)runningDeltaExec.GetValue(Estate))
                 throw new TimeoutException($"delta {name} never finished");
+        }
+
+        /// The second worker's completion signal (Q720): `execExpDeltaRequests`
+        /// flushes after its 500 ms idle `TryTake` (1330-1332) and clears
+        /// `runnigExpDeltaExec` on the way out (1350-1356). The flag is set inside
+        /// the handler call (1291-1298), so polling it is the completion signal; a
+        /// case that never queued - a gate failure - finds it clear at once. The
+        /// flag is the experience worker's own and not `runnigDeltaExec`, which
+        /// the worker's tail clears by mistake (1569-1570) and which no row of
+        /// this set may read.
+        void WaitExpDelta(string name)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            while ((bool)runningExpDeltaExec.GetValue(Estate) && DateTime.UtcNow < deadline)
+                Thread.Sleep(10);
+            if ((bool)runningExpDeltaExec.GetValue(Estate))
+                throw new TimeoutException($"experience delta {name} never finished");
         }
     }
 
@@ -873,6 +1067,26 @@ public static class Program
             {
                 throw new InvalidOperationException(
                     $"SendBannedUserList handed the server {Server.PacketsSent.Count} packets, "
+                    + $"{packets.Count} of them estate owner messages");
+            }
+            return packets;
+        }
+
+        /// One `SendEstateExperiences` call (6567-6619, Q720): the three lists in
+        /// the module's own argument order - allowed, key, blocked - recorded the
+        /// way `Send` records `SendEstateList`'s.
+        public List<EstateOwnerMessagePacket> SendExperiences(
+            UUID invoice, UUID[] allowed, UUID[] key, UUID[] blocked, uint estateId)
+        {
+            packets.Clear();
+            Server.PacketsSent.Clear();
+            Server.CategoriesSent.Clear();
+            Client.SendEstateExperiences(invoice, allowed, key, blocked, estateId);
+            packets.AddRange(Server.PacketsSent.OfType<EstateOwnerMessagePacket>());
+            if (packets.Count != Server.PacketsSent.Count)
+            {
+                throw new InvalidOperationException(
+                    $"SendEstateExperiences handed the server {Server.PacketsSent.Count} packets, "
                     + $"{packets.Count} of them estate owner messages");
             }
             return packets;
@@ -1132,6 +1346,64 @@ public static class Program
                 $"category={reply.Category(index)} reliable={packet.Header.Reliable} " +
                 $"blocks={packet.ParamList.Length} " +
                 $"params={string.Join(",", packet.ParamList.Select(block => Convert.ToHexString(block.Parameter)))}");
+        }
+    }
+
+    /// The `setexperience` reply's shapes (Q720): the empty estate, one list and
+    /// the three lists the pin's own `EstateExperienceReplyTests` seeds, and the
+    /// three at their caps - 8, 8 and 8, the 29 blocks the pin allocates (6582)
+    /// and the shape its own test asserts stays inside the MTU in one packet.
+    /// There is no batching row and cannot be one: `SendEstateExperiences` never
+    /// splits, unlike `SendEstateList`'s 63-id `do`/`while` (6507-6564), and the
+    /// viewer replaces all three lists from this one reply (6578-6579).
+    static void ExperienceListCases(List<string> cases)
+    {
+        var reply = new ReplyClient();
+        foreach ((string shape, int blocked, int key, int allowed) in new[]
+        {
+            ("empty", 0, 0, 0),
+            ("blocked-only", 2, 0, 0),
+            ("key-and-allowed", 0, 1, 3),
+            ("all-three", 2, 1, 3),
+            ("all-three-full", 8, 8, 8),
+        })
+        {
+            ExperienceListRows(cases, reply, shape, blocked, key, allowed);
+        }
+    }
+
+    /// One shape: seed the three runs from their own words, run the pin's method
+    /// and record the row's inputs and every packet it produced. The record is
+    /// `EstateListRows`'s field for field, so the replay reads both the same way.
+    static void ExperienceListRows(
+        List<string> cases,
+        ReplyClient reply,
+        string shape,
+        int blocked,
+        int key,
+        int allowed)
+    {
+        UUID[] blockedIds = ExperienceIds(ExperienceBlockedSeed, blocked);
+        UUID[] keyIds = ExperienceIds(ExperienceKeySeed, key);
+        UUID[] allowedIds = ExperienceIds(ExperienceAllowedSeed, allowed);
+        List<EstateOwnerMessagePacket> packets = reply.SendExperiences(
+            InvoiceId, allowedIds, keyIds, blockedIds, ReplyEstateId);
+        cases.Add(
+            $"experience-list {shape} estate={ReplyEstateId} "
+            + $"blocked={ExperienceRunText(ExperienceBlockedSeed, blocked)} "
+            + $"key={ExperienceRunText(ExperienceKeySeed, key)} "
+            + $"allowed={ExperienceRunText(ExperienceAllowedSeed, allowed)} "
+            + $"-> packets={packets.Count}");
+        for (int index = 0; index < packets.Count; index++)
+        {
+            EstateOwnerMessagePacket packet = packets[index];
+            cases.Add(
+                $"experience-list {shape} packet={index} agent={packet.AgentData.AgentID} "
+                + $"invoice={packet.MethodData.Invoice} "
+                + $"method={Convert.ToHexString(packet.MethodData.Method)} "
+                + $"category={reply.Category(index)} reliable={packet.Header.Reliable} "
+                + $"blocks={packet.ParamList.Length} "
+                + $"params={string.Join(",", packet.ParamList.Select(block => Convert.ToHexString(block.Parameter)))}");
         }
     }
 
@@ -1514,6 +1786,166 @@ public static class Program
 
     /// A seeded manager id for the full-list cases: the fixed ids never
     /// collide with the seeds (0x100..0x112 in the low word).
+    /// The experience rows (Q720): the estate module's second delta worker's six
+    /// branches - the key add and remove (1407, 1440), the allowed add and remove
+    /// (1460, 1493) and the blocked add and remove (1516, 1549) - in the three
+    /// permission worlds, with the owner's other estates seeded for the rows that
+    /// carry one of the two modifier bits.
+    ///
+    /// The rows the brief asks for are all here: the six directions, the cap on
+    /// each of the three lists and the cap's shared `sentAllowedFull` flag (1323,
+    /// tested 1411, 1464 and 1520 - one alert for a delta carrying two full-add
+    /// bits), no write when nothing changed, the three lists sent back in the
+    /// flush's one reply, a stranger's refusal with the estate unchanged, the nil
+    /// actor's recheck refusal in bypass, the owner targeting the owner (the
+    /// handler at 1281-1299 has no counterpart of the access handler's 816-817),
+    /// the same id on the allowed and the blocked list at once, and the change on
+    /// all estates of the owner where the flag asks for it.
+    static void ExperienceDeltaCases(
+        List<string> cases, World enforce, World bypass, World nomodule)
+    {
+        (string World, string Name, string Actor, int Bits, string User,
+            string SeedAllowed, string SeedKey, string SeedBlocked, string Estates)[] table =
+        {
+            // The six directions, one row each.
+            ("enforce", "owner-adds-key", "owner", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-removes-key", "owner", KeyRemove, "stranger",
+                "none", "stranger", "none", "none"),
+            ("enforce", "owner-adds-allowed", "owner", AllowedAdd, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-removes-allowed", "owner", AllowedRemove, "stranger",
+                "stranger", "none", "none", "none"),
+            ("enforce", "owner-adds-blocked", "owner", BlockedAdd, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-removes-blocked", "owner", BlockedRemove, "stranger",
+                "none", "none", "stranger", "none"),
+            // The add's two skips and the remove's silent miss.
+            ("enforce", "owner-adds-zero", "owner", KeyAdd, "zero",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-adds-duplicate", "owner", AllowedAdd, "stranger",
+                "stranger", "none", "none", "none"),
+            ("enforce", "owner-removes-absent", "owner", AllowedRemove, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-removes-nil", "owner", BlockedRemove, "zero",
+                "none", "none", "none", "none"),
+            // One id on two lists: the pin cross-references neither, so the id
+            // lands on the allowed list and the reply carries it in both runs and
+            // in both counts (6592-6594).
+            ("enforce", "owner-adds-on-both-lists", "owner", AllowedAdd, "stranger",
+                "none", "none", "stranger", "none"),
+            // Two bits in one delta, the pin's branch order (1407 then 1460): one
+            // reply carrying both lists as they now stand.
+            ("enforce", "owner-key-and-allowed-bits", "owner", KeyAdd | AllowedAdd, "added",
+                "none", "none", "none", "none"),
+            // The same list's add and remove in one delta: the add commits and the
+            // remove takes it again, so the list ends empty and the reply says so.
+            ("enforce", "owner-add-then-remove-key", "owner", KeyAdd | KeyRemove, "added",
+                "none", "none", "none", "none"),
+            // The reply bit's own leg (1368): the lists change and the row stores
+            // and the flush queues nothing.
+            ("enforce", "owner-no-reply-bit", "owner", KeyAdd | NoReplyBit, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "owner-removes-no-reply-bit", "owner", KeyRemove | NoReplyBit, "stranger",
+                "none", "stranger", "none", "none"),
+            // The cap's three sides: each add branch tests its own list's count
+            // (1409, 1462, 1518) before it adds.
+            ("enforce", "owner-key-full", "owner", KeyAdd, "added",
+                "none", "8", "none", "none"),
+            ("enforce", "owner-allowed-full", "owner", AllowedAdd, "added",
+                "8", "none", "none", "none"),
+            ("enforce", "owner-blocked-full", "owner", BlockedAdd, "added",
+                "none", "none", "8", "none"),
+            ("enforce", "owner-key-and-allowed-full", "owner", KeyAdd | AllowedAdd, "added",
+                "8", "8", "none", "none"),
+            ("enforce", "owner-key-and-blocked-full", "owner", KeyAdd | BlockedAdd, "added",
+                "none", "8", "8", "none"),
+            // The cap's boundary and the remove's lack of one: the key list at the
+            // 7-run takes the 8th, and the key list at the cap answers with the
+            // still-uniform 7-run and raises nothing.
+            ("enforce", "owner-key-at-boundary", "owner", KeyAdd, "seeded-experience-next",
+                "none", "7", "none", "none"),
+            ("enforce", "owner-key-removes-at-cap", "owner", KeyRemove, "seeded-experience-first",
+                "none", "8", "none", "none"),
+            ("enforce", "owner-blocked-at-boundary", "owner", BlockedAdd, "seeded-experience-next",
+                "none", "none", "7", "none"),
+            // No owner drop: the owner's own id is added to the key list.
+            ("enforce", "owner-targets-owner", "owner", KeyAdd, "owner",
+                "none", "none", "none", "none"),
+            // The four actors, the stranger's and nil's rows in each world.
+            ("enforce", "manager-adds-key", "manager", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "stranger-adds-key", "stranger", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("enforce", "nil-actor-adds-key", "nil", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("bypass", "stranger-adds-key", "stranger", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("bypass", "nil-actor-adds-key", "nil", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("bypass", "owner-adds-key", "owner", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("nomodule", "stranger-adds-key", "stranger", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            ("nomodule", "nil-actor-adds-key", "nil", KeyAdd, "added",
+                "none", "none", "none", "none"),
+            // The all-estates flag (1369) and the walk's own three answers: the
+            // eligibility recheck (1400, 1423), the walked estate's cap (1425-
+            // 1426) and the per-estate `changed` (1428).
+            ("enforce", "owner-fanout-adds-key", "owner", KeyAdd | OtherEstatesBit, "added",
+                "none", "none", "none", "two"),
+            // The 7-run on the trusted list, so the remove takes a word here and
+            // on each of the two walked estates, and `seeded-experience-first` is
+            // the first of that run.
+            ("enforce", "owner-fanout-removes-key", "owner", KeyRemove | OtherEstatesBit,
+                "seeded-experience-first", "none", "7", "none", "seeded"),
+            ("enforce", "owner-fanout-other-estate-full", "owner", KeyAdd | OtherEstatesBit,
+                "added", "none", "none", "none", "full"),
+            ("enforce", "manager-fanout-one-estate", "manager", KeyAdd | OtherEstatesBit,
+                "added", "none", "none", "none", "mixed"),
+            ("enforce", "owner-fanout-adds-allowed", "owner", AllowedAdd | OtherEstatesBit,
+                "added", "none", "none", "none", "two"),
+            ("enforce", "owner-fanout-no-reply-bit", "owner", KeyAdd | OtherEstatesBit | NoReplyBit,
+                "added", "none", "none", "none", "two"),
+        };
+        foreach ((string world, string name, string actor, int bits, string user,
+            string seedAllowed, string seedKey, string seedBlocked, string estates) in table)
+        {
+            World run = world switch
+            {
+                "enforce" => enforce,
+                "bypass" => bypass,
+                "nomodule" => nomodule,
+                _ => throw new InvalidOperationException($"unknown world '{world}'"),
+            };
+            string result = run.RunExperienceDelta(
+                name, Actor(actor), bits, Target(user),
+                SeedExperiences(seedAllowed), SeedExperiences(seedKey),
+                SeedExperiences(seedBlocked), estates);
+            cases.Add(ExperienceRow(
+                world, name, actor, bits, user,
+                seedAllowed, seedKey, seedBlocked, estates, result));
+        }
+    }
+
+    /// One experience row (Q720): the world and case names, the actor, the bits,
+    /// the target, the three seed fields and the seeded other estates, and the
+    /// result the second worker's flush left.
+    static string ExperienceRow(
+        string world,
+        string name,
+        string actor,
+        int bits,
+        string user,
+        string seedAllowed,
+        string seedKey,
+        string seedBlocked,
+        string estates,
+        string result) =>
+        $"experience {world} {name} actor={actor} bits={bits} user={user} " +
+        $"seed_allowed={seedAllowed} seed_key={seedKey} seed_blocked={seedBlocked} " +
+        $"estates={estates} -> {result}";
+
     static UUID Seeded(int index) => UUID.Parse($"00000000-0000-0000-0000-{(0x100 + index):x12}");
 
     /// A seeded ban id for the 500-row seed and the ban-list packet rows:
@@ -1532,6 +1964,29 @@ public static class Program
     /// uniform run `AccessListText`'s base names rather than a run with a
     /// stranger's id at the front of it.
     static UUID SeededGroupId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(GroupIdSeed + index):x12}");
+
+    /// A seeded Experience id for the delta rows (Q720): the same base/count
+    /// convention's spelling, from 0x700 upward, so 7 leaves one slot under the
+    /// cap and `SeededExperience(7)` - the word `seeded-experience-next` names -
+    /// is the add that commits the eighth.
+    static UUID SeededExperience(int index) => SeededExperienceId(ExperienceIdSeed, index);
+
+    /// A seeded Experience id for the reply rows (Q720), from whichever of the
+    /// three words the run belongs to, so one packet's three runs never overlap
+    /// and the replay rebuilds each from its base and count alone.
+    static UUID SeededExperienceId(int seed, int index) =>
+        UUID.Parse($"00000000-0000-0000-0000-{(seed + index):x12}");
+
+    /// One Experience run's recorded form: the estate-list `base=`/`count=`
+    /// convention at any length, including none, because the reply carries all
+    /// three lists every time and an empty one is a zero count and no id blocks
+    /// (6578-6579, 6592-6594).
+    static string ExperienceRunText(int seed, int count) => $"base={seed:x12},count={count}";
+
+    /// The ids one Experience run of the reply rows carries: `count` words from
+    /// the run's own seed.
+    static UUID[] ExperienceIds(int seed, int count) =>
+        Enumerable.Range(0, count).Select(index => SeededExperienceId(seed, index)).ToArray();
 
     /// A seeded ban row: the store's load shape — the host columns the pin's
     /// read hardcodes (`SQLiteEstateData.cs` 291-292), the owner as banner,
@@ -1630,6 +2085,59 @@ public static class Program
         _ => throw new InvalidOperationException($"unknown group seed '{which}'"),
     };
 
+    /// The estate's seeded Experience list for one of the three lists (Q720). The
+    /// two cap seeds are the uniform runs `AccessListText`'s base/count form names
+    /// and the cap's two ends: 7 leaves one slot under
+    /// `Constants.EstateAccessLimits.AllowedExperiences` (Constants.cs 105) and
+    /// `.KeyExperiences` (106), both 8, so the add commits and the list reaches 8,
+    /// and 8 is the cap, so the add is refused with the alert. The blocked list has
+    /// no constant of its own and reuses the allowed cap (`EstateSettings.cs`
+    /// 526-529), so the same two words cap it.
+    static UUID[] SeedExperiences(string which) => which switch
+    {
+        "none" => new UUID[0],
+        "stranger" => new[] { StrangerId },
+        "7" => Enumerable.Range(0, 7).Select(SeededExperience).ToArray(),
+        "8" => Enumerable.Range(0, 8).Select(SeededExperience).ToArray(),
+        _ => throw new InvalidOperationException($"unknown experience seed '{which}'"),
+    };
+
+    /// The owner's other estates an experience fan-out case seeds (Q720), in Q719's
+    /// words and carrying the three Experience lists instead of the access one:
+    /// `none` nothing past the this estate the walk skips (1387-1388), `two` ids 1
+    /// and 2 the owner holds with all three lists empty, `seeded` the same two with
+    /// the key list at the 7-run, so a remove takes one word and an add commits the
+    /// eighth, `full` id 1 at the 8-id key cap the walk skips silently (1425-1426)
+    /// beside id 2 under it, and `mixed` id 1 the case's manager is seeded into and
+    /// id 2 the manager is not - the pair the walk's own eligibility recheck
+    /// (1400, 1423) reads.
+    static (int, UUID, UUID[], UUID[], UUID[], bool)[] ExperienceEstates(string word) => word switch
+    {
+        "none" => Array.Empty<(int, UUID, UUID[], UUID[], UUID[], bool)>(),
+        "two" => new (int, UUID, UUID[], UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], new UUID[0], false),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], new UUID[0], false),
+        },
+        "seeded" => new (int, UUID, UUID[], UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], SeedExperiences("7"), false),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], SeedExperiences("7"), false),
+        },
+        "full" => new (int, UUID, UUID[], UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], SeedExperiences("8"), true),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], new UUID[0], false),
+        },
+        "mixed" => new (int, UUID, UUID[], UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], new UUID[0], false),
+            (2, OwnerId, new[] { StrangerId }, new UUID[0], new UUID[0], false),
+        },
+        _ => throw new InvalidOperationException(
+            $"estate-delta: unknown experience estate seed {word}"),
+    };
+
     /// The delta's actor. `gridgod` is the allow rows' (Q619): the id the
     /// grid-god world's account stub answers level 200 for, so it reaches the
     /// worker's recheck (927-933) through `IsGridAdministrator`'s account arm
@@ -1651,16 +2159,26 @@ public static class Program
     /// `seeded-group-next` is the word past the 62-id run, so that add commits
     /// the 63rd, and `seeded-group-first` is the run's first id, which the
     /// remove at the cap takes and leaves the still-uniform 62-id run
-    /// `AccessListText` names from `SeededGroupId(1)`.
+    /// `AccessListText` names from `SeededGroupId(1)`. The two experience words
+    /// (Q720) are the same trick at the 8-id cap: `seeded-experience-next` is
+    /// the word past the 7-id run, so that add commits the eighth, and
+    /// `seeded-experience-first` is the run's first id, which the remove at the
+    /// cap takes. `owner` is Q720's own and no sibling has it: the access
+    /// worker drops a delta naming the estate owner at 816-817 and the
+    /// experience worker's handler (1281-1299) has no counterpart of it, so a
+    /// row that names the owner as its target measures that the drop is absent.
     static UUID Target(string name) => name switch
     {
         "stranger" => StrangerId,
+        "owner" => OwnerId,
         "added" => AddedId,
         "manager" => ManagerId,
         "zero" => UUID.Zero,
         "seeded-next" => SeededAccessId(499),
         "seeded-group-next" => SeededGroupId(62),
         "seeded-group-first" => SeededGroupId(0),
+        "seeded-experience-next" => SeededExperience(7),
+        "seeded-experience-first" => SeededExperience(0),
         _ => throw new InvalidOperationException($"unknown target '{name}'"),
     };
 
@@ -1777,6 +2295,26 @@ public static class Program
         },
         _ => throw new InvalidOperationException($"estate-delta: unknown fan-out seed {word}"),
     };
+
+    /// One estate's stored row for the experience rows (Q720): the estate id and
+    /// the three Experience columns, in the id-then-lists order
+    /// `FanOutStoreText` uses. Q719's own form is left alone so no row it wrote
+    /// changes, and the experience rows read this one.
+    static string ExperienceStoreText(EstateSettings estate) =>
+        $"estate={(int)estate.EstateID} "
+        + $"allowed={AccessListText(estate.AllowedExperiences)} "
+        + $"key={AccessListText(estate.KeyExperiences)} "
+        + $"blocked={AccessListText(estate.BlockedExperiences)}";
+
+    /// The stored rows in estate-id order, the reading Q719's fan-out rows use:
+    /// the flush stores `changed.Values` (1338-1340), whose order is the pin's
+    /// dictionary's and not a behaviour, so a row reads the estates and not their
+    /// place among them.
+    static List<string> StoredInIdOrder(List<string> stored) => stored
+        .OrderBy(line => int.Parse(
+            line.Substring("estate=".Length, line.IndexOf(' ') - "estate=".Length),
+            CultureInfo.InvariantCulture))
+        .ToList();
 
     static string IdList(UUID[] ids) => string.Join(",", ids.Select(id => id.ToString()));
 
