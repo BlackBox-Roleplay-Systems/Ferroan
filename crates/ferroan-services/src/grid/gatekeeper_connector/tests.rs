@@ -293,35 +293,65 @@ fn region_reply_with(result: &str, name: &str, value: &str) -> Vec<u8> {
 
 // # link_region against the recorded bytes
 
-/// The six request bodies the pin's own handler parsed and answered, byte for
-/// byte, against what the connector posts.
+/// The six request bodies the pin's own handler parsed and answered, against
+/// what the connector posts for the same six names.
 ///
 /// The recording's `body` is the pair harness's own request echoed at record
-/// time — `xtask/src/hg_pair.rs` 471–486's `link_region_call`, into
-/// `xmlrpc_step`'s `("body", json!(hex(request_body.as_bytes())))` — and not a
-/// capture of the pin's serializer. The harness builds the empty name the way
-/// the pin's request writer builds one, `<value><string /></value>`, which is
-/// the spelling the sixteen captured `region_name` members in
-/// `fixtures/grid/linker.json` carry; Q37a2b's finding 4 moved the connector
-/// onto that spelling and the harness with it. The two spellings are one
-/// element to any XML reader, so the pin's deserializer boxes both as `null`
-/// (Q36a, recorded at `fixtures/login/request-types.json`'s `empty` case) and
-/// the answer the probe recorded does not move with it. `xtask`'s
-/// `the_recorded_gatekeeper_bodies_are_what_the_harness_builds` holds the
-/// fixture to the bytes that function builds, so the record cannot drift from
-/// the harness that wrote it.
+/// time — `xtask/src/hg_pair.rs` 460's `link_region_call`, into `xmlrpc_step`'s
+/// `("body", json!(hex(request_body.as_bytes())))` at `:896` — and not a capture
+/// of the pin's serializer, so what it witnesses is what the harness asked and
+/// not what ferroan sends. Four of the six probes carry a name that is not empty
+/// and there the two agree byte for byte, the harness's `format!` and the
+/// connector's writer having the same shape for a non-empty string; those four
+/// are compared as they stand.
+///
+/// The two empty-name probes are the one place the two no longer agree, and the
+/// difference is the slash alone. Q37a2b's finding 4 moved ferroan's request
+/// writer onto the spelling the captures carry — `<value><string /></value>`,
+/// which sixteen of the twenty-three inbound `link_region` bodies in
+/// `fixtures/grid/linker.json` hold — while the harness keeps its own `format!`
+/// and closes the element it opened. Both are one element to any XML reader, so
+/// the pin boxes them both as `null` (Q36a, recorded at
+/// `fixtures/login/request-types.json`'s `empty` case) and the reply each probe
+/// recorded does not move with the spelling; what moved is ferroan's wire alone,
+/// and `tests/grid_linker_console.rs` compares all twenty-three captured bodies
+/// byte for byte rather than against this recording.
+///
+/// The harness's request is left as it was, so the fixture stays the bytes a
+/// `cargo xtask live hg-pair --write` run writes. Editing either recording to
+/// the new spelling would also oblige an edit to its cross twin
+/// `fixtures/hg-baseline/ngc12-baselines.json`, which
+/// `xtask/src/hg_pair.rs`'s `the_committed_cross_fixture_is_the_committed_pair_fixture_plus_trees`
+/// holds to be this document plus `trees`, and re-recording either needs a live
+/// run and a build of both C# trees.
 #[test]
 fn the_six_recorded_request_bodies_are_what_the_connector_posts() {
     for grid in 0..2 {
         for index in 0..3 {
             let position = grid * 3 + index;
+            let posted = serialize_call(
+                LINK_REGION_METHOD,
+                &link_region_params(Some(NAMES[position])),
+            );
+            let recorded = request_body(grid, index);
+            let expected = if NAMES[position].is_empty() {
+                // The empty member, spelled the way the connector now spells
+                // it. A writer that stopped self-closing reddens here and only
+                // here, which is what this probe pair was for before the fix.
+                String::from_utf8_lossy(&recorded)
+                    .replace(
+                        "<value><string></string></value>",
+                        "<value><string /></value>",
+                    )
+                    .into_bytes()
+            } else {
+                recorded
+            };
             assert_eq!(
-                serialize_call(
-                    LINK_REGION_METHOD,
-                    &link_region_params(Some(NAMES[position]))
-                ),
-                request_body(grid, index),
-                "grid {grid}'s probe {index} ({:?})",
+                String::from_utf8_lossy(&posted),
+                String::from_utf8_lossy(&expected),
+                "grid {grid}'s probe {index} ({:?}): the connector's request and the \
+                 recording's are not the same call",
                 NAMES[position]
             );
         }
