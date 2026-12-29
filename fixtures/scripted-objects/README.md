@@ -34,7 +34,7 @@ where the scenario's own login expects it rather than at the witness's feet.
 | `objects[].name` | `prims.Name` |
 | `objects[].position` | `[x, y, z]` metres, the part's **local** position in the home region, and where the witness walks when its line has not arrived ([The witness](#the-witness)) |
 | `objects[].size` | `[x, y, z]` metres, `primshapes.ScaleX/Y/Z` |
-| `objects[].owner` | `estate`, `chat`, or a UUID; `prims.OwnerID`, `CreatorID`, `RezzerID` |
+| `objects[].owner` | `estate`, `chat`, or a UUID; `prims.OwnerID`, `CreatorID` and `LastOwnerID`, with `RezzerID` stored NULL — `buildPrim` reads it behind a NULL test at `SQLiteSimulationData.cs` 1762 at Pin10, so the pin takes its documented branch rather than a value this installer would have to invent |
 | `objects[].physics` | `ObjectFlags` bit `0x1` (`PrimFlags.Physics`) |
 | `objects[].temporary` | `ObjectFlags` bit `0x20000000` (`PrimFlags.TemporaryOnRez`) |
 | `objects[].scripts[].name` | the `primitems.name` of the script entry |
@@ -86,10 +86,17 @@ and each refusal names its bound and what it saw; the five ids are the
 
 ## How the harness installs it
 
-`xtask/src/scripted_objects.rs` copies the store the run installed (or
-`fixtures/regionstore/objects.db` when the run installed none, which is the C#
-home region's case) to the region's disposable `OpenSim.db`, and writes each
-object into it under `live::REGION_UUID`, `6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01`
+`xtask/src/scripted_objects.rs` writes the set into the store the run already
+gave the region's working directory as `OpenSim.db`, and the ladder in
+`xtask/src/grid.rs` decides which store that is: a scenario with its own fixture
+leaves that copy, a Ferroan region with no fixture of its own carries
+`fixtures/regionstore/objects.db` copied by `install_seeded_region_store`
+(`grid.rs` 4901-4914), and a C# region whose scenario installs none has no file
+yet — the pin creates the schema on its first start — so `install_scripted_store`
+hands it the schema-only `fixtures/db/sqlite/RegionStore.db` (`grid.rs`
+4931-4951, the copy at 4934), the same file `prepare_neighbour_landing` already
+hands a C# neighbour. Each object goes in under `live::REGION_UUID`,
+`6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01`
 — the live home region, not the `11111111-1111-1111-1111-111111111111` the
 committed fixture's own prims belong to, which is why those prims never appear
 in a live run (`docs/found/Q830.md` 31). No committed fixture is written.
