@@ -3402,7 +3402,7 @@ fn process_enable_disable(
         let Some(held) = started.get_mut(&item) else {
             continue;
         };
-        apply_enable_disable(held, host, now, enable, bridge, item);
+        apply_enable_disable(held, host, now, enable, bridge, runtime, item);
     }
 }
 
@@ -3420,9 +3420,21 @@ fn process_enable_disable(
 /// Q242's parcel and the pending dataserver completions have no Ferroan
 /// counterpart, a session owing no query id. `StateManager.ScriptChanged`
 /// (2072) asks for the stop's save, which is Q802's (#1099) and the row that
-/// carries the saved enable across a restart. `script.SetScriptEventFlags`
-/// (2075) re-derives the part's event mask from the script's state, which
-/// is the scene's to re-derive.
+/// carries the saved enable across a restart.
+///
+/// `script.SetScriptEventFlags` (2074) **is** here, as the last act of both
+/// arms: the effective subscription word the frame's grab path reads
+/// ([`SharedRuntime::subscription_mask`]), which is zero whenever the session
+/// is off. Q859's review FIX 2, and the reason it is the last act and not the
+/// drive's: a stop takes the session off the run queue, so the next drive's
+/// publication — the one at the drive's start, and the only one a running
+/// script gets — never runs for it, and the word the last drive published
+/// stays on the part for as long as the script stays stopped. The harm is the
+/// drag: `GrabMovement`'s `anytouch` gate (`SceneObjectGroup.cs` 4929-4934)
+/// reads that word and refuses the group to the hand, so a script the owner
+/// stopped held its object in place while the viewer's own checkbox said it
+/// was off. The pin has no such window because 2074 runs on the way out as
+/// well as on the way in.
 ///
 /// `bridge` and `item` ride along for that release and for the start's
 /// retake, which is the same hook's other half in [`start_after_stop`]. The
@@ -3438,6 +3450,7 @@ fn apply_enable_disable(
     now: u64,
     enable: bool,
     bridge: Option<&Arc<dyn SceneBridge>>,
+    runtime: &SharedRuntime,
     item: Uuid,
 ) {
     let was_on = held.general_enable;
@@ -3455,68 +3468,92 @@ fn apply_enable_disable(
         if !was_on {
             start_after_stop(held, host, now, bridge, item);
         }
-        return;
+    } else if was_on {
+        // The pin gates its stop on the flag already being on (2061): a second
+        // stop changes nothing, and so does a stop of a script that is already
+        // off. The flag is written either way, as the pin's `GeneralEnable =
+        // false` at 2064 sits inside the guard but can only turn a true to a
+        // false.
+        // 2065-2068: the script leaves the run queue, the timer's time left is
+        // kept for the start, and `UnregisterFromNotifications` takes the
+        // standard-sleep, timer and touch handles off the heap. Both figures the
+        // start needs are read here, before the forget takes them.
+        //
+        // The timer's figure is the pin's `wasEnabled ? TimerTimeLeft(script) :
+        // null` (2066), and `wasEnabled` is `st.Enabled` read before the flag
+        // turned — the flag conjoined with the parcel rule
+        // (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — so a stop of a
+        // script the parcel pauses keeps nothing. `TimerTimeLeft` itself
+        // (2087-2094) answers null for no interval, 0 for a spent handle, and
+        // the deadline's remainder otherwise, clamped at zero.
+        //
+        // The sleep's figure is the heap's own absolute deadline. The pin does
+        // not keep it in a map: `UnregisterFromNotifications` takes the handle
+        // off the heap and leaves `st.NextWakeup` alone, and `StartAfterStop`
+        // 2121-2124 re-tracks that value.
+        let mut timer_left: Option<u64> = None;
+        if !held.paused && held.timer.interval_ms > 0 {
+            timer_left = Some(
+                host.deadline(held.held_id, Wake::Timer)
+                    .map_or(0, |ready_on| ready_on.saturating_sub(now)),
+            );
+        }
+        held.stopped = Some(StoppedRest {
+            sleep_until: host.deadline(held.held_id, Wake::None),
+            timer_left,
+        });
+        host.forget(held.held_id);
+        held.timer.armed = false;
+        held.timer.armed_at = None;
+        // 2069-2071, the third of `OnScriptStopped`'s three legs and the one Q799's
+        // review FIX 3 gives a door: the taken controls go, the record beside them
+        // stays, and the start takes them up again. The pin's comment says as much —
+        // "the async handlers stop and taken controls are let go. Their records stay,
+        // so a start takes them up again (StartAfterStop)" — and the harm without it
+        // is the one the review names: with passing disabled the registration puts
+        // the script's bits into the holder avatar's ignored word, the word the
+        // movement filter subtracts, and a stop that left it standing suppressed the
+        // avatar's movement for as long as the script stayed stopped.
+        //
+        // The gate is the pin's `wasEnabled` at 2063 and 2071, the flag conjoined
+        // with the parcel rule — the same reading `timer_left` above takes — so a
+        // stop of a script the parcel pauses releases nothing, as it keeps no timer
+        // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
+        // the kept figures (2066-2068), in the pin's order; nothing here reads the
+        // registration, so the order is the pin's rather than Ferroan's need.
+        if !held.paused
+            && let Some(bridge) = bridge
+        {
+            bridge.release_controls(Some(item));
+        }
     }
-    // The pin gates its stop on the flag already being on (2061): a second
-    // stop changes nothing, and so does a stop of a script that is already
-    // off. The flag is written either way, as the pin's `GeneralEnable =
-    // false` at 2064 sits inside the guard but can only turn a true to a
-    // false.
-    if !was_on {
-        return;
-    }
-    // 2065-2068: the script leaves the run queue, the timer's time left is
-    // kept for the start, and `UnregisterFromNotifications` takes the
-    // standard-sleep, timer and touch handles off the heap. Both figures the
-    // start needs are read here, before the forget takes them.
-    //
-    // The timer's figure is the pin's `wasEnabled ? TimerTimeLeft(script) :
-    // null` (2066), and `wasEnabled` is `st.Enabled` read before the flag
-    // turned — the flag conjoined with the parcel rule
-    // (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — so a stop of a
-    // script the parcel pauses keeps nothing. `TimerTimeLeft` itself
-    // (2087-2094) answers null for no interval, 0 for a spent handle, and
-    // the deadline's remainder otherwise, clamped at zero.
-    //
-    // The sleep's figure is the heap's own absolute deadline. The pin does
-    // not keep it in a map: `UnregisterFromNotifications` takes the handle
-    // off the heap and leaves `st.NextWakeup` alone, and `StartAfterStop`
-    // 2121-2124 re-tracks that value.
-    let mut timer_left: Option<u64> = None;
-    if was_on && !held.paused && held.timer.interval_ms > 0 {
-        timer_left = Some(
-            host.deadline(held.held_id, Wake::Timer)
-                .map_or(0, |ready_on| ready_on.saturating_sub(now)),
-        );
-    }
-    held.stopped = Some(StoppedRest {
-        sleep_until: host.deadline(held.held_id, Wake::None),
-        timer_left,
-    });
-    host.forget(held.held_id);
-    held.timer.armed = false;
-    held.timer.armed_at = None;
-    // 2069-2071, the third of `OnScriptStopped`'s three legs and the one Q799's
-    // review FIX 3 gives a door: the taken controls go, the record beside them
-    // stays, and the start takes them up again. The pin's comment says as much —
-    // "the async handlers stop and taken controls are let go. Their records stay,
-    // so a start takes them up again (StartAfterStop)" — and the harm without it
-    // is the one the review names: with passing disabled the registration puts
-    // the script's bits into the holder avatar's ignored word, the word the
-    // movement filter subtracts, and a stop that left it standing suppressed the
-    // avatar's movement for as long as the script stayed stopped.
-    //
-    // The gate is the pin's `wasEnabled` at 2063 and 2071, the flag conjoined
-    // with the parcel rule — the same reading `timer_left` above takes — so a
-    // stop of a script the parcel pauses releases nothing, as it keeps no timer
-    // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
-    // the kept figures (2066-2068), in the pin's order; nothing here reads the
-    // registration, so the order is the pin's rather than Ferroan's need.
-    if was_on
-        && !held.paused
-        && let Some(bridge) = bridge
-    {
-        bridge.release_controls(Some(item));
+    // 2074, `script.SetScriptEventFlags()`: the last act of the call, on both
+    // arms and on neither's early exit, as the pin's sits outside its own
+    // `if (req.Enable)` / `else if`. [`effective_subscription`] is the gate
+    // `LSLSystemAPI.cs` 562-569 gives it.
+    runtime.publish_subscription(SessionId::Item(item), effective_subscription(held));
+}
+
+/// The subscription word the pin's `SetScriptEventFlags` (`LSLSystemAPI.cs`
+/// 559-570 at Pin10 `7dbaf74dd6`) writes for one session: its declared
+/// handler bits when the script may run, and **zero** when it may not.
+///
+/// The pin's gate is `GeneralEnable && Enabled && LocalDisable ==
+/// LocalDisableFlag.None`, and `Enabled` is itself `GeneralEnable &&
+/// LocalDisable == None` (`RuntimeState.cs` 347-353), so the whole conjunction
+/// reduces to the owner's flag conjoined with the local-disable flag. Ferroan
+/// carries the latter as [`RegionHeld::paused`] — the parcel is the only hold
+/// bit it has, so `!paused` is the pin's `LocalDisable == None` — and the
+/// owner's as [`RegionHeld::general_enable`].
+///
+/// The declared half is [`session_subscription_mask`], which is the pin's
+/// `EventTypesHandledIn(LSLState)` run through `MapEventFlag` with the touch
+/// trio's one implication.
+fn effective_subscription(held: &RegionHeld) -> u64 {
+    if held.general_enable && !held.paused {
+        session_subscription_mask(&held.session)
+    } else {
+        0
     }
 }
 
@@ -3992,6 +4029,24 @@ fn drive_held(
     // and then requests reads a depth the pin would count higher; the
     // recording's pressure cases drive none between the post and the call,
     // and `docs/found/Q372.md` records the divergence.
+    // The subscription mask the frame's grab path reads (Q859): the pin writes
+    // it at every state change (`XMRInstBackend.cs` 609, `SetScriptEvents`
+    // with the new state's flags) and reads it back off the part's aggregate
+    // (`SceneObjectPart.cs` 5451-5465) without waiting on this thread, so the
+    // thread publishes what the engine reads at the drive's start — the same
+    // point and the same reason as the queue depth below. A state change inside
+    // this drive is published where the pin makes it, at the change itself and
+    // not at the next drive's start: the pin's mask moves on the engine thread
+    // the instant `StateChange` runs and the scene thread reads it the instant
+    // it asks, so waiting for the next publication would leave a script that
+    // changes state and then goes idle holding the frame on the previous
+    // state's word for as long as it stays idle. The `if drive.state_changed`
+    // publication below is that point, and `run_delivery` makes the same one
+    // for the delivery it drives.
+    runtime.publish_subscription(
+        SessionId::Item(item),
+        session_subscription_mask(&held.session),
+    );
     runtime.note_queue_depth(
         SessionId::Item(item),
         held.posted
@@ -4227,6 +4282,15 @@ fn drive_held(
             // heap with the rest, and the report's carried flag re-arms it
             // for the state that has timer().
             if drive.state_changed {
+                // The pin's `StateChange` writes the new state's flags to the
+                // part at the change itself (`XMRInstBackend.cs` 609), and
+                // `region_continue` moved `held.session` to that state in
+                // place, so this is the word the pin's scene thread reads now
+                // rather than at the next drive's start (Q859).
+                runtime.publish_subscription(
+                    SessionId::Item(item),
+                    session_subscription_mask(&held.session),
+                );
                 let dropped = clear_session_queues(held);
                 host.remove_timer(held.held_id);
                 held.timer.armed = false;
@@ -4683,6 +4747,14 @@ fn run_delivery(
             // change state or reset, and the cleared queues' drops hand over
             // before the drive's completions, in the pin's order.
             if drive.state_changed {
+                // The same point as `drive_held`'s (Q859): `XMRInstBackend.cs`
+                // 609 writes the new state's flags at the change, and
+                // `region_post` moved `held.session` there in place, so the
+                // frame reads the new word and not the event's own state's.
+                runtime.publish_subscription(
+                    SessionId::Item(item),
+                    session_subscription_mask(&held.session),
+                );
                 let dropped = clear_session_queues(held);
                 host.remove_timer(held.held_id);
                 held.timer.armed = false;
@@ -8706,6 +8778,20 @@ fn script_main(
                                 Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
+                                    // The start drive has run, so the session
+                                    // carries its default state's subscriptions
+                                    // already: the pin writes them in `Reset`
+                                    // before `state_entry` posts
+                                    // (`XMRInstRun.cs` 888), and the frame's
+                                    // grab path reads the published mask without
+                                    // waiting on this thread (Q859). A paused
+                                    // start carries them too — a pin script the
+                                    // parcel holds is still a script whose state
+                                    // declares its handlers.
+                                    runtime.publish_subscription(
+                                        SessionId::Item(item),
+                                        session_subscription_mask(&session),
+                                    );
                                     state.paused = !run;
                                     hand_says(&mut sink, &state);
                                     hand_ran(&mut sink, &state);
@@ -9143,6 +9229,15 @@ fn script_main(
                                     Ok((mut session, mut state, drive)) => {
                                         let held_id = next_held;
                                         next_held = next_held.wrapping_add(1);
+                                        // As the region start's: the imported
+                                        // document's state ran, so the session
+                                        // carries its subscriptions now and the
+                                        // frame reads them without waiting on
+                                        // this thread (Q859).
+                                        runtime.publish_subscription(
+                                            SessionId::Item(item),
+                                            session_subscription_mask(&session),
+                                        );
                                         // A running document holds its session
                                         // unpaused; a stopped one holds it paused,
                                         // as the pin's `m_Running = false` leaves
@@ -9654,6 +9749,46 @@ fn script_main(
                                         );
                                         runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     }
+                                    // The restored session's subscriptions come
+                                    // with the state its payload carried, as the
+                                    // pin's restored script keeps the mask its
+                                    // last `SetScriptEvents` wrote
+                                    // (`XMRInstBackend.cs` 609). Publish what the
+                                    // engine reads now, before the first drive
+                                    // after the restore (Q859). A restore with no
+                                    // routing published no mark above, so this
+                                    // publishes nothing and the item answers no
+                                    // subscriptions, as an unheld session does.
+                                    //
+                                    // The word is the **effective** one and not
+                                    // the declared one (Q859's review FIX 2, the
+                                    // same gate [`effective_subscription`] gives
+                                    // the enable transition): the pin's restore
+                                    // runs through the load path, whose
+                                    // `interp.SetScriptEventFlags()`
+                                    // (`PhloxExecutionScheduler.cs` 374) sits
+                                    // after the state came back out of the
+                                    // payload and so reads the row's own
+                                    // `GeneralEnable`, and
+                                    // `LSLSystemAPI.cs` 562-569 answers zero
+                                    // when it is off. A row saved stopped — the
+                                    // crash and the owner's stop both save it so
+                                    // — therefore restores answering no
+                                    // subscription, and the group it sits in is
+                                    // draggable the moment the region is up
+                                    // instead of holding still until someone
+                                    // ticks the checkbox. The figure is
+                                    // `lifecycle.general_enable`, the row's own
+                                    // and the one the `RegionHeld` below is born
+                                    // with, so the two reads cannot part.
+                                    runtime.publish_subscription(
+                                        SessionId::Item(item),
+                                        if lifecycle.general_enable {
+                                            session_subscription_mask(&session)
+                                        } else {
+                                            0
+                                        },
+                                    );
                                     // Q799: the enable the row was saved with
                                     // decides whether the restored session is
                                     // scheduled at all. The pin restores a
@@ -16557,6 +16692,88 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// `ApplyEnableDisable`'s last act — `script.SetScriptEventFlags()`
+    /// (`PhloxExecutionScheduler.cs` 2074) — which Q859's review FIX 2 gives a
+    /// door: the subscription word the frame's grab path reads moves with the
+    /// owner's checkbox in **both** directions, and a stop takes it to zero
+    /// rather than leaving the last drive's word standing.
+    ///
+    /// The word is the one `Scene::holds_anytouch`
+    /// (`crates/ferroan-scene/src/frame/scene_grab.rs` 881–889) ORs over a
+    /// group's items and tests against [`SharedRuntime::ANYTOUCH`], and the
+    /// gate it stands behind is `GrabMovement`'s
+    /// (`SceneObjectGroup.cs` 4929–4934): a group whose scripts subscribe the
+    /// touch trio is refused the hand. Without the publication on the stop, a
+    /// script the owner stopped kept holding its object still — the drag went
+    /// on being refused on the strength of a subscription the owner had turned
+    /// off — and the same word came back on the start, so the two halves are
+    /// measured together here.
+    ///
+    /// The three assertions fail on an implementation that publishes only at
+    /// the drive's start: the stop takes the session off the run queue, so no
+    /// drive runs for it and the word the start's drive published is the word
+    /// the frame goes on reading.
+    #[test]
+    fn a_stop_clears_the_published_subscription_and_a_start_restores_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        // All three of the trio, so the declared word is `ANYTOUCH` exactly and
+        // the compare below is an equality and not a subset. `touch_start`
+        // alone would answer `ANYTOUCH` at the frame's test and no more, which
+        // would let a mask that lost `touch` pass.
+        let source = b"default {\
+            touch_start(integer n) { llSay(0, \"start\"); }\
+            touch(integer n) { llSay(0, \"touch\"); }\
+            touch_end(integer n) { llSay(0, \"end\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item(285),
+                asset(285),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        let held = [item(285)];
+        assert_eq!(
+            runtime.subscription_mask(&held),
+            SharedRuntime::ANYTOUCH,
+            "the region start published no touch subscription for a script declaring the trio"
+        );
+        assert_quiet(&notes);
+
+        // The owner's stop. `ProcessEnableDisable` runs before the pass's
+        // timeslices (1363), so the publication lands here and the drive guard
+        // at [`drive_held`] 3754 takes nothing after it.
+        assert!(thread.region_set_enabled(item(285), false).unwrap());
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(
+            runtime.subscription_mask(&held),
+            0,
+            "a stopped script kept the subscription its last drive published"
+        );
+        assert_quiet(&notes);
+
+        // And the owner's start puts the word back, without waiting on a drive:
+        // 2074 runs on the way in as well as on the way out.
+        assert!(thread.region_set_enabled(item(285), true).unwrap());
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(
+            runtime.subscription_mask(&held),
+            SharedRuntime::ANYTOUCH,
+            "a started script published no touch subscription"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A parcel-paused session stays paused for its lifetime: the scheduler
     /// never drives it, so nothing it queued runs and nothing reaches the
     /// sink, as the pin keeps the parcel flag on the script and removes it
@@ -17219,6 +17436,129 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 say(0, b"after"),
             ],
             "the delivered handler's llAdjustDamage did not take the pin's refusal"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A state change inside a drive moves the published word at the change and
+    /// not at the next drive's start (Q859). The pin writes the new state's
+    /// flags to the part in `StateChange` itself — `XMRInstBackend.cs` 609,
+    /// `m_Part.SetScriptEvents(m_ItemID, GetStateEventFlags(stateCode))` — and
+    /// the scene thread reads them back off the part's aggregate
+    /// (`SceneObjectPart.cs` 5451-5465) whenever it asks, so a script that
+    /// changes state and then goes idle leaves the frame on the new word. The
+    /// frame's grab path reads that word, and a word one state behind decides a
+    /// drag against the pin: a group whose old state declared `touch_start` and
+    /// whose new one does not still holds still, and the reverse lets a drag
+    /// through a group the pin refuses.
+    ///
+    /// Both drives that deliver a handler are measured, because they are not the
+    /// same function and each publishes at its own `if drive.state_changed`. The
+    /// `touch_start` parks in a sleep, so its change lands in the drive
+    /// [`drive_held`] resumes; the `changed` that follows runs to its change
+    /// inside the drive [`run_delivery`] starts. The words are read off
+    /// [`SharedRuntime::subscription_mask`], the aggregate the frame reads, and
+    /// not off the session: the gap is between what the engine holds and what
+    /// the thread published.
+    #[test]
+    fn a_state_change_inside_a_drive_moves_the_published_word() {
+        // `LSLEventBit::StateEntry`, the bit a state declaring `state_entry`
+        // always carries: the engine's registry is `LSLBuiltins.h`'s
+        // `LUAU_LSL_EVENTS` in file order from 1 (`state_entry` first, so bit 0)
+        // and `LSLEventBit::name` is `1 << (LSLEvent::name - 1)`. `slua-patch/
+        // ll-builtins.txt` appends `ll*` names and replaces no event registry,
+        // so the enum's order is the runtime's — the same order
+        // [`crate::events::ObjectEvent::index`] hardcodes for the touch trio.
+        // The last phase's expectation is that bit and nothing else: `three`
+        // declares no event handler, so its word is the entry's alone, and a
+        // word still carrying the touch trio or `two`'s `changed` bit is the old
+        // state's word standing.
+        const STATE_ENTRY_BIT: u64 = 1;
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(783);
+        // `default` declares `touch_start`, so its word carries the three touch
+        // bits `session_subscription_mask` implies from `touch`. `two` declares
+        // `changed` and no touch handler and `three` declares no event handler,
+        // so the first change must take the touch trio out and the second must
+        // take `changed` out with them and leave the entry bit standing.
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSleep(0.3);\
+                state two;\
+            }\
+        }\
+        state two {\
+            state_entry() { llSay(0, \"two\"); }\
+            changed(integer mask) {\
+                if (mask == 8) { state three; }\
+            }\
+        }\
+        state three {\
+            state_entry() { llSay(0, \"three\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 8_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(783),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        assert_ne!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "the region start published no touch word, or this proves nothing"
+        );
+
+        // The touch parks: the handler sleeps before it changes state, so the
+        // drive that delivered it reports no change and the word stands.
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        assert_ne!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "a drive that changed no state moved the word"
+        );
+
+        // The sleep is served and the scheduler resumes the handler, whose next
+        // statement changes state: the word must follow it in that drive.
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"two")],
+            "the resumed handler did not reach the new state's entry"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
+            0,
+            "a state change inside drive_held's drive left the old word standing"
+        );
+
+        // The same fact on the drive `region_post` starts itself.
+        thread
+            .region_post(item_id, RegionEvent::Changed(8))
+            .unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"three")],
+            "the delivered handler did not change state"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item_id]),
+            STATE_ENTRY_BIT,
+            "a state change inside run_delivery's drive left the old word standing"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();
