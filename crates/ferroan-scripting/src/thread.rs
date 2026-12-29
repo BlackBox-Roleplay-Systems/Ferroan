@@ -18378,6 +18378,334 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    // Q509a's review FIX 1 to FIX 3, the three probes the review ran, kept next
+    // to the start-then-stop witness above. All three ride the one cause the
+    // manager's ruling of 29 December names: the `RegionSetEnabled` arm used to
+    // empty the whole command channel, handling each request it found and moving
+    // everything else into an inbox. A request therefore ran ahead of the
+    // commands behind it, an admission was deferred past the stop of the session
+    // it was to create, a save was dropped with the inbox when a shutdown ended
+    // the thread, and every reservation the drain released was released while
+    // its command was still held. The loop now holds its own pass off behind a
+    // standing batch — the window — and takes the channel's own commands in the
+    // channel's own order through the ordinary match, so an admission between two
+    // requests has run before the batch is applied, a save is answered in its
+    // place, a stop ends the thread where it stands in the channel, and nothing
+    // is deferred at all.
+
+    /// A session's source for the three probes: these scripts exist to be
+    /// admitted, saved and stopped, not to speak, so a note reaching the sink is
+    /// always an extra one and no probe is carried by what its own source says.
+    const BATCH_PROBE_QUIET: &[u8] = b"default { state_entry() { } }";
+
+    /// The longest a probe waits for the loop to announce a park it was asked
+    /// for. The loop takes a command between passes, so a park that does not
+    /// arrive is a loop not taking commands, and an unbounded wait would hang the
+    /// run instead of reporting it.
+    const PARK_WAIT: Duration = Duration::from_secs(10);
+
+    /// The parks a probe asks for and their releases. [`ScriptThread`] joins its
+    /// thread when it is dropped, so a probe that panicked with a park still held
+    /// would hang the run instead of reporting the failure — the reason the save
+    /// probe releases its gate before its assertions (`tests/thread_save.rs`). A
+    /// probe declares this after the thread it guards, so it drops first and lets
+    /// the parks go before that join.
+    struct ParkReleases {
+        parks: Vec<Option<(Receiver<()>, Sender<()>)>>,
+    }
+
+    impl ParkReleases {
+        /// Ask the loop to park inside one command and keep both ends. The
+        /// announcement is not awaited here: a park asked for behind another park
+        /// cannot announce until the first is released, so a probe that waited
+        /// for it now would sit out [`PARK_WAIT`] and then report a park that was
+        /// never coming.
+        fn queue(&mut self, thread: &ScriptThread) -> usize {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            thread
+                .park_until(entered_tx, release_rx)
+                .expect("the park was accepted");
+            self.parks.push(Some((entered_rx, release)));
+            self.parks.len() - 1
+        }
+
+        /// Wait for the park at `index` to announce that the loop is inside it.
+        fn entered(&self, index: usize) {
+            let (entered, _) = self.parks[index].as_ref().expect("the park was queued");
+            entered
+                .recv_timeout(PARK_WAIT)
+                .expect("the loop never reached the park");
+        }
+
+        /// Let the park at `index` go on.
+        fn release(&mut self, index: usize) {
+            let (_, release) = self.parks[index].take().expect("the park was queued");
+            release.send(()).expect("the loop was released");
+        }
+    }
+
+    impl Drop for ParkReleases {
+        fn drop(&mut self) {
+            for park in &mut self.parks {
+                if let Some((_, release)) = park.take() {
+                    let _ = release.send(());
+                }
+            }
+        }
+    }
+
+    /// A stop queued behind its target's own asynchronous start survives that
+    /// start (Q509a's review FIX 1).
+    ///
+    /// Three submissions ride in while the loop is parked inside one command: an
+    /// enable request for another item — the request that opens the batch, and so
+    /// the window that holds the loop's pass off — the target's asynchronous
+    /// start, and then the target's stop. The pin applies its whole
+    /// enable/disable queue at `DoWork` 1363 and only then timeslices at 1370, so
+    /// nothing runs between the queue's entries, and a load that is still queued
+    /// when the batch is applied is not waited for: `ApplyEnableDisable` returns
+    /// at 2041 for an item `m_AllScripts` holds no interpreter for, and the
+    /// `finally` at 2028-2034 spends the request's pending mark whether the entry
+    /// applied or passed. The window keeps that order and takes the channel's own
+    /// commands in the channel's own order, so the target's admission has run by
+    /// the time its stop is recorded and [`record_enable`] finds the session
+    /// instead of passing the no-session exit the drain reached before the
+    /// admission ran.
+    ///
+    /// The start's completion is awaited before the reading, so the probe cannot
+    /// pass on a thread that never admitted the target: surviving the admission
+    /// is the claim. The read is the pin's `GetScriptRunning` (924-939), which a
+    /// pending request answers first, so it reads false whether the window has
+    /// applied the stop or is still holding it off.
+    #[test]
+    fn a_stop_queued_behind_an_async_start_survives_its_admission() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The other item's session is what opens the batch: a request for an
+        // item this thread holds no session for records no entry, and with no
+        // entry the loop opens no window and takes none of it.
+        let (sink, _notes) = channel_sink();
+        thread
+            .region_start(
+                item(70),
+                asset(70),
+                BATCH_PROBE_QUIET,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the other item's session started");
+        let mut parks = ParkReleases { parks: Vec::new() };
+        let first = parks.queue(&thread);
+        parks.entered(first);
+
+        // The three submissions, in the order the review ran them.
+        thread
+            .queue_region_set_enabled(item(70), false)
+            .expect("the other item's request was accepted");
+        let (done_tx, done_rx) = mpsc::channel();
+        let (target_sink, _target_notes) = channel_sink();
+        thread
+            .region_start_async(
+                item(71),
+                asset(71),
+                BATCH_PROBE_QUIET,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                target_sink,
+                test_routing(),
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done_tx.send(result);
+                }),
+            )
+            .expect("the target's start was accepted");
+        thread
+            .queue_region_set_enabled(item(71), false)
+            .expect("the target's stop was accepted");
+        parks.release(first);
+
+        let started = done_rx.recv_timeout(NOTE_WAIT).expect(
+            "the target's start never completed, so the stop was never tested against an \
+             admission that ran",
+        );
+        assert!(
+            started.is_ok(),
+            "the target's start was refused: {:?}",
+            started.err()
+        );
+        let life = thread
+            .region_lifecycle(item(71))
+            .expect("the lifecycle read was answered");
+        assert!(
+            !life.as_ref().is_some_and(|life| life.running),
+            "the stop queued behind its target's start was lost, and the target reads: {life:?}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A shutdown queued behind an accepted save does not discard it (Q509a's
+    /// review FIX 2).
+    ///
+    /// The save contract at [`ScriptThread::save_scripts_within`] keeps the
+    /// command queued with its writer beside it when the wait expires, so a stop
+    /// whose script was merely slow still lands its state and only a drive that
+    /// never returns lands nothing. The drain broke that contract from the other
+    /// side: it moved the save into the inbox and then exited at the shutdown
+    /// queued behind it, dropping the inbox and with it the writer, so the
+    /// payloads were lost without ever being offered. The window answers the save
+    /// in its place — it is earlier in the channel than the stop — and the stop
+    /// then ends the thread where it stands.
+    #[test]
+    fn a_shutdown_behind_an_accepted_save_still_lands_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let (sink, _notes) = channel_sink();
+        thread
+            .region_start(
+                item(72),
+                asset(72),
+                BATCH_PROBE_QUIET,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the script loaded");
+        let mut parks = ParkReleases { parks: Vec::new() };
+        let first = parks.queue(&thread);
+        parks.entered(first);
+
+        // A state change, then the save with its writer, then the shutdown.
+        thread
+            .queue_region_set_enabled(item(72), false)
+            .expect("the state change was accepted");
+        let (writer_tx, writer_rx) = mpsc::channel();
+        let write: Box<dyn FnOnce(Vec<SavedScript>) + Send> = Box::new(move |entries| {
+            let _ = writer_tx.send(entries);
+        });
+        // Far shorter than any drive here: the loop is parked, so the save
+        // cannot be answered and the wait gives up, which is the state the
+        // review found the drain dropping.
+        let given_up = thread.save_scripts_within(Duration::from_millis(200), Some(write));
+        thread
+            .submit(Command::Stop)
+            .expect("the shutdown was accepted");
+        parks.release(first);
+
+        assert!(
+            matches!(given_up, BoundedSave::GivenUp),
+            "the save answered inside its bound while the loop was parked, so the case the \
+             review ran was never reached"
+        );
+        let entries = writer_rx
+            .recv_timeout(NOTE_WAIT)
+            .expect("the writer never landed the payloads the accepted save owed");
+        assert_eq!(entries.len(), 1, "the save wrote {} rows", entries.len());
+        assert_eq!(entries[0].item, item(72));
+        assert_eq!(entries[0].asset, asset(72));
+        thread.stop().unwrap();
+    }
+
+    /// The commands behind a standing batch stay charged to the command queue
+    /// (Q509a's review FIX 3).
+    ///
+    /// The review parked the loop immediately after it had moved 63 ordinary
+    /// commands into its inbox and found it would take 64 more before reporting a
+    /// full queue, leaving 127 waiting: the drain released each reservation while
+    /// retaining the command, and its receive loop kept draining a channel its
+    /// producers continued to refill. The bound is `script.command-queue`
+    /// (`docs/limits/script.command-queue.md`) and deferred work is charged to
+    /// it. The loop now holds no command of its own — a command is taken up out
+    /// of the channel and its slot released there — so the queue is full before
+    /// the loop takes anything, and after the loop has taken the request and the
+    /// second park the 63 behind them are still charged: exactly one more
+    /// submission has room and the next is the bound's own refusal.
+    #[test]
+    fn commands_behind_a_standing_batch_stay_charged_to_the_bound() {
+        let mut thread = ScriptThread::start().unwrap();
+        // A session, so the request below records a batch entry and opens the
+        // window the 63 stand behind.
+        let (sink, _notes) = channel_sink();
+        thread
+            .region_start(
+                item(73),
+                asset(73),
+                BATCH_PROBE_QUIET,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the session started");
+        let mut parks = ParkReleases { parks: Vec::new() };
+        let first = parks.queue(&thread);
+        parks.entered(first);
+
+        // The request, then the second park ahead of the 63, then the 63 ordinary
+        // commands. The queue is full at the channel's own depth and the next
+        // submission is the bound's refusal, which is the control the rest of the
+        // probe reads against.
+        thread
+            .queue_region_set_enabled(item(73), false)
+            .expect("the request was accepted");
+        let second = parks.queue(&thread);
+        let accepted = (0..COMMAND_QUEUE as u64 - 1)
+            .map(|id| {
+                let (reply, _rx) = mpsc::channel();
+                thread.submit(Command::Enqueue { id, reply }).is_ok()
+            })
+            .count();
+        let (reply, _rx) = mpsc::channel();
+        let full = thread
+            .submit(Command::Enqueue {
+                id: COMMAND_QUEUE as u64,
+                reply,
+            })
+            .is_err();
+
+        // The first park releases: the loop takes the request, which opens the
+        // window, and then the second park, which is ahead of the 63 in the
+        // channel. It is now parked inside the window with all 63 in flight and
+        // still charged to the bound.
+        parks.release(first);
+        parks.entered(second);
+        let room = {
+            let (reply, _rx) = mpsc::channel();
+            thread.submit(Command::Enqueue { id: 900, reply }).is_ok()
+        };
+        let (reply, _rx) = mpsc::channel();
+        let refused = thread.submit(Command::Enqueue { id: 901, reply }).is_err();
+        parks.release(second);
+        thread.stop().unwrap();
+
+        assert_eq!(
+            accepted,
+            COMMAND_QUEUE - 1,
+            "the commands behind the batch were not all accepted while the queue was full"
+        );
+        assert!(
+            full,
+            "the bound took a command while the queue was already full"
+        );
+        assert!(
+            room,
+            "the bound left no room for the one command the queue's depth allows"
+        );
+        assert!(
+            refused,
+            "a command behind a standing batch was taken without its reservation being \
+             charged to the bound, so the bound read a queue that was not full"
+        );
+    }
+
     /// A sleep's deadline is taken when the drive that slept returns, not
     /// at the start of the scheduler pass: the pin sets `NextWakeup` from
     /// `Clock.Now` at the sleep (`LSLSystemAPI.cs` 248,
