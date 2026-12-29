@@ -1018,29 +1018,41 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
-    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at Pin10
-    /// `7dbaf74dd6`): "The mass of the physics actor; while the avatar has no
-    /// actor, the last mass it had (0 if it never had one)." The actor's mass is
-    /// `JoltCharacter.Mass => _mass` (`JoltCharacter.cs` 422), and `_mass` is
-    /// written once, by the constructor at 108 — `_mass = MassFor(size)` over
-    /// the appearance's box size, which `AddToPhysicalScene` hands `AddAvatar`
-    /// at `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
+    /// The mass of the actor this presence holds right now, and `0` while it
+    /// holds none. `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at
+    /// Pin10 `7dbaf74dd6`) reads `PhysicsActor.Mass` and returns
+    /// [`Self::last_known_mass`] when the actor is null, so the two fields are
+    /// the pin's two and [`Self::get_mass`] is the method's two arms.
+    ///
+    /// The actor's own mass is `JoltCharacter.Mass => _mass`
+    /// (`JoltCharacter.cs` 422), and `_mass` is written once, by the
+    /// constructor at 108 — `_mass = MassFor(size)` over the appearance's box
+    /// size, which `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
     /// (411), which no path here reaches. Ferroan's avatar size is the constant
     /// its own character create passes (`frame/character.rs`'s `MarkerRequest`),
     /// so [`ferroan_physics::mass_for`] of [`ferroan_physics::DEFAULT_AVATAR_SIZE`]
-    /// is the number, and [`Self::new`] writes it once.
-    ///
-    /// Nothing moves it afterwards, which is the pin's behaviour and not a
-    /// shortcut: a sit and a crossing both take the actor away
-    /// (`RemoveFromPhysicalScene` 1821-1835) and `GetMass` answers
-    /// `m_lastKnownMass` (569, 6285) from then on, the same number the actor
-    /// carried. The one place the two differ is the window before the pin makes
-    /// its actor, where a presence answers `0` and this answers the default;
-    /// [`Body::steps`] is false for a seated, object-seated and child body, so
-    /// writing this at the character create instead would leave those three
-    /// answering zero and the pin's remembered mass. `docs/found/Q465a.md`
-    /// records the window. Q465a (P4.G8.2a).
+    /// is the number [`Self::add_actor`] writes, and [`Self::new`] writes
+    /// nothing because a fresh presence holds no actor: the pin answers `0` to
+    /// it until `AddToPhysicalScene` (1628, 1633) makes one. Q465a's review
+    /// round.
     pub(super) mass: f32,
+    /// `ScenePresence.m_lastKnownMass` (`ScenePresence.cs` 569 at Pin10): the
+    /// last positive mass the actor this presence held carried, and the answer
+    /// `GetMass` gives once the actor is gone. Its two writers are
+    /// `RemoveFromPhysicalScene` (1821-1836, the write at 1826-1828, taken by
+    /// `MakeChildAgent` 1791 and by every sit, crossing and teleport that takes
+    /// the actor away) and `GetMass` itself (6288-6289, which reads the actor's
+    /// mass and keeps it when it is positive).
+    ///
+    /// This port writes it in [`Self::remove_actor`] alone. The second writer is
+    /// the same number in every path that reaches it: an actor's mass does not
+    /// change between two reads (`_mass` is written by the constructor and the
+    /// `Size` setter alone, and no path here reaches the setter), and every path
+    /// that takes the actor away goes through `RemoveFromPhysicalScene`, which
+    /// writes what [`Self::get_mass`] would have written on the read before it.
+    /// `docs/found/Q465a.md` records the narrowing. Q465a's review round.
+    pub(super) last_known_mass: f32,
     /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
     /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
     /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
@@ -1815,11 +1827,13 @@ impl Avatar {
         Self {
             body,
             pose,
-            // `JoltCharacter`'s constructor (108) over the default appearance
-            // box, the one size Ferroan's character create passes: the mass this
-            // avatar answers from the moment it is seated, and the mass its own
-            // character would carry. See the field's own comment. Q465a.
-            mass: ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE),
+            // `GetMass` (6281-6291) over a presence the pin has not made an
+            // actor for: `PhysicsActor` is null, so it answers
+            // `m_lastKnownMass`, whose field initialiser is the default `0f`.
+            // [`Self::add_actor`] writes both from the moment the actor exists.
+            // Q465a's review round.
+            mass: 0.0,
+            last_known_mass: 0.0,
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
@@ -1877,5 +1891,67 @@ impl Avatar {
         self.presence = presence;
         self.body
             .set_bot_client(presence == crate::npc::PresenceType::Npc);
+    }
+
+    /// `AddToPhysicalScene` (`ScenePresence.cs` 5527-5561 at Pin10): the actor
+    /// this presence holds, and the mass it carries. `MakeRootAgent` (1435, the
+    /// call `CompleteMovement` makes at 2375) reaches it twice, at 1628 and
+    /// 1633, and so do the sit and fly paths at 1888, 1905, 2789, 3418, 4981
+    /// and 5359; the actor's own `JoltCharacter` constructor (108) writes
+    /// `_mass = MassFor(size)` over the box `AddToPhysicalScene` hands
+    /// `AddAvatar` at 5550-5552.
+    ///
+    /// Ferroan's actor carries no box of its own — an avatar appearance is a
+    /// Q465a divergence this file does not model — so the box is
+    /// [`ferroan_physics::DEFAULT_AVATAR_SIZE`], the port of
+    /// `JoltCharacter.DefaultAvatarSize` (129, the appearance's 0.45 x 0.6 x 1.9
+    /// with `AVBOXAJUST`'s 0.2 m on the height, as the comment at 128-129 says)
+    /// and the size `frame/character.rs`'s `MarkerRequest` passes at 663. The
+    /// mass is therefore [`ferroan_physics::mass_for`] of that constant, which
+    /// is `MassFor` (134-138) over `DefaultAvatarMass` (125), and not a second
+    /// number. The pin's error branch — an actor already held is logged and
+    /// overwritten (5533-5538) — has no counterpart: [`Body::new_actor`] writes
+    /// the same flag twice and clears the contact, as a new actor's does.
+    /// Q465a's review round.
+    pub(super) fn add_actor(&mut self) {
+        self.body.new_actor();
+        self.mass = ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE);
+    }
+
+    /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836 at Pin10): the
+    /// actor goes, and a positive mass stays behind as
+    /// [`Self::last_known_mass`]. `MakeChildAgent` (1744, whose `RemoveFromPhysicalScene`
+    /// call is at 1791) is the call this port reaches; the sit, crossing and
+    /// teleport paths reach the same method at the pin (1289, 1885, 1901, 2776,
+    /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
+    /// any of them, so nothing is lost by writing it here and not there.
+    ///
+    /// A presence that holds no actor keeps what it remembered: the pin's
+    /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
+    /// run (1823-1824). Q465a's review round.
+    pub(super) fn remove_actor(&mut self) {
+        if self.body.has_actor() && self.mass > 0.0 {
+            self.last_known_mass = self.mass;
+        }
+        self.body.set_actor(false);
+        self.mass = 0.0;
+    }
+
+    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at Pin10): "The
+    /// mass of the physics actor; while the avatar has no actor, the last mass
+    /// it had (0 if it never had one)." The two arms are [`Self::mass`] and
+    /// [`Self::last_known_mass`], and [`Body::has_actor`] is the pin's
+    /// `PhysicsActor is null`.
+    ///
+    /// The pin's own positive-mass write on read (6288-6289) is not here; the
+    /// field's comment says why that is the same number in every path this port
+    /// reaches. Q465a's review round.
+    #[must_use]
+    pub(super) fn get_mass(&self) -> f32 {
+        if self.body.has_actor() {
+            self.mass
+        } else {
+            self.last_known_mass
+        }
     }
 }

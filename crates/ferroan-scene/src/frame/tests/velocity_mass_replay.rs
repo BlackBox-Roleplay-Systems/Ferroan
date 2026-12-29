@@ -304,10 +304,18 @@ const VELOCITY_MASS_CHILD_AGENT_MASS: f32 = 0.01;
 /// are recorded — the wearer's as its `wearer-vel` note line and the seat's as
 /// its `seat-vel` one — and the seat's is what the replay seeds its seat part's
 /// stored velocity with, exactly as `linkset` seeds its two parts. The wearer's
-/// is seeded through the login pose, which is `m_velocity` the way Q511c's local
-/// teleport writes it (`scene_local_teleport.rs` 600).
+/// is seeded twice: through the login pose, which is `m_velocity` the way Q511c's
+/// local teleport writes it (`scene_local_teleport.rs` 600), and again through
+/// [`TerrainFrame::stored_velocity`] after the arrival, which is where the
+/// harness puts it (`VelocityMass.cs` 497-503) and the only point a read can
+/// take it from once `arrive_at_rest` has zeroed the first.
 const VELOCITY_MASS_WEARER_VELOCITY: [f32; 3] = [-0.5, 0.75, 0.0];
 const VELOCITY_MASS_SEAT_VELOCITY: [f32; 3] = [0.0, 0.0, -1.25];
+
+/// The look-at `Request::Arrive` turns the wearer to, the east vector every
+/// other replay in this tree arrives with. The worn script reads no rotation, so
+/// the number is the convention and not a recorded one.
+const VELOCITY_MASS_LOOK_AT: [f32; 3] = [1.0, 0.0, 0.0];
 
 /// One recorded run: its name, the script's hash, the bytes it said and the
 /// queue it left.
@@ -1444,7 +1452,8 @@ fn velocity_mass_seat_part() -> ObjectPart {
     part
 }
 
-/// The wearer's login pose: the harness's placement and the stand-in's velocity.
+/// The wearer's placement, and the velocity the rig's stand-in carries: the pose
+/// the wearer logs in with and the pose its arrival is handed.
 ///
 /// `Request::Pose` builds the presence and keeps the pose it is handed
 /// (`frame.rs` 13824-13834), so this is the wearer's `m_velocity` from the moment
@@ -1452,16 +1461,20 @@ fn velocity_mass_seat_part() -> ObjectPart {
 /// standing wearer, and the one Q511c's local teleport writes the same way
 /// (`scene_local_teleport.rs` 600).
 ///
-/// The wearer **never arrives**, and that is the whole of the seeding. The next
-/// door, `Request::Arrive`, runs `arrive_at_rest`, which zeroes `pose.velocity`
-/// (15410) before any read could take it; and a tick in between would rewrite it
-/// from the stand-in, except that `Body::steps` is
+/// The wearer **arrives**, and the velocity is seeded twice for that reason.
+/// `Request::Arrive` runs `arrive_at_rest`, which zeroes `pose.velocity` before
+/// any read could take it and makes the actor that answers
+/// [`Avatar::get_mass`]; and on the pin the wearer is moving from the moment its
+/// arrival completes, because `MakeRootAgent` adds the actor at rest and the
+/// harness replaces it with a stand-in carrying `VelocityMassWearerVelocity`
+/// after `CompleteMovement` (`VelocityMass.cs` 497-503, `SceneHelpers.cs` 558),
+/// and `ScenePresence.Velocity` (875-888) reads the actor's on every read. So
+/// the rig arrives and then writes the cache through
+/// [`TerrainFrame::stored_velocity`], which is what the worker's drain writes
+/// (`frame/character.rs` 914) on a frame that has one. A tick in between would
+/// rewrite it from the stand-in, except that `Body::steps` is
 /// `!seated && !object_seat && !child && actor` (`motion.rs` 1403-1405) and the
-/// login hold sets that last one false at 13834. A presence that has logged in
-/// and not landed is also the state the pin's own rig is in: `MakeRootAgent` adds
-/// the avatar's actor at rest and the stand-in replaces it after
-/// (`VelocityMass.cs` 497-503), so neither side has the wearer moving under its
-/// own power.
+/// login hold sets that last one false.
 fn velocity_mass_wearer_pose() -> Presence {
     let mut pose = pose_at(VELOCITY_MASS_PRIM_AT);
     pose.velocity = VELOCITY_MASS_WEARER_VELOCITY;
@@ -1544,7 +1557,23 @@ fn velocity_mass_worn_rig(
         .unwrap()
         .blocking_wait()
         .unwrap();
+    // The two arrival stages, in the pin's order. `Request::Pose` is the
+    // presence the constructor builds — a child with no actor, which is
+    // `ScenePresence.cs` 1185 and the state Q465a's second FIX witnesses — and
+    // `Request::Arrive` is `CompleteMovement` (2325) making it root through
+    // `MakeRootAgent` (1435), which is the stage the committed C# rig reaches
+    // (`SceneHelpers.cs` 558) and the one whose actor answers `GetMass`
+    // (6281-6291). The stand-in's velocity follows the arrival, as the harness's
+    // does (`VelocityMass.cs` 497-503).
     login(&frame, wearer, velocity_mass_wearer_pose());
+    frame
+        .arrive(wearer, velocity_mass_wearer_pose(), VELOCITY_MASS_LOOK_AT)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .stored_velocity(wearer, VELOCITY_MASS_WEARER_VELOCITY)
+        .unwrap();
     let root = frame
         .objects
         .root_of_uuid(worn)
@@ -1922,21 +1951,29 @@ fn the_worn_child_section_matches_the_phlox_recording() {
 /// `GetMass` (`ScenePresence.cs` 6281-6291) answers `m_lastKnownMass` where the
 /// presence holds no actor, and that field is written from the actor's own at
 /// 6289 on every read and again at `RemoveFromPhysicalScene` 1828 on the way
-/// out. The first run fills it; the actor goes between the runs; the second
-/// answers `1.954922` and not zero.
+/// out. The pin's first run fills it, its harness then takes the actor away, and
+/// the second answers `1.954922` and not zero, with the velocity the stand-in
+/// carried rather than the zero a removed actor leaves (`VelocityMass.cs`
+/// 145-158).
 ///
-/// Ferroan carries one field for both arms — [`Avatar::mass`] is written once at
-/// the create and lifted by nothing, so there is no state in which the wearer
-/// holds an actor and a different state in which it does not — and the two runs
-/// therefore answer the same six lines. That is what the recording says, and
-/// what this test asserts of both: a handler that answered zero where the wearer
-/// has no actor, or that cleared the mass on the way out, fails on the second
-/// run and on nothing else.
+/// The rig here cannot take the actor away: every door that removes one in
+/// Ferroan also makes the wearer a child agent, and a child answers `0.01` to
+/// `llGetObjectMass` (2397) where the recording's second run answers the mass.
+/// So the rig's wearer arrives and holds its actor through both runs, and the
+/// two answer the same six lines — which is what the recording says of the pin's
+/// own two runs, whose difference is in the two field notes each states. What
+/// the transition itself answers is
+/// [`the_non_default_actor_mass_survives_the_removal`], on a scene built by hand
+/// where the door exists, and with a mass that is not the default so a handler
+/// answering a constant fails.
 ///
 /// The section is the one place the two runs share a frame, and they can: the
-/// rig's wearer never arrives and never holds an actor, so there is nothing for
-/// the second run to take away. What the two runs differ in is the **note** each
-/// states, and the notes ride the run rather than the section for exactly this.
+/// wearer's velocity is written onto both its actor and its pose
+/// ([`TerrainFrame::stored_velocity`]), so the tick that runs between the two —
+/// the rig's frame ticks at `FRAME_TIME`, 0.0909 s — integrates the same number
+/// and leaves it standing instead of resting the wearer. What the two runs differ
+/// in is the **note** each states, and the notes ride the run rather than the
+/// section for exactly this.
 #[test]
 fn the_worn_no_actor_section_matches_the_phlox_recording() {
     let recording = velocity_mass_recording();
@@ -2137,6 +2174,141 @@ fn worn_gone_the_presence_absent_state() {
             label
         );
     }
+}
+
+/// The mass transition on a **non-default** actor mass, which the recording's
+/// worn sections cannot witness: a handler answering a constant, and one that
+/// loses the update on the way out, both pass all six of them.
+///
+/// `GetMass` (`ScenePresence.cs` 6281-6291) answers the actor's mass while the
+/// presence holds one and `m_lastKnownMass` (569) from then on, and the pin's
+/// own harness for the first arm is
+/// `MassScopeTests.AnAttachmentReportsTheWearersMass`
+/// (`Tests/InWorldz.Phlox.Tests/MassScopeTests.cs` 82-98): it installs
+/// `new Weighted(AvatarMass)` — `AvatarMass = 70f` at 29 — through the
+/// `PhysicsActor` property's private setter and asserts both `sp.GetMass()` and
+/// the script's `llGetMass`, with `llGetMassMKS` a hundred times it (31 and
+/// `LSLSystemAPI.cs` 2381). The recording's rig installs a stand-in through the
+/// same setter but never adds it to the physics scene, so taking it away
+/// remembers nothing and every worn section answers `1.954922`,
+/// `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125) — a number a
+/// handler can answer without reading anything (`VelocityMass.cs` 152-158).
+/// Seventy is the number that tells a read apart from a constant.
+///
+/// The scene is built by hand for the reason `worn-gone` is and one of its own:
+/// the frame's doors either arrive a wearer, which installs the default mass
+/// through [`Avatar::add_actor`], or take its actor away **and** make it a child
+/// (`Request::MakeChild`), and a child answers `0.01` to `llGetObjectMass`
+/// (2397) — the arm beside the one under test, which would hide it.
+#[test]
+fn the_non_default_actor_mass_survives_the_removal() {
+    /// `MassScopeTests.cs` 29's `AvatarMass`: the number the pin's own harness
+    /// puts on a `ScenePresence`'s actor and reads back through `GetMass`.
+    const AVATAR_MASS: f32 = 70.0;
+
+    let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let mut scene = object_scene(
+        vec![velocity_mass_group(vec![velocity_mass_worn_part(&[])])],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    let root = scene
+        .objects
+        .root_of_uuid(worn)
+        .expect("the worn group is admitted");
+    // `AttachmentsModule.cs` 1144-1152's three writes: the first two on the
+    // group, the third on the wearer's list, which is what [`Scene::wearer_of`]
+    // reads and so what the attachment branch resolves through.
+    scene.objects.set_attachment(root, crate::attachments::LEFT_HAND_POINT);
+    scene.presences.insert(
+        wearer,
+        Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false),
+    );
+    scene
+        .presences
+        .get(&wearer)
+        .expect("the wearer's presence")
+        .attachments
+        .add(PresenceAttachment {
+            root_local_id: root,
+            uuid: worn,
+            point: crate::attachments::LEFT_HAND_POINT,
+        });
+
+    let call = |texts: Vec<Vec<u8>>| SceneCall {
+        func: 0,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(worn),
+        item: None,
+        args: SceneArgs {
+            texts,
+            ..SceneArgs::default()
+        },
+    };
+    let by_key = call(vec![wearer.to_string().into_bytes()]);
+    // The three reads the wearer's mass reaches, each through the handler the
+    // script's call arrives at: `llGetMass` of the attachment (2376-2377),
+    // `llGetMassMKS` over it (2381) and `llGetObjectMass` of the wearer's key
+    // (2398).
+    let reads = |scene: &Scene| -> [f32; 3] {
+        let float = |answer: SceneAnswer| match answer {
+            SceneAnswer::Value(SceneValue::Float(mass)) => mass,
+            other => panic!("the read answered something other than a float: {other:?}"),
+        };
+        [
+            float(scene.scene_get_mass(&call(Vec::new()), None)),
+            float(scene.scene_get_mass_mks(&call(Vec::new()), None)),
+            float(scene.scene_get_object_mass(&by_key, None)),
+        ]
+    };
+
+    // The create. [`Avatar::new`] writes no mass, and `Body::new` holds an actor
+    // for a login pose, so the pair answers zero from the actor's side where the
+    // pin answers it from the remembered one — a presence that never had an actor
+    // has no `m_lastKnownMass` either (6281-6291). What the create used to carry,
+    // `mass_for(DEFAULT_AVATAR_SIZE)`, is the number this asserts against.
+    assert_eq!(
+        reads(&scene),
+        [0.0, 0.0, 0.0],
+        "a presence that has never had an actor answered a mass"
+    );
+
+    // `AddToPhysicalScene` (5527-5561), whose mass is the actor's own, then the
+    // pin's harness overriding it: `Weighted(70)` through the property's setter.
+    let avatar = scene.presences.get_mut(&wearer).expect("the wearer");
+    avatar.add_actor();
+    avatar.mass = AVATAR_MASS;
+    assert_eq!(
+        reads(&scene),
+        [AVATAR_MASS, 100.0 * AVATAR_MASS, AVATAR_MASS],
+        "the attachment did not answer the actor's mass, or `llGetObjectMass` \
+         answered the presence arm something other than it"
+    );
+    assert_ne!(
+        AVATAR_MASS, VELOCITY_MASS_AVATAR_MASS,
+        "the mass under test is the recording's default, so a handler answering \
+         a constant passes this test too"
+    );
+
+    // `RemoveFromPhysicalScene` (1821-1836), the second writer of
+    // `m_lastKnownMass`: a positive mass stays behind and `GetMass` answers it
+    // while the actor is gone. A handler that cleared the mass on the way out,
+    // or that kept answering the actor's number after the actor left, fails here.
+    scene
+        .presences
+        .get_mut(&wearer)
+        .expect("the wearer")
+        .remove_actor();
+    assert_eq!(
+        reads(&scene),
+        [AVATAR_MASS, 100.0 * AVATAR_MASS, AVATAR_MASS],
+        "the wearer lost the mass it had when its actor went"
+    );
+    assert!(
+        !scene.presences[&wearer].body.has_actor(),
+        "the wearer still holds an actor, so this is not the state the section \
+         records"
+    );
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {

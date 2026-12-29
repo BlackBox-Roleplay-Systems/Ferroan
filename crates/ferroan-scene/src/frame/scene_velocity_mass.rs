@@ -115,13 +115,15 @@
 //! read and `llGetObjectMass`'s presence arm — are **Q465a's**, over the
 //! avatar's mass. The wearer is the presence [`Scene::wearer_of`] resolves off
 //! the presence-side lists, since Ferroan's group-side registry carries no
-//! `AttachedAvatar` (Q571a), and its mass is [`Avatar::mass`]:
-//! [`ferroan_physics::mass_for`] of [`ferroan_physics::DEFAULT_AVATAR_SIZE`],
-//! written once at the create and lifted by nothing, which is the same number
-//! the pin's `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125) holds
-//! over the same box size. So the recording's wearer lines are matched **by
-//! value** and not by relation, the one place in this module where a recorded
-//! literal and a computed one meet.
+//! `AttachedAvatar` (Q571a), and its mass is [`Avatar::get_mass`]:
+//! `ScenePresence.GetMass`'s two arms over [`Avatar::mass`], the actor's while
+//! it holds one, and [`Avatar::last_known_mass`], `m_lastKnownMass` (569), from
+//! then on. The actor's own number is [`ferroan_physics::mass_for`] of
+//! [`ferroan_physics::DEFAULT_AVATAR_SIZE`], which is the same number the pin's
+//! `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125) holds over the
+//! same box size. So the recording's wearer lines are matched **by value** and
+//! not by relation, the one place in this module where a recorded literal and a
+//! computed one meet.
 //!
 //! The wearer's velocity is [`Presence::velocity`] for a standing wearer and
 //! [`Scene::motion`] over the seat's root for a seated one, which is
@@ -249,14 +251,16 @@ impl Scene {
     ///
     /// The wearer branch is Q465a's: `World?.GetScenePresence(group
     /// .AttachedAvatar)?.GetMass() ?? 0f` (2377), over [`Scene::worn_wearer`]
-    /// and [`Avatar::mass`]. The pin's `GetMass` (`ScenePresence.cs`
+    /// and [`Avatar::get_mass`]. The pin's `GetMass` (`ScenePresence.cs`
     /// 6281-6291) answers the actor's mass while it has one and `m_lastKnownMass`
-    /// (569, 6285) from then on, and the two are the same number on the pin —
-    /// `m_lastKnownMass` is written from the actor's own at 6289 and again at
-    /// 1828 — so one field carries both arms and the "just left" case is not a
-    /// second answer. `docs/found/Q465a.md` records the one window where the pin
-    /// and this differ: before `AddToPhysicalScene` makes the actor the pin
-    /// answers `0` and this answers the default.
+    /// (569, 6285) from then on, and a presence the pin has not made an actor
+    /// for answers `0`, the field initialiser, until `AddToPhysicalScene`
+    /// (5527-5561) writes one. [`Avatar::mass`] and [`Avatar::last_known_mass`]
+    /// are those two numbers and [`Avatar::add_actor`] and
+    /// [`Avatar::remove_actor`] are the pin's two writers, so the window before
+    /// the actor and the window after its removal are each the pin's own answer
+    /// and not one field carrying both arms. `docs/found/Q465a.md` records the
+    /// narrowing of `GetMass`'s own positive-mass write (6289).
     pub(super) fn scene_get_mass(
         &self,
         call: &SceneCall,
@@ -274,7 +278,7 @@ impl Scene {
             // returns before 2378, so a worn group's parts carry no part of the
             // answer and a worker holding them changes nothing here.
             return match self.worn_wearer(facts.root_local_id) {
-                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.mass)),
+                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.get_mass())),
                 None => zero,
             };
         }
@@ -397,7 +401,7 @@ impl Scene {
                 Some(avatar) if avatar.body.child_agent() => {
                     SceneAnswer::Value(SceneValue::Float(0.01))
                 }
-                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.mass)),
+                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.get_mass())),
             };
         };
         // The worker's two silences stay apart as they do in `Scene::motion`: a

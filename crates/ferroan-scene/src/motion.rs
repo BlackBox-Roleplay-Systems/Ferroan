@@ -1418,7 +1418,10 @@ impl Body {
     /// a later command copies over (field doc above). The stand-in writes it
     /// from `walk::integrate`; Q153c's character owner writes it from the
     /// drained `SceneCharacterState`, so the animator's vertical velocity comes
-    /// from the same source as the pose (Q153c).
+    /// from the same source as the pose (Q153c). Q465a's review round adds a
+    /// third writer, a test-only door that gives a worn rig's wearer the
+    /// velocity the oracle's stand-in actor carries, because the tick integrates
+    /// this field and would otherwise rest a wearer the rig had set moving.
     pub(crate) fn set_step_velocity(&mut self, velocity: [f32; 3]) {
         self.physics_velocity = velocity;
     }

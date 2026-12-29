@@ -5259,6 +5259,26 @@ pub(crate) enum Request {
         agent: Uuid,
         rows: Vec<crate::attachments::StoredAttachment>,
     },
+    /// Tests only: the velocity one presence's physics actor carries, written
+    /// onto the actor and onto the pose the frame stores (Q465a's review round).
+    /// The pin reads its actor's velocity on every read — `ScenePresence.Velocity`
+    /// (875-888 at Pin10) refreshes `m_velocity` from `PhysicsActor.Velocity`
+    /// whenever the actor is not null — and the oracle's rig installs a stand-in
+    /// actor carrying the velocity it wants *after* `MakeRootAgent` has made the
+    /// real one (`VelocityMass.cs` 497-503), so a worn rig's wearer is moving
+    /// from the moment its arrival completes. A frame built without a physics
+    /// worker has no actor to read a velocity from and no drain to write one
+    /// onto the pose, so a rig that needs a wearer moving writes both halves
+    /// ([`super::character`] is where the drain writes the pose's). The actor's
+    /// half is the one that survives: [`Body::step_physics`] integrates it every
+    /// tick and writes the result back onto the pose, so a rig that wrote only
+    /// the pose left a wearer the next tick put to rest. No answer: the write
+    /// lands before any read posted behind it.
+    #[cfg(test)]
+    StoredVelocity {
+        agent: Uuid,
+        velocity: [f32; 3],
+    },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
     /// `7dbaf74dd6`), the estate half of the live model replaced in place.
@@ -8007,6 +8027,25 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::StoredAttachmentRows { agent, reply })?;
         Ok(answer)
+    }
+
+    /// Tests only: the velocity this presence's physics actor carries, written
+    /// onto the actor and onto the stored pose (Q465a's review round). A worn
+    /// rig's wearer is moving from the moment its arrival completes, because the
+    /// oracle's rig installs a stand-in actor carrying the velocity it wants
+    /// after `MakeRootAgent` has made the real one (`VelocityMass.cs` 497-503)
+    /// and `ScenePresence.Velocity` (875-888) reads the actor's on every read.
+    /// A frame with no worker has no actor and no drain to write either half, so
+    /// the rig writes both: the tick integrates the actor's velocity and puts it
+    /// back onto the pose, and a pose alone is a number the first tick erases.
+    /// A missing presence is left alone. No answer.
+    #[cfg(test)]
+    pub(crate) fn stored_velocity(
+        &self,
+        agent: Uuid,
+        velocity: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.request(Request::StoredVelocity { agent, velocity })
     }
 
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
@@ -13492,9 +13531,13 @@ fn answer(
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
-                avatar.body.set_actor(false);
+                // `MakeChildAgent` (`ScenePresence.cs` 1789-1791) takes the
+                // actor with `RemoveFromPhysicalScene`, which keeps a positive
+                // mass as `m_lastKnownMass` (1826-1828) and so leaves `GetMass`
+                // (6281-6291) answering that number from here on.
+                avatar.remove_actor();
                 // `MakeChildAgent` zeroes the parcel id and the hide
-                // (`ScenePresence.cs` 1787–1790).
+                // (`ScenePresence.cs` 1797-1800).
                 avatar.parcel = None;
                 avatar.parcel_hide = false;
             }
@@ -14849,6 +14892,23 @@ fn answer(
             // departure, which takes the viewer and the presence beside it.
             scene.pending_attachments.insert(agent, rows);
         }
+        #[cfg(test)]
+        Request::StoredVelocity { agent, velocity } => {
+            // Both halves of the stand-in the oracle's rig installs, which is
+            // what `ScenePresence.Velocity`'s getter (875-888) leaves behind
+            // once it has run: the actor's own velocity, which `step_physics`
+            // integrates on every tick and writes back onto the pose, and the
+            // pose's cache, which is `m_velocity` and what
+            // `Scene::wearer_velocity` answers for a standing wearer. The cache
+            // alone does not survive a tick — the actor is at rest, so the
+            // integrator rests the wearer and erases it — and the actor alone
+            // leaves a read posted before the next tick answering zero. A
+            // missing presence is left alone, as every other door here is.
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.pose.velocity = velocity;
+                avatar.body.set_step_velocity(velocity);
+            }
+        }
         Request::SwapEstate {
             estate,
             base,
@@ -15441,11 +15501,16 @@ fn reprioritize_interest(
 /// A new physics actor on arrival: `MakeRootAgent` adds one at rest
 /// for a teleport. The record stays; the command does not. The tick may run
 /// after this returns.
+///
+/// [`Avatar::add_actor`] is `AddToPhysicalScene` (`ScenePresence.cs`
+/// 5527-5561), which `MakeRootAgent` calls at 1628 and 1633, so the mass the
+/// presence answers from here on is the actor's and not a create-time constant.
+/// Q465a's review round.
 fn arrive_at_rest(avatar: &mut Avatar) {
     avatar.pose.velocity = [0.0, 0.0, 0.0];
     avatar.body.halt_command();
     avatar.body.set_child(false);
-    avatar.body.new_actor();
+    avatar.add_actor();
 }
 
 /// A hop completion: root and at rest, as `arrive_at_rest`, but the actor
@@ -15453,11 +15518,16 @@ fn arrive_at_rest(avatar: &mut Avatar) {
 /// pose does. The circuit reports this position to GridUser and Presence
 /// before it sends `AgentMovementComplete`. A tick in between would move
 /// the avatar, and the packet would not carry the landing GridUser got.
+///
+/// The hold takes an actor away, so it is `RemoveFromPhysicalScene`
+/// (`ScenePresence.cs` 1821-1836) and not a flag write: a positive mass stays
+/// behind as `m_lastKnownMass` (1828) and `GetMass` (6281-6291) answers that
+/// number while the hold is open. Q465a's review round.
 fn hold_for_arrival(avatar: &mut Avatar) {
     avatar.pose.velocity = [0.0, 0.0, 0.0];
     avatar.body.halt_command();
     avatar.body.set_child(false);
-    avatar.body.set_actor(false);
+    avatar.remove_actor();
 }
 
 fn fresh(position: [f32; 3], culling_on: bool) -> Presence {
