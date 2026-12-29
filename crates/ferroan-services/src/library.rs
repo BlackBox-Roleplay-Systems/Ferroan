@@ -612,7 +612,7 @@ fn read_within<R: Read>(
 /// fix2-pi-xsl-encoding-attr). Bytes that are not valid in the chosen
 /// encoding are [`LibraryError::Malformed`]. The result is valid UTF-8, so
 /// the walker below slices it only at character boundaries.
-fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
+pub(crate) fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
     let (bom, rest) = split_bom(bytes);
     let current = bom.unwrap_or_else(|| sniff_xml(rest));
     if is_wide(current) {
@@ -893,8 +893,34 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
     Ok(text)
 }
 
-/// One library document's sections, in document order, each a map of its
-/// `Key` names to values.
+/// One `<Section>` a document declares: its exact-case `Name` attribute and the
+/// keys of its direct `Key` children, in the document's order.
+///
+/// [`parse_nini`] drops the name, because the library service reaches a section
+/// through the caller's own index and never reads `Name` back. The hypergrid
+/// linker's link file reads it: `LoadXmlLinkFile` matches its `excludelist:`
+/// argument against `cs.Configs[i].Name.ToLower()` (703–727), so
+/// [`parse_nini_named`] is the same walk with the names kept.
+#[derive(Debug)]
+pub(crate) struct Config {
+    pub name: String,
+    pub keys: HashMap<String, String>,
+}
+
+/// One library document's sections, in document order, each a map of its `Key`
+/// names to values.
+fn parse_nini(text: &str) -> Result<Vec<HashMap<String, String>>, LibraryError> {
+    Ok(parse_nini_named(text)?
+        .into_iter()
+        .map(|config| config.keys)
+        .collect())
+}
+
+/// [`parse_nini`] with the section names kept.
+///
+/// The two share one walk, one set of bounds and one set of refusals; only the
+/// name differs, and the name is what the hypergrid link file's exclude list
+/// matches on.
 ///
 /// The document is validated the way the pinned reader validates it. Nini
 /// 0.9.2.16 hands the decoded text to the .NET XML reader, and
@@ -930,10 +956,10 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
 ///   (`foo:Section`, prefix declared), a nested `Section`, or a `Key`'s
 ///   children — but its contents must still be well-formed and its prefixes
 ///   declared.
-fn parse_nini(text: &str) -> Result<Vec<HashMap<String, String>>, LibraryError> {
+pub(crate) fn parse_nini_named(text: &str) -> Result<Vec<Config>, LibraryError> {
     let mut ctx = Ctx::new();
     match parse_document(text, &mut ctx) {
-        Some(sections) => Ok(sections),
+        Some(configs) => Ok(configs),
         // A bound the file broke reports through ferroan-diag at the point
         // it was seen; the walk stops at the first one.
         None if ctx.limited => Err(LibraryError::TooLarge),
@@ -1093,17 +1119,17 @@ struct Tag<'a> {
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<String, String>>> {
+fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<Config>> {
     let mut state = State::Prolog;
     let mut saw_doctype = false;
     let mut stack: Vec<Open<'_>> = Vec::new();
-    let mut sections: Vec<HashMap<String, String>> = Vec::new();
+    let mut sections: Vec<Config> = Vec::new();
     // The section names claimed so far, and the section being read with
     // whether the pin's reader keeps it. The names are owned: one small
     // string per Section element, and the file-byte allowance bounds how
     // many there can be.
     let mut seen_sections: HashSet<String> = HashSet::new();
-    let mut current: Option<(bool, HashMap<String, String>)> = None;
+    let mut current: Option<(bool, Config)> = None;
     let mut index = 0usize;
     while index < text.len() {
         if text.as_bytes()[index] != b'<' {
@@ -1262,10 +1288,19 @@ fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<St
                     let keep = seen_sections.insert(section_name.to_owned());
                     if self_closing {
                         if keep {
-                            sections.push(HashMap::new());
+                            sections.push(Config {
+                                name: section_name.to_owned(),
+                                keys: HashMap::new(),
+                            });
                         }
                     } else {
-                        current = Some((keep, HashMap::new()));
+                        current = Some((
+                            keep,
+                            Config {
+                                name: section_name.to_owned(),
+                                keys: HashMap::new(),
+                            },
+                        ));
                         stack.push(Open {
                             name,
                             role: Role::Section,
@@ -1280,7 +1315,7 @@ fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<St
                     let key = attr_value(&attrs, "Name")?.to_owned();
                     let value = attr_value(&attrs, "Value")?.to_owned();
                     let (_, section) = current.as_mut()?;
-                    if section.insert(key, value).is_some() {
+                    if section.keys.insert(key, value).is_some() {
                         // The pin's dictionary add throws on a repeated key
                         // (probe: duplicate-keys).
                         return None;

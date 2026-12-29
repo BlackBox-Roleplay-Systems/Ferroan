@@ -475,9 +475,12 @@ namespace OpenSim.Region.OptionalModules.World.NPC
     /// <see cref="CheckPermission"/> answers from the owner map the harness seeds,
     /// which is what makes the <c>NOT_FOUND</c> return at 264 reachable: a bot
     /// whose owner was never registered refuses. <see cref="GetBotTags"/> answers
-    /// from a per-bot map the harness leaves empty, so <c>tagsJson</c> is null and
-    /// the stored <c>tags</c> column is SQL NULL in every scenario here; the real
-    /// one reads the bot's tag list (1729-1740). <see cref="RespawnBot"/> answers
+    /// from a per-bot map the harness seeds through <see cref="SetTags"/> and
+    /// answers an empty list for a bot it has no entry for, so <c>tagsJson</c> is
+    /// null and the stored <c>tags</c> column is SQL NULL in every scenario but
+    /// the two Q638 added - <c>row-columns-tagged</c> and <c>tags-json-escape</c>,
+    /// which seed one list each - while the real one reads the bot's tag list
+    /// (1729-1740). <see cref="RespawnBot"/> answers
     /// <c>UUID.Zero</c> with a reason, the failure the pin logs at 1103-1105,
     /// because the respawn timer this would feed is never started.
     /// <see cref="AddTagToBot"/> records nothing: it is reached only from

@@ -293,21 +293,65 @@ fn region_reply_with(result: &str, name: &str, value: &str) -> Vec<u8> {
 
 // # link_region against the recorded bytes
 
-/// The six request bodies the pin's own handler parsed and answered, byte for
-/// byte, against what the connector posts.
+/// The six request bodies the pin's own handler parsed and answered, against
+/// what the connector posts for the same six names.
 ///
-/// The third probe of each grid is the empty name, whose body carries the request
-/// writer's `<string></string>` and not the response writer's `<string />`; a
-/// writer that self-closed everywhere would fail here and only here.
+/// The recording's `body` is the pair harness's own request echoed at record
+/// time — `xtask/src/hg_pair.rs` 460's `link_region_call`, into `xmlrpc_step`'s
+/// `("body", json!(hex(request_body.as_bytes())))` at `:896` — and not a capture
+/// of the pin's serializer, so what it witnesses is what the harness asked and
+/// not what ferroan sends. Four of the six probes carry a name that is not empty
+/// and there the two agree byte for byte, the harness's `format!` and the
+/// connector's writer having the same shape for a non-empty string; those four
+/// are compared as they stand.
+///
+/// The two empty-name probes are the one place the two no longer agree, and the
+/// difference is the slash alone. Q37a2b's finding 4 moved ferroan's request
+/// writer onto the spelling the captures carry — `<value><string /></value>`,
+/// which sixteen of the twenty-three inbound `link_region` bodies in
+/// `fixtures/grid/linker.json` hold — while the harness keeps its own `format!`
+/// and closes the element it opened. Both are one element to any XML reader, so
+/// the pin boxes them both as `null` (Q36a, recorded at
+/// `fixtures/login/request-types.json`'s `empty` case) and the reply each probe
+/// recorded does not move with the spelling; what moved is ferroan's wire alone,
+/// and `tests/grid_linker_console.rs` compares all twenty-three captured bodies
+/// byte for byte rather than against this recording.
+///
+/// The harness's request is left as it was, so the fixture stays the bytes a
+/// `cargo xtask live hg-pair --write` run writes. Editing either recording to
+/// the new spelling would also oblige an edit to its cross twin
+/// `fixtures/hg-baseline/ngc12-baselines.json`, which
+/// `xtask/src/hg_pair.rs`'s `the_committed_cross_fixture_is_the_committed_pair_fixture_plus_trees`
+/// holds to be this document plus `trees`, and re-recording either needs a live
+/// run and a build of both C# trees.
 #[test]
 fn the_six_recorded_request_bodies_are_what_the_connector_posts() {
     for grid in 0..2 {
         for index in 0..3 {
             let position = grid * 3 + index;
+            let posted = serialize_call(
+                LINK_REGION_METHOD,
+                &link_region_params(Some(NAMES[position])),
+            );
+            let recorded = request_body(grid, index);
+            let expected = if NAMES[position].is_empty() {
+                // The empty member, spelled the way the connector now spells
+                // it. A writer that stopped self-closing reddens here and only
+                // here, which is what this probe pair was for before the fix.
+                String::from_utf8_lossy(&recorded)
+                    .replace(
+                        "<value><string></string></value>",
+                        "<value><string /></value>",
+                    )
+                    .into_bytes()
+            } else {
+                recorded
+            };
             assert_eq!(
-                serialize_call(LINK_REGION_METHOD, &link_region_params(NAMES[position])),
-                request_body(grid, index),
-                "grid {grid}'s probe {index} ({:?})",
+                String::from_utf8_lossy(&posted),
+                String::from_utf8_lossy(&expected),
+                "grid {grid}'s probe {index} ({:?}): the connector's request and the \
+                 recording's are not the same call",
                 NAMES[position]
             );
         }
@@ -336,7 +380,7 @@ async fn the_recorded_successful_reply_fills_the_seven_outs() {
         ),
     ] {
         let recorder = Recording::reply(recorded_reply(grid, 0));
-        let report = link_region(&recorder, gatekeeper(grid), NAMES[grid * 3])
+        let report = link_region(&recorder, gatekeeper(grid), Some(NAMES[grid * 3]))
             .await
             .expect("a recorded reply is a table");
         assert!(report.linked);
@@ -370,7 +414,7 @@ async fn a_false_result_still_answers_true_with_the_defaults() {
     for grid in 0..2 {
         for index in [1, 2] {
             let recorder = Recording::reply(recorded_reply(grid, index));
-            let report = link_region(&recorder, gatekeeper(grid), NAMES[grid * 3 + index])
+            let report = link_region(&recorder, gatekeeper(grid), Some(NAMES[grid * 3 + index]))
                 .await
                 .expect("a recorded reply is a table");
             assert!(
@@ -405,7 +449,7 @@ async fn a_reply_that_is_not_a_table_is_a_refusal_neither_catch_becomes() {
     ] {
         let bytes = format!("{PREAMBLE}{inner}{EPILOGUE}").into_bytes();
         let recorder = Recording::reply(bytes);
-        let error = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+        let error = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
             .await
             .expect_err("the cast throws and nothing catches it");
         assert_eq!(
@@ -430,7 +474,7 @@ async fn an_unreadable_reply_answers_the_contact_failure() {
         b"<methodResponse><params><param><value><nonesuch>x</value></param></params></methodResponse>",
     ] {
         let recorder = Recording::reply(bytes.to_vec());
-        let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+        let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
             .await
             .expect("an unreadable reply is the contact failure");
         assert!(!report.linked);
@@ -455,7 +499,7 @@ async fn a_fault_answers_its_own_text_as_the_reason() {
         message: "Specified method is not supported.".to_owned(),
     });
     let recorder = Recording::reply(fault);
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("a fault is read, not refused");
     assert!(!report.linked);
@@ -476,7 +520,7 @@ async fn a_fault_answers_its_own_text_as_the_reason() {
 async fn a_send_that_fails_answers_the_contact_failure() {
     for failure in [SendFailure::Transport, SendFailure::ReplyLimit] {
         let recorder = Recording::new(vec![Answer::Fail(failure)]);
-        let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+        let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
             .await
             .expect("a failed send is the contact failure");
         assert!(!report.linked);
@@ -510,7 +554,7 @@ async fn a_bad_handle_abandons_the_reads_after_it() {
             ("size_y", "512"),
         ],
     ));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("a bad handle is the parse failure");
     assert!(!report.linked);
@@ -542,7 +586,7 @@ async fn a_member_that_is_not_a_string_is_the_parse_failure() {
             (member.to_owned(), "<i4>7</i4>".to_owned()),
             ("size_y".to_owned(), "<i4>9</i4>".to_owned()),
         ]));
-        let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+        let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
             .await
             .expect("a non-string member is the parse failure");
         assert!(!report.linked, "the {member} member threw");
@@ -562,7 +606,7 @@ async fn a_failed_size_parse_resets_the_default_to_zero() {
         "True",
         &[("size_x", "not a number"), ("size_y", "512")],
     ));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("a bad size is not a throw");
     assert!(report.linked);
@@ -584,7 +628,7 @@ async fn a_uuid_that_does_not_parse_leaves_the_zero() {
         "True",
         &[("uuid", "not a uuid"), ("handle", "7")],
     ));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("a bad uuid is not a throw");
     assert!(report.linked);
@@ -602,7 +646,7 @@ async fn a_space_padded_link_table_uuid_resolves_under_the_pins_rule() {
         "True",
         &[("uuid", padded.as_str()), ("handle", "7")],
     ));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("a padded uuid is read");
     assert!(report.linked);
@@ -638,7 +682,7 @@ async fn a_nil_member_is_a_skipped_read() {
         ("region_image".to_owned(), "<nil/>".to_owned()),
         ("size_x".to_owned(), "<nil/>".to_owned()),
     ]));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("nil members are skipped");
     assert!(report.linked);
@@ -651,7 +695,7 @@ async fn a_nil_member_is_a_skipped_read() {
 #[tokio::test]
 async fn an_absent_result_reads_as_false_and_still_answers_true() {
     let recorder = Recording::reply(reply(&[("handle".to_owned(), text("7"))]));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("an absent result is a false one");
     assert!(report.linked);
@@ -667,7 +711,7 @@ async fn an_unknown_member_is_ignored() {
         "True",
         &[("handle", "7"), ("scope_id", REGION_B), ("flags", "524")],
     ));
-    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+    let report = link_region(&recorder, GATEKEEPER_A, Some(NAMES[0]))
         .await
         .expect("an unknown member is ignored");
     assert!(report.linked);
@@ -1284,7 +1328,7 @@ async fn the_connector_posts_the_recorded_body_over_a_real_socket() {
     let (port, recorded, handle) = listener(recorded_reply(0, 0)).await;
     let url = format!("http://127.0.0.1:{port}/");
     let http = connector_http().expect("the connector's client");
-    let report = link_region(&http, &url, NAMES[0])
+    let report = link_region(&http, &url, Some(NAMES[0]))
         .await
         .expect("a table reply");
     handle.abort();
@@ -1381,7 +1425,7 @@ async fn a_failure_status_answers_the_contact_failure() {
         send(&http, &url, b"<methodCall/>").await,
         Err(SendFailure::Transport)
     );
-    let report = link_region(&http, &url, NAMES[0])
+    let report = link_region(&http, &url, Some(NAMES[0]))
         .await
         .expect("a contact failure");
     assert!(!report.linked);

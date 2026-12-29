@@ -470,6 +470,18 @@ pub enum RanEvent {
     /// (`PhloxExecutionScheduler.cs` 3142) and records it by its own name
     /// (`SupportedEventList.cs` 35, whose value is 12).
     HttpRequest,
+    /// A posted `sensor` event ran to completion (Q845, P4.8a): the script
+    /// whose repeater came due took the sweep's detected count and its detect
+    /// records, which the `llDetected*` reads answer from
+    /// (`SensorRepeat.cs` 243-246 at Pin10 `7dbaf74dd6`). A dropped post — the
+    /// state has no `sensor()` handler — leaves no ran entry, as the pin's
+    /// trace never runs a dropped event.
+    Sensor,
+    /// A posted `no_sensor` event ran to completion (Q845): the script whose
+    /// repeater came due took the sweep that found nothing. It carries no
+    /// arguments and no detect records but the bot's
+    /// (`SensorRepeat.cs` 207-208 and 238-239, `NoSensorDetect` 253-256).
+    NoSensor,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -518,7 +530,9 @@ impl RanEvent {
             | Self::NotAtTarget
             | Self::AtRotTarget
             | Self::NotAtRotTarget
-            | Self::HttpRequest => return None,
+            | Self::HttpRequest
+            | Self::Sensor
+            | Self::NoSensor => return None,
         })
     }
 
@@ -536,11 +550,12 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty-one: the
+    /// (the drive's own completion list only carries these thirty-four: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
-    /// `run_time_permissions`, the four target events Q466 adds and Q478's
-    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
+    /// `run_time_permissions`, the four target events Q466 adds, Q478's
+    /// `attach`, Q844a's `http_request` and the two sensor events Q845 adds).
+    /// The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -575,6 +590,8 @@ impl RanEvent {
             30 => Some(Self::NotAtRotTarget),
             31 => Some(Self::Attach),
             32 => Some(Self::HttpRequest),
+            33 => Some(Self::Sensor),
+            34 => Some(Self::NoSensor),
             _ => None,
         }
     }
@@ -628,6 +645,8 @@ impl fmt::Display for RanEvent {
             Self::AtRotTarget => "AT_ROT_TARGET",
             Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
             Self::HttpRequest => "HTTP_REQUEST",
+            Self::Sensor => "SENSOR",
+            Self::NoSensor => "NO_SENSOR",
         })
     }
 }
@@ -1579,6 +1598,50 @@ pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
 pub(crate) fn session_handles_target(
     session: &RegionSession,
     event: crate::events::TargetEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
+}
+
+/// Whether the session's script declares the handler one of the two sweep
+/// events raises (Q845), for the same admission the target four take and for
+/// the reason [`session_handles_target`] states.
+///
+/// The pin's repeater posts both events whatever the script declares
+/// (`SensorRepeat.cs` 207-208 and 238-239 for the `no_sensor` pair, 243-246 for
+/// the `sensor` one, all at Pin10 `7dbaf74dd6`) and the scheduler drops the one
+/// the script's current state has no handler for — `FindEventHandler` null,
+/// `PhloxExecutionScheduler.cs` 1811-1813 — *before* it reaches the depth cap at
+/// 1828. So an unhandled sweep costs the pin nothing and costs Ferroan a slot
+/// unless the same question is asked here.
+///
+/// The harm is the one Q466 named for the target four and in a sharper form,
+/// because a sweep is not one post per frame but one per repeater interval and
+/// its misses outnumber its hits by whatever the agent filter leaves: a script
+/// that declares `sensor` and not `no_sensor` sitting in a crowd of agents takes
+/// 64 misses, fills every one of [`crate::events::EVENT_QUEUE_DEPTH`]'s 64 slots
+/// with events it cannot run, and has the hit behind them refused at 1828 — the
+/// pin queues the hit and runs it. The two events are indices 15 and 16 in the
+/// engine's registry, so their bits are `1 << 14` and `1 << 15`, the same
+/// `1 << (index - 1)` [`session_handles_target`] takes for `Touch`.
+///
+/// As there, Ferroan asks the session's own mask and not an object aggregate,
+/// and here the pin offers no aggregate to stand in for either: the four listen
+/// flags are the target four and no more (`SceneObjectGroup.cs` 578-581, built
+/// by `aggregateScriptEvents` 3076-3129), and although that file's own
+/// `scriptEvents` enum names `no_sensor` and `sensor` (83 and 85, their ulong
+/// bits at 139 and 141) nothing aggregates or gates them. A sweep is subscribed
+/// by the script's own call instead — `SetSenseRepeatEvent` 104-113 registers a
+/// record carrying the calling item's id, `SenseOnce` 171-175 the one-shot's —
+/// and posts to that one item through the scheduler. So there is nothing one
+/// level up to copy, and the session's mask is the only question the pin itself
+/// asks.
+///
+/// It is the same test at the same point in the observable behaviour — the
+/// delivery point drops an event the state has no handler for either way
+/// (`executor.cpp` 14080) — and asking it here is what keeps the queue honest.
+pub(crate) fn session_handles_sensor(
+    session: &RegionSession,
+    event: crate::events::SensorEvent,
 ) -> bool {
     session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
 }
@@ -3554,6 +3617,60 @@ fn region_continue_inner(
             // this arm, which origin/main wrote; a target head carries no
             // permission mask, so it takes the default the `None` arm gives
             // it, like the http_response fields above.
+            head_rtp_mask = 0;
+        }
+        // A sensor head (Q845, P4.8a) carries the engine's event index
+        // (`sensor` 15, `no_sensor` 16) and the detected count, the one
+        // integer argument `sensor` posts with (`SensorRepeat.cs` 243-246 at
+        // Pin10 `7dbaf74dd6`, `new object[] { detected.Count }`). The detect
+        // records stay on the Rust side, published per post through
+        // `SharedRuntime::publish_detect` the way an object post's are, so the
+        // head carries no array and the `llDetected*` reads answer from the
+        // published one; `no_sensor` carries the count of the array it holds,
+        // which is empty but for a bot's own record, and the drive pushes no
+        // argument for it at all. Kind 18 — `FERROAN_HEAD_SENSOR`, one past
+        // Q844a's inbound-request kind's 17, the rows behind it having
+        // published 1 through 17 first, Q478's attach 16 and Q844a's
+        // http_request the two the last merge left behind it.
+        Some(crate::events::PostRef::Sensor(sensor)) => {
+            head_kind = 18;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = sensor.event.index();
+            head_count = sensor.count();
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
             head_rtp_mask = 0;
         }
         None => {
