@@ -145,17 +145,22 @@
 /// `sleep_ms` is the whole pause and the frame writes [`chat_sleep`] of the
 /// region's switch where the pin raises one of its three wrappers — `LSLError`,
 /// `NotImplemented` and `Deprecated` (277-279) — and `0` where it raises the
-/// bare form. The wrapper is the criterion and not the diagnostic's text: a
-/// literal search for the three prefixes those wrappers raise finds eleven shout
-/// texts in the crate's non-test files, and the eight this entry does not move
-/// answer with a pause the tree already wrote — `line_miss_sleep` of
-/// `notecard.rs` 1222-1224 for the four vehicle refusals, the switch read
-/// inline at `frame.rs` 29509 and `scene_bot_identity.rs` 336, and the media
-/// row's own `PARCEL_MEDIA_SLEEP_MS` of 2 s at `scene_parcel_media_music.rs`
-/// 734 and 812. The census behind that reading counts all 47 diagnostic sites,
-/// the 42 that carry no sleep of their own once the guard is in, and the
-/// wrapper family it must not starve, at
-/// `docs/decisions/D-Q275-a-deferred-scene-shout-owns-its-own-pause.md`.
+/// bare form. The wrapper is the criterion and not the diagnostic's text, and
+/// the literal search for the three prefixes those wrappers raise is a **lower
+/// bound** on the family and not the family: it returns eleven shout texts in
+/// the crate's non-test files, and one of the five this entry moves —
+/// `frame.rs` 28987, whose shout is `No item named '{name}'` — carries none
+/// of the three, so no search over texts returns it. All eleven answer with
+/// a pause; the eight this entry does not move answer with one the tree already
+/// wrote — `line_miss_sleep` of `notecard.rs` 1222-1224 for the four vehicle
+/// refusals, the switch read inline at `frame.rs` 29509 and
+/// `scene_bot_identity.rs` 336, and the media row's own
+/// `PARCEL_MEDIA_SLEEP_MS` of 2 s at `scene_parcel_media_music.rs` 734 and
+/// 812. The census behind that reading counts all 47 diagnostic sites, the
+/// 42 that carry no sleep of their own once the guard is in, and the wrapper
+/// family it must not starve — read site by site against the pin, whose
+/// `LSLSystemAPI.cs` carries 85 raise sites of its own, and not by search —
+/// at `docs/decisions/D-Q275-a-deferred-scene-shout-owns-its-own-pause.md`.
 pub const CHAT_SLEEP_MS: u32 = 15;
 
 /// The pause a chat call leaves with `[InWorldz.Phlox] ChatThrottle` off:

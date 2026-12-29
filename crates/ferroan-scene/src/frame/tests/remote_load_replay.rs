@@ -903,9 +903,22 @@ fn remote_load_stored(
 /// The section's scene: [`remote_load_stored`] on a frame built the way the
 /// fourteen replays build one. `with_objects` takes no config and hands the
 /// scene `default_jolt_config`, which carries `[InWorldz.Phlox]
-/// ChatThrottle = false` — the switch the recordings were taken under, because
-/// the pin's harness serves the sleep its engine writes (`frame.rs`
-/// 15445-15448, and the Q364 sink test's comment on the same constant).
+/// ChatThrottle = false` (`crates/ferroan-scene/src/frame.rs` 15999-16002).
+/// That is **not** the switch the recordings were taken under: the pin's own
+/// engine ran with `ChatThrottle` at its declared default `true`
+/// (`PhloxEngine.cs` 184-185 and 303-304, whose comment reads "Halcyon's
+/// anti-abuse slowdowns, on by default"), and the figure all fourteen
+/// sections of `remote-load.txt` carry — `sleep 3000` beside `state
+/// Sleeping`, fourteen of fourteen — is the pin's direct `ScriptSleep(3000)`
+/// at `LSLSystemAPI.cs` 3073, under its own comment that the delay happens
+/// "even if the script pin or permissions were wrong" (3072), which no
+/// throttle switch governs. So the rig's setting cannot move the number this
+/// file asserts (1294) or reads at 1363, and the pause is measured with the
+/// switch **on** in [`remote_load_throttled_scene`] below. The span this doc
+/// used to cite for the pin's harness, `frame.rs` 15445-15448, resolved to
+/// terrain-height code at `827095fcc22388f12d6c86a3b208aba4481ddecb` and to
+/// interest-list culling at the merge and on `origin/main`, and is dropped
+/// rather than re-pointed at a line guessed from the shift.
 fn remote_load_scene(
     loader: RemoteLoadLoader,
     dest: Option<RemoteLoadDest>,
