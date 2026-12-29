@@ -79,6 +79,12 @@ const MOVE_TO: [f32; 3] = [123.0, 64.0, 25.0];
 const MOVE_FURTHER: [f32; 3] = [126.0, 64.0, 25.0];
 const MOVE_CHILD_OFFSET: [f32; 3] = [6.0, 0.0, 0.0];
 const MOVE_STRANGER_AT: [f32; 3] = [124.0, 64.0, 25.0];
+/// East of the x = 128 line the two-parcel map divides on, so a presence
+/// arriving here stands on a parcel of its own. `MOVE_AT` and `MOVE_STRANGER_AT`
+/// are both west of it, and [`crate::parcels::ParcelMap::test_cover`]'s one
+/// parcel covers both, which is the geography 6218's second term compares and
+/// the reason the four cases below build a map of their own.
+const MOVE_EAST_AT: [f32; 3] = [140.0, 64.0, 25.0];
 const MOVE_OVER: [f32; 3] = [300.0, 64.0, 25.0];
 
 /// A quarter turn about z, the rotation the fixture's turn cases carry. A
@@ -1303,6 +1309,295 @@ fn a_worn_group_at_a_hud_point_offers_its_terse_update_to_its_wearer_alone() {
     assert!(
         stranger_feed.take_update().is_none(),
         "6209–6210 let a private attachment point's update past to another viewer"
+    );
+}
+
+/// A region map for the four cases below, which between them are the whole of
+/// `ScenePresence.SendAttachmentUpdate` 6218's three terms and nothing else.
+/// Both maps turn `SeeAVs` through `ParcelMap::replaced`, so the two fields 6218
+/// reads stay the arrival stamp's — `TerrainFrame`'s `stamp_arrival_parcel`,
+/// which writes `parcel` and `parcel_hide = !SeeAVs` off the parcel the presence
+/// stands on — and no case here writes either by hand.
+///
+/// [`crate::parcels::ParcelMap::test_cover`]'s one covering parcel cannot carry
+/// the geography: it puts every presence on local id 1, so 6218's second term is
+/// false everywhere and the fan-out is never skipped.
+/// [`ParcelMap::test_east_west`] gives two, west of x = 128 and east, and
+/// `hide_west` decides whether the west one shows avatars. [`move_cover_map`] is
+/// the covering parcel with `SeeAVs` where [`move_frame`] leaves it on or off,
+/// which is the same geography with the second term forced false and the first
+/// free to be true.
+fn move_cover_map(owner: Uuid, hide: bool) -> crate::parcels::ParcelMap {
+    let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+    let map = crate::parcels::ParcelMap::test_cover(owner, flags);
+    let mut parcel = map
+        .by_local_id(1)
+        .expect("the covering map holds one parcel")
+        .clone();
+    parcel.see_avs = !hide;
+    map.replaced(parcel.local_id, parcel)
+        .expect("the covering parcel took the replacement")
+}
+
+fn move_split_map(owner: Uuid, hide_west: bool) -> crate::parcels::ParcelMap {
+    let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+    let map = crate::parcels::ParcelMap::test_east_west(owner, flags);
+    let mut west = map
+        .by_local_id(1)
+        .expect("the split map holds a west parcel")
+        .clone();
+    west.see_avs = !hide_west;
+    map.replaced(west.local_id, west)
+        .expect("the west parcel took the replacement")
+}
+
+/// [`move_frame`] on a map a case builds itself: the same one part on the
+/// fixture's place, and the parcel map the case chose rather than the covering
+/// one.
+fn move_map_frame(parts: Vec<ObjectPart>, parcels: crate::parcels::ParcelMap) -> TerrainFrame {
+    let groups = vec![ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts,
+    }];
+    TerrainFrame::with_object_settings(
+        None,
+        Some(parcels),
+        Arc::new(groups),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        false,
+        String::new(),
+        default_jolt_config().expect("the jolt config"),
+    )
+    .expect("the frame opened")
+}
+
+/// One seat of [`move_two_seats`], the shared `attach` helper's own shape and
+/// with the god flag `god` asks for: `GodController::new(GOD_LEVEL, false, true)`
+/// is the automatic-gods controller, which fills `m_viewergodlevel` with the
+/// rights level at construction (`GodController.cs` 122–126), so `IsViewerUIGod`
+/// (129) reads true without the viewer asking. The arrival's `SyncViewerState`
+/// (200–211) resends that level and moves nothing, so the flag is still there
+/// when [`move_arrived`] has run and [`move_viewer_ui_god`] reads it back.
+fn move_two_seat(frame: &TerrainFrame, agent: Uuid, at: [f32; 3], god: bool) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        god: if god {
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+        } else {
+            crate::GodController::default()
+        },
+    };
+    frame
+        .attach(agent, link)
+        .expect("the attach posts")
+        .blocking_wait()
+        .expect("the frame answered the attach");
+    login(frame, agent, pose_at(at));
+    feed
+}
+
+/// [`move_seats`] with the second viewer wherever a case puts it: the wearer at
+/// `MOVE_AT` and never a god, the stranger at `stranger_at` and a god if `god`
+/// says so. The wearer's own hide flag is the map's to decide and not the seat's,
+/// because both fields 6218 reads come off the parcel the presence stands on.
+fn move_two_seats(
+    frame: &TerrainFrame,
+    stranger_at: [f32; 3],
+    god: bool,
+) -> (Uuid, Uuid, Arc<ViewerFeed>, Arc<ViewerFeed>) {
+    let owner = move_agent(MOVE_OWNER);
+    let stranger = move_agent(MOVE_STRANGER);
+    let owner_feed = move_two_seat(frame, owner, MOVE_AT, false);
+    let stranger_feed = move_two_seat(frame, stranger, stranger_at, god);
+    wait_frames(frame, 3);
+    (owner, stranger, owner_feed, stranger_feed)
+}
+
+/// The two viewers' parcel ids as the frame's agent-list row reports them
+/// (`TerrainFrame::presence_rows`, whose `PresenceRow.parcel` is
+/// `ScenePresence.currentParcelUUID`), which is 6218's second term as an outside
+/// read can see it. The row carries no hide flag — the pin's
+/// `XmlRpcGetAgentsMethod` (`RemoteAdminPlugin.cs` 2145–2208) sends none — so
+/// 6218's first term has no door from here and is witnessed the other way round:
+/// a case that expects the offer to stop passes only if it did, and an arrival
+/// stamp that left the wearer unhidden would leave the second viewer's feed
+/// holding the offer rather than empty.
+fn move_parcels(frame: &TerrainFrame, owner: Uuid, stranger: Uuid) -> (Option<Uuid>, Option<Uuid>) {
+    let rows = frame
+        .presence_rows()
+        .expect("the agent list door answers")
+        .blocking_wait()
+        .expect("the frame answered the agent list");
+    let parcel_of = |agent: Uuid| {
+        rows.iter()
+            .find(|row| row.uuid == agent)
+            .map(|row| row.parcel)
+            .expect("the frame lists the presence")
+    };
+    (parcel_of(owner), parcel_of(stranger))
+}
+
+/// `ScenePresence.IsViewerUIGod` as the frame's own live read answers it
+/// (`TerrainFrame::viewer_god`, Q858): the flag 6218's third term reads and the
+/// one the god case differs from its control in.
+fn move_viewer_ui_god(frame: &TerrainFrame, agent: Uuid) -> Option<bool> {
+    frame
+        .viewer_god(agent)
+        .expect("the god read answers")
+        .blocking_wait()
+        .expect("the frame answered the god read")
+}
+
+/// One worn-group offer, and the whole of 6218's comparison in one place. The
+/// group is worn at a public point, so 6209–6210 does not return early and the
+/// fan-out at 6212–6226 runs; the drag is then refused by `is_attachment` as
+/// every worn case above is refused, and the handler's update still follows at
+/// 468. The wearer is offered whatever the fan-out decides about everyone else,
+/// 6206–6207 being outside it, so `offered` is the second viewer's feed alone.
+///
+/// The four cases below set the three terms of 6218 — the wearer's
+/// `parcelHide`, the two parcel ids, and the second viewer's `IsViewerUIGod` —
+/// one at a time against the case where all three would refuse, so that each
+/// term has a case whose outcome the term alone decides. `two_parcels` says
+/// whether the geography is the split map's or the covering parcel's, and is
+/// read back off the frame's own agent list rather than assumed.
+fn move_worn_offer_case(
+    map: crate::parcels::ParcelMap,
+    stranger_at: [f32; 3],
+    god: bool,
+    two_parcels: bool,
+    offered: bool,
+) {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_map_frame(
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+        map,
+    );
+    let (owner, stranger, owner_feed, stranger_feed) = move_two_seats(&frame, stranger_at, god);
+    move_arrived(&frame, [(owner, MOVE_AT), (stranger, stranger_at)]);
+    let (here, there) = move_parcels(&frame, owner, stranger);
+    if two_parcels {
+        assert_ne!(here, there, "the two viewers stand on two parcels");
+    } else {
+        assert_eq!(here, there, "both viewers stand on the one covering parcel");
+        assert!(
+            here.is_some(),
+            "and it is a parcel, not the pin's zero uuid"
+        );
+    }
+    assert_eq!(
+        move_viewer_ui_god(&frame, stranger),
+        Some(god),
+        "the second viewer's god flag is the case's, or the third term is untested"
+    );
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+    let worn = frame
+        .admit_attachment(owner, root, MOVE_WORN_POINT)
+        .expect("the admit posts")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the wearer holds a presence and the part a stored group");
+    assert_eq!(worn, uuid, "the seat wore a different root");
+    assert!(
+        frame.objects.is_attachment(root),
+        "the group is worn, or this proves nothing"
+    );
+    while stranger_feed.take_update().is_some() {}
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "the drag moved a group the viewer wears");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "6206–6207 did not offer the wearer its own group's update"
+    );
+    if offered {
+        assert_eq!(
+            move_terse_ids(&stranger_feed, 1),
+            vec![root],
+            "6212–6226 refused the second viewer an update 6218 does not hide"
+        );
+    } else {
+        assert!(
+            stranger_feed.take_update().is_none(),
+            "6218 offered a presence a group the wearer hides from on another parcel"
+        );
+    }
+}
+
+/// 6218's three terms all true: the wearer hides avatars, the second viewer
+/// stands a parcel east and is no god, so the fan-out skips it and the worn
+/// group's terse update reaches the wearer's circuit and stops. The two cases
+/// above are what make this the parcel's and not the point's — both seat the
+/// second viewer on the wearer's own parcel, where the comparison is against
+/// itself, and the HUD case's point is private, where 6209–6210 returns before
+/// 6218 is ever read.
+#[test]
+fn a_hiding_wearer_a_parcel_away_hides_a_worn_groups_update_from_the_second_viewer() {
+    let owner = move_agent(MOVE_OWNER);
+    move_worn_offer_case(
+        move_split_map(owner, true),
+        MOVE_EAST_AT,
+        false,
+        true,
+        false,
+    );
+}
+
+/// The same geography and the same wearer, and the second viewer a viewer-UI
+/// god, which the pin never hides an avatar from. This and the case above are
+/// one frame builder, one seat builder and one arrival apart by this single
+/// read, so between them the third term is what decides: drop it and this case
+/// fails, while the case above is what says the first two were true.
+#[test]
+fn a_viewer_ui_god_is_never_hidden_from_by_a_hiding_wearer_on_another_parcel() {
+    let owner = move_agent(MOVE_OWNER);
+    move_worn_offer_case(move_split_map(owner, true), MOVE_EAST_AT, true, true, true);
+}
+
+/// The first term alone false: the same two parcels and no god, but the west one
+/// shows avatars, so the wearer hides nothing and 6218's first term refuses the
+/// skip. A fan-out that compared the parcel ids and forgot the hide flag would
+/// pass the case above and the god case and fail here.
+#[test]
+fn a_wearer_that_hides_nothing_offers_its_worn_group_across_a_parcel_border() {
+    let owner = move_agent(MOVE_OWNER);
+    move_worn_offer_case(
+        move_split_map(owner, false),
+        MOVE_EAST_AT,
+        false,
+        true,
+        true,
+    );
+}
+
+/// The second term alone false: the one covering parcel hides avatars, so the
+/// wearer hides and both viewers stand on the one id the comparison compares.
+/// The pin's second term is what keeps a wearer's own parcel-mates in the
+/// update, and a fan-out that read the hide flag alone would pass the three
+/// cases above and fail here.
+#[test]
+fn a_hiding_wearer_on_the_same_parcel_as_the_second_viewer_offers_it_the_update() {
+    let owner = move_agent(MOVE_OWNER);
+    move_worn_offer_case(
+        move_cover_map(owner, true),
+        MOVE_STRANGER_AT,
+        false,
+        false,
+        true,
     );
 }
 
