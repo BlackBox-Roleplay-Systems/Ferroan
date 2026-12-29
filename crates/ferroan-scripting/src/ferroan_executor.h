@@ -387,12 +387,15 @@ extern "C" {
  * event numbers share it. */
 #define FERROAN_HEAD_SENSOR 18
 /* The experience-permissions-denied kind (Q721, P5.52a): the granter's key and
- * the denial reason, posted by the frame to every script of every prim the
- * walking avatar owns once an Experience grant may no longer stand, as the
- * pin's `EndExperienceGrant` posts it through every script module
+ * the denial reason, posted by the frame to the scripts of the one item whose
+ * grant ended once an Experience grant may no longer stand. The pin's
+ * `EndExperienceGrant` reaches it through every script module it holds
  * (`foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
  * "experience_permissions_denied", new Object[] { agent.ToString(), reason })`,
- * `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`). The head carries the
+ * `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`): the loop is over the
+ * module list and the item id is one, so the post is not to every prim the
+ * walking avatar owns, and `agent` is the avatar 675 and 683 matched
+ * `item.PermsGranter` against and who need not own the item. The head carries the
  * agent's 16 key bytes in head_xpd_agent and the reason in head_xpd_reason and
  * nothing else: the event's detect array is the one the pin's `PostScriptEvent`
  * builds with none, and the handler's two parameters are the key and the

@@ -1393,18 +1393,20 @@ pub enum SessionPost {
     /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
     Sensor(SensorPost),
     /// An `experience_permissions_denied` event, with the granter's key and the
-    /// reason its handler reads (Q721, P5.52a): the frame posts one to every
-    /// script of every prim the walking avatar owns whose item carried a grant
-    /// that may no longer stand, as the pin's `EndExperienceGrant` posts it
-    /// through every script module it holds
+    /// reason its handler reads (Q721, P5.52a): the frame posts one for each
+    /// item whose grant may no longer stand, as the pin's `EndExperienceGrant`
+    /// posts it through every script module it holds
     /// (`foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
     /// "experience_permissions_denied", new Object[] { agent.ToString(),
     /// reason })`, `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`). The
     /// post goes to the one item whose grant ended and not to the prim's lane:
     /// the pin's `PostScriptEvent` takes an item id and the walk carries that
-    /// item's. A script whose state has no `experience_permissions_denied`
-    /// handler drops the event at delivery, as the pin's `FindEventHandler`
-    /// does, and the pin posts it whatever the script declares.
+    /// item's, so the loop is over the pin's module list and not over every prim
+    /// the walking avatar owns. The key is the granter 675 and 683 matched
+    /// `item.PermsGranter` against, and the granter need not own the item. A
+    /// script whose state has no `experience_permissions_denied` handler drops
+    /// the event at delivery, as the pin's `FindEventHandler` does, and the pin
+    /// posts it whatever the script declares.
     ExperiencePermissionsDenied(ExperienceDeniedPost),
 }
 

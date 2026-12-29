@@ -483,7 +483,7 @@ pub enum RanEvent {
     /// (`SensorRepeat.cs` 207-208 and 238-239, `NoSensorDetect` 253-256).
     NoSensor,
     /// A posted `experience_permissions_denied` event ran to completion
-    /// (Q721): a script of a prim the walking avatar owns took the granter's
+    /// (Q721): a script of the one item whose grant ended took the granter's
     /// key and the reason the region posted to it once an Experience grant may
     /// no longer stand (`ExperienceModule.cs` 710-716 at Pin10
     /// `7dbaf74dd6`). A dropped post — the state has no

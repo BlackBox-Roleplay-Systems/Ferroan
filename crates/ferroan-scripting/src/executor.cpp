@@ -11131,8 +11131,8 @@ int ran_code(int event) {
     // `sensor` first because its ran code is the lower of the two.
     case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
     case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
-    // Q721: the denial the region posts to every script of every prim the
-    // walking avatar owns once an Experience grant may no longer stand
+    // Q721: the denial the region posts to the scripts of the one item whose
+    // grant ended once an Experience grant may no longer stand
     // (ExperienceModule.cs 710-716 at Pin10), through the same posted-event
     // path as every other kind.
     case Luau::LSLEvent::ExperiencePermissionsDenied:
@@ -13597,9 +13597,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     kind_event = head.event;
                     break;
                 case FERROAN_HEAD_EXPERIENCE_DENIED:
-                    // The denial the frame posted to every script of every
-                    // prim the walking avatar owns once an Experience grant may
-                    // no longer stand (Q721): the mask bit is the engine's own
+                    // The denial the frame posted to the scripts of the one
+                    // item whose grant ended once an Experience grant may no
+                    // longer stand (Q721): the mask bit is the engine's own
                     // — `LSLEventBit::ExperiencePermissionsDenied`, the bit of
                     // `LSLEvent::ExperiencePermissionsDenied` 38 in
                     // `LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, which `lslEventBit`
@@ -13839,10 +13839,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_attach_args, &head);
         } else if (event == Luau::LSLEvent::ExperiencePermissionsDenied) {
             // The granter's key and the reason (Q721): the two arguments the
-            // head carries, posted by the frame to every script of every prim
-            // the walking avatar owns once an Experience grant may no longer
-            // stand, as the pin's `EndExperienceGrant` posts it through every
-            // script module (`ExperienceModule.cs` 710-716 at Pin10
+            // head carries, posted by the frame to the scripts of the one item
+            // whose grant ended once an Experience grant may no longer stand,
+            // the pin's `EndExperienceGrant` reaching that item through every
+            // script module it holds (`ExperienceModule.cs` 710-716 at Pin10
             // `7dbaf74dd6`).
             result = script->callEventHandler(event, push_experience_denied_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
