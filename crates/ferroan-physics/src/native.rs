@@ -73339,11 +73339,14 @@ mod tests {
     /// started, because the stepper is woken by that release and raises the flag
     /// before the read lands, so the shape reports a race that is not there.
     ///
-    /// [`WORLD_STRESS_LIMIT`] bounds the run, because a thread spinning in that
-    /// probe cannot be interrupted: the watchdog ends the process on a timeout,
-    /// and only stops the churning threads when the run unwinds first, so a
-    /// failure the test itself carries is not buried under a reported hang. Run
-    /// this test on its own.
+    /// `WORLD_STRESS_LIMIT` bounds the run, because a thread spinning in that
+    /// probe cannot be interrupted: the watchdog reports the hit and ends the
+    /// process on a timeout, and only stops the churning threads when the run
+    /// unwinds first, so a failure the test itself carries is not buried under a
+    /// reported hang. The report is the limit `physics.hang-witness-wall`, the
+    /// one the nesting witness in `thread.rs` reports under as well, so the two
+    /// watchdogs of the same shape leave the same readout. Run this test on its
+    /// own.
     #[test]
     fn many_threads_create_and_destroy_worlds_while_listeners_step() {
         /// Stepping threads. Each opens a world, steps it through the listener
@@ -73432,6 +73435,7 @@ mod tests {
             }));
         }
 
+        let start = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let watchdog = std::thread::spawn(move || {
             match rx.recv_timeout(WORLD_STRESS_LIMIT) {
@@ -73449,6 +73453,13 @@ mod tests {
                 // create or a destroy that is not going to return, and no Rust
                 // code can interrupt it, so the run ends here.
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    ferroan_diag::refuse(
+                        ferroan_diag::PHYSICS_HANG_WITNESS_WALL,
+                        ferroan_diag::Kind::Hard,
+                        WORLD_STRESS_LIMIT.as_secs(),
+                        start.elapsed().as_secs(),
+                        "physics.world-stress",
+                    );
                     eprintln!(
                         "Q903: no world-list thread finished within {WORLD_STRESS_LIMIT:?}; \
                          a create is spinning in joltc's system map"
