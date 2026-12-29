@@ -543,6 +543,49 @@ fn a_declaration_inside_a_comment_is_not_a_declaration() {
 }
 
 #[test]
+fn a_declaration_written_straight_after_a_comment_is_refused() {
+    // The scan resumes past the terminator it matched. Resuming past the
+    // *opening* tag's length instead lands on the declaration's own `<` plus
+    // one, so a `<!DOCTYPE` written straight after a comment is never seen and
+    // a document the pin refuses at 697 reads.
+    let text = b"<!-- c --><!DOCTYPE Nini><Nini><Section Name=\"S\"/></Nini>";
+    let refused = parse_link_file(text).expect_err("the declaration is prohibited");
+    assert!(
+        matches!(refused, LinkFileError::DocumentType),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_declaration_written_straight_after_a_cdata_section_is_refused() {
+    // The same overshoot is six bytes here, `<![CDATA[` against `]]>`, and it
+    // swallows the whole declaration.
+    let text = b"<![CDATA[x]]><!DOCTYPE Nini><Nini><Section Name=\"S\"/></Nini>";
+    let refused = parse_link_file(text).expect_err("the declaration is prohibited");
+    assert!(
+        matches!(refused, LinkFileError::DocumentType),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_multibyte_character_after_a_comment_does_not_break_the_scan() {
+    // One byte past a comment's end is the second byte of `ü`, and the
+    // `text[index..]` the scan makes on the way round panics on a link file the
+    // operator typed, which is outside input. The scan is what this witnesses;
+    // `parse_link_file` reaches it before it reaches the reader.
+    let text = "<!-- c -->ü<Nini><Section Name=\"S\"/></Nini>";
+    assert!(!has_document_type(text), "the comment holds no declaration");
+    // A CDATA section's resume point lands six bytes past its own end, inside
+    // whatever follows, and the same character after it is the same panic.
+    let cdata = "<![CDATA[x]]>ü<Nini><Section Name=\"S\"/></Nini>";
+    assert!(
+        !has_document_type(cdata),
+        "the section holds no declaration"
+    );
+}
+
+#[test]
 fn a_foreign_root_is_refused() {
     // `foreign-root` in `fixtures/nini/round.txt`: "Did not find Nini XML root
     // node".

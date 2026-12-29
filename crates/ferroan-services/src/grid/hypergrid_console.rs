@@ -943,15 +943,23 @@ fn has_document_type(text: &str) -> bool {
         };
         index += step;
         let rest = &text[index..];
+        // The resume point is past the terminator actually matched, not past the
+        // opening tag: `close` is already an offset into `rest`, so adding the
+        // opening's length here lands one byte past a comment's `-->` and six
+        // past a CDATA section's `]]>`. That byte is either the first of a
+        // multi-byte character, which puts `index` on a continuation byte and
+        // `text[index..]` panics on outside input, or the `<` of a declaration
+        // written straight after the terminator, which the scan then never sees
+        // and the declaration goes unread — the one thing this function is for.
         if let Some(close) = rest.strip_prefix("<!--").and_then(|_| rest.find("-->")) {
-            index += close + "<!--".len();
+            index += close + "-->".len();
             continue;
         }
         if let Some(close) = rest
             .strip_prefix("<![CDATA[")
             .and_then(|_| rest.find("]]>"))
         {
-            index += close + "<![CDATA[".len();
+            index += close + "]]>".len();
             continue;
         }
         if rest.starts_with(DOCTYPE) {
