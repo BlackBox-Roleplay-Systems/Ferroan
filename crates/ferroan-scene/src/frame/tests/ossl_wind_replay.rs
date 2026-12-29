@@ -1122,7 +1122,7 @@ fn the_recording_is_the_pins_and_every_tie_in_it_holds() {
     for section in &recording.sections {
         assert_eq!(section.states.len(), 1);
         assert!(
-            section.says.len() >= 1,
+            !section.says.is_empty(),
             "the {} section recorded no said line",
             section.name
         );
