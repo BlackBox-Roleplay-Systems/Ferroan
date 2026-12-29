@@ -731,6 +731,46 @@ impl SimulationState {
             .cloned()
     }
 
+    /// One entry of the `serviceurls` the arriving circuit carried for this
+    /// agent, or `None` when the agent holds no retained root identity or the
+    /// circuit carried no such key.
+    ///
+    /// `UserProfileModule.cs` 1922 reads a foreign sender's `ProfileServerURI`
+    /// through `GetUserServerURL` (`UserManagementModule.cs` 893-959), which asks
+    /// the home grid's user-agent service for the account's `ServiceURLs`
+    /// (928-931 into `UserAgentService.cs` 793-805, which answers
+    /// `m_UserAccountService.GetUserAccount(...).ServiceURLs`). The login service
+    /// put that same dictionary on the circuit on the way here:
+    /// `LLLoginService.cs` 1107 copies `account.ServiceURLs` into
+    /// `aCircuit.ServiceURLs` and 1109-1110 appends a `/` to every value, and
+    /// 1123-1133 strips the `SRV_` prefix off each configured key and writes the
+    /// stripped name back into both dictionaries, so `ProfileServerURI` is one of
+    /// the keys the arrival carries. `UserAgentServerConnector.cs` 353-380
+    /// re-prefixes and `UserAgentServiceConnector.cs` 485-503 strips again on the
+    /// way out and back, which is why the circuit's key and the service's answer
+    /// name the same URL.
+    ///
+    /// The value is read here and not at accept because
+    /// [`ferroan_client::LoginScene`] hands a write's closure only the agent's id,
+    /// and [`Self::child_identity`] is the book the same accept filled — the
+    /// private `remember_identity` 1299 calls stores the circuit's list into it at
+    /// 915 — and the session lease removes it when the arrival's `AcceptedAgent`
+    /// drops. The lookup is by name and not a whole-identity clone because a write
+    /// asks for one key of a list the circuit bounds.
+    pub fn circuit_service_url(&self, agent: Uuid, key: &str) -> Option<String> {
+        self.roots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .and_then(|identity| {
+                identity
+                    .service_urls
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.clone())
+            })
+    }
+
     /// Admission tasks one agent may have in flight. A create can hang for
     /// 30 s, so several enables overlap. Past this, another enable is refused
     /// and does not claim. Closes already decided are still sent.
@@ -4981,6 +5021,75 @@ mod tests {
         );
         args["serviceurls"] = json!({});
         assert!(circuit_service_urls(args.as_object().unwrap()).is_empty());
+    }
+
+    /// What the arriving circuit's `serviceurls` leave in the retained book, read
+    /// back the way the four profile writes read it (Q861). 1922's
+    /// `GetUserServerURL` answers a foreign sender's home grid's `ServiceURLs`, and
+    /// `LLLoginService.cs` 1107-1133 had put that same dictionary on the circuit the
+    /// agent arrived on, `/` appended to every value; `AgentFields::parse` at 2946
+    /// is where the circuit's list becomes `ChildIdentity.service_urls` and
+    /// `remember_identity` at 913 is where it is retained. This leg witnesses both
+    /// through the real `accept`, because a stub of the book would witness nothing
+    /// the production route does not already do, and the endpoint's answer is
+    /// witnessed separately in `profile_writes.rs`.
+    #[tokio::test]
+    async fn the_retained_book_answers_one_arrival_service_url_by_agent_and_name() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(1);
+        let region = Uuid::from_u128(5);
+        let state =
+            SimulationState::new(&test_config("http://127.0.0.1:8003", region), caps, sender);
+        let agent = Uuid::from_u128(1);
+        let args = json!({
+            "agent_id": agent.to_string(),
+            "destination_uuid": region.to_string(),
+            "session_id": Uuid::from_u128(2).to_string(),
+            "secure_session_id": Uuid::from_u128(3).to_string(),
+            "circuit_code": "42",
+            "teleport_flags": VIA_LOGIN.to_string(),
+            "caps_path": Uuid::from_u128(4).to_string(),
+            "start_pos": "<128,128,25>",
+            "first_name": "Synthetic",
+            "last_name": "Test",
+            "serviceurls": {
+                "ProfileServerURI": "http://home.invalid:8001/",
+                "GridURI": "http://home.invalid:8002/",
+            },
+        });
+        state
+            .accept(AgentFields::parse(args.as_object().unwrap(), agent, region).unwrap())
+            .unwrap();
+        // The admission's lease rides inside the `AcceptedAgent` and removes the
+        // identity on the way down (`SessionLease` holds `roots` and `prepared`),
+        // so the book is only filled while the value is held — which is the session's
+        // whole life in production and the assertion's whole width here. The binding
+        // is never read; holding it is the point, and the underscore keeps that true
+        // of a compiler that would otherwise suggest dropping it.
+        let _held = receiver.recv().await.expect("the admission was sent");
+        assert_eq!(
+            state
+                .circuit_service_url(agent, "ProfileServerURI")
+                .as_deref(),
+            Some("http://home.invalid:8001/"),
+            "the value the login service put on the circuit, trailing `/` and all: \
+             the write's endpoint normalizes it and this lookup does not"
+        );
+        assert_eq!(
+            state.circuit_service_url(agent, "GridURI").as_deref(),
+            Some("http://home.invalid:8002/"),
+            "the list is retained whole, not narrowed to the one key a write asks"
+        );
+        assert_eq!(
+            state.circuit_service_url(agent, "HomeURI"),
+            None,
+            "a name the circuit carried no key for is the empty answer 897 returns"
+        );
+        assert_eq!(
+            state.circuit_service_url(Uuid::from_u128(9), "ProfileServerURI"),
+            None,
+            "an agent the book holds no identity for is the same answer"
+        );
     }
 
     #[test]

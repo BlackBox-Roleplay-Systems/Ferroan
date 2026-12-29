@@ -223,11 +223,25 @@ pub(super) async fn dispatch_circuits(
         // — the sender's locality, from the account service, and a note target's
         // root NPC-ness, from the frame — so they take the same copied-out services
         // the god marks do, and `profiles` rides inside them.
+        //
+        // The third is the sender's own `ProfileServerURI`, which 1922 resolves for a
+        // foreign one and 1464, 1362 and 1501 post to. The region's copy is the
+        // circuit that arrived with the agent: `dispatch_circuits` holds the
+        // simulation state beside this and `SimulationState::circuit_service_url`
+        // reads the service URL the arrival's `serviceurls` carried, so the closure
+        // holds a handle on that state and not on a second book of its own.
+        let arrivals: profile_writes::Arrivals = {
+            let simulation = simulation.clone();
+            Arc::new(move |agent: Uuid| {
+                simulation.circuit_service_url(agent, profile_writes::PROFILE_SERVER_URI)
+            })
+        };
         let profile_services = profile_writes::Services::new(
             profiles.clone(),
             config.user_account_server_uri.clone(),
             config.scope_id,
             Arc::clone(&frame),
+            arrivals,
         );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for

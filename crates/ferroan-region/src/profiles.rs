@@ -64,11 +64,19 @@
 //! `profile_writes.rs`'s `Services::endpoint` is 1920's `IsLocalGridUser`
 //! (`UserManagementModule.cs` 1312-1335) read over `grid::account_name`, the call
 //! 1329 makes, with 1323-1324's empty-URI answer as its empty-URI branch, beside
-//! 1922-1924's resolution — and a stranger's endpoint comes out blank because
-//! Ferroan keeps no `m_userCacheByID` and no `UserAgentServiceConnector` for 1922
-//! to read. `UserManagementModule` is itself still not ported, which is what
-//! leaves 834-838's modal unreachable; [docs/found/Q861.md](../../../docs/found/Q861.md)
-//! records that, and [docs/found/Q860.md](../../../docs/found/Q860.md) records the
+//! 1922-1926's resolution. The foreign half's URI is the sender's own arriving
+//! circuit's: `SimulationState::circuit_service_url` reads the `ProfileServerURI`
+//! the arrival retained and `ferroan_config::grid_info::HostUri` runs it through
+//! the pin's `OSHHTPHost` grammar, because 1922's `GetUserServerURL` would fetch
+//! from the home grid's user-agent service the very dictionary
+//! `LLLoginService.cs` 1107-1133 put on the circuit on the way here. A stranger
+//! whose circuit carried no such key, or carried one `OSHHTPHost` refuses, is
+//! blank and silent as before; one that resolved gets its three writes posted to
+//! its home grid and 834-838's modal instead of a classified delete.
+//! `UserManagementModule` is itself still not ported — neither the pin's
+//! `m_userCacheByID` nor its `UserAgentServiceConnector` is — and
+//! [docs/found/Q861.md](../../../docs/found/Q861.md) records the two divergences
+//! that leaves; [docs/found/Q860.md](../../../docs/found/Q860.md) records the
 //! split as this row left it. The hypergrid leg of `PickInfoRequest` (1071-1107)
 //! is on the far side of it.
 //!
@@ -728,7 +736,40 @@ impl ProfilesClient {
         params: &Osd,
         json_id: &str,
     ) -> Result<Osd, ProfileError> {
-        let response = self.call(method, params, json_id).await?;
+        self.request_osd_to(None, method, params, json_id).await
+    }
+
+    /// [`Self::request_osd`] with the `uri` `GetUserProfileServerURI` resolved for
+    /// this sender rather than the connector's own.
+    ///
+    /// `JsonRpcRequest`'s third argument is that per-sender URI and nothing else
+    /// differs: it reaches `WebUtil.PostToService(uri, request, 10000, true)`
+    /// (`JsonRpcRequestManager.cs` 158) into `ServiceOSDRequest(url, …)`
+    /// (`WebUtil.cs` 511-514 into 584), which posts the one envelope to `url`.
+    /// `UserProfileModule.cs` 844 and 1362 pass the URI 1918-1934 answered — 1930's
+    /// `ProfileServerUri` for a local sender and 1922's `GetUserServerURL` for a
+    /// foreign one — so a foreign sender's delete reaches **their** home grid's
+    /// profile service and not this region's.
+    ///
+    /// `None` is the configured endpoint, which is 1930's answer and what every
+    /// read and every local write posts to. `Some` is 1922's, already through the
+    /// `OSHHTPHost` grammar `GetUserServerURL` runs it through at 915-917 and
+    /// 952-954 — [`ferroan_config::grid_info::HostUri`] is that constructor, and
+    /// its `URI` always carries a scheme, a host and a port and never a path, a
+    /// query or credentials, so what arrives here is a post target and not text.
+    /// The client is the connector's own, so the timeout and the redirect rule
+    /// (`profile_redirects`, and with it
+    /// [region.profile-redirects](../../../docs/limits/region.profile-redirects.md)
+    /// and [region.profile-redirect-scheme](../../../docs/limits/region.profile-redirect-scheme.md))
+    /// are the ones a local call runs under; only the URL differs.
+    pub async fn request_osd_to(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
+        let response = self.call(endpoint, method, params, json_id).await?;
         if response.contains_key("error") {
             return Err(ProfileError::Remote);
         }
@@ -754,7 +795,23 @@ impl ProfilesClient {
         params: &T,
         json_id: &str,
     ) -> Result<T, ProfileError> {
-        let response = self.call(method, &params.to_osd(), json_id).await?;
+        self.request_members_to(None, method, params, json_id).await
+    }
+
+    /// [`Self::request_members`] with the `uri` `GetUserProfileServerURI` resolved
+    /// for this sender rather than the connector's own, on the same reading
+    /// [`Self::request_osd_to`] carries. 1464 and 1501 are the two calls that reach
+    /// it, both passing the URI 1918-1934 answered.
+    pub async fn request_members_to<T: OsdMembers + Clone>(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &T,
+        json_id: &str,
+    ) -> Result<T, ProfileError> {
+        let response = self
+            .call(endpoint, method, &params.to_osd(), json_id)
+            .await?;
         if response.contains_key("error") {
             return Err(ProfileError::Remote);
         }
@@ -771,10 +828,23 @@ impl ProfilesClient {
     /// `PostToService` (`WebUtil.cs` 511-514) into `ServiceOSDRequest` (584-696),
     /// `CanonicalizeResults` (706-743), then `_Result` must be a map
     /// (`JsonRpcRequestManager.cs` 99-104 and 167-172).
-    async fn call(&self, method: &str, params: &Osd, json_id: &str) -> Result<Osd, ProfileError> {
+    ///
+    /// `endpoint` is `JsonRpcRequest`'s `uri` argument and not the connector's own
+    /// endpoint: `None` posts to the configured `Source`'s `endpoint` field, which
+    /// is 1930's `ProfileServerUri`, and `Some` posts to the URI 1922 resolved for
+    /// a foreign sender. An unregistered connector has neither, and the `false` the
+    /// pin's transport answers is [`ProfileError::Transport`] here as it is below.
+    async fn call(
+        &self,
+        endpoint: Option<&str>,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
         let Some(source) = self.source.as_ref() else {
             return Err(ProfileError::Transport);
         };
+        let target = endpoint.unwrap_or(source.endpoint.as_str());
         let mut request = Osd::map();
         request.insert("jsonrpc", Osd::String("2.0".to_owned()));
         request.insert("id", Osd::String(json_id.to_owned()));
@@ -783,7 +853,7 @@ impl ProfilesClient {
         let body = serialize_json_string(&request).into_bytes();
         let response = source
             .http
-            .post(&source.endpoint)
+            .post(target)
             .header(reqwest::header::CONTENT_TYPE, "application/json-rpc")
             .header(reqwest::header::CONNECTION, "close")
             .header(OPENSIM_REQUEST_ID, request_number().to_string())

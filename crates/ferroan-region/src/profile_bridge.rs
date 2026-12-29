@@ -84,7 +84,10 @@
 //! `m_classifiedInterest` counters the classifieds loop bumps (533-542 and
 //! 585-594); `PickInfoRequest`'s hypergrid illusion branch (1071-1107) with
 //! `cacheForeignImage` (1065-1066); the foreign half of
-//! `GetUserProfileServerURI` (1918-1934); `GetPick` (1127) and the write at
+//! `GetUserProfileServerURI` (1918-1934) for the **reads** — Q861 ports it for the
+//! four writes and reads the URI off the arriving circuit rather than fetching,
+//! which is why every read here still posts to the configured endpoint;
+//! `GetPick` (1127) and the write at
 //! 1334; and the one alert this row owes the viewer on a failed pick call
 //! (1061).
 //!

@@ -28,18 +28,38 @@
 //     (425-451 with the four write registrations at 436, 442, 446 and 450;
 //     828-860; 1352-1383; 1440-1470; 1487-1507; 1918-1934; 1957-1964)
 //   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
-//     (893-950 and 1312-1335, the two calls 1920 and 1922 make for the sender's
+//     (893-959 and 1312-1335, the two calls 1920 and 1922 make for the sender's
 //     locality and endpoint)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (3232-3244,
 //     9556-9568, 12323-12329, 12371-12375, 12408-12414)
 //   Source/OpenSim.Framework/Constants.cs (84-85)
+//   Source/OpenSim.Framework/GridInfo.cs (187-296, the `OSHHTPHost` constructor
+//     and its `IsValidHost` — what 1922's `GetUserServerURL` runs a foreign
+//     `ProfileServerURI` through at `UserManagementModule.cs` 915-917 and
+//     952-954; ported as `ferroan_config::grid_info::HostUri` and reached from
+//     here, not re-ported)
+//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (1096-1151),
+//     Source/OpenSim.Services.HypergridService/UserAgentService.cs (793-805),
+//     Source/OpenSim.Server.Handlers/Hypergrid/UserAgentServerConnector.cs
+//     (100 and 353-380) and Source/OpenSim.Services.Connectors/Hypergrid/
+//     UserAgentServiceConnector.cs (485-503), read for the one equivalence 1922's
+//     answer rests on: the login service puts the account's `ServiceURLs` on the
+//     arriving circuit, and the user-agent service the pin fetches over HTTP
+//     answers that same dictionary — prefixed and stripped on the way out and
+//     back — so the region's arrival book holds the URL 1922 would otherwise have
+//     had to ask for
+//   Source/OpenSim.Framework/WebUtil.cs (61, 95, 147, 213, 283-302, 511-514, 584
+//     and 601), which is where every one of those posts leaves through, on one
+//     shared handler set and one redirect policy that name no host
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The four handlers keep the module's branches, their order and their answers,
 // every exit included, and every alert they raise is the module's own text: the
-// four a `false` return raises (1466-1467, 846-847, 1364-1365 and 1504), and in
-// the notes handler alone the root-NPC guard's at 1448, which no `false` return
-// raises. What is Ferroan's own — the connector's shape, the cache's bound and
-// the fact that three of the four answer no packet at all — is recorded in
+// four a `false` return raises (1466-1467, 846-847, 1364-1365 and 1504), the
+// root-NPC guard's at 1448 in the notes handler alone, which no `false` return
+// raises, and the foreign classified delete's at 836, which is the one modal of
+// the four. What is Ferroan's own — the connector's shape, the cache's bound, the
+// fact that three of the four answer no packet at all, and the arrival book's
+// standing in for 1922's HTTP fetch — is recorded in
 // `crates/ferroan-region/entries/profile-writes-q861.md`.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -69,29 +89,47 @@
 //! [`SceneReply::Missing`] is the success answer and not a failure. The fourth,
 //! `PickDelete`, always answers a (178) (1379-1382), an empty one when the
 //! viewer had no cached list. An alert is the only thing any of the four sends
-//! beyond that (178), and it has two sources rather than one: the service's
-//! `false` return at 1466-1467, 846-847, 1364-1365 and 1504, and the root-NPC
-//! guard at 1445-1450, whose alert at 1448 is not on a `false` return.
+//! beyond that (178), and it has three sources rather than one: the service's
+//! `false` return at 1466-1467, 846-847, 1364-1365 and 1504, the root-NPC
+//! guard at 1445-1450, whose alert at 1448 is not on a `false` return, and 836's
+//! modal for a foreign classified delete, which is the one of the three that is
+//! not `SendAgentAlertMessage(text, false)`.
 //!
-//! Two guards the pin runs reach the four writes through [`Services`], and one of
-//! their outcomes does not. 1445-1450's `FindPresence(targetID)?.IsNPC` raises
-//! "Notes for NPCs not available" and the write is not made, from
-//! [`Services::note_target_is_npc`]; the target's presence rows are the only
-//! per-agent presence fact the frame answers, so the note write asks for the list
-//! and filters it. The foreign half of `GetUserProfileServerURI` (1918-1934)
-//! reaches them as [`Services::endpoint`]: a sender whose account row the account
-//! service does not answer is foreign, and 1460-1461, 1355-1358, 1497-1498 and
-//! 831-832 return silently on the blank URI that leaves them with, so a foreign
-//! sender's write reaches no service at all.
+//! Two guards the pin runs reach the four writes through [`Services`].
+//! 1445-1450's `FindPresence(targetID)?.IsNPC` raises "Notes for NPCs not
+//! available" and the write is not made, from [`Services::note_target_is_npc`];
+//! the target's presence rows are the only per-agent presence fact the frame
+//! answers, so the note write asks for the list and filters it. The foreign half
+//! of `GetUserProfileServerURI` (1918-1934) reaches them as
+//! [`Services::endpoint`]: a sender whose account row the account service does not
+//! answer is foreign (1327-1328, and a read that failed is the same answer), and
+//! 1922 then resolves a `ProfileServerURI` for them.
 //!
-//! 834-838's modal "Please change classifieds on your home grid" is **not**
-//! reproduced, because Ferroan cannot reach it. 1922 asks
-//! `GetUserServerURL(agent, "ProfileServerURI", out failed)`
-//! (`UserManagementModule.cs` 893-950), which answers the empty string unless the
-//! cached `UserData` holds a `ServerURLs` dictionary or a `HomeURL` to ask the home
-//! grid's user-agent service with; Ferroan keeps no `m_userCacheByID` and no
-//! `UserAgentServiceConnector`, so neither is ever there, `failed` is always set
-//! and 1923-1924 blanks the URI. 831-832's blank test runs before 834 in any case.
+//! That URI is read off the sender's arriving circuit and not fetched. The pin
+//! asks `GetUserServerURL(agent, "ProfileServerURI", out failed)`
+//! (`UserManagementModule.cs` 893-959), which at 928-931 asks the home grid's
+//! user-agent service for the account's `ServiceURLs` and runs the answer through
+//! `OSHHTPHost` at 915-917; the login service put that same dictionary on the
+//! circuit on the way here (`LLLoginService.cs` 1107-1133, `UserAgentService.cs`
+//! 793-805), and the region retains it at accept, so
+//! [`ferroan_region::simulation::SimulationState::circuit_service_url`] answers
+//! what 1922 would have. Two things the pin does and this does not: it reads
+//! `userdata.ServerURLs` first when something else already filled it (910-920),
+//! and it fetches, so it carries a `LastWebFail` and a `GlobalExpiringBadURLs`
+//! (902-908, 936-939, 944-946) and a `recentFail` that blanks a URI it *did*
+//! resolve (1923-1924). Ferroan asks nothing and so has neither: its answer is
+//! whatever the arrival carried, on every write. [docs/found/Q861.md](../../../docs/found/Q861.md)
+//! records both. A circuit that carried no `ProfileServerURI`, or one
+//! `OSHHTPHost` refuses, leaves 1924's empty string and 1460-1461, 1355-1358,
+//! 1497-1498 and 831-832 return on it as they always have.
+//!
+//! A foreign sender whose URI resolved is **not** silent in the fourth case, and
+//! 1354, 1459 and 1496 discard the `foreign` half while 830's caller is the one
+//! that reads it: 834-838 raises the modal "Please change classifieds on your home
+//! grid" and returns before 843's service call and before 851-859's flush, because
+//! the home grid's service holds the classified and this region's cannot delete
+//! it. The other three post to the resolved URI at 1464, 1362 and 1501 and answer
+//! exactly as a local sender's does.
 //!
 //! Every item is `pub(super)`, the visibility a private item of the crate root
 //! had before the split: the whole binary, and no one outside it.
@@ -99,23 +137,56 @@
 use super::profile_bridge::{MR_OPEN_SIM, locked};
 use super::*;
 use ferroan_client::{SceneAvatarNotes, SceneUserInfo};
+use ferroan_config::grid_info::HostUri;
+use ferroan_config::grid_info::Parsed;
 use ferroan_region::profiles::ProfilesClient;
 use ferroan_region::profiles::random_json_id;
 use ferroan_services::profiles::wire::Osd;
 use ferroan_services::profiles::{UserPreferences, UserProfileNotes};
 use std::time::Instant;
 
+/// The `serviceurls` key 1922 asks `GetUserServerURL` for, in the pin's own
+/// spelling: `LLLoginService.cs` 1123 strips the `SRV_` prefix off a configured
+/// key and writes the stripped name into both the account's `ServiceURLs` and the
+/// circuit's, and `UserManagementModule.cs` 912 and 949 look the name up under it.
+pub(super) const PROFILE_SERVER_URI: &str = "ProfileServerURI";
+
+/// 1922's foreign half as the region's arrival book answers it: the
+/// `ProfileServerURI` text the sender's arriving circuit carried, or `None` when
+/// the agent holds no retained root identity or the circuit carried no such key.
+///
+/// A closure and not a `SimulationState` because [`Services`] is built once per
+/// region in `dispatch_circuits`, which holds the book as one of the handles it
+/// copies out, and because a test owns a table of its own instead. The production
+/// closure in `circuit_dispatch.rs` is
+/// [`ferroan_region::simulation::SimulationState::circuit_service_url`] under the
+/// key above; the text it answers is raw and [`Services::endpoint`] is what runs
+/// it through `OSHHTPHost`.
+pub(super) type Arrivals = Arc<dyn Fn(Uuid) -> Option<String> + Send + Sync>;
+
 /// 1918-1934's answer for one sender, and the blank test all four run on it
 /// (831-832, 1355-1358, 1460-1461 and 1497-1498).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Not `Copy` since the foreign arm carries the URI 1922 resolved, which is a
+/// `String` and not a unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Endpoint {
     /// 1928-1932: the sender is local and 1930's `ProfileServerUri` is the
     /// region's own `[UserProfiles] ProfileServiceURL`, which
     /// [`ProfilesClient`] already holds and writes through.
     Local,
-    /// The empty URI. Either the connector is unregistered — the section absent or
-    /// its URI empty, which [`ProfilesClient::registered`] says — or the sender is
-    /// foreign and 1922-1924 resolved no endpoint for them. All four return.
+    /// 1922-1926: the sender is foreign and `GetUserServerURL` answered a
+    /// `ProfileServerURI` for them, run through `OSHHTPHost` and so already the
+    /// `.URI` 915-917 and 952-954 answer. The three writes post to it
+    /// ([`ProfilesClient::request_osd_to`] and `request_members_to`) and classified
+    /// deletion raises 834-838's modal instead of posting anywhere.
+    Foreign(String),
+    /// The empty URI, which is what 1923-1924 blanks a failed resolution to and
+    /// what `GetUserServerURL` answers when it found nothing at all
+    /// (`UserManagementModule.cs` 896-897, 919 and 958). Either the connector is
+    /// unregistered — the section absent or its URI empty, which
+    /// [`ProfilesClient::registered`] says — or the sender is foreign and neither
+    /// the arrival book nor `OSHHTPHost` had a URI for them. All four return.
     Blank,
 }
 
@@ -124,14 +195,16 @@ pub(super) enum Endpoint {
 /// `profiles` is the connector `profile_bridge` shares, the pin's one `rpc`
 /// handle; `account_uri` and `scope` are `[UserAccountService]
 /// UserAccountServerURI` and `RegionInfo.ScopeID`, the pair 1920's
-/// `IsLocalGridUser` reads the sender's row with; and `terrain` is the frame 1445's
-/// `FindPresence` asks.
+/// `IsLocalGridUser` reads the sender's row with; `terrain` is the frame 1445's
+/// `FindPresence` asks; and `arrivals` is 1922's foreign half, the sender's
+/// arriving circuit's `ProfileServerURI`.
 #[derive(Clone)]
 pub(super) struct Services {
     profiles: ProfilesClient,
     account_uri: String,
     scope: Uuid,
     terrain: Arc<TerrainFrame>,
+    arrivals: Arrivals,
 }
 
 impl Services {
@@ -140,12 +213,14 @@ impl Services {
         account_uri: String,
         scope: Uuid,
         terrain: Arc<TerrainFrame>,
+        arrivals: Arrivals,
     ) -> Self {
         Self {
             profiles,
             account_uri,
             scope,
             terrain,
+            arrivals,
         }
     }
 
@@ -167,17 +242,13 @@ impl Services {
     /// divergence [docs/found/Q861.md](../../../docs/found/Q861.md) records. A call
     /// the connector caught is no row too: `UserAccountServicesConnector.cs`
     /// 364-398 catches at 383-386 and falls through to a null account, and 1333
-    /// then answers `u != null && IsResidentAwaitingAccount(u)` with `u` null.
+    /// then answers `u != null && IsResidentAwaitingAccount(u)` with `u` null — so
+    /// both a miss and a failure are 1327-1328's false, and both reach 1922.
     ///
     /// The read is skipped while the connector is unregistered, which the pin would
     /// have made — 1920 runs before the caller's blank test — and no packet, no
     /// alert and no profile-service call differs, while a region with no
     /// `[UserProfiles]` section stops paying for an account row on every write.
-    ///
-    /// A foreign sender's endpoint is **always** blank here, for the reason the
-    /// module doc gives: 1922's `GetUserServerURL` has neither a `ServerURLs`
-    /// dictionary nor a `HomeURL` to read, so it answers the empty string and
-    /// 1923-1924 blanks it. 834-838's modal alert is therefore unreachable.
     pub(super) async fn endpoint(&self, agent: Uuid) -> Endpoint {
         if !self.profiles.registered() {
             return Endpoint::Blank;
@@ -187,7 +258,7 @@ impl Services {
         }
         match ferroan_region::grid::account_name(&self.account_uri, self.scope, agent).await {
             Ok(Some((_first, _last))) => Endpoint::Local,
-            Ok(None) => Endpoint::Blank,
+            Ok(None) => self.foreign_endpoint(agent),
             Err(error) => {
                 // The names are dropped: 1329 tests the account, not its contents.
                 tracing::warn!(
@@ -195,8 +266,55 @@ impl Services {
                      answered as a stranger's: {error}",
                     agent
                 );
-                Endpoint::Blank
+                self.foreign_endpoint(agent)
             }
+        }
+    }
+
+    /// 1922-1926: `GetUserServerURL(agent, "ProfileServerURI", out failed)` and
+    /// 1923-1924's blanking of what it could not answer.
+    ///
+    /// The text is the sender's arriving circuit's own and not a fetch. The pin
+    /// asks the home grid's user-agent service for the account's `ServiceURLs`
+    /// (`UserManagementModule.cs` 928-931 into `UserAgentService.cs` 793-805);
+    /// `LLLoginService.cs` 1107-1133 had already put that dictionary on the circuit,
+    /// appending a `/` to every value and stripping the `SRV_` prefix off a
+    /// configured key, and `UserAgentServerConnector.cs` 353-380 with
+    /// `UserAgentServiceConnector.cs` 485-503 re-prefix and strip again on the way
+    /// out and back, so the two name the same URL. `SimulationState` retains the
+    /// circuit's list at accept and the session lease removes it, which is why a
+    /// write can read it by the agent's id alone.
+    ///
+    /// The pin's two other answers to a foreign sender are not carried. It reads
+    /// `userdata.ServerURLs` first when something else filled it (910-920), and it
+    /// fetches, so it keeps a `LastWebFail` and a `GlobalExpiringBadURLs` per agent
+    /// (902-908, 936-939, 944-946) and a `recentFail` that blanks a URI it *did*
+    /// resolve at 1923-1924. Ferroan keeps no `m_userCacheByID`, asks the book on
+    /// every write and never fails a fetch, so neither state exists here. Those are
+    /// the divergences [docs/found/Q861.md](../../../docs/found/Q861.md) records for
+    /// this half.
+    ///
+    /// The text runs through the same grammar the pin runs it through at 915-917
+    /// and 952-954: [`HostUri::parse`] is `new OSHHTPHost(turl)` and its `Valid`
+    /// arm is `IsValidHost`, so what comes out is `.URI` — the scheme, the lower-case
+    /// host and the port, with the trailing `/` `SetServiceURLs` appended dropped
+    /// and no path, query or credentials left to carry. A refusal answers the empty
+    /// string 919 and 958 return, which is 1924's blank and the silence all four
+    /// test for.
+    fn foreign_endpoint(&self, agent: Uuid) -> Endpoint {
+        let Some(text) = (self.arrivals)(agent) else {
+            // No retained identity, or a circuit that carried no such key: 1922's
+            // `GetUserServerURL` finds no `HomeURL` to ask with and 897 answers the
+            // empty string.
+            return Endpoint::Blank;
+        };
+        match HostUri::parse(&text) {
+            Parsed::Valid(host) => Endpoint::Foreign(host.uri()),
+            // `Empty` is the constructor's 197-198 return with `URI` left empty and
+            // `Invalid` is any of its refusals — 230 and 246's `CheckHostName`, 235's
+            // port range, or the catch at 273-278 — and all three leave
+            // `IsValidHost` clear, so 916-917 falls through to 919.
+            Parsed::Empty | Parsed::Invalid => Endpoint::Blank,
         }
     }
 
@@ -273,12 +391,15 @@ pub(super) fn avatar_notes_update(
                 modal: false,
             });
         }
-        // 1459-1461: a blank endpoint — an unregistered connector, or a foreign
-        // sender 1922-1924 resolved nothing for — returns with no packet and no
-        // call, so the note is not written and the viewer is told nothing.
-        if !matches!(services.endpoint(agent).await, Endpoint::Local) {
-            return Ok(SceneReply::Missing);
-        }
+        // 1459-1461: a blank endpoint — 1922's `GetUserServerURL` answered the
+        // empty string — returns with no packet and no call, so the note is not
+        // written and the viewer is told nothing. A resolved foreign URI is not
+        // blank, and 1464 posts to it.
+        let target = match services.endpoint(agent).await {
+            Endpoint::Local => None,
+            Endpoint::Foreign(uri) => Some(uri),
+            Endpoint::Blank => return Ok(SceneReply::Missing),
+        };
         let note = UserProfileNotes {
             user_id: agent,
             target_id: notes.target,
@@ -286,7 +407,12 @@ pub(super) fn avatar_notes_update(
         };
         match services
             .profiles()
-            .request_members("avatar_notes_update", &note, &random_json_id())
+            .request_members_to(
+                target.as_deref(),
+                "avatar_notes_update",
+                &note,
+                &random_json_id(),
+            )
             .await
         {
             // 1470: the method ends and the viewer gets no packet, no ack and no
@@ -307,8 +433,11 @@ pub(super) fn avatar_notes_update(
 /// 840-841's `UUID.TryParse(queryClassifiedID.ToString(), out classifiedId)`
 /// round-trips a `UUID` through text and back and cannot fail, so it is not
 /// here; the argument reaches the service as the packet carried it. 830-832's
-/// blank-endpoint return is [`ProfilesClient::registered`] and 834-838's foreign
-/// branch is unreachable, as the module doc records.
+/// blank test covers both halves of 1918-1934: for a local sender the URI is the
+/// module's configured one, which [`ProfilesClient::registered`] answers for ahead
+/// of this method, and for a foreign one it is 1922's empty answer. 834-838's
+/// foreign branch is the module's one modal, so it is the one of the four a
+/// foreign sender is not silent in.
 ///
 /// 851-859 flushes the sender's cached classifieds so the next
 /// `avatarclassifiedsrequest` reads the service again; the pin's `uce.classifieds`
@@ -320,13 +449,22 @@ pub(super) fn classified_delete(services: Services, agent: Uuid, classified: Uui
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
     }
     SceneAnswer::wait(async move {
-        // 830-838: the endpoint is this method's first read and the blank test at
+        // 830-838: the endpoint is this method's first read, and the blank test at
         // 831-832 runs before the foreign branch, so a foreign sender whose URI
-        // 1922-1924 could not resolve returns here with no packet and no call. 834-838's
-        // modal "Please change classifieds on your home grid" needs a URI that is
-        // not blank, and Ferroan never has one: the module doc records why.
-        if !matches!(services.endpoint(agent).await, Endpoint::Local) {
-            return Ok(SceneReply::Missing);
+        // 1922 resolved to the empty string returns here with no packet and no
+        // call. One whose URI resolved does not: 834-838 raises the module's own
+        // text modally and makes no service call, which is also why the cache
+        // flush at 851-859 is not reached and a foreign sender's classifieds stay
+        // in the cache.
+        match services.endpoint(agent).await {
+            Endpoint::Blank => return Ok(SceneReply::Missing),
+            Endpoint::Foreign(_) => {
+                return Ok(SceneReply::Alert {
+                    message: "Please change classifieds on your home grid".to_owned(),
+                    modal: true,
+                });
+            }
+            Endpoint::Local => {}
         }
         // 843: `new OSDMap() { { "classifiedId", OSD.FromUUID(classifiedId) } }`,
         // the raw-OSD overload (2030-2033) and not a model, so the key is the
@@ -367,20 +505,28 @@ pub(super) fn pick_delete(services: Services, agent: Uuid, pick: Uuid) -> SceneA
     }
     let cache = services.profiles().cache();
     SceneAnswer::wait(async move {
-        // 1354-1358: the endpoint is this method's first read and the blank
+        // 1354-1358: the endpoint is this method's first read and a blank one
         // returns here. The `registered()` test above answers it for a region with
-        // no profile service; what is left is the foreign sender, whose URI
-        // 1922-1924 could not resolve, and 1354 discards the `foreign` half — the
-        // modal at 834-838 belongs to classified deletion alone.
-        if !matches!(services.endpoint(agent).await, Endpoint::Local) {
-            return Ok(SceneReply::Missing);
-        }
+        // no profile service; what is left is a foreign sender 1922 resolved to
+        // the empty string. This handler discards the `foreign` half — 1354 takes
+        // no `out bool` — so the modal at 834-838 belongs to classified deletion
+        // alone, and a foreign sender's resolved URI is posted to at 1362.
+        let target = match services.endpoint(agent).await {
+            Endpoint::Local => None,
+            Endpoint::Foreign(uri) => Some(uri),
+            Endpoint::Blank => return Ok(SceneReply::Missing),
+        };
         // 1360-1362: the raw-OSD overload, `"pickId"` and nothing else.
         let mut params = Osd::map();
         params.insert("pickId", Osd::Uuid(pick));
         match services
             .profiles()
-            .request_osd("picks_delete", &params, &random_json_id())
+            .request_osd_to(
+                target.as_deref(),
+                "picks_delete",
+                &params,
+                &random_json_id(),
+            )
             .await
         {
             Ok(_) => {
@@ -437,10 +583,13 @@ pub(super) fn update_user_info(
     }
     SceneAnswer::wait(async move {
         // 1496-1498: the endpoint, and the blank test that discards the `foreign`
-        // half of 1918-1934's answer — 1496 assigns it to `_`.
-        if !matches!(services.endpoint(agent).await, Endpoint::Local) {
-            return Ok(SceneReply::Missing);
-        }
+        // half of 1918-1934's answer — 1496 assigns it to `_`, so a foreign sender
+        // whose URI resolved is posted to at 1501 like any other.
+        let target = match services.endpoint(agent).await {
+            Endpoint::Local => None,
+            Endpoint::Foreign(uri) => Some(uri),
+            Endpoint::Blank => return Ok(SceneReply::Missing),
+        };
         let preferences = UserPreferences {
             user_id: agent,
             im_via_email: info.im_via_email,
@@ -457,7 +606,12 @@ pub(super) fn update_user_info(
         };
         match services
             .profiles()
-            .request_members("user_preferences_update", &preferences, &random_json_id())
+            .request_members_to(
+                target.as_deref(),
+                "user_preferences_update",
+                &preferences,
+                &random_json_id(),
+            )
             .await
         {
             Ok(_) => Ok(SceneReply::Missing),
@@ -594,8 +748,8 @@ mod tests {
     /// every request body, so a locality test witnesses the read that was made and
     /// not only the write that was not. The status is a parameter and not always
     /// 200 because [`Services::endpoint`] has a third outcome: a failed call is
-    /// `Err` where a miss is `Ok(None)`, and both answer the blank URI. Bind
-    /// before serve, as `set_home_drive.rs` 560-563 states.
+    /// `Err` where a miss is `Ok(None)`, and 1922 reads the sender's URI either way.
+    /// Bind before serve, as `set_home_drive.rs` 560-563 states.
     async fn account_stub(
         answer: (u16, &'static str),
     ) -> (String, Arc<Mutex<Vec<String>>>, Server) {
@@ -635,7 +789,39 @@ mod tests {
     /// for every target, so no note is refused as an NPC's. The tests that need
     /// either half otherwise build their own pair.
     fn services(profiles: ProfilesClient) -> Services {
-        Services::new(profiles, String::new(), Uuid::nil(), empty_frame())
+        Services::new(
+            profiles,
+            String::new(),
+            Uuid::nil(),
+            empty_frame(),
+            no_arrivals(),
+        )
+    }
+
+    /// `Arrivals` over nobody, which is 1922's foreign half with no retained
+    /// identity behind it: the answer is `None`, 897's empty string follows, and
+    /// every endpoint is the blank one all four test for. A sender the account
+    /// service holds a row for never asks it — 1920 answers local before 1922 runs —
+    /// so the empty book is the right stand-in for the tests above that configure no
+    /// account service.
+    fn no_arrivals() -> Arrivals {
+        arrivals(Vec::new())
+    }
+
+    /// `Arrivals` over seated senders, standing in for the book
+    /// [`ferroan_region::simulation::SimulationState::circuit_service_url`] reads.
+    /// The list is keyed by agent because the lookup is by agent, and an agent it
+    /// does not hold answers `None` the way a circuit that carried no such key does.
+    /// What the book holds is measured where the book is filled — the arrival's
+    /// `serviceurls` are parsed at accept and retained there — and not here, so a
+    /// test of the endpoint's answer and a test of the lookup do not share a stub.
+    fn arrivals(seated: Vec<(Uuid, String)>) -> Arrivals {
+        Arc::new(move |agent: Uuid| {
+            seated
+                .iter()
+                .find(|(id, _)| *id == agent)
+                .map(|(_, url)| url.clone())
+        })
     }
 
     /// Seat one NPC on a frame that is already running, as
@@ -765,20 +951,34 @@ mod tests {
         }
     }
 
-    /// 1918-1934's foreign half and the silent return all four run on it. 1920's
-    /// `IsLocalGridUser` asks the account service for the sender's row, the
-    /// service holds no account for this id, 1922-1924 resolves no endpoint, and
-    /// 1460-1461, 1355-1358, 1497-1498 and 831-832 return with no packet — which
-    /// is also the review's other half: **no service call**, so the profiles stub
+    /// 1918-1934's foreign half with nothing seated behind it, and the silent return
+    /// all four run on it. 1920's `IsLocalGridUser` asks the account service for the
+    /// sender's row, the service holds no account for this id, and 1922 then reads
+    /// the sender's `ProfileServerURI` out of the retained book: no arrival is
+    /// seated here, so 897's empty string is the answer, 1923-1924 blanks it, and
+    /// 1460-1461, 1355-1358, 1497-1498 and 831-832 return with no packet — which is
+    /// also the review's other half: **no service call**, so the profiles stub
     /// records nothing while the account stub records one locality read per write.
-    /// 834-838's modal is not here because it cannot be reached, as the module doc
-    /// records; what a stranger does get is silence, from all four.
+    ///
+    /// 834-838's modal is the one branch this test does not reach, and the reason is
+    /// the empty book and not an unreachable branch: the modal needs a URI that is
+    /// not blank, and what seats one is a foreign sender whose arriving circuit
+    /// carried `ProfileServerURI`. The two tests below —
+    /// `a_foreign_classified_delete_raises_the_modal_and_calls_no_service` and
+    /// `a_visitor_s_three_writes_land_at_its_home_grid` — are those; this one is the
+    /// blank-URI case the review asks to keep silent.
     #[tokio::test]
     async fn a_stranger_s_write_reaches_no_profile_service() {
         let (addr, calls, _profiles) = stub(SUCCESS).await;
         let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
         let scope = Uuid::from_u128(0x861a_0001);
-        let services = Services::new(registered(addr), account, scope, empty_frame());
+        let services = Services::new(
+            registered(addr),
+            account,
+            scope,
+            empty_frame(),
+            no_arrivals(),
+        );
         let agent = Uuid::from_u128(0x861a_0002);
         let target = Uuid::from_u128(0x861a_0003);
         let answers = [
@@ -839,7 +1039,13 @@ mod tests {
         let (addr, calls, _profiles) = stub(SUCCESS).await;
         let (account, account_calls, _account) = account_stub(ACCOUNT_ROW).await;
         let scope = Uuid::from_u128(0x861a_0001);
-        let services = Services::new(registered(addr), account, scope, empty_frame());
+        let services = Services::new(
+            registered(addr),
+            account,
+            scope,
+            empty_frame(),
+            no_arrivals(),
+        );
         let agent = Uuid::from_u128(0x861a_0002);
         let target = Uuid::from_u128(0x861a_0003);
 
@@ -884,20 +1090,29 @@ mod tests {
         );
     }
 
-    /// 1326's failed read, which leaves [`Services::endpoint`] `Blank` through its
-    /// `Err` arm and not through the `Ok(None)` one the stranger's test takes. The
-    /// pin's connector catches the throw at 383-386 and hands `GetUserAccount` a
-    /// null account, so 1333 answers false, 1923-1924 blanks the URI and all four
-    /// return with no packet and no service call: the same silence a stranger gets,
-    /// reached the other way. What the arm owes beyond that is the warning and the
-    /// guarantee that a body the account service refused is refused here rather
-    /// than unwrapped, which is the whole of the outside input this port reads.
+    /// 1326's failed read, which reaches [`Services::endpoint`]'s `Err` arm and from
+    /// there the same resolution the stranger's `Ok(None)` arm reaches. The pin's
+    /// connector catches the throw at 383-386 and hands `GetUserAccount` a null
+    /// account, so 1333 answers false and 1922 reads the sender's URI either way;
+    /// with no arrival seated the book answers nothing, 1923-1924 blanks it, and all
+    /// four return with no packet and no service call — the same silence a stranger
+    /// gets, reached the other way. What the arm owes beyond that is the warning and
+    /// the guarantee that a body the account service refused is refused here rather
+    /// than unwrapped, which is the whole of the outside input this port reads. That
+    /// the same failed read still sends the write to a home grid the arrival named is
+    /// `a_visitor_s_three_writes_land_at_its_home_grid`, which runs both answers.
     #[tokio::test]
     async fn a_failed_account_read_writes_nothing_for_any_of_the_four() {
         let (addr, calls, _profiles) = stub(SUCCESS).await;
         let (account, account_calls, _account) = account_stub(ACCOUNT_FAILED).await;
         let scope = Uuid::from_u128(0x861a_0011);
-        let services = Services::new(registered(addr), account, scope, empty_frame());
+        let services = Services::new(
+            registered(addr),
+            account,
+            scope,
+            empty_frame(),
+            no_arrivals(),
+        );
         let agent = Uuid::from_u128(0x861a_0012);
         let target = Uuid::from_u128(0x861a_0013);
         let answers = [
@@ -938,6 +1153,281 @@ mod tests {
         );
     }
 
+    /// 1922's foreign half with an arrival behind it: a visitor whose home grid
+    /// handed this region a `ProfileServerURI` on the circuit it arrived on. 1459,
+    /// 1354 and 1496 discard 1918-1934's `foreign` half and then post to it — 1464,
+    /// 1362 and 1501 — so the destination is the home grid and not this region's own
+    /// `[UserProfiles] ProfileServiceURL`. Both stubs are bound and both record, so
+    /// the witness is the pair: one request per write at the home grid's stub, none
+    /// at the region's.
+    ///
+    /// The two account answers run in one loop because 1922 reads the URI the same
+    /// way for both — a miss and a caught failure are 1333's false alike, and
+    /// 1923-1926 then answers the home grid's URI. What each write *carries* is the
+    /// local case's business, and the account-row test above asserts it; what this
+    /// one owes is the destination and the reply.
+    #[tokio::test]
+    async fn a_visitor_s_three_writes_land_at_its_home_grid() {
+        for answer in [ACCOUNT_UNKNOWN, ACCOUNT_FAILED] {
+            let (home_addr, home_calls, _home) = stub(SUCCESS).await;
+            let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+            let (account, _account_calls, _account) = account_stub(answer).await;
+            let agent = Uuid::from_u128(0x861b_0002);
+            let target = Uuid::from_u128(0x861b_0003);
+            let services = Services::new(
+                registered(local_addr),
+                account,
+                Uuid::from_u128(0x861b_0001),
+                empty_frame(),
+                // `LLLoginService.cs` 1109-1110 appends a `/` to every value, so
+                // this is the shape the arriving circuit carries and the shape
+                // `HostUri::parse` has to give the port back from.
+                arrivals(vec![(agent, format!("http://{home_addr}/"))]),
+            );
+
+            let notes = avatar_notes_update(
+                services.clone(),
+                agent,
+                SceneAvatarNotes {
+                    target,
+                    notes: "a note".to_owned(),
+                },
+            )
+            .reply()
+            .await;
+            let picks = pick_delete(services.clone(), agent, target).reply().await;
+            let preferences = update_user_info(
+                services.clone(),
+                agent,
+                SceneUserInfo {
+                    im_via_email: true,
+                    visible: true,
+                },
+            )
+            .reply()
+            .await;
+
+            assert!(
+                matches!(notes, Ok(SceneReply::Missing)),
+                "1470: a note that landed sends no packet, wherever it landed"
+            );
+            assert!(
+                matches!(preferences, Ok(SceneReply::Missing)),
+                "1507: a preference write that landed sends no packet"
+            );
+            assert!(
+                matches!(&picks,
+                    Ok(SceneReply::Picks { target: sender, picks })
+                        if sender == &agent && picks.is_empty()),
+                "1379-1382: the viewer held no cached list, so the (178) carries the \
+                 empty dictionary 1382 builds"
+            );
+
+            let methods: Vec<Value> = home_calls
+                .lock()
+                .expect("the calls")
+                .iter()
+                .map(|body| serde_json::from_str::<Value>(body).expect("the envelope"))
+                .map(|body| body["method"].clone())
+                .collect();
+            assert_eq!(
+                methods,
+                vec![
+                    json!("avatar_notes_update"),
+                    json!("picks_delete"),
+                    json!("user_preferences_update"),
+                ],
+                "1464, 1362 and 1501 posted to the URI 1922 resolved, in the order \
+                 the three writes were made"
+            );
+            assert!(
+                local_calls.lock().expect("the calls").is_empty(),
+                "1928-1932's `ProfileServerUri` is the local answer and a foreign \
+                 sender never reaches it"
+            );
+        }
+    }
+
+    /// 834-838: the one of the four that is a modal, and the one that makes no
+    /// service call at all. A foreign sender whose home grid the region *can* name
+    /// is asked to change its classifieds there and the method returns — 840-843's
+    /// parameters are never built, 844's call is never made and 851-859's flush
+    /// never runs. This is the branch the module doc used to call unreachable, and
+    /// what makes it reachable is the seated arrival and not anything else.
+    ///
+    /// The cache entry is seeded so the flush's absence is witnessed and not merely
+    /// assumed: 851-859 would have cleared `classifieds_lists`, so the entry still
+    /// holding its list afterwards is the evidence the modal came before it.
+    #[tokio::test]
+    async fn a_foreign_classified_delete_raises_the_modal_and_calls_no_service() {
+        let (home_addr, home_calls, _home) = stub(SUCCESS).await;
+        let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+        let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let profiles = registered(local_addr);
+        let agent = Uuid::from_u128(0x861c_0001);
+        let gone = Uuid::from_u128(0x861c_0002);
+        let services = Services::new(
+            profiles.clone(),
+            account,
+            Uuid::from_u128(0x861c_0003),
+            empty_frame(),
+            arrivals(vec![(agent, format!("http://{home_addr}/"))]),
+        );
+        let cache = profiles.cache();
+        seeded(&profiles, agent, Uuid::from_u128(0x861c_0004), gone);
+
+        assert!(
+            matches!(
+                classified_delete(services, agent, gone).reply().await,
+                Ok(SceneReply::Alert { message, modal: true })
+                    if message == "Please change classifieds on your home grid"
+            ),
+            "836 raises the module's own text, modal — the one modal of the four"
+        );
+        assert!(
+            home_calls.lock().expect("the calls").is_empty()
+                && local_calls.lock().expect("the calls").is_empty(),
+            "834-838 returns before the parameters at 840-843 and the call at 844, \
+             so neither the home grid's nor this region's service is asked"
+        );
+        assert_eq!(
+            account_calls.lock().expect("the calls").len(),
+            1,
+            "1920 ran once: 836 is behind 831-832's endpoint read, so the locality \
+             read is what told the region the sender was a stranger's"
+        );
+        assert_eq!(
+            locked(&cache, |cache| cache
+                .get(agent, Instant::now())
+                .and_then(|entry| entry.classifieds_lists))
+            .map(|list| list.len()),
+            Some(1),
+            "851-859 did not run, so the cached list is still there for the next \
+             `avatarclassifiedsrequest` to serve"
+        );
+    }
+
+    /// 1923-1924's blanking reached from a seated arrival rather than from an empty
+    /// book: the circuit carried text and `new OSHHTPHost(turl)` refused it, so
+    /// 916-917's `IsValidHost` is clear, 919 answers the empty string, and all four
+    /// return exactly as they do for a stranger. The three texts are three of the
+    /// constructor's refusals — a host `Uri.CheckHostName` will not answer, a port
+    /// outside [0, 65535], and a path the port parse cannot read — each a leg of
+    /// `GridInfo.cs` 187-279 that [`HostUri`] already carries and that
+    /// `fixtures/grid-port/measurements.txt` measures.
+    #[tokio::test]
+    async fn a_home_grid_uri_the_pin_s_grammar_refuses_is_still_silent() {
+        for text in [
+            "http://ho st:8001/",
+            "http://home.invalid:99999/",
+            "http://home.invalid:8001/grid/rpc",
+        ] {
+            let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+            let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+            let agent = Uuid::from_u128(0x861d_0001);
+            let target = Uuid::from_u128(0x861d_0002);
+            let services = Services::new(
+                registered(local_addr),
+                account,
+                Uuid::from_u128(0x861d_0003),
+                empty_frame(),
+                arrivals(vec![(agent, text.to_owned())]),
+            );
+            let answers = [
+                avatar_notes_update(
+                    services.clone(),
+                    agent,
+                    SceneAvatarNotes {
+                        target,
+                        notes: "a note".to_owned(),
+                    },
+                ),
+                classified_delete(services.clone(), agent, target),
+                pick_delete(services.clone(), agent, target),
+                update_user_info(
+                    services,
+                    agent,
+                    SceneUserInfo {
+                        im_via_email: true,
+                        visible: true,
+                    },
+                ),
+            ];
+            for answer in answers {
+                assert!(
+                    matches!(answer.reply().await, Ok(SceneReply::Missing)),
+                    "the refused URI {text} leaves 919's empty string and all four \
+                     returned before any call"
+                );
+            }
+            assert!(
+                local_calls.lock().expect("the calls").is_empty(),
+                "a URI the grammar refuses is 1924's blank, and a blank endpoint \
+                 reaches no service"
+            );
+        }
+    }
+
+    /// [`Services::endpoint`]'s foreign half on its own, one seated sender per text,
+    /// because the three tests above witness the outcome and not the grammar. What
+    /// is witnessed is 1922-1926's answer: the text runs through `new OSHHTPHost`
+    /// and `IsValidHost`, and what comes back is `.URI` — always with a port, always
+    /// lower-case, never a path. The trailing `/` `LLLoginService.cs` 1109-1110
+    /// appended is gone and the port is back, which is the round trip 915-917 and
+    /// 952-954 make; the two scheme-less and out-of-range texts answer the empty
+    /// string 919 and 958 return.
+    #[tokio::test]
+    async fn the_arriving_uri_is_resolved_through_the_pin_s_grammar() {
+        let (addr, _calls, _server) = stub(SUCCESS).await;
+        let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+        let id = |n: u128| Uuid::from_u128(0x861e_0010 + n);
+        let seated = vec![
+            (id(1), format!("http://{addr}/")),
+            (id(2), format!("HTTP://{addr}/")),
+            (id(3), "https://Home.Invalid:8081/".to_owned()),
+            (id(4), "http://home.invalid/".to_owned()),
+            (id(5), String::new()),
+            (id(6), "http://ho st:8001/".to_owned()),
+            (id(7), "http://home.invalid:99999/".to_owned()),
+            (id(8), "http://home.invalid:8001/grid/rpc".to_owned()),
+            (id(9), "http".to_owned()),
+        ];
+        let services = Services::new(
+            registered(addr),
+            account,
+            Uuid::from_u128(0x861e_0001),
+            empty_frame(),
+            arrivals(seated),
+        );
+        let expected = [
+            // The arrival's trailing `/` dropped and the written port given back.
+            (1, Endpoint::Foreign(format!("http://{addr}"))),
+            // The whole string lower-cased before it is parsed, scheme included.
+            (2, Endpoint::Foreign(format!("http://{addr}"))),
+            // The scheme is kept and the host lower-cased.
+            (3, Endpoint::Foreign("https://home.invalid:8081".to_owned())),
+            // No port written, so the scheme's default and `URI` carries it anyway.
+            (4, Endpoint::Foreign("http://home.invalid:80".to_owned())),
+            // 897's empty string: nothing to parse.
+            (5, Endpoint::Blank),
+            // `CheckHostName` refuses the space.
+            (6, Endpoint::Blank),
+            // The port lies outside [0, 65535].
+            (7, Endpoint::Blank),
+            // The port parse cannot read a path.
+            (8, Endpoint::Blank),
+            // The four-letter "http" throws at `url[4]` and the constructor catches.
+            (9, Endpoint::Blank),
+        ];
+        for (n, want) in expected {
+            assert_eq!(
+                services.endpoint(id(n)).await,
+                want,
+                "1922-1926's answer for the text seated at {n}"
+            );
+        }
+    }
+
     /// 1445-1450: a note whose target is a root NPC raises the module's own text,
     /// non-modal, and the method returns before the model at 1452 and the service
     /// at 1464, so the stub sees no request. The target's presence row is the
@@ -952,6 +1442,7 @@ mod tests {
             String::new(),
             Uuid::nil(),
             npc_frame(npc).await,
+            no_arrivals(),
         );
         let answer = avatar_notes_update(
             services,
@@ -1031,7 +1522,13 @@ mod tests {
             .await
             .expect("the arrival seated");
 
-        let services = Services::new(registered(addr), String::new(), Uuid::nil(), frame);
+        let services = Services::new(
+            registered(addr),
+            String::new(),
+            Uuid::nil(),
+            frame,
+            no_arrivals(),
+        );
         let note = |target: Uuid| SceneAvatarNotes {
             target,
             notes: "a note".to_owned(),
