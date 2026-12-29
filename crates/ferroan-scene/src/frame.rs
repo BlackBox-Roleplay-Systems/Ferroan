@@ -532,6 +532,13 @@ mod scene_attachments;
 // one-post `script_answer` door beside the other inbound doors, and the
 // `ScriptQuestion` arm of the `packet_kinds` test helper.
 mod scene_permissions;
+// Q846's (P4.11a) own module: the viewer's three script-control packets, the
+// two permission gates they run, the start and stop trigger the packet raises
+// and the reset it does not, and the note the trigger fires. This file carries
+// the declaration, the three `Inbound` posts' apply arms, the three one-post
+// doors beside the other inbound doors and the `ScriptStarted`/`ScriptStopped`
+// posts' item id.
+mod scene_script_control;
 // Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
@@ -870,6 +877,17 @@ mod scene_forces;
 // and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
 // did.
 mod scene_url_source;
+// Q520's sun row (P4.G15.4), not a Q795 move: the seven bodies of the legacy
+// region sun settings, the estate sun settings stub, the current sun hour and
+// the sun parameters under both names, and the four private reads they share,
+// live in their own `impl Scene` from the start. New methods of this row land
+// there and not in this file, which is busy; the declaration, the seven
+// dispatch arms below and the `mod tests` line beside them are the whole of its
+// edit here, as Q464's, Q466's and Q542's rows did. No new import follows: the
+// `scene_ids` names the arms match on arrive by the glob above, and the two
+// types the row's writer names — `SettingsSave` and `EnvironmentModule` — are
+// imported in the child, as Q803's door module imports its own.
+mod scene_sun_settings;
 // Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
 // this file, so the one insert a planned rez group of several parts needs —
 // the clamp, the local ids in link order, the arrival schedule, the commit, the
@@ -1649,6 +1667,21 @@ pub type ParcelSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// The region points it at the recipient's own queue with the caller name a
 /// limit readout shows; Q625's give path passes `inventory-give`.
 pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
+
+/// Queues one `ScriptRunningReply` element for an agent, the shape
+/// [`GiveSender`] has. The region points it at the recipient's own queue with
+/// the caller name a limit readout shows; Q846's script-control read passes
+/// `script-running-reply`.
+pub type ScriptSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
+
+/// Whether one viewer asked to be told a script's engines (Q846). The shape is
+/// [`ScriptSender`]'s without the element: a live question the region answers
+/// from its own caps registry, and the pin's own shape —
+/// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) reads
+/// `m_scene.CapsModule?.GetCapsForUser(CircuitCode).Flags` at the moment it
+/// builds the reply, and not at login. `None` on the scene is that `CapsModule`
+/// null: no viewer is told, and the reply takes the pin's five-argument form.
+pub type ScriptEnginesWanted = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
 /// A same-region teleport the circuit already accepted. The frame applies the
 /// landing (`TeleportAgentWithinRegion`) and stores the pose. The circuit
@@ -4753,6 +4786,20 @@ pub(crate) enum Request {
         records: Vec<DetectRecord>,
         reply: oneshot::Sender<Vec<CollisionNotify>>,
     },
+    /// Install the question the pin's `WantsScriptEngines` answers from the
+    /// region's caps module, beside [`Request::ScriptOut`] (Q846). The region
+    /// installs it before logins, as it installs the sink.
+    ScriptEnginesWanted {
+        probe: ScriptEnginesWanted,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the sink a `ScriptRunningReply` element is queued through, beside
+    /// [`Request::GiveOut`] (Q846). The region installs it before logins, as it
+    /// installs the other two event sinks.
+    ScriptOut {
+        send: ScriptSender,
+        reply: oneshot::Sender<()>,
+    },
     /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
     /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
     /// that reaches the asset is queued to the region's script-rez worker with
@@ -6694,6 +6741,16 @@ impl TerrainFrame {
     /// this once at startup, before logins (Q711).
     pub fn set_bypass_permissions(&self, bypass: bool) {
         self.objects.set_bypass_permissions(bypass);
+    }
+
+    /// `PermissionsModule.m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 102, 177-178), which `CanEditScript` tests
+    /// (1426-1427) and which refuses an ordinary owner at the viewer's script
+    /// checkbox. The region resolves the `allowed_script_editors` key and calls
+    /// this once at startup, before logins (Q846), as it does for
+    /// [`set_bypass_permissions`](Self::set_bypass_permissions).
+    pub fn set_script_editors_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_editors_admins_only(admins_only);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -8640,6 +8697,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the sink a `ScriptRunningReply` element is queued through (Q846).
+    /// The region points it at one agent's event queue before logins are
+    /// enabled, beside [`Self::set_give_sender`]. A missing sink is not an error
+    /// here: it is the pin's `IEventQueue` null, and the read answers with the
+    /// UDP packet instead.
+    pub fn set_script_sender(&self, send: ScriptSender) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the question that decides whether a `ScriptRunningReply` element
+    /// carries the script's two engine fields (Q846). The pin asks its caps
+    /// module per viewer at the moment it builds the reply —
+    /// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) — and the region
+    /// points this at one agent's seed flags through `CapsRegistry::seed_flags`,
+    /// before logins are enabled, beside [`Self::set_script_sender`]. A frame
+    /// that installs none answers the pin's `CapsModule` null: every viewer gets
+    /// the five-argument element, and nothing logs.
+    pub fn set_script_engines_wanted(
+        &self,
+        probe: ScriptEnginesWanted,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptEnginesWanted { probe, reply })?;
+        Ok(answer)
+    }
+
     /// `RegionInfo.RegionSettings.RegionUUID`, the second region value an
     /// outgoing instant message carries. The region calls this once at startup,
     /// before logins, beside [`Self::set_parcel_region`].
@@ -10547,6 +10632,66 @@ impl TerrainFrame {
             task_id,
             item_id,
             questions,
+        })
+    }
+
+    /// One `GetScriptRunning` (Q846): the viewer's Running checkbox asking
+    /// what a script's state is. The body is [`Scene::get_script_running`] in
+    /// `scene_script_control`; one inbound slot, no answer back down the
+    /// channel, and the reply itself leaves from inside the frame — the LLSD
+    /// element `IEventQueue.ScriptRunningEvent` where the region installed a
+    /// sink and the `ScriptRunningReply` packet where it installed none
+    /// (`scene_script_control.rs` 203 and 222–236). A viewer with no session
+    /// here gets nothing, and a script the engine does not hold gets nothing
+    /// too, which is the pin's own no-answer case (`PhloxEngine.cs`
+    /// 1022–1034).
+    pub fn get_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        })
+    }
+
+    /// One `SetScriptRunning` (Q846): the viewer's Running checkbox written.
+    /// The body is [`Scene::set_script_running`] in `scene_script_control`,
+    /// which runs `CanEditScript`, the engine's general enable and the
+    /// attachments module's note. One inbound slot, no answer: a refusal is
+    /// silent at the pin too (`Scene.Inventory.cs` 3563–3564).
+    pub fn set_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        })
+    }
+
+    /// One `ScriptReset` (Q846): the script editor's reset. The body is
+    /// [`Scene::reset_script`] in `scene_script_control`, which resolves the
+    /// part, runs `CanResetScript` and calls the engine's reset. One inbound
+    /// slot, no answer.
+    pub fn reset_script(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
         })
     }
 
@@ -14019,8 +14164,9 @@ fn answer(
             // write worker and the answer goes back with it, so the frame never
             // waits on the row (Q803). The column is the one the script named;
             // an OAR load's telehub save is admitted from the frame's own tick,
-            // not from a request (Q219b).
-            scene.admit_settings_save(
+            // not from a request (Q219b). The admit's own verdict is dropped
+            // here because `done` already carries it.
+            let _ = scene.admit_settings_save(
                 crate::environment_door::SettingsSave::Sun(use_estate_sun),
                 done,
             );
@@ -14097,6 +14243,14 @@ fn answer(
         } => {
             let notifies = collision_notifies(scene, target, &records);
             let _ = reply.send(notifies);
+        }
+        Request::ScriptEnginesWanted { probe, reply } => {
+            scene.script_engines_wanted = Some(probe);
+            let _ = reply.send(());
+        }
+        Request::ScriptOut { send, reply } => {
+            scene.script_out = Some(send);
+            let _ = reply.send(());
         }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
@@ -24280,6 +24434,7 @@ impl Scene {
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -24384,6 +24539,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24408,6 +24564,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24440,6 +24597,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -25449,6 +25607,32 @@ impl Scene {
             SCENE_GET_LINK_SIT_ACTIVE_RANGE => self.scene_os_get_link_sit_active_range(call),
             SCENE_GET_STAND_TARGET => self.scene_os_get_stand_target(call),
             SCENE_GET_LINK_STAND_TARGET => self.scene_os_get_link_stand_target(call),
+            // Q520's seven sun calls (P4.G15.4): the legacy region sun
+            // settings, the estate sun settings stub, the current sun hour and
+            // the sun parameters under both names. The bodies are
+            // `LSLSystemAPI.cs` 13539-13551, 13554-13557, 13560-13565, 13584,
+            // 13587, 13590-13594 and 13597-13601 at Pin10, over the shared
+            // `OsslSunParam` at 13568-13581 and `RegionSettings.cs` 362-367,
+            // 376-380, 396-400 and 402-406; the handlers are this row's own
+            // module, `frame/scene_sun_settings.rs`, and no body of one lives
+            // here. The row's edit to this file is this comment, the seven
+            // arms, the `mod` line above and the `mod tests` line beside it,
+            // and — since the write answers a refused admission rather than
+            // dropping it — the `let _ =` on the `SaveRegionSettings` arm's
+            // admit, whose verdict that arm's `done` channel already carries.
+            // The five whose body opens with the full check carry
+            // `gate=handler` on their markers and run it in the handler; the
+            // two bare `OsslCheck()` names carry no `gate=` key and the
+            // generator's master-switch test (Q530's shape) is the one that
+            // runs; `osSunSetParam`'s and `osSunGetParam`'s `TlNone` passes the
+            // shipped ceiling where the three estate-form `Allow_` lines refuse.
+            SCENE_GET_CURRENT_SUN_HOUR => self.scene_get_current_sun_hour(),
+            SCENE_GET_SUN_PARAM => self.scene_get_sun_param(call),
+            SCENE_SET_ESTATE_SUN_SETTINGS => self.scene_set_estate_sun_settings(call),
+            SCENE_SET_REGION_SUN_SETTINGS => self.scene_set_region_sun_settings(call),
+            SCENE_SET_SUN_PARAM => self.scene_set_sun_param(call),
+            SCENE_SUN_GET_PARAM => self.scene_sun_get_param(call),
+            SCENE_SUN_SET_PARAM => self.scene_sun_set_param(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -27309,6 +27493,7 @@ impl Scene {
     fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: self.permission_mode,
@@ -37411,6 +37596,7 @@ impl Scene {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37820,6 +38006,7 @@ impl Scene {
     fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37844,6 +38031,7 @@ impl Scene {
     ) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -39732,6 +39920,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -39993,14 +40182,38 @@ impl Scene {
         local_id: u32,
         body: impl FnOnce(&ActionTarget<'_>) -> T,
     ) -> Option<T> {
+        // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`, and the
+        // false is the derez path's on purpose: a de-rez never reaches the
+        // check, TB184 and `DeRezObjects` 2915-2921's tautology. The two gates
+        // that do reach a worn group take [`Self::with_target_attachment`].
+        self.with_target_attachment(local_id, false, body)
+    }
+
+    /// [`Self::with_target`] with the worn flag the target carries taken from
+    /// `attachment` rather than the false above (Q846's review FIX). The pin
+    /// denies a worn group before it weighs group and everyone rights
+    /// (`PermissionsModule.cs` 961-962, after the owner arm at 958-959), so a
+    /// gate whose caller can name a worn object has to read the registry: a
+    /// viewer wearing a shared object may still have to be refused a write on
+    /// it. [`StoredScene::is_attachment`] resolves a linkset member to its root
+    /// and tests that, which is `part.ParentGroup.IsAttachment` over
+    /// `GetSceneObjectPart(objectLocalID)`, and it answers for an admitted
+    /// attachment a presence query cannot see (Q571a). The attach path reads
+    /// it the same way rather than through this target
+    /// (`scene_attachments.rs` 571), for the same reason.
+    fn with_target_attachment<T>(
+        &self,
+        local_id: u32,
+        attachment: bool,
+        body: impl FnOnce(&ActionTarget<'_>) -> T,
+    ) -> Option<T> {
         let (part, root, children) = self.objects.link_children(local_id)?;
         let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
             root: &root,
             part: &part,
             masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
+            attachment,
             deleted: false,
         };
         Some(body(&target))
@@ -40476,6 +40689,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -40774,6 +40988,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -41247,6 +41462,7 @@ mod tests {
     mod scene_admin;
     mod scene_grab_replay;
     mod script_accounting_replay;
+    mod script_control;
     mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
@@ -41265,6 +41481,7 @@ mod tests {
     mod status_replay;
     mod stored_arrival;
     mod sun_moon_day_replay;
+    mod sun_settings_replay;
     mod targets_replay;
     mod telehub_replay;
     mod teleports;
@@ -41388,6 +41605,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -64540,6 +64759,12 @@ mod tests {
                 // the permissions tests read straight off the feed.
                 | AvatarPacket::ScriptControlChange(_)
                 | AvatarPacket::ScriptQuestion(_)
+                // `SendScriptRunningReply` (Q846, `LLClientView.cs`
+                // 3697-3717) falls on the viewer's own (243) request, never
+                // on an arrival, and names no agent id either: the packet's
+                // three fields are the object, the item and the flag, which
+                // the script-control tests read straight off the feed.
+                | AvatarPacket::ScriptRunningReply(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
                 | AvatarPacket::ClearFollowCamProperties(_)
@@ -66513,6 +66738,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,

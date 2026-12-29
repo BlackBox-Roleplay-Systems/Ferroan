@@ -2201,8 +2201,63 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
-        // Both halves install before logins are enabled, as the parcel and
-        // give sinks do; the hub itself is built beside the drives above, so
+        // The sink a `ScriptRunningReply` element is queued through (Q846):
+        // `LLClientView.SendScriptRunningReply` (3697-3717) sends the event
+        // whenever the region holds an event-queue module and the UDP packet
+        // only when it holds none, and a shipped region holds one, so this is
+        // the form the viewer's script control reads back. The caller name is
+        // the element's own.
+        let script_caps = caps.clone();
+        let installed = frame.set_script_sender(Arc::new(move |agent, element| {
+            if let Err(error) = script_caps.enqueue_raw_for(agent, element, "script-running-reply")
+            {
+                tracing::warn!(
+                    "ferroan-region: a script running-state reply was not queued for {agent}: {error}"
+                );
+            }
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the script sender was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the script sender was not installed: {error}");
+            }
+        }
+        // The question `LLClientView.WantsScriptEngines` asks (3719-3724):
+        // whether this viewer listed `SetScriptEngine` in its seed request
+        // (`BunchOfCaps.cs` 322-323, applied by the seed loop's `default:` arm
+        // at 410), which latches `Caps.CapsFlags.ScriptEngineChoice`
+        // (`Caps.cs` 129-130). The pin reads that bit off the caps module per
+        // reply and not at login; the registry latches the same bit from the
+        // same seed name and is read the same way, live, by the scene's script
+        // control. A viewer with no registration answers `None` here exactly as
+        // `GetCapsForUser` answers null there, and neither is told a script's
+        // engines (Q846).
+        let engine_caps = caps.clone();
+        let installed = frame.set_script_engines_wanted(Arc::new(move |agent| {
+            engine_caps
+                .seed_flags(agent)
+                .is_some_and(|flags| flags.script_engine_choice.load(Ordering::Acquire))
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the script engines probe was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the script engines probe was not installed: {error}"
+                );
+            }
+        }
+        // All four install before logins are enabled, as the parcel and give
+        // sinks do; the hub itself is built beside the drives above, so
         // the estate handler's attach shares it (Q663). The landmark source
         // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
         // destination region through it before the circuit reduces the
@@ -4329,6 +4384,106 @@ mod tests {
             "the shutdown stage does not end the doors, so both stay on the frame \
              and a scene call still in flight can start a request against a door \
              the region has stopped serving"
+        );
+    }
+
+    /// Q846: the region's startup install of the script-running sink sits in
+    /// `stage_workers`, the driver awaits that stage before `stage_register`,
+    /// and the `LOGINS ENABLED` line is the register stage's own close, so the
+    /// sink is in place before logins open — the order
+    /// `TerrainFrame::set_script_sender`'s doc promises ("the region points it
+    /// at one agent's event queue before logins are enabled") and the one the
+    /// first-pass review of 27 December found no test holding.
+    ///
+    /// The mutations this reddens are the install's own: its deletion, its move
+    /// into `stage_register` or any stage after it, the caller name's leaving
+    /// the element's, and the logins line's leaving the register stage. No test
+    /// here drives `stage_workers` — it needs the region's whole config and
+    /// spawns the region's workers — so this is a structural witness in the
+    /// shape of the door witness above, and the behavioural one is the pending
+    /// both-servers scenario; the frame's door the install points at is
+    /// witnessed behaviourally by
+    /// `the_two_doors_a_shipped_region_uses_answer_on_the_installed_sink` in
+    /// `crates/ferroan-scene`, which installs its own sink and so cannot see
+    /// this wiring.
+    #[test]
+    fn stage_workers_installs_the_script_sender_before_logins_are_enabled() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close: the first
+        // brace at column zero, the way the door witness above reads it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        // The install: the frame's door, over the caps registry's queue, under
+        // the caller name the element's own.
+        assert!(
+            stage.contains("frame.set_script_sender(Arc::new(move |agent, element| {"),
+            "the stage does not install the script-running sink, so a shipped \
+             region answers the viewer's read on the UDP packet form while its \
+             doc and the pin both answer on the event queue"
+        );
+        assert!(
+            squash(stage)
+                .contains("script_caps.enqueue_raw_for(agent,element,\"script-running-reply\")"),
+            "the sink does not queue through the caps registry under the \
+             element's own caller name"
+        );
+
+        // The second install beside it (Q846's FIX 2): the probe
+        // `WantsScriptEngines` (3719-3724) answers from, over the registry's
+        // own `SetScriptEngine` latch and read live per reply rather than at
+        // login. Deleted, this reddens here and every viewer is answered on the
+        // five-argument element.
+        assert!(
+            stage.contains("frame.set_script_engines_wanted(Arc::new(move |agent| {"),
+            "the stage does not install the script-engines probe, so a viewer \
+             that listed SetScriptEngine in its seed request is never told a \
+             script's engines while the pin tells it"
+        );
+        assert!(
+            squash(stage)
+                .contains("engine_caps.seed_flags(agent).is_some_and(|flags|flags.script_engine_choice.load(Ordering::Acquire))"),
+            "the probe does not read the registry's `SetScriptEngine` latch"
+        );
+
+        // The driver: the workers stage is awaited before the register stage.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let workers_at = driver
+            .find("= stage_workers(")
+            .unwrap_or_else(|| panic!("the driver does not call stage_workers"));
+        let register_at = driver
+            .find("= stage_register(")
+            .unwrap_or_else(|| panic!("the driver does not call stage_register"));
+        assert!(
+            workers_at < register_at,
+            "the driver runs the stage that enables logins before the stage \
+             that installs the sink, so the first login's first read answers \
+             on the packet form"
+        );
+
+        // And the logins line is the register stage's own, so the order above
+        // places the install before it.
+        let (_, below_register) = source
+            .split_once("async fn stage_register(")
+            .expect("stage_register");
+        let close = below_register.find("\n}\n").expect("the register's close");
+        assert!(
+            below_register[..close + 3].contains("LOGINS ENABLED"),
+            "the logins-enabled line left the register stage, so the order \
+             above no longer places the install before it"
         );
     }
 
