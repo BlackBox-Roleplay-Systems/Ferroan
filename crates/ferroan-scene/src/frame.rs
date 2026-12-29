@@ -67479,7 +67479,14 @@ mod tests {
     /// writes them on the presence the scene already holds and
     /// `SendInitialData`'s `if (m_teleportFlags <= 0)` (4348) reads them back
     /// off it; the write is [`TerrainFrame::note_teleport_flags`]'s and the read
-    /// is the `again` above. Each half has its own check — the carry in
+    /// is the `again` above. 4348 sits inside the `Util.FireAndForget` delegate
+    /// the method opens at 4305, behind its three gates (`NeedInitialData < 2`
+    /// at 4279, the `SentSeeds` test at 4283, `++NeedInitialData < 6` at 4287),
+    /// and not inside the `if(!IsChildAgent)` block at 4307, which closes at
+    /// 4341: the two are siblings, 4343 re-reading the caps flags at the same
+    /// indent. The gates decide when that read runs and not what it reads, which
+    /// is why this check calls `send_initial_data` directly instead of waiting
+    /// them out. Each half has its own check — the carry in
     /// `ferroan-region`'s `a_same_session_teleport_carries_its_flags_to_the_landing_camera`,
     /// the read in `send_initial_data_requests_land_only_when_teleport_flags_are_zero`
     /// just above — and what neither shows alone is that they are the same
