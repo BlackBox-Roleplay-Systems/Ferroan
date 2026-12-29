@@ -10,7 +10,23 @@ the plugin include `Source/OpenSim.Region.Framework/Scenes/Scene.cs`, whose four
 service getters the file's comments cite for the two that throw where no module
 registered (636–670) and the two that answer null (713 and 731), and
 `Source/OpenSim.Framework/Util.cs` for `RegionToWorldLoc` (450–453), the
-`regionCoord << 8` the position lookup shifts by. `RemoteAdminPlugin.cs` joins the
+`regionCoord << 8` the position lookup shifts by; and, for the two caches the
+connectors the shipped configuration selects hold,
+`Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/RemoteUserAccountServiceConnector.cs`
+(the by-name override 145–158 over the base 89–102),
+`Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs`
+(the name-keyed store at 86 and 91, read lowercased at 111–121, and the three
+expiries at 37–39),
+`Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs`
+(`AddRegion` 144–157 caching the running scene and the cache read at 262–265 that
+precedes every remote call) and
+`Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionInfoCache.cs`
+(`HANDLEMASK` and `HANDLECOORDMASK` 42–43, the local entry at 121 and 164–167,
+`TryGet` at 422–424 and the scope-dropping `Get` at 345–349).
+`Source/OpenSim.Server.RegionServer/AppData/config-include/Grid.ini` 19 is what
+names the account connector those first two files hold, and 16 the authentication
+one; neither file's text is ported, only the behaviour its lines witness.
+`RemoteAdminPlugin.cs` joins the
 source the entries
 [q688-remote-admin-listener.md](q688-remote-admin-listener.md),
 [q689-remote-admin-create-region.md](q689-remote-admin-create-region.md),
@@ -58,7 +74,11 @@ and are region clients it reads rather than copies:
 (the by-name lookup 89–102 posting `ScopeID`, `FirstName` and `LastName`, and its
 catch answering a failed call a null 364–400) becomes
 `crates/ferroan-region/src/grid.rs`'s `account_principal_by_name`, which this row
-calls **twice**, at the scene's scope and then at `UUID.Zero` as 2643 does;
+reaches **twice as interface calls and once on the wire**: the second, at
+`UUID.Zero` as 2643 does, is answered from the shipped connector's name cache
+(RemoteUserAccountServiceConnector.cs 149–151) and posts nothing, the cache being
+keyed on the account's lowercased name and on neither the scope nor the principal
+id;
 `Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs`
 (`GetRegionByPosition` 257–290, answering the connector's null from the catch at
 285–289) becomes grid.rs's `region_id_by_position`; and
@@ -87,18 +107,27 @@ socket. The recorded `request` is the one place the fixture does carry it, and i
 has to — the replay posts that body. The recording is new Ferroan code under the
 same [D13](../docs/DECISIONS.md) exception the listener entry records and copies no
 C# source: `tools/remote-admin-oracle` builds the pinned plugin's
-`XmlRpcUpdateUserAccountMethod` against a real pinned `Scene` whose four services
-are recording stubs or dispatch proxies, writes the twenty-three cases of
+`XmlRpcUpdateUserAccountMethod` against a real pinned `Scene` whose grid user
+service is a recording stub, whose account service is the connector `Grid.ini` 19
+ships standing over a loopback accounts server, and whose grid and authentication
+services are dispatch proxies, writes the twenty-three cases of
 [fixtures/remote-admin/update-user.json](../fixtures/remote-admin/update-user.json),
 and [crates/ferroan-region/tests/update_user.rs](../crates/ferroan-region/tests/update_user.rs)
 replays each through `RemoteAdmin::handle` against the recorded reply bytes, the
-members read back off the pin's hashtable, the posted form fields and the log
-lines, and drives one case from a real HTTP POST through the axum router the region
-mounts. Nothing in the fixture is generated — the body mints no principal, so the
-account's is seeded and the file carries no placeholder and no substitution — it
-carries no stack trace, and the two `UpdateUserAppearance` lines Q695 (P5.76c)
-owns are cut and counted rather than trusted. The divergences the port carries —
+members read back off the pin's hashtable, the posted form fields, the number of
+forms the accounts stub received, the `SetPassword` arguments and the log lines,
+and drives one case from a real HTTP POST through the axum router the region
+mounts. `crates/ferroan-region/src/main.rs` then runs the production mount
+itself: a configured region, the three builders `stage_listeners` calls over it,
+the listener `bind_policy` chooses for that configuration bound and served, and
+the recording's local-home and refused-home cases posted to the bound address.
+Nothing in the fixture is generated — the body mints no principal, so the account's
+is seeded and the file carries no placeholder and no substitution — it carries no
+stack trace, and the two `UpdateUserAppearance` lines Q695 (P5.76c) owns are cut and
+counted rather than trusted. The divergences the port carries —
 `UpdateUserAppearance` 1442 left to Q695, the un-taken request lock, the two
-discarded answers, the warning with no home fallback, and the two password steps'
-disagreement about a null authentication service — are in
+discarded answers, the warning with no home fallback, the two password steps'
+disagreement about a null authentication service, `RegionInfoCache.addToInner`
+502–527 not carried, and the account cache living for one request rather than for
+the pin's 3600 s — are in
 [docs/found/Q694d.md](../docs/found/Q694d.md).
