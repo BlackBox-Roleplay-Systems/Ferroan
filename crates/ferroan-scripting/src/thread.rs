@@ -17732,13 +17732,24 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// loop no load is posted and no held session has an end recorded for it, so
     /// the bound is zero and the record is expected to be empty.
     ///
-    /// The wake is part of the case and not incidental to it. The channel stands
-    /// at the bound when the debt is raised, so the coalesced rouse
-    /// `SharedRuntime::owe_retirement_sweep` sends is refused — and the debt is
-    /// still answered, because the worker is inside a command rather than blocked
-    /// and the next pass reads the flag whatever brought it. That is the whole
-    /// of the fix: a debt that needs a slot can be starved by a producer, and a
-    /// debt that needs no slot cannot.
+    /// The wake is part of the case and not incidental to it, though not for the
+    /// reason an earlier draft of this doc gave. What stands at its bound when
+    /// the debt is raised is the `reserve` admission count and not the channel:
+    /// the run holds `COMMAND_QUEUE` commands, and the channel carries
+    /// `JOB_SLOTS + LANE_WAKE_SLOT + RETIRE_WAKE_SLOT`, which is three more than
+    /// that published bound. The coalesced rouse
+    /// `SharedRuntime::owe_retirement_sweep` sends is a raw `try_send` in
+    /// `start_with` that goes through no `reserve`, so it is **admitted** into
+    /// one of those three places, and what is refused below is the itemised
+    /// post, by `reserve` at `COMMAND_QUEUE` and not by an empty channel. The
+    /// debt is still answered, because the worker is inside a command rather
+    /// than blocked and the next pass reads the flag whatever brought it. The
+    /// run above whose own answer does depend on the rouse is
+    /// `a_refused_load_leaves_its_departure_owed_to_one_sweep`: its rouse goes
+    /// onto the channel ahead of its barrier read, and that order is what puts
+    /// the sweep before the read rather than after it. That is the whole of the
+    /// fix: a debt that needs a slot can be starved by a producer, and a debt
+    /// that needs no slot cannot.
     #[test]
     fn queue_pressure_does_not_grow_the_record_by_one_id_per_failed_load() {
         /// The review's count: enough that a record which grows by one per
@@ -17828,9 +17839,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 "departure {n} of an item with a load still posted raised nothing"
             );
             // The drain's own act on a refusal, and the queue's state that
-            // makes it the review's case: the channel is at the bound, so the
-            // itemised post the drain would have made is refused and the sweep
-            // goes as this debt instead.
+            // makes it the review's case: the command queue is at its published
+            // bound, so the itemised post the drain would have made is refused
+            // by `reserve` and the sweep goes as this debt instead. The channel
+            // itself still holds three places, which is why the rouse the debt
+            // sends below is admitted and not refused.
             assert!(
                 matches!(
                     thread.end_scripts(&[ScriptUnload::marked(id)]),
