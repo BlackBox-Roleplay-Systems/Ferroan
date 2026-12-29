@@ -497,8 +497,9 @@ fn repeatable(name: &str) -> bool {
 /// A fingerprint that has been seen before is a repeat and does not keep its
 /// place; the first of its kind does. The comparison asks it of a published
 /// entry, keyed by the canonical text of the entry, within one group of one run.
-/// The ranking asks it of an object block, keyed by the digest of the block's
-/// normalised bytes, within one object's sequence — the same rule over the two
+/// The ranking asks it of an object block, keyed by the block's whole
+/// normalised bytes beside the parent, the owner and the sound it names
+/// ([`RepeatKey`]), within one object's sequence — the same rule over the two
 /// forms of one normalisation, which is what keeps the two from drifting apart.
 ///
 /// They agree only while the ranking's fingerprint carries everything the
