@@ -2529,8 +2529,11 @@ mod tests {
         }
     }
 
-    /// The counter reading every limit-counter test takes, so a process-global
-    /// counter is read across the lock (`crate::parcels::limits_lock`).
+    /// The counter reading every limit-counter test takes. The counter is
+    /// process-global, so an exact delta is exact only while nothing else moves it:
+    /// `crates/ferroan-scene/src/bot.rs`'s counter tests read theirs across
+    /// `crate::parcels::limits_lock`, and the asynchronous tests here that measure
+    /// an id more than one test refuses take [`cell_counter_lock`] instead.
     fn limit_hits(limit: &str) -> u64 {
         let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
         for line in ferroan_diag::metrics().lines() {
@@ -2539,6 +2542,30 @@ mod tests {
             }
         }
         0
+    }
+
+    /// The lock the three tests that measure `region.bot-persistent-cell-bytes`
+    /// take. That id's counter is process-global and every refusal of it moves it,
+    /// so an exact delta is exact only while nothing else refuses the same id:
+    /// `an_over_length_cell_is_bounded_on_every_read_and_reported` takes ten exact
+    /// readings across the load, the sweep and the list and
+    /// `a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` takes one, while
+    /// `a_tag_list_wider_than_the_cell_bound_refuses_the_write` refuses without
+    /// reading and so lands its increment inside whichever window is open. libtest
+    /// runs the `#[tokio::test]`s on parallel threads, and a refusal landing inside
+    /// a `before`/`after` pair moves that pair's number: the run that added the
+    /// third test answered `left: 4, right: 3` where a pair expected two. The three
+    /// now run one at a time and every exact reading stays exact. The overlap is
+    /// older than the third test — the read side and the wider-list test were
+    /// already two refusers of one counter — and the green runs between were luck
+    /// and not safety. `tokio::sync::Mutex` and not
+    /// `crate::parcels::limits_lock`, which `bot.rs`'s counter tests take, because
+    /// that one hands back a `std` guard, which is not `Send`, and these three hold
+    /// theirs across an await; the lint that would catch the pairing,
+    /// `clippy::await_holding_lock`, is not in this workspace's lint set.
+    fn cell_counter_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
     /// How many error lines the diagnostic ring carries for one route. The ring
@@ -4006,6 +4033,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_over_length_cell_is_bounded_on_every_read_and_reported() {
+        let _lock = cell_counter_lock().lock().await;
         // Ferroan's bound, not the pin's: the pin reads every cell of these three
         // reads with nothing in front of it — `UUID.Parse(reader.GetString(...))`
         // for the six ids (940–945, 1310–1311, 1316), `DateTime.Parse` for the three
@@ -5014,6 +5042,7 @@ mod tests {
     /// `the_tags_column_matches_the_persistence_oracle` holds.
     #[tokio::test]
     async fn a_tag_list_wider_than_the_cell_bound_refuses_the_write() {
+        let _lock = cell_counter_lock().lock().await;
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-tag-bound");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
             .await
@@ -5106,6 +5135,7 @@ mod tests {
     /// the pin.
     #[tokio::test]
     async fn a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses() {
+        let _lock = cell_counter_lock().lock().await;
         let table = oracle();
         let at_bound = recorded(&table, "tags-cell-bound", "at_bound_cell_bytes")
             .parse::<usize>()
@@ -5197,13 +5227,13 @@ mod tests {
             BotPersistError::NotFound,
             "a tag cell a byte above the bound was written"
         );
-        // More than one, not exactly one: the counter is process-global and
-        // `a_tag_list_wider_than_the_cell_bound_refuses_the_write` runs beside this
-        // test and refuses the same id. What the line has to say is that the
-        // refusal reported, and no test can move that.
-        assert!(
-            limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES) > before,
-            "the refusal reported nothing under region.bot-persistent-cell-bytes"
+        // Exactly one, because the refusal reports once and the guard this test
+        // holds is the only thing that makes "once" a whole number: the counter is
+        // process-global and two other tests refuse the same id.
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+            before + 1,
+            "the refusal reported other than once under region.bot-persistent-cell-bytes"
         );
         // `fetch_optional`, not `fetch_one`: the refusal leaves no row at all, and
         // `fetch_one` answers `RowNotFound` for that state rather than a `None`.
